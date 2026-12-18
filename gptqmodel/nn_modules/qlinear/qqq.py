@@ -472,17 +472,28 @@ class QQQLinear(GroupedQuantLinear):
         The grouped payload stores ``raw_group_scale / s_channel`` in FP16.
         A zero or non-finite ratio silently erases a nonzero group, so fail
         closed at load time instead of producing an all-zero weight plane.
+        The channelwise payload stores one channel scale, which may be zero
+        only for an all-zero output row.
         """
 
+        channel = self.s_channel
+        expected_channel = (1, self.out_features)
+        if tuple(channel.shape) != expected_channel:
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: unexpected s_channel shape "
+                f"{tuple(channel.shape)}; expected {expected_channel}."
+            )
+
         if self.group_size == self.in_features:
+            if not bool((torch.isfinite(channel) & (channel >= 0)).all()):
+                raise ValueError(
+                    "Channelwise QQQ requires one finite, non-negative s_channel per output."
+                )
             return
 
         groups = self.in_features // self.group_size
         expected = (groups, self.out_features)
-        channel = self.s_channel
-        if tuple(channel.shape) != (1, self.out_features) or not bool(
-            (torch.isfinite(channel) & (channel > 0)).all()
-        ):
+        if not bool((torch.isfinite(channel) & (channel > 0)).all()):
             raise ValueError("Grouped QQQ requires one finite, positive s_channel per output.")
 
         s_group = self.s_group
@@ -600,6 +611,14 @@ class QQQLinear(GroupedQuantLinear):
                 (-1, len(self._scale_perm_single))
             )[:, self._scale_perm_single].reshape((-1, self.out_features)).contiguous()
         else:
+            if raw_scales.shape != (1, self.out_features):
+                raise ValueError("Channelwise QQQ pack requires one scale per output.")
+            if not bool(torch.isfinite(raw_scales).all()):
+                raise ValueError("QQQ pack requires finite channel scales.")
+            if bool((raw_scales < 0).any()):
+                raise ValueError("QQQ pack requires non-negative channel scales.")
+
+            zero_scales = raw_scales == 0
             packed_s_group = None
             packed_s_channel = (
                 # The stored channel scale is FP32; dividing in FP16 first
@@ -629,14 +648,26 @@ class QQQLinear(GroupedQuantLinear):
 
         code_scales = raw_scales
         if zero_scales is not None and bool(zero_scales.any()):
-            # Reduce each group to its extrema so validation needs only
-            # group-sized metadata and finishes before any packed copies.
-            grouped_weight = weight.reshape(self.out_features, -1, self.group_size)
-            nonzero_groups = (grouped_weight.amin(dim=-1) != 0) | (grouped_weight.amax(dim=-1) != 0)
-            if bool((zero_scales.t() & nonzero_groups).any()):
-                raise ValueError("QQQ pack found a zero group scale for nonzero weights.")
+            if self.group_size != self.in_features:
+                # Reduce each group to its extrema so validation needs only
+                # group-sized metadata and finishes before any packed copies.
+                grouped_weight = weight.reshape(self.out_features, -1, self.group_size)
+                nonzero_groups = (grouped_weight.amin(dim=-1) != 0) | (
+                    grouped_weight.amax(dim=-1) != 0
+                )
+                zero_groups = zero_scales.t().to(device=nonzero_groups.device)
+                if bool((zero_groups & nonzero_groups).any()):
+                    raise ValueError("QQQ pack found a zero group scale for nonzero weights.")
+            else:
+                nonzero_rows = (weight.amin(dim=1) != 0) | (weight.amax(dim=1) != 0)
+                zero_rows = zero_scales.reshape(-1).to(device=nonzero_rows.device)
+                if bool((zero_rows & nonzero_rows).any()):
+                    raise ValueError(
+                        "QQQ pack found a zero channel scale for nonzero weights."
+                    )
 
-            # Divide zero weights by one to get the centered code 0 (nibble 8).
+            # Divide zero weights by one to get the zero code (nibble 8 for
+            # grouped, nibble 0 for channelwise).
             code_scales = raw_scales.masked_fill(zero_scales, 1)
 
         packed_weight = torch.empty(
