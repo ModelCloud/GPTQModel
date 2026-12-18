@@ -193,6 +193,7 @@ def _encode_tiles(
     emissions: torch.Tensor | None = None,
 ) -> torch.Tensor:
     coarse_bytes, fine_bits = _rate_layout(rate)
+    delta = _resolve_fine_delta(rate, delta)
     if gb10:
         from .ftq_gb10 import search
 

@@ -11,7 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel import FTQGroupedLinear, FTQLinear
 from gptqmodel.nn_modules.qlinear.ftq import FTQModelLinear
-from gptqmodel.quantization.ftq import _decode_tiles
+from gptqmodel.quantization.ftq import _decode_tiles, _encode_tiles
 from gptqmodel.weight_loader import safe_open
 
 
@@ -103,6 +103,20 @@ def test_ftq_explicit_fine_delta_overrides_canonical_default(rate):
     layer = _zero_delta_layer(rate, fine_delta=explicit_delta)
     expected = _canonical_zero_fine_expected(rate, explicit_delta, scales)
     torch.testing.assert_close(layer.dequantize_weight(), expected, rtol=1e-6, atol=1e-5)
+
+
+def test_ftq_encode_tiles_zero_delta_uses_canonical_default():
+    rate = 33
+    delta = 0.4125
+    lut = torch.zeros((512, 2), dtype=torch.float16)
+    tiles = (torch.arange(4, dtype=torch.float32) - 1.5).mul(delta).repeat(64).reshape(1, 16, 16)
+    # Each row stores four repetitions of the two-bit codes 0, 1, 2, 3.
+    expected = torch.tensor([[0] * 68 + [0xE4] * 64], dtype=torch.uint8)
+
+    torch.testing.assert_close(_encode_tiles(tiles, rate, delta, lut), expected, rtol=0, atol=0)
+    payload = _encode_tiles(tiles, rate, 0.0, lut)
+    torch.testing.assert_close(payload, expected, rtol=0, atol=0)
+    torch.testing.assert_close(_decode_tiles(payload, rate, 0.0, lut), tiles, rtol=0, atol=0)
 
 
 def test_ftq_variable_rate_zero_delta_uses_canonical_default():
