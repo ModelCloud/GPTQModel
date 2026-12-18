@@ -431,6 +431,43 @@ def test_triton_rne_activation_packing_at_e8m0_floor(fused):
     not triton_mxfp4_available(),
     reason="MACaQ Triton kernels require NVIDIA CUDA or ROCm gfx1201",
 )
+@pytest.mark.parametrize("fused", [False, True])
+def test_triton_reference_activation_packing_at_e8m0_floor(fused):
+    row = torch.zeros((1, 2 * BLOCK), dtype=torch.bfloat16, device="cuda")
+    # The first group needs the smallest E8M0 scale. The control group
+    # has identical normalized values and a unit scale. The fused kernel's
+    # identity matmul does not preserve a subnormal 0.75 input, so use 2.0
+    # there and keep 0.75 on the direct quantizer path.
+    values = torch.tensor([4.0, 3.5, 2.0 if fused else 0.75, -2.5])
+    row[0, :4] = (values * 2.0**-127).to(row.device)
+    row[0, BLOCK : BLOCK + 4] = values.to(row.device)
+    identity = torch.eye(BLOCK, dtype=row.dtype, device=row.device) if fused else None
+    if fused:
+        packed, scales = macaq_triton.rot_scale_quantize_mxfp4(
+            row, bh=identity, rounding="reference"
+        )
+    else:
+        packed, scales = macaq_triton.quantize_mxfp4(row, rounding="reference")
+
+    # Reference activation ties round up: 3.5 -> 4 and -2.5 -> -3.
+    expected_group = [0x66, 0xD4 if fused else 0xD2] + [0] * (BLOCK // 2 - 2)
+    assert scales.tolist() == [[0, 127]]
+    assert packed.tolist() == [expected_group * 2]
+
+    decoded = macaq_triton.dequantize_mxfp4(packed, scales, 2 * BLOCK).to(torch.float32)
+    expected = macaq.macaq_quantize_activations(
+        row,
+        None,
+        identity,
+        rounding="reference",
+    ).to(torch.float32)
+    assert torch.equal(decoded, expected)
+
+
+@pytest.mark.skipif(
+    not triton_mxfp4_available(),
+    reason="MACaQ Triton kernels require NVIDIA CUDA or ROCm gfx1201",
+)
 @pytest.mark.parametrize("rounding", ["rne", "reference"])
 def test_triton_w4a4_linear_and_module_honor_rounding(rounding):
     row = _midpoint_block(device="cuda")

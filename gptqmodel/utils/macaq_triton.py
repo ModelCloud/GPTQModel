@@ -45,7 +45,6 @@ log = setup_logger()
 try:  # pragma: no cover - import availability is environment dependent
     import triton
     import triton.language as tl
-    from triton.language.extra import libdevice
 
     from .triton_jit import jit as triton_jit
     TRITON_AVAILABLE = True
@@ -148,6 +147,20 @@ if TRITON_AVAILABLE:
                 + (abs_scaled >= 3.5) + (abs_scaled >= 5.0))
 
     @triton_jit
+    def _scale_pow2(value, exponent):
+        """Return ``value * 2**exponent`` using two normal power-of-two factors.
+
+        ``libdevice.ldexp`` flushes subnormal inputs on CUDA, and a single
+        bit-built factor cannot represent ``2**-127``. Splitting the shift
+        keeps both factors normal over the whole E8M0 exponent range.
+        """
+        low = tl.maximum(tl.minimum(exponent, 126), -126)
+        high = exponent - low
+        low_factor = ((low + 127) << 23).to(tl.float32, bitcast=True)
+        high_factor = ((high + 127) << 23).to(tl.float32, bitcast=True)
+        return (value * low_factor) * high_factor
+
+    @triton_jit
     def _pack_e2m1_pairs(lo, hi, amax, RNE: tl.constexpr):
         if RNE:
             # Extract floor(log2(amax)) exactly for normal FP32 peaks.
@@ -156,18 +169,17 @@ if TRITON_AVAILABLE:
             exponent = (peak_bits >> 23) - 127 - 2
             # For an all-zero block use the Torch path's scale, 2**-42.
             exponent = tl.where(peak_bits == 0, -42, tl.maximum(exponent, -127))
-            # Scaling by an integer power of two avoids the reciprocal of a
-            # subnormal FP32 scale, which can corrupt the FP4 codes.
-            abs_lo = libdevice.ldexp(tl.abs(lo), -exponent[:, None])
-            abs_hi = libdevice.ldexp(tl.abs(hi), -exponent[:, None])
         else:
             # Keep the reference path's historical zero-block scale (#5627).
             amax = tl.where(amax == 0.0, 1e-20, amax)
             exponent = tl.floor(tl.log2(amax)) - 2.0
             exponent = tl.minimum(tl.maximum(exponent, -127.0), 127.0)
-            scale = tl.exp2(exponent)[:, None]
-            abs_lo = tl.abs(lo) / scale
-            abs_hi = tl.abs(hi) / scale
+            exponent = exponent.to(tl.int32)
+        # Scale by an integer power of two instead of dividing by a
+        # subnormal FP32 scale or calling ldexp on a subnormal input.
+        inv_exponent = -exponent[:, None]
+        abs_lo = _scale_pow2(tl.abs(lo), inv_exponent)
+        abs_hi = _scale_pow2(tl.abs(hi), inv_exponent)
 
         code_lo = _e2m1_magnitude(abs_lo, RNE)
         code_hi = _e2m1_magnitude(abs_hi, RNE)
