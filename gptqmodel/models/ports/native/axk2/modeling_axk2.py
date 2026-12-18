@@ -145,7 +145,7 @@ class AXK2DecoderLayer(mla.DeepseekV3DecoderLayer):
 
 
 class AXK2PreTrainedModel(mla.DeepseekV3PreTrainedModel):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _keep_in_fp32_modules = ["indexer.weights_proj"]
 
     config_class = AXK2Config

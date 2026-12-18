@@ -64,7 +64,7 @@ class Glm5NextTextTopkRouter(core.DeepseekV3TopkRouter):
 class Glm5NextPreTrainedModel(core.DeepseekV3PreTrainedModel):
     _keep_in_fp32_modules_strict = [
         "e_score_correction_bias",
-        "gate.weight",
+        "router.weight",
         "conv1d",
         "dt_bias",
         "A_log",

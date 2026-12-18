@@ -84,7 +84,7 @@ class GlmMoeDsaDecoderLayer(core.DeepseekV3DecoderLayer):
 
 
 class GlmMoeDsaPreTrainedModel(core.DeepseekV3PreTrainedModel):
-    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "gate.weight"]
+    _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _supports_flash_attn = False
     _supports_flex_attn = False
     _keep_in_fp32_modules = ["indexer.weights_proj"]
