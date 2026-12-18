@@ -39,6 +39,11 @@ plan through `model.module_plan()` when testing a loaded wrapper. Verify:
   including looper grouping and lifecycle hooks where applicable.
 - Similar prefixes/suffixes and undeclared descendants are rejected.
 
+For a custom output head, trace its [registered path](../gptqmodel-regression-test-design/SKILL.md#registered-modules-and-forward-lookup)
+through the affected consumers. In [budgeted placement](../../../tests/test_layerwise_device_assignment.py),
+leave room for the head but force an auxiliary projection to spill. Check
+both assignments and include a declared path with no usable getter.
+
 Every checkpoint-owned decoder-layer weight, quantized or not, must satisfy
 all three:
 

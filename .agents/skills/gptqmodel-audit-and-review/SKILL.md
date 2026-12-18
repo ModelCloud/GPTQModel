@@ -92,6 +92,9 @@ and link any corresponding repository issues.
   wrapper setters and the next forward to the registered owner. A getter
   can agree with a setter that created a stray module. Look for a
   [token-ID forward after replacement](../gptqmodel-regression-test-design/SKILL.md#registered-modules-and-forward-lookup).
+  For an output head, compare the registered path with the placement key,
+  calibration targets, loop step name and saved keys. A default head can
+  hide a consumer that substitutes the role name for the path.
 
 - For [calibration masks](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
   check which tokens reach the processor and which mask reaches the layer.
@@ -104,6 +107,9 @@ and link any corresponding repository issues.
 - For [codebook fits](../gptqmodel-quantization-quality/SKILL.md#row-normalized-codebook-fitting),
   derive the mean from the decoded error. Check whether the test repeats
   an unweighted update even though scales vary across cluster members.
+- For [quantizer state transfer](../gptqmodel-quantization-quality/SKILL.md#quantizer-state-transfer),
+  check that the destination starts with conflicting derived state and that
+  the test observes the first use before a refit repairs it.
 - For [ByteLevel decode](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
   check a literal whose characters all have byte mappings. A lookup-error
   test alone misses silent corruption.
@@ -139,7 +145,8 @@ and link any corresponding repository issues.
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
   - every launch's stream and graph-capture safety
-  - empty-input behavior before and after the change
+  - [empty-input behavior](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
+    including missing gradients masked by an input that requires grad
   - `SUPPORTS_*` declarations that match the validator
   - guards on the value that is actually persisted after transforms
 

@@ -91,7 +91,9 @@ Fill every field. Write "n/a" instead of leaving a field out.
    tiles ([native kernel input bounds](../gptqmodel-regression-test-design/SKILL.md#native-kernel-input-bounds)),
    `desc_act` and `g_idx` variants, symmetric and asymmetric, and every bits,
    group size, dtype and format the class declares. For MoE paths, also cover
-   unequal per-expert row counts and empty experts.
+   unequal per-expert row counts and empty experts. For [zero-row linear
+   shortcuts](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches),
+   check width rejection, dense decode avoidance and supported gradients.
 3. **Real data where it matters.** Random weights miss outliers and
    distribution-dependent cancellation. Include at least one fixture with real
    quantized weights.
