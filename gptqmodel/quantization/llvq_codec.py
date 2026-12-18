@@ -157,15 +157,29 @@ def _walk(t, coset, *, points=None, rank=None):
     return torch.empty_like(ordered).scatter_(1, order, ordered)
 
 
+def _invalid_llvq_word_kind(words, gain_count):
+    """Return the out-of-range field of packed words, or ``None`` when valid."""
+
+    shape = words & (GAIN_BIT - 1)
+    gain = words >> 47
+    if not bool(((shape >= SHAPE_COUNT) | (gain < 0) | (gain >= gain_count)).any()):
+        return None
+    return "shell" if bool((shape >= SHAPE_COUNT).any()) else "gain"
+
+
 def llvq_decode_words(words, scales, gains, tables):
     # Keep the 24-coordinate permutations and suffix-count scratch bounded
     # on full-width layers, including the Hessian replay path.
     gain = words >> 47
+    gain_count = gains.numel()
     kernels = _kernels(words)
     batch = 262144 if kernels is not None else 8192
     decoded = scales.new_empty((words.numel(), 24), dtype=torch.float32)
     for start in range(0, words.numel(), batch):
         stop = start + batch
+        invalid = _invalid_llvq_word_kind(words[start:stop], gain_count)
+        if invalid is not None:
+            raise ValueError(f"LLVQ decode received an invalid {invalid} index.")
         if kernels is not None:
             points = kernels.walk(words[start:stop], None, tables)
         else:

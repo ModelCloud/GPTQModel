@@ -110,6 +110,43 @@ def test_llvq_rejects_reserved_shape_index():
         layer.post_init()
 
 
+def test_llvq_rejects_invalid_gain_index():
+    layer = LLVQLinear(bits=2, in_features=24, out_features=1)
+    # A valid 47-bit shell index with gain index 2 (bit 48 set).
+    layer.shell_codes = torch.zeros((1, 1, 6), dtype=torch.int64)
+    layer.shell_codes[0, 0, 5] = 1 << 8
+    with pytest.raises(ValueError, match="invalid gain index"):
+        layer.post_init()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    "word, match",
+    [
+        (7 << 47, "invalid gain index"),
+        (1 << 48, "invalid gain index"),
+        (-(1 << 63), "invalid gain index"),
+        (SHAPE_COUNT | GAIN_BIT, "invalid shell index"),
+    ],
+)
+def test_llvq_decode_rejects_invalid_words(device, word, match):
+    words = torch.tensor([word], dtype=torch.int64, device=device)
+    scales = torch.ones(1, dtype=torch.float32, device=device)
+    gains = torch.tensor([1.0, 2.0], dtype=torch.float32, device=device)
+    with pytest.raises(ValueError, match=match):
+        llvq_decode_words(words, scales, gains, llvq_tables(device))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_llvq_decode_accepts_valid_gain_indices(device):
+    words = torch.tensor([0, GAIN_BIT], dtype=torch.int64, device=device)
+    scales = torch.ones(2, dtype=torch.float32, device=device)
+    gains = torch.tensor([1.0, 2.0], dtype=torch.float32, device=device)
+    decoded, gain = llvq_decode_words(words, scales, gains, llvq_tables(device))
+    assert gain.tolist() == [0, 1]
+    torch.testing.assert_close(decoded[1], decoded[0] * 2.0, atol=0, rtol=0)
+
+
 def test_shell_counts_match_leech_theta_series():
     # Coefficients of Theta_Leech(q) = E4(q)^3 - 720 Delta(q), m=0..12.
     # These include the origin; Table 1's cumulative counts exclude it.
