@@ -487,9 +487,15 @@ class SealKVLayer(TurboQuantLayer):
                 )
                 residual = rotated[name] - levels * step_float
                 packed_mean = _pack_codes(levels + 8, 4)
-                rho = residual.std(-1, correction=0, keepdim=True)
+                # Keep the variance in FP32 range without changing ordinary rows.
+                peak = residual.abs().amax(-1, keepdim=True)
+                gain = torch.where(peak > 2.0**48, peak.new_tensor(2.0**-80), 1.0)
+                gain = torch.where(peak < 2.0**-32, 2.0**80, gain)
+                conditioned = residual * gain
+                rho = conditioned.std(-1, correction=0, keepdim=True)
                 safe_rho = torch.where(rho == 0, torch.ones_like(rho), rho)
-                normalized, scale = 2 * residual / safe_rho, (rho / 2).bfloat16()
+                normalized = 2 * conditioned / safe_rho
+                scale = (rho * 0.5 / gain).bfloat16()
                 if self.mlx_backend and normalized.numel():
                     codes = self.mlx_backend.encode_torch(normalized, bits, self.book)
                 else:

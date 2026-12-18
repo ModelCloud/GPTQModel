@@ -136,29 +136,44 @@ def test_sealkv_fallback_tiny_mean_keeps_step_and_reconstruction():
     torch.testing.assert_close(decoded.mean(), x.mean(), rtol=5e-2, atol=0)
 
 
-def test_sealkv_fallback_zero_mean_tiny_residual_keeps_scale():
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("value_bits", [3, 4])
+def test_sealkv_zero_mean_residual_retains_bf16_scale_across_fp32_variance_range(device, value_bits):
     from gptqmodel.utils.turboquant import _unpack_codes
 
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a GPU")
+    width = 8
+    amplitudes = torch.tensor([0.0, 1.0, 2.0**-68, 2.0**-85, 2.0**-130, 2.0**65])
+    heads = amplitudes.numel()
     config = LlamaConfig(
-        hidden_size=8, head_dim=8, num_attention_heads=1, num_key_value_heads=1, num_hidden_layers=1,
+        hidden_size=heads * width, head_dim=width, num_attention_heads=heads,
+        num_key_value_heads=heads, num_hidden_layers=1,
     )
-    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 4))).layers[0]
-    states = torch.empty(1, 1, 0, 8, dtype=torch.float32)
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, value_bits))).layers[0]
+    states = torch.empty(1, heads, 0, width, device=device, dtype=torch.float32)
     layer.lazy_initialization(states, states)
+    if device == "cuda" and torch.version.cuda is not None and layer.cuda_backend is None:
+        pytest.skip("requires NVIDIA SM80+ and Triton")
 
-    x = torch.empty(1, 1, 16, 8, dtype=torch.float32)
-    x[..., 0::2, :] = 1e-20
-    x[..., 1::2, :] = -1e-20
-    record = layer._seal({"k": x, "v": x.clone()})
+    x = torch.empty(1, heads, 16, width, device=device, dtype=torch.float32)
+    x[..., 0::2, :] = amplitudes.to(device)[None, :, None, None]
+    x[..., 1::2, :] = -x[..., 0::2, :]
+    record = layer._seal({"k": x, "v": -x})
 
-    assert record["k_step"].float().item() == 0
-    assert (_unpack_codes(record["k_mean"], 4, 8) - 8).eq(0).all()
-    scale = record["k_scale"].float()
-    assert (scale > 0).all()
-    assert (scale < 1e-18).all()
-    decoded = layer._read(record, "k", 4)
-    relative = (decoded.double() - x.double()).norm() / x.double().norm()
-    assert relative < 0.25
+    # A signed normalized Hadamard transform maps a constant row to one
+    # coordinate of magnitude sqrt(width) * amplitude and width - 1 zeros.
+    expected = (amplitudes.double() * (math.sqrt((width - 1) / width) / 2)).bfloat16()
+    for name, bits, original in (("k", 4, x), ("v", value_bits, -x)):
+        assert record[name + "_step"].eq(0).all()
+        assert _unpack_codes(record[name + "_mean"], 4, width).eq(8).all()
+        scale = record[name + "_scale"].cpu()
+        torch.testing.assert_close(scale, expected[None, :, None, None].expand_as(scale), rtol=0, atol=0)
+        decoded = layer._read(record, name, bits).cpu().double()
+        assert decoded[:, 0].eq(0).all()
+        original = original.cpu().double()[:, 1:]
+        relative = (decoded[:, 1:] - original).norm(dim=-1) / original.norm(dim=-1)
+        assert (relative < 0.35).all()
 
 
 def test_sealkv_fallback_zero_block_decodes_zero():

@@ -16,6 +16,7 @@ mx = pytest.importorskip("mlx.core")
 from gptqmodel.utils.sealkv import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache, make_sealkv_mlx_cache
 from gptqmodel.utils.turboquant import make_kv_quant_cache
+from tests.accelerator_gates import mlx_metal_skip_reason
 
 
 def _torch_layer(config, head_dim):
@@ -90,6 +91,28 @@ def test_mlx_sealkv_cache_head_dim_width():
     np.testing.assert_allclose(
         np.array(actual[1]), expected[1].numpy(), rtol=1e-6, atol=1e-6,
     )
+
+
+@pytest.mark.parametrize("width", [8, 64])
+def test_mlx_sealkv_residual_scale_survives_fp32_variance_range(width):
+    if reason := mlx_metal_skip_reason():
+        pytest.skip(reason)
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(4, 4)), width, dtype=mx.float32)
+    amplitudes = np.array([0.0, 1.0, 2.0**-85, 2.0**65], dtype=np.float32)
+    rows = np.empty((1, len(amplitudes), 16, width), dtype=np.float32)
+    rows[..., 0::2, :] = amplitudes[None, :, None, None]
+    rows[..., 1::2, :] = -rows[..., 0::2, :]
+    x = mx.array(rows)
+    record = cache._seal({"k": x, "v": -x})
+
+    # Only one rotated channel is nonzero, with magnitude sqrt(width) * amplitude.
+    expected = (torch.from_numpy(amplitudes).double() * ((1 - 1 / width)**0.5 / 2)).bfloat16().float()
+    scale = np.array(record["k_scale"].astype(mx.float32))
+    np.testing.assert_array_equal(scale, np.broadcast_to(expected.numpy()[None, :, None, None], scale.shape))
+    decoded = np.array(cache._read(record, "k", 4))
+    np.testing.assert_array_equal(decoded[:, 0], 0)
+    assert np.any(decoded[:, 1] != 0)
+    np.testing.assert_array_equal(decoded[:, 2:], decoded[:, 1:2] * amplitudes[None, 2:, None, None])
 
 
 def test_mlx_sealkv_update_does_not_commit_failed_evaluation(monkeypatch):
