@@ -48,6 +48,23 @@ GROUP = 128
 BITS = 3
 INPUT_IDS = torch.tensor([[1, 3, 4, 5, 6, 7, 8, 9]])
 
+# The fixture is a Transformers Llama checkpoint, which keeps the released
+# projection spellings. The GPT-QModel Llama port registers and exports the
+# canonical runtime spellings.
+_LEGACY_TO_CANONICAL = {
+    "q_proj": "q",
+    "k_proj": "k",
+    "v_proj": "v",
+    "o_proj": "out",
+    "gate_proj": "gate",
+    "up_proj": "up",
+    "down_proj": "down",
+}
+
+
+def _canonical_export_key(name):
+    return ".".join(_LEGACY_TO_CANONICAL.get(part, part) for part in name.split("."))
+
 
 def _tiny_llama(seed=0):
     config = LlamaConfig(
@@ -267,9 +284,14 @@ def test_resave_legacy_checkpoint_writes_canonical_v1(checkpoints, reference_log
 
     saved = load_file(str(target / "model.safetensors"))
     canonical = load_file(str(checkpoints["canonical"] / "model.safetensors"))
-    for name, value in canonical.items():
-        if name.endswith(".qzeros"):
-            assert torch.equal(saved[name], value), name
+    expected_qzeros = {
+        _canonical_export_key(name): value
+        for name, value in canonical.items()
+        if name.endswith(".qzeros")
+    }
+    assert {name for name in saved if name.endswith(".qzeros")} == set(expected_qzeros)
+    for name, value in expected_qzeros.items():
+        assert torch.equal(saved[name], value), name
 
     assert torch.equal(_logits(_load(target)), reference_logits)
 
