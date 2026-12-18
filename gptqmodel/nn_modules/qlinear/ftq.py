@@ -19,7 +19,14 @@ from gptqmodel_torch.conv1d import Conv1D
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD, METHOD_SUPPORTED_BITS, normalize_ftq_bits
 from ...quantization.fitq_codec import hadamard_blocks
-from ...quantization.ftq import _DEFAULT_FINE_DELTA, _builtin_lut, _decode_tiles, _encode_tiles, _rate_layout
+from ...quantization.ftq import (
+    _DEFAULT_FINE_DELTA,
+    _builtin_lut,
+    _decode_tiles,
+    _emission_table,
+    _encode_tiles,
+    _rate_layout,
+)
 from ...utils.backend import BACKEND
 from ...weight_loader import safe_open
 from ..forward_dtype_lock import ForwardDtypeLockMixin
@@ -31,7 +38,7 @@ from ._numerics import fp32_epilogue_context
 
 _ROT_IN, _ROT_OUT, _VAR_RATE, _CUSTOM_LUT = 1, 2, 4, 8
 _BANDS_PER_CHUNK = 8
-_ENCODE_BATCH = 32
+_ENCODE_BATCH = 1024
 _FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
 
@@ -88,8 +95,12 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
     dense = F.pad(weight / normalizer[:, None], (0, -cols % 16, 0, -rows % 16))
     tiles = dense.reshape(dense.shape[0] // 16, 16, dense.shape[1] // 16, 16).transpose(1, 2).reshape(-1, 16, 16)
     batch_size = 4096 if native is not None else _ENCODE_BATCH
+    emissions = None if native is not None else _emission_table(lut)
     payload = torch.cat(
-        [_encode_tiles(batch, rate, delta, lut, gb10=native is not None) for batch in tiles.split(batch_size)]
+        [
+            _encode_tiles(batch, rate, delta, lut, gb10=native is not None, emissions=emissions)
+            for batch in tiles.split(batch_size)
+        ]
     ).flatten()
     return payload, F.pad(scales, (0, -rows % 16)), kind, delta
 
