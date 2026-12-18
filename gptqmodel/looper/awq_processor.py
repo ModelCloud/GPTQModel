@@ -813,37 +813,50 @@ def _awq_repair_symmetric_scale(
     )
 
 
-def _awq_symmetric_bounds_are_safe(
-    master: torch.Tensor,
-    candidate_abs: torch.Tensor,
-    decode_dtype: torch.dtype,
+def _awq_symmetric_bound_flags(
+    entries: List[Optional[Tuple[torch.Tensor, torch.dtype]]],
+    candidate_abs: Optional[torch.Tensor],
     *,
     margin: float = 0.99,
-) -> bool:
-    """Whether every candidate keeps its top code inside ``decode_dtype``.
+) -> List[bool]:
+    """Check whether every candidate keeps each linear inside its decode dtype.
 
-    The symmetric staging guard repairs a scale whose top code overflows the
-    checkpoint decode dtype and then clamps the codes to the largest one that
-    still decodes. A group whose largest scaled weight stays below the dtype's
-    finite maximum can do neither, so the two per-candidate passes are pure
-    overhead there.
-
-    ``|W_ij * s_j|`` peaks at ``max_i |W_ij| * |s_j|``, so one per-input-column
-    reduction of the master gives the exact scaled maximum for every candidate
-    without another pass over the weight matrix. The ``margin`` absorbs the
-    one-ulp rounding between the source-dtype product and the decode-dtype
-    store; it is far larger than a single ulp and far below the overflow point.
+    A scaled column maximum well inside the decode range guarantees that the
+    symmetric staging guards have nothing to repair. The margin absorbs
+    rounding in the staged product and scale store.
     """
 
-    if not master.numel() or not candidate_abs.numel():
-        return False
-    limit = float(torch.finfo(decode_dtype).max) * margin
-    column_max = master.detach().abs().amax(dim=0)
-    scaled_max = (
-        column_max.unsqueeze(0) * candidate_abs.to(device=column_max.device)
-    ).amax()
-    scaled_max = float(scaled_max)
-    return math.isfinite(scaled_max) and scaled_max <= limit
+    flags = [False] * len(entries)
+    if candidate_abs is None or not candidate_abs.numel():
+        return flags
+
+    pending_by_device: Dict[
+        torch.device, List[Tuple[int, torch.Tensor, torch.dtype]]
+    ] = {}
+    for index, entry in enumerate(entries):
+        if entry is None:
+            continue
+        master, decode_dtype = entry
+        if not master.numel():
+            continue
+        pending_by_device.setdefault(master.device, []).append(
+            (index, master, decode_dtype)
+        )
+
+    for device, pending in pending_by_device.items():
+        candidates = candidate_abs.to(device=device)
+        scaled_maxima = []
+        for _, master, _ in pending:
+            column_max = master.detach().abs().amax(dim=0)
+            scaled_maxima.append((column_max.unsqueeze(0) * candidates).amax())
+
+        # Transfer one vector per device and compare in Python float precision.
+        # A tensor comparison can round the limit up to the product's dtype.
+        host_maxima = torch.stack(scaled_maxima).cpu().tolist()
+        for (index, _, decode_dtype), scaled_max in zip(pending, host_maxima, strict=True):
+            limit = float(torch.finfo(decode_dtype).max) * margin
+            flags[index] = math.isfinite(scaled_max) and scaled_max <= limit
+    return flags
 
 
 #: Sentinel for "the model's declared position limit has not been resolved yet".
@@ -6088,7 +6101,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             if candidates
             else None
         )
-        safe_bounds = []
+        bound_entries = []
         for fc, module_bits, module_format, module_sym in zip(
             linears2scale, layer_bits, layer_formats, layer_syms
         ):
@@ -6097,7 +6110,7 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
                 or module_bits not in (2, 3, 4)
                 or candidate_abs is None
             ):
-                safe_bounds.append(False)
+                bound_entries.append(None)
                 continue
             # Mirror the format `_pseudo_quantize_tensor_into` will actually
             # stage with: a non-default module format is passed explicitly,
@@ -6108,11 +6121,8 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
             decode_dtype = _awq_symmetric_decode_dtype(
                 fc.weight.dtype, effective_format
             )
-            safe_bounds.append(
-                _awq_symmetric_bounds_are_safe(
-                    orig_weights[fc], candidate_abs, decode_dtype
-                )
-            )
+            bound_entries.append((orig_weights[fc], decode_dtype))
+        safe_bounds = _awq_symmetric_bound_flags(bound_entries, candidate_abs)
 
         # Everything except the candidate scale is invariant across the grid: the
         # module scaffolding (kwargs device placement, position ids, rotary
