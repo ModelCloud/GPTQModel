@@ -20,12 +20,12 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD, METHOD_SUPPORTED_BITS, normalize_ftq_bits
 from ...quantization.fitq_codec import hadamard_blocks
 from ...quantization.ftq import (
-    _DEFAULT_FINE_DELTA,
     _builtin_lut,
     _decode_tiles,
     _emission_table,
     _encode_tiles,
     _rate_layout,
+    _resolve_fine_delta,
 )
 from ...utils.backend import BACKEND
 from ...weight_loader import safe_open
@@ -115,7 +115,7 @@ def _iter_stored_rows(payload, scales, lut, rate, fine_delta, padded_cols, bands
         chunks = ((payload[start:end].view(-1, 4 * rate), rate, delta) for start, end, rate, delta in bands)
     row = 0
     for tiles, chunk_rate, delta in chunks:
-        weights = _decode_tiles(tiles, chunk_rate, delta or _DEFAULT_FINE_DELTA[_rate_layout(chunk_rate)[1]], lut)
+        weights = _decode_tiles(tiles, chunk_rate, delta, lut)
         weights = weights.reshape(-1, tile_cols, 16, 16).transpose(1, 2).reshape(-1, padded_cols)
         end = row + weights.shape[0]
         yield weights * scales[row:end, None].float()
@@ -138,7 +138,7 @@ class _FTQExecution:
             self.scales,
             self.lut,
             self._rate,
-            self._fine_delta,
+            self._effective_fine_delta,
             self._padded_cols,
             self._bands,
         )
@@ -175,7 +175,7 @@ class _FTQExecution:
                     None if rotated else self.bias,
                     out_features=self._padded_rows if rotated else self.out_features,
                     rate=self._rate,
-                    delta=self._fine_delta or _DEFAULT_FINE_DELTA[_rate_layout(self._rate)[1]],
+                    delta=self._effective_fine_delta,
                     output_dtype=torch.float32 if rotated else x.dtype,
                 ).reshape(*x.shape[:-1], -1)
                 if not rotated:
@@ -230,6 +230,7 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         self._flags = flags
         self._rate = rate_q3
         self._fine_delta = fine_delta
+        self._effective_fine_delta = _resolve_fine_delta(rate_q3, fine_delta)
         self._lut_kind = lut_kind
         self._scale_kind = int(scales.dtype == torch.float32)
         if payload.ndim != 1 or payload.dtype != torch.uint8:
@@ -249,7 +250,7 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
                 if start != offset or reserved != b"\x00\x00" or not math.isfinite(delta) or delta < 0:
                     raise ValueError("Invalid FTQ row_meta record")
                 offset += self._padded_cols // 16 * 4 * rate
-                bands.append((start, offset, rate, delta))
+                bands.append((start, offset, rate, _resolve_fine_delta(rate, delta)))
             self._bands = tuple(bands)
             expected_bytes = offset
         else:
@@ -461,6 +462,7 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         _, fine_bits = _rate_layout(self._rate)
         self._lut_kind = 2 if fine_bits else 0
         self._fine_delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+        self._effective_fine_delta = _resolve_fine_delta(self._rate, self._fine_delta)
         self._ftq_backend = "torch" if self.backend == BACKEND.FTQ_TORCH else "auto"
         if register_buffers:
             byte_count = self._padded_rows * self._padded_cols // 256 * (4 * self._rate)
@@ -582,6 +584,7 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
                 raise ValueError("FTQ grouped experts must share their input rotation")
         for field, value in zip(fields, reference):
             setattr(self, field, value)
+        self._effective_fine_delta = _resolve_fine_delta(self._rate, self._fine_delta)
         self._gated = up is not None
         self._experts = len(experts)
         self._ftq_backend = backend
@@ -639,7 +642,7 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
                         scales[bank],
                         lut[bank],
                         self._rate,
-                        self._fine_delta,
+                        self._effective_fine_delta,
                         self._padded_cols,
                     )
                 ],
@@ -686,7 +689,7 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
                 self.bias,
                 out_features=self.out_features,
                 rate=self._rate,
-                delta=self._fine_delta or _DEFAULT_FINE_DELTA[_rate_layout(self._rate)[1]],
+                delta=self._effective_fine_delta,
                 output_dtype=x.dtype,
                 groups=counts,
                 gated=self._gated,

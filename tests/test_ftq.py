@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import struct
 
 import pytest
@@ -10,6 +11,208 @@ from torch.nn import functional as F
 
 from gptqmodel import FTQGroupedLinear, FTQLinear
 from gptqmodel.nn_modules.qlinear.ftq import FTQModelLinear
+from gptqmodel.quantization.ftq import _decode_tiles, _encode_tiles
+from gptqmodel.weight_loader import safe_open
+
+
+def _zero_fine_payload(rate: int, device: str = "cpu") -> torch.Tensor:
+    return torch.zeros(4 * rate, dtype=torch.uint8, device=device)
+
+
+def _canonical_zero_fine_expected(rate: int, delta: float, scales: torch.Tensor) -> torch.Tensor:
+    fine_bits = max(0, rate // 8 - 2)
+    device = scales.device
+    coarse = torch.tensor([0.5, 0.25], dtype=torch.float32, device=device).repeat(128).reshape(16, 16)
+    midpoint = torch.tensor(((1 << fine_bits) - 1) / 2, dtype=torch.float32, device=device)
+    return (coarse + torch.tensor(delta, dtype=torch.float32, device=device) * (-midpoint)) * scales[:, None]
+
+
+def _custom_lut(device: str = "cpu") -> torch.Tensor:
+    lut = torch.zeros((512, 2), dtype=torch.float16, device=device)
+    lut[0] = torch.tensor([0.5, 0.25], dtype=torch.float16, device=device)
+    return lut
+
+
+def _zero_delta_layer(rate: int, fine_delta: float = 0.0) -> FTQLinear:
+    return FTQLinear(
+        shape=(16, 16),
+        rate_q3=rate,
+        payload=_zero_fine_payload(rate),
+        scales=torch.ones(16, dtype=torch.float32),
+        lut_kind=3,
+        fine_delta=fine_delta,
+        flags=8,
+        lut=_custom_lut(),
+    )
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("rate", "expected_delta"),
+    [
+        (24, 0.95),
+        (25, 0.775),
+        (28, 0.775),
+        (29, 0.625),
+        (31, 0.625),
+        (33, 0.4125),
+        (39, 0.35),
+        (41, 0.24375),
+        (47, 0.20625),
+        (49, 0.140625),
+        (55, 0.115625),
+        (57, 0.078125),
+        (63, 0.0640625),
+    ],
+)
+def test_ftq_zero_fine_delta_uses_canonical_default(device, rate, expected_delta):
+    scales = torch.linspace(0.5, 2.0, 16, dtype=torch.float32, device=device)
+    payload = _zero_fine_payload(rate, device)
+    lut = _custom_lut(device)
+    layer = FTQLinear(
+        shape=(16, 16),
+        rate_q3=rate,
+        payload=payload,
+        scales=scales,
+        lut_kind=3,
+        fine_delta=0,
+        flags=8,
+        lut=lut,
+    )
+    expected = _canonical_zero_fine_expected(rate, expected_delta, scales)
+    tiles = _decode_tiles(payload.reshape(1, -1), rate, 0.0, lut)
+    torch.testing.assert_close(tiles[0] * scales[:, None], expected, rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(layer.dequantize_weight(), expected, rtol=1e-6, atol=1e-6)
+
+    x = torch.ones(2, 16, dtype=torch.float32, device=device)
+    torch.testing.assert_close(layer(x), F.linear(x, expected), rtol=1e-6, atol=1e-5)
+
+
+@pytest.mark.parametrize("rate", [25, 33])
+def test_ftq_explicit_fine_delta_overrides_canonical_default(rate):
+    explicit_delta = 0.125
+    scales = torch.ones(16, dtype=torch.float32)
+    layer = _zero_delta_layer(rate, fine_delta=explicit_delta)
+    expected = _canonical_zero_fine_expected(rate, explicit_delta, scales)
+    torch.testing.assert_close(layer.dequantize_weight(), expected, rtol=1e-6, atol=1e-5)
+
+
+def test_ftq_encode_tiles_zero_delta_uses_canonical_default():
+    rate = 33
+    delta = 0.4125
+    lut = torch.zeros((512, 2), dtype=torch.float16)
+    tiles = (torch.arange(4, dtype=torch.float32) - 1.5).mul(delta).repeat(64).reshape(1, 16, 16)
+    # Each row stores four repetitions of the two-bit codes 0, 1, 2, 3.
+    expected = torch.tensor([[0] * 68 + [0xE4] * 64], dtype=torch.uint8)
+
+    torch.testing.assert_close(_encode_tiles(tiles, rate, delta, lut), expected, rtol=0, atol=0)
+    payload = _encode_tiles(tiles, rate, 0.0, lut)
+    torch.testing.assert_close(payload, expected, rtol=0, atol=0)
+    torch.testing.assert_close(_decode_tiles(payload, rate, 0.0, lut), tiles, rtol=0, atol=0)
+
+
+def test_ftq_variable_rate_zero_delta_uses_canonical_default():
+    rate = 25
+    expected_delta = 0.775
+    record = struct.pack("<QfH2s", 0, 0.0, rate, b"\x00\x00")
+    row_meta = torch.tensor(list(record), dtype=torch.uint8).reshape(1, 16)
+    scales = torch.ones(16, dtype=torch.float32)
+    layer = FTQLinear(
+        shape=(16, 16),
+        rate_q3=rate,
+        payload=_zero_fine_payload(rate),
+        scales=scales,
+        lut_kind=3,
+        fine_delta=0,
+        flags=12,
+        lut=_custom_lut(),
+        row_meta=row_meta,
+    )
+    expected = _canonical_zero_fine_expected(rate, expected_delta, scales)
+    torch.testing.assert_close(layer.dequantize_weight(), expected, rtol=1e-6, atol=1e-6)
+
+
+def test_ftq_grouped_zero_delta_uses_canonical_default():
+    rate = 25
+    expected_delta = 0.775
+    scales = torch.ones(16, dtype=torch.float32)
+    experts = [_zero_delta_layer(rate) for _ in range(2)]
+    grouped = FTQGroupedLinear(experts)
+    expected_weight = _canonical_zero_fine_expected(rate, expected_delta, scales)
+    x = torch.ones(2, 16, dtype=torch.float16)
+    torch.testing.assert_close(grouped(x, (1, 1)), F.linear(x.float(), expected_weight).half(), rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize(("rate", "expected_delta"), [(25, 0.775), (31, 0.625), (33, 0.4125)])
+def test_ftq_linear_native_path_uses_canonical_default(monkeypatch, rate, expected_delta):
+    captured = {}
+
+    class Native:
+        def project(self, activation, payload, scales, lut, bias, *, out_features, rate, delta, output_dtype):
+            captured["delta"] = delta
+            return torch.zeros((activation.shape[0], out_features), dtype=output_dtype)
+
+    monkeypatch.setattr("gptqmodel.nn_modules.qlinear.ftq._native_backend", lambda device, backend: Native())
+    layer = _zero_delta_layer(rate)
+    output = layer(torch.ones(2, 16))
+    assert captured["delta"] == pytest.approx(expected_delta)
+    assert output.shape == (2, 16)
+
+
+def test_ftq_grouped_native_path_uses_canonical_default(monkeypatch):
+    captured = {}
+
+    class Native:
+        def project(
+            self,
+            activation,
+            payload,
+            scales,
+            lut,
+            bias,
+            *,
+            out_features,
+            rate,
+            delta,
+            output_dtype,
+            groups,
+            gated,
+        ):
+            captured["delta"] = delta
+            captured["groups"] = groups
+            return torch.zeros((activation.shape[0], out_features), dtype=output_dtype)
+
+    monkeypatch.setattr("gptqmodel.nn_modules.qlinear.ftq._native_backend", lambda device, backend: Native())
+    grouped = FTQGroupedLinear([_zero_delta_layer(25), _zero_delta_layer(25)])
+    output = grouped(torch.ones(2, 16), (1, 1))
+    assert captured["delta"] == pytest.approx(0.775)
+    assert captured["groups"] == (1, 1)
+    assert output.shape == (2, 16)
+
+
+def test_ftq_safetensors_zero_fine_delta_uses_canonical_default(tmp_path):
+    rate = 25
+    expected_delta = 0.775
+    layer = _zero_delta_layer(rate)
+    path = tmp_path / "projection.safetensors"
+    layer.save_safetensors(path, "projection.weight")
+    with safe_open(path, device="cpu") as reader:
+        manifest = json.loads(reader.metadata()["ftq.manifest"])["projection.weight"]
+    assert manifest["fine_delta_bits"] == 0
+
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight")
+    expected = _canonical_zero_fine_expected(rate, expected_delta, torch.ones(16, dtype=torch.float32))
+    torch.testing.assert_close(reloaded.dequantize_weight(), expected, rtol=1e-3, atol=1e-3)
+    x = torch.ones(2, 16, dtype=torch.float16)
+    torch.testing.assert_close(reloaded(x), layer(x), rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("rate", [9, 24, 35, 46, 53, 63, 64])
