@@ -309,13 +309,11 @@ if TRITON_AVAILABLE:
         BF16: tl.constexpr = a_ptr.dtype.element_ty == tl.bfloat16
         # These scale ranges keep every finite E4M3 value exact in the dot
         # operand dtype. The upper bound also excludes the NaN byte 255.
-        MIN_SCALE: tl.constexpr = 3 if BF16 else 0
+        MIN_SCALE: tl.constexpr = 112 if FP16 else (3 if BF16 else 0)
+        MAX_SCALE: tl.constexpr = 134 if FP16 else 246
         offs_ks_scan = tl.arange(0, SCAN_K)
-        if FP16:
-            min_scale = tl.full((1,), 255, tl.int32)
-            max_scale = tl.zeros((1,), tl.int32)
-        else:
-            invalid_scale = tl.full((BLOCK_N, SCAN_K), False, tl.int1)
+        # Keep only the accumulated verdict live across scan iterations.
+        needs_wide = False
         for block in range(0, tl.cdiv(K, 32 * SCAN_K)):
             s_mask = n_mask[:, None] & (block * SCAN_K + offs_ks_scan < K // 32)[None, :]
             exponents = tl.load(
@@ -326,15 +324,8 @@ if TRITON_AVAILABLE:
                 mask=s_mask,
                 other=127,
             )
-            if FP16:
-                min_scale = tl.minimum(min_scale, tl.min(exponents.to(tl.int32)))
-                max_scale = tl.maximum(max_scale, tl.max(exponents.to(tl.int32)))
-            else:
-                invalid_scale |= (exponents < MIN_SCALE) | (exponents > 246)
-        if FP16:
-            needs_wide = (tl.min(min_scale) < 112) | (tl.max(max_scale) > 134)
-        else:
-            needs_wide = tl.max(tl.max(invalid_scale.to(tl.int32), 1), 0) != 0
+            invalid_scale = (exponents < MIN_SCALE) | (exponents > MAX_SCALE)
+            needs_wide |= tl.max(invalid_scale.to(tl.int32)) != 0
 
         if not needs_wide:
             for block in range(0, tl.cdiv(K, BLOCK_K)):
