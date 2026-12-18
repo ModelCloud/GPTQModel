@@ -10,6 +10,7 @@ quantized checkpoint, so both are pinned to identical output here.
 import pytest
 import torch
 import torch.nn as nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.nn_modules import qlinear as qlinear_module
 from gptqmodel.nn_modules.qlinear import _pack_gpu_block_in
@@ -148,6 +149,113 @@ def test_pack_gpu_batched_multi_block_matches_cpu_block_packer(bits: int, fmt: F
 
     assert torch.equal(gpu_module.qweight, cpu_module.qweight)
     assert torch.equal(gpu_module.qzeros, cpu_module.qzeros)
+
+
+class _ResidentWeightCopyObserver(TorchDispatchMode):
+    """Record full-size, same-dtype copies of the source weight tensor."""
+
+    def __init__(self, source: torch.Tensor):
+        super().__init__()
+        self.source = source
+        self.source_ptr = source.untyped_storage().data_ptr()
+        self.copies: list[tuple[str, int]] = []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        if not args or not isinstance(args[0], torch.Tensor):
+            return out
+        src = args[0]
+        if (
+            isinstance(out, torch.Tensor)
+            and src.untyped_storage().data_ptr() == self.source_ptr
+            and out.shape == self.source.shape
+            and out.dtype == self.source.dtype
+            and out.device == self.source.device
+            and out.untyped_storage().data_ptr() != self.source_ptr
+        ):
+            self.copies.append((str(func), out.nbytes))
+        return out
+
+
+def test_pack_gpu_reuses_resident_source_weight_without_full_copy():
+    """A source weight already on the target device must not be duplicated.
+
+    The bounded per-block temporaries are allowed to allocate, but a full
+    same-dtype copy of the resident source doubles the layer's footprint and
+    defeats the block budget (#10299).
+    """
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA/ROCm device required for GPU packing test")
+
+    torch.cuda.set_device(0)
+    out_features, in_features = 4096, 8192
+    group_size = 128
+    linear, scales, zeros, g_idx = _inputs(out_features, in_features, 4, group_size)
+    linear = linear.to("cuda")
+    scales = scales.to("cuda")
+    zeros = zeros.to("cuda")
+    g_idx = g_idx.to("cuda")
+    source = linear.weight.detach()
+    module = _make_module(out_features, in_features, 4, group_size)
+
+    observer = _ResidentWeightCopyObserver(source)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    with observer:
+        module.pack_gpu(
+            linear=linear,
+            scales=scales,
+            zeros=zeros,
+            g_idx=g_idx,
+            block_in=32,
+            device="cuda",
+        )
+    torch.cuda.synchronize()
+    incremental_peak = torch.cuda.max_memory_allocated() - before
+
+    assert observer.copies == [], f"pack_gpu duplicated the resident weight: {observer.copies}"
+    assert incremental_peak < source.nbytes, (
+        f"pack_gpu peak transient {incremental_peak} bytes exceeds the source weight "
+        f"({source.nbytes} bytes), indicating a full-weight duplicate"
+    )
+
+
+def test_pack_gpu_host_source_still_stages_and_matches_cpu_packer():
+    """The resident-source fast path must keep staging weights that live on CPU."""
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA/ROCm device required for GPU packing test")
+
+    torch.cuda.set_device(0)
+    out_features, in_features = 256, 256
+    group_size = 128
+    linear, scales, zeros, g_idx = _inputs(out_features, in_features, 4, group_size)
+
+    cpu_module = _make_module(out_features, in_features, 4, group_size)
+    cpu_module.pack_block(
+        linear=linear,
+        scales=scales.clone(),
+        zeros=zeros.clone(),
+        g_idx=g_idx.clone(),
+        block_in=128,
+        workers=1,
+    )
+
+    gpu_module = _make_module(out_features, in_features, 4, group_size)
+    gpu_module.pack_gpu(
+        linear=linear,
+        scales=scales,
+        zeros=zeros,
+        g_idx=g_idx,
+        block_in=128,
+        device="cuda",
+    )
+
+    assert torch.equal(gpu_module.qweight, cpu_module.qweight)
+    assert torch.equal(gpu_module.qzeros, cpu_module.qzeros)
+    assert torch.equal(gpu_module.scales, cpu_module.scales)
 
 
 def test_pack_gpu_rejects_embeddings():
