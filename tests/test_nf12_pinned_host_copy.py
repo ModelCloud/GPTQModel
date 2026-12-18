@@ -62,17 +62,17 @@ def test_pinned_staged_cpu_copy_is_a_plain_copy():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the staged host copy")
 def test_cuda_weight_encoding_matches_direct_copy(monkeypatch):
-    from gptqmodel.utils import host as host_utils
+    from gptqmodel_torch import host as host_impl
 
-    monkeypatch.setattr(host_utils, "requires_pinned_d2h", lambda device: device.type == "cuda")
+    monkeypatch.setattr(host_impl, "requires_pinned_d2h", lambda device: device.type == "cuda")
     calls = []
-    original = host_utils.to_cpu_pinned_staged
+    original = host_impl.to_cpu_pinned_staged
 
     def spy(tensor, **kwargs):
         calls.append(tuple(tensor.shape))
         return original(tensor, **kwargs)
 
-    monkeypatch.setattr(host_utils, "to_cpu_pinned_staged", spy)
+    monkeypatch.setattr(host_impl, "to_cpu_pinned_staged", spy)
     generator = torch.Generator(device="cuda").manual_seed(2)
 
     # ``exp_base=0`` keeps the Torch codec: the native encoder is not the

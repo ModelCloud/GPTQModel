@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-from gptqmodel.utils import host as host_utils
+from gptqmodel_torch import host as host_impl
 
 
 def _make_module() -> TorchLinear:
@@ -59,8 +59,16 @@ def test_pack_gpu_uses_current_stream_without_device_sync(monkeypatch, force_pin
     # Catch the device-wide barrier directly. A timed side stream can finish
     # on its own while the host thread is descheduled.
     monkeypatch.setattr(torch.cuda, "synchronize", reject_device_sync)
+    staged = []
     if force_pinned:
-        monkeypatch.setattr(host_utils, "requires_pinned_d2h", lambda device: device.type == "cuda")
+        monkeypatch.setattr(host_impl, "requires_pinned_d2h", lambda device: device.type == "cuda")
+        original_staged = host_impl.to_cpu_pinned_staged
+
+        def spy(tensor, **kwargs):
+            staged.append(tensor.device.type)
+            return original_staged(tensor, **kwargs)
+
+        monkeypatch.setattr(host_impl, "to_cpu_pinned_staged", spy)
 
     module = _make_module()
     stream = torch.cuda.Stream(device=device)
@@ -77,3 +85,5 @@ def test_pack_gpu_uses_current_stream_without_device_sync(monkeypatch, force_pin
     assert module.qzeros.device.type == "cpu"
     assert torch.equal(module.qweight, cpu_module.qweight)
     assert torch.equal(module.qzeros, cpu_module.qzeros)
+    if force_pinned:
+        assert staged

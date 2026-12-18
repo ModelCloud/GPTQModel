@@ -117,7 +117,7 @@ def test_pinned_allocation_failure(gb10, monkeypatch, recover):
 
 
 def test_other_gpu_uses_native_host_copy(monkeypatch):
-    from gptqmodel.utils import host as host_utils
+    from gptqmodel_torch import host as host_impl
 
     seen = []
 
@@ -129,7 +129,7 @@ def test_other_gpu_uses_native_host_copy(monkeypatch):
         pytest.fail("an unaffected GPU entered GB10 staging")
 
     monkeypatch.setattr(torch.cuda, "get_device_name", device_name)
-    monkeypatch.setattr(host_utils, "to_cpu_pinned_staged", unexpected)
+    monkeypatch.setattr(host_impl, "to_cpu_pinned_staged", unexpected)
     gpu = torch.arange(12, device="cuda")
     assert torch.equal(safe_move_to(gpu, "cpu"), torch.arange(12))
     assert seen == [gpu.device]

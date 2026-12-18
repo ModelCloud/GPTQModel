@@ -98,17 +98,17 @@ def test_staged_cuda_copy_is_bitwise_equal(numel: int):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for pack_gpu")
 def test_pack_gpu_host_copies_use_pinned_staging(monkeypatch):
-    from gptqmodel.utils import host as host_utils
+    from gptqmodel_torch import host as host_impl
 
-    monkeypatch.setattr(host_utils, "requires_pinned_d2h", lambda device: device.type == "cuda")
+    monkeypatch.setattr(host_impl, "requires_pinned_d2h", lambda device: device.type == "cuda")
     calls = []
-    original = host_utils.to_cpu_pinned_staged
+    original = host_impl.to_cpu_pinned_staged
 
     def spy(tensor, **kwargs):
         calls.append((tensor.device.type, tuple(tensor.shape)))
         return original(tensor, **kwargs)
 
-    monkeypatch.setattr(host_utils, "to_cpu_pinned_staged", spy)
+    monkeypatch.setattr(host_impl, "to_cpu_pinned_staged", spy)
 
     linear, scales, zeros, g_idx = _inputs(256, 256)
     module = _make_module(256, 256)
