@@ -25,6 +25,22 @@ import torch
 from gptqmodel.quantization import macaq
 
 
+@pytest.fixture(autouse=True)
+def _fresh_dynamo():
+    """Isolate the compiled ``_flip_sweep`` cache from other test modules.
+
+    Dynamo caches compiled frames per code object for the whole process, and
+    the default recompile limit is shared across devices. These tests force a
+    CPU specialization that production never requests, so reset the cache
+    before and after each case to keep either test order independent of prior
+    CUDA compilations.
+    """
+
+    torch._dynamo.reset()
+    yield
+    torch._dynamo.reset()
+
+
 def _working_set(device: torch.device, out_features: int = 256, in_features: int = 256):
     """Build one Linear's flip operands, mirroring ``macaq_quantize_weight``."""
 
