@@ -794,7 +794,7 @@ def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expe
 
     loading_info, disk_offload_index = convert_and_load_state_dict_in_model(
         model=model,
-        state_dict=state_dict,
+        state_dict=model._normalize_checkpoint_state_dict(state_dict),
         load_config=load_config,
         disk_offload_index=None,
         ordered_converters=extra_converters,

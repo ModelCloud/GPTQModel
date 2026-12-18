@@ -4,9 +4,13 @@
 
 import pytest
 import torch
+from safetensors.torch import save_file
+from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
+from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models.auto import MODEL_MAP
+from gptqmodel.quantization.config import GPTQConfig
 from gptqmodel_torch.checkpoint_keys import native_checkpoint_key_mapping
 
 
@@ -121,3 +125,87 @@ def test_released_hybrid_checkpoint_loads_without_key_mismatch(tmp_path, family)
             rtol=0.01,
             atol=0.002,
         )
+
+
+def test_released_reformer_loads_with_legacy_attention_mask_buffers(tmp_path):
+    oracle, source = _oracle(tmp_path, "reformer")
+    weights = {name: tensor.clone() for name, tensor in oracle.state_dict().items()}
+    local = "reformer.encoder.layers.0.attention.self_attention"
+    lsh = "reformer.encoder.layers.1.attention.self_attention"
+    for path in (local, lsh):
+        weights[f"{path}.mask_value_float16"] = torch.tensor(-1e4)
+        weights[f"{path}.mask_value_float32"] = torch.tensor(-1e9)
+    weights[f"{lsh}.self_mask_value_float16"] = torch.tensor(-1e3)
+    weights[f"{lsh}.self_mask_value_float32"] = torch.tensor(-1e5)
+    unknown_key = f"{lsh}.mask_value_float64"
+    weights[unknown_key] = torch.tensor(-1e9)
+    save_file(weights, source / "model.safetensors")
+
+    model, info = MODEL_MAP["reformer"].loader.from_pretrained(
+        source, dtype=torch.float16, attn_implementation="eager", output_loading_info=True,
+    )
+    assert info["missing_keys"] == set()
+    assert info["unexpected_keys"] == {unknown_key}
+    state = model.state_dict()
+    for runtime_key, released_key in _pairs("reformer", state, weights):
+        torch.testing.assert_close(state[runtime_key], weights[released_key], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("bias_layout", ["decoder", "legacy", "both"])
+@pytest.mark.parametrize("lazy", [False, True], ids=["direct", "lazy"])
+def test_reformer_preserves_checkpoint_decoder_bias(tmp_path, bias_layout, lazy):
+    oracle, source = _oracle(tmp_path, "reformer")
+    decoder_key = "lm_head.decoder.bias"
+    legacy_key = "lm_head.bias"
+    weights = {name: tensor.clone() for name, tensor in oracle.state_dict().items()}
+    weights.pop(decoder_key)
+    weights.pop(legacy_key)
+    bias = torch.linspace(-0.5, 0.5, oracle.config.vocab_size, dtype=torch.float16)
+    if bias_layout in {"decoder", "both"}:
+        weights[decoder_key] = bias
+    if bias_layout in {"legacy", "both"}:
+        weights[legacy_key] = bias if bias_layout == "legacy" else -bias
+    save_file(weights, source / "model.safetensors")
+
+    if lazy:
+        wrapper = _load_lazy_checkpoint(tmp_path, source)
+        model = wrapper.model
+        assert model.lm_head.decoder.bias.is_meta
+        wrapper.shell_module_materialize(model.lm_head, device=torch.device("cpu"), module_path="lm_head")
+    else:
+        model, info = MODEL_MAP["reformer"].loader.from_pretrained(
+            source, dtype=torch.float16, attn_implementation="eager", output_loading_info=True,
+        )
+        assert info["missing_keys"] == set()
+        assert info["unexpected_keys"] == set()
+    torch.testing.assert_close(model.lm_head.decoder.bias, bias, rtol=0, atol=0)
+    assert legacy_key not in model.state_dict()
+    if not lazy and bias_layout == "legacy":
+        exported = tmp_path / "exported"
+        model.save_pretrained(exported, save_original_format=False)
+        restored = MODEL_MAP["reformer"].loader.from_pretrained(exported, dtype=torch.float16)
+        assert legacy_key not in restored.state_dict()
+        torch.testing.assert_close(restored.lm_head.decoder.bias, bias, rtol=0, atol=0)
+
+
+def _load_lazy_checkpoint(tmp_path, source):
+    save_tokenizer(source)
+    config = GPTQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=True,
+                        offload_to_disk_path=str(tmp_path / "offload"))
+    wrapper = GPTQModel.load(str(source), quantize_config=config, dtype=torch.float16,
+                             backend=BACKEND.TORCH, attn_implementation="eager")
+    assert wrapper.checkpoint_source is not None
+    return wrapper
+
+
+@pytest.mark.parametrize("family", sorted(DECODERS))
+def test_released_hybrid_checkpoint_materializes_renamed_weights(tmp_path, family):
+    oracle, source = _oracle(tmp_path, family)
+    wrapper = _load_lazy_checkpoint(tmp_path, source)
+    reference = oracle.state_dict()
+    for runtime_key, released_key in _pairs(family, wrapper.model.state_dict(), reference):
+        module_path, _, name = runtime_key.rpartition(".")
+        module = wrapper.model.get_submodule(module_path)
+        assert getattr(module, name).is_meta
+        wrapper.shell_module_materialize(module, device=torch.device("cpu"), module_path=module_path)
+        torch.testing.assert_close(getattr(module, name), reference[released_key], rtol=0, atol=0)
