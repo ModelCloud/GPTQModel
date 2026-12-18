@@ -182,7 +182,7 @@ def test_sensenova_publisher_awq_with_row_major_embedding(oracle, tmp_path):
         lm_head=True, embedding={"bits": 4, "group_size": 16, "layout": "row_major", "zero_point": True},
     )
     tensors = dict(checkpoint_tensors(packed))
-    root = "model.language_model.embed_tokens."
+    root = "model.language_model.token_embedding."
     shape = tensors.pop(root + "weight").shape
     row, col = torch.arange(shape[0])[:, None], torch.arange(shape[1])[None, :]
     codes = (row * 3 + col * 7) % 16
