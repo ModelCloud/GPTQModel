@@ -185,6 +185,22 @@ unrelated projections that share a custom short head name (`proj`, `head`,
 both the per-module config resolver and the processor's head-bit selector,
 and include a nested head path as a control.
 
+**Follow the head across consumers.** A default head hides a hard-coded
+path because its role and name coincide. Pin the registered path from the
+fixture. For [BioGPT's execution plan](../../../tests/test_execution_plan_lm_head_name_10206.py),
+expect exactly one head step with `(kind, name) == ("lm_head", "output_projection")`
+when enabled. Keep the default Llama control. For [A-SINQ](../../../tests/test_sinq.py),
+toggle head quantization on fresh untied models and check that only the
+head enters or leaves the target set. Check the resulting module types too.
+
+For a property alias, assigning to `lm_head` can register a second module
+while forward still reads the old one. After [replacement](../../../tests/test_tt_blockfloat_tied_head_10194.py),
+check the getter and registered slot by identity, reject a shadow registration,
+and verify a token forward calls the replacement. For tied TT block-float
+export, check that the duplicate head weight key is absent, the embedding
+codes are present and fixed-token logits match after reload.
+An untied dense control must retain its own weight.
+
 **Inherited properties and defaults.** A class attribute can hide a
 registered child, and a property can call itself when its owner is `self`.
 For a shared decoder change, construct both a [headless Qwen2-VL](../../../tests/test_standalone_model_config.py)
@@ -278,6 +294,9 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
 
 ### Stateful execution
 
+- A state-dict copy can bypass fitting and leave derived state stale.
+  [Load into a quantizer with a different grid](../gptqmodel-quantization-quality/SKILL.md#quantizer-state-transfer)
+  and check the first quantized output before any refit.
 - For partial failure, inject the error after the first state change. Retry on
   the same owner and compare with a fresh run. For overlapping work, vary
   completion order and distinguish result readiness from storage lifetime.
@@ -338,6 +357,25 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   On a separate BF16 model, compare a finite logit above 65504 with itself
   and require exact zero divergence. These probes distinguish rounding away
   a real change from introducing one during capture.
+
+### Empty linear batches
+
+An empty output can have the right shape while decoding the entire weight
+or dropping a gradient. For positive input width `K`, call the public layer
+with `(0, K)` and `(2, 0, K)`. Check leading dimensions, output width, device
+and dtype. Make [dense decode](../../../tests/test_awq_torch_empty_batch_10260.py)
+fail if reached on those calls. Outside that guard, run a valid one-row
+control and check invalid widths. For AWQ, require shape errors on
+`(2, 0)` and `(0, K + 1)`. Catch the expected exception specifically so a
+division by zero inside decode cannot pass as width validation.
+
+For [differentiable paths](../../../tests/test_torchlinear_empty_batch_autograd_10267.py),
+start with a frozen input and enable each supported trainable operand
+(scales, bias or adapter) in isolation. Repeat with a differentiable input,
+which can keep the output connected even when a parameter drops out. Start
+with gradients set to `None`, call `out.sum().backward()`, and require a
+present, correctly shaped zero gradient for every participating leaf.
+Check that frozen leaves keep `grad is None` and `no_grad()` builds no graph.
 
 ### Native kernel input bounds
 

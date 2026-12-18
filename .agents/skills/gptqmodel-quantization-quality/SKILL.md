@@ -14,6 +14,26 @@ Start with the layer as inference sees it. State tensor orientation, input and o
 - For shared calibration, run sibling projections in both orders against fresh controls with matched random state. Vary one of scales, permutation, damping, or fallback at a time. Confirm same-policy reuse and changed-policy recomputation. Check the factor, actual decoded outputs and diagnostic metadata. Where concurrency exists, exercise cold private workers and shared captures separately.
 - Enumerate methods from the current public registry, then trace optional solvers, weight-only paths and platform-specific implementations. For a weight-only codec, check dead/outlier blocks, stored scales and decoded forward error. For an activation-aware method include the capture and solver. Identify native hardware exercised and distinguish code inspection, controlled interventions and measured regressions.
 
+## Quantizer state transfer
+
+`load_state_dict` writes buffers without calling `find_params`. A successful
+copy can leave a host readiness flag or nonpersistent code bounds describing
+the previous grid. Probe immediately after load, before fitting again.
+
+- For [QQQ readiness](../../../tests/test_qqq_quantizer.py), transfer a fitted
+  grid into an unfitted peer of matching shape with both copy and
+  `assign=True`. For the symmetric four-bit affine grid fitted on
+  `[[1.0, 0.27]]` with group size 128, require `ready()` and output
+  `torch.tensor([[7.0, 2.0]]) * (2 / 15)` on CPU. Load unfitted state into a
+  fresh fitted peer and check that readiness clears and the input passes
+  through unchanged.
+- For [GPTQ and QQQ bounds](../../../tests/test_quantizer_prepared_grid.py),
+  fit separate symmetric four-bit groups of 128 at `-61440` and `-61408`
+  with the same FP16 fit limits. Warm the destination with a `-61440` probe
+  and prove the bounds differ before loading. Transfer in both directions
+  using fresh pairs. Require the source bounds, identical probe output and
+  finite FP16 storage. Keep derived bounds out of the serialized state.
+
 ## Ambient autocast during capture and solve
 
 Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.
