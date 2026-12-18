@@ -631,6 +631,24 @@ def _gptq_explicit_quantized_modules(
     return [sorted(find_modules(model, layers=[BaseQuantLinear]))]
 
 
+def _checkpoint_module_key(name: str, key_converter: Any) -> str:
+    """Apply a checkpoint key converter to a module path.
+
+    ``checkpoint_key_for_save`` hooks operate on parameter keys. Appending a
+    synthetic leaf lets the same published-name mapping drive Optimum's
+    ``modules_in_block_to_quantize`` module list.
+    """
+
+    if not callable(key_converter):
+        return name
+    suffix = ".weight"
+    original = f"{name}{suffix}"
+    converted = key_converter(original)
+    if converted != original:
+        return converted[: -len(suffix)] if converted.endswith(suffix) else converted
+    return key_converter(name)
+
+
 def _gptq_block_name_to_quantize(
     owner: Any,
     model: torch.nn.Module,
@@ -2971,6 +2989,14 @@ def ModelWriter(cls):
                 # Optimum quantizes exactly this set; without it, dynamic `-:` and
                 # definition `:!` exclusions load as uninitialized Marlin layers in
                 # plain HF.
+                if callable(checkpoint_key_for_save) and checkpoint_passthrough_plan is None:
+                    explicit_quantized_modules = [
+                        sorted(
+                            _checkpoint_module_key(name, checkpoint_key_for_save)
+                            for name in group
+                        )
+                        for group in explicit_quantized_modules
+                    ]
                 config.quantization_config["modules_in_block_to_quantize"] = (
                     explicit_quantized_modules
                 )

@@ -24,6 +24,36 @@ _RAW_ATTENTION_MASK = outer_replay_key("attention_mask")
 _POSITION_IDS = outer_replay_key("position_ids")
 
 
+def import_lfm3_key(name: str) -> str:
+    """Map released LFM3 checkpoint names onto canonical runtime names."""
+    name = import_lfm_mlp_key(name)
+    return (
+        name.replace(".embed_tokens.", ".token_embedding.")
+        .replace(".self_attn.q_proj.", ".self_attn.q.")
+        .replace(".self_attn.k_proj.", ".self_attn.k.")
+        .replace(".self_attn.v_proj.", ".self_attn.v.")
+        .replace(".self_attn.o_proj.", ".self_attn.out.")
+        .replace(".self_attn.out_proj.", ".self_attn.out.")
+        .replace(".feed_forward.w1.", ".mlp.gate.")
+        .replace(".feed_forward.w3.", ".mlp.up.")
+        .replace(".feed_forward.w2.", ".mlp.down.")
+    )
+
+
+def export_lfm3_key(name: str) -> str:
+    """Publish LFM3 checkpoint names expected by plain Transformers."""
+    name = export_lfm_mlp_key(name)
+    output_projection = "out_proj" if name.startswith("model.vision_tower.") else "o_proj"
+    return (
+        name.replace(".token_embedding.", ".embed_tokens.")
+        .replace(".self_attn.q.", ".self_attn.q_proj.")
+        .replace(".self_attn.k.", ".self_attn.k_proj.")
+        .replace(".self_attn.v.", ".self_attn.v_proj.")
+        .replace(".self_attn.out.", f".self_attn.{output_projection}.")
+        .replace(".mlp.", ".feed_forward.")
+    )
+
+
 class LFM3QModel(BaseQModel):
     """LiquidAI LFM3 hybrid short-conv / gated-attention decoder.
 
@@ -44,10 +74,10 @@ class LFM3QModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.native.auto.NativeConfig",
         model_class="gptqmodel.models.ports.native.auto.NativeForCausalLM",
-        checkpoint_key_for_load=import_lfm_mlp_key,
+        checkpoint_key_for_load=import_lfm3_key,
     )
-    checkpoint_key_for_load = staticmethod(import_lfm_mlp_key)
-    checkpoint_key_for_save = staticmethod(export_lfm_mlp_key)
+    checkpoint_key_for_load = staticmethod(import_lfm3_key)
+    checkpoint_key_for_save = staticmethod(export_lfm3_key)
 
     pre_lm_head_norm_module = "model.embedding_norm"
     rotary_embedding = "model.rotary_emb"
