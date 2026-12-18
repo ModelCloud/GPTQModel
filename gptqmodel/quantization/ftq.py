@@ -13,7 +13,11 @@ from ..utils.deterministic_order import deterministic_topk
 _MIN_RATE = 8
 _MAX_RATE = 64
 _STATE_MASK = (1 << 16) - 1
-_DEFAULT_FINE_DELTA = (0.0, 0.95, 0.4625, 0.28125, 0.165625, 0.09375, 0.0515625)
+_FINE_DELTA_SCALES = (
+    (1.90, 1.85, 2.25, 2.65, 3.00, 3.30),
+    (1.55, 1.65, 1.95, 2.25, 2.50, 2.75),
+    (1.25, 1.40, 1.65, 1.85, 2.05, 2.25),
+)
 # Each entry is (field width, starting column, column count, significance).
 _FINE_PLANES = (
     (),
@@ -31,6 +35,19 @@ def _rate_layout(rate: int) -> tuple[int, int]:
         raise ValueError("FTQ rate_q3 must be an integer from 8 to 64")
     fine_bits = max(0, rate // 8 - 2)
     return 2 * (rate - 8 * fine_bits), fine_bits
+
+
+def _canonical_fine_delta(nc: int, fine_bits: int) -> float:
+    if not fine_bits:
+        return 0.0
+    band = 0 if nc <= 32 else 1 if nc <= 40 else 2
+    return _FINE_DELTA_SCALES[band][fine_bits - 1] / (1 << fine_bits)
+
+
+def _resolve_fine_delta(rate: int, delta: float) -> float:
+    if delta:
+        return delta
+    return _canonical_fine_delta(*_rate_layout(rate))
 
 
 def _builtin_lut(kind: int, device: torch.device) -> torch.Tensor:
@@ -65,6 +82,25 @@ def _emission_table(lut: torch.Tensor) -> torch.Tensor:
     return _emit(torch.arange(_STATE_MASK + 1, device=lut.device), lut)
 
 
+def _decode_coarse(
+    payload: torch.Tensor,
+    rate: int,
+    lut: torch.Tensor,
+    *,
+    emissions: torch.Tensor | None = None,
+) -> torch.Tensor:
+    coarse_bytes, _ = _rate_layout(rate)
+    # Reverse the bytes of each little-endian coarse word to get stream order.
+    ring = payload[:, : 2 * coarse_bytes].reshape(-1, coarse_bytes // 2, 4).flip((-1,)).flatten(1)
+    ends = (torch.arange(1, 129, device=payload.device) * coarse_bytes) // 8
+    starts = ends - 16
+    offsets = (starts[:, None] // 8 + torch.arange(3, device=payload.device)) % ring.shape[1]
+    window = (ring[:, offsets].long() << torch.tensor([16, 8, 0], device=payload.device)).sum(-1)
+    states = (window >> (8 - starts % 8)) & _STATE_MASK
+    coarse = emissions[states] if emissions is not None else _emit(states, lut)
+    return coarse.reshape(-1, 16, 16)
+
+
 def _decode_tiles(
     payload: torch.Tensor,
     rate: int,
@@ -74,16 +110,11 @@ def _decode_tiles(
     emissions: torch.Tensor | None = None,
 ) -> torch.Tensor:
     coarse_bytes, fine_bits = _rate_layout(rate)
-    # Reverse the bytes of each little-endian coarse word to get stream order.
-    ring = payload[:, : 2 * coarse_bytes].reshape(-1, coarse_bytes // 2, 4).flip((-1,)).flatten(1)
-    ends = (torch.arange(1, 129, device=payload.device) * coarse_bytes) // 8
-    starts = ends - 16
-    offsets = (starts[:, None] // 8 + torch.arange(3, device=payload.device)) % ring.shape[1]
-    window = (ring[:, offsets].long() << torch.tensor([16, 8, 0], device=payload.device)).sum(-1)
-    states = (window >> (8 - starts % 8)) & _STATE_MASK
-    coarse = (emissions[states] if emissions is not None else _emit(states, lut)).reshape(-1, 16, 16)
+    coarse = _decode_coarse(payload, rate, lut, emissions=emissions)
     if not fine_bits:
         return coarse
+    if not delta:
+        delta = _canonical_fine_delta(coarse_bytes, fine_bits)
 
     fine = torch.zeros_like(coarse, dtype=torch.int64)
     offset = 2 * coarse_bytes
@@ -182,7 +213,7 @@ def _encode_tiles(
     if not fine_bits:
         return ring
 
-    coarse = _decode_tiles(torch.nn.functional.pad(ring, (0, 32 * fine_bits)), rate, 0, lut, emissions=emissions)
+    coarse = _decode_coarse(ring, rate, lut, emissions=emissions)
     fine = _fine_codes(tiles, coarse, delta, (1 << fine_bits) - 1)
     sections = [ring]
     for width, col, count, significance in _FINE_PLANES[fine_bits]:
