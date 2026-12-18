@@ -144,6 +144,8 @@ _ATTENTION_CONTAINERS = {
     "self_attention",
     "self_att",
     "self_attn",
+    # RecurrentGemma wraps its sliding-window projections in ``temporal_block``.
+    "temporal_block",
 }
 
 _DEFAULT_CHECKPOINT_PROJECTIONS = {
