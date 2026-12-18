@@ -5592,8 +5592,9 @@ class AWQProcessor(RotaryReplayMixin, LoopProcessor):
 
             org_max_val = w.abs().amax(dim=-1, keepdim=True)  # [co_batch, 1, n_group, 1]
 
-            # Half/bfloat16 scalar multiplication computes in float32 and only
-            # rounds the result. Do not round the factors to the weight dtype.
+            # Multiply by an explicit FP32 factor tensor and round once to the
+            # weight dtype. A Python scalar can be narrowed to the weight dtype
+            # before the multiply on some backends (HIP), changing the bound.
             cand_max_val = (
                 org_max_val.unsqueeze(0) * factors.view(-1, 1, 1, 1, 1)
             ).to(w_all.dtype)
