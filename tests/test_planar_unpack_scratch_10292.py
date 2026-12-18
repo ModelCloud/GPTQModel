@@ -1,0 +1,146 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""Regression coverage for planar unpack scratch (#10292).
+
+The unpacker used to widen every packed word and the whole result to int64,
+allocating several full-size intermediates. The result is int32, so the decode
+can run directly in int32 tiles with a bounded scratch buffer.
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from gptqmodel.utils.planar_packing import (
+    PLANAR_FORMAT_BITS,
+    planar_pack_rows,
+    planar_unpack_rows,
+)
+
+
+# Independent layout description from the gptq_p format documentation.
+_PLANES = {
+    2: ((2, 0),),
+    3: ((2, 0), (1, 2)),
+    4: ((4, 0),),
+    5: ((4, 0), (1, 4)),
+    6: ((4, 0), (2, 4)),
+    7: ((4, 0), (2, 4), (1, 6)),
+    8: ((8, 0),),
+}
+
+
+def _reference_unpack_rows(packed: torch.Tensor, bits: int) -> torch.Tensor:
+    """Decode packed int32 words with Python integers, independent of Torch ops."""
+    rows, cols = packed.shape
+    blocks = rows // bits
+    words = packed.to(torch.int64).cpu().tolist()
+    result = [[0] * cols for _ in range(blocks * 32)]
+
+    for block in range(blocks):
+        plane_row = 0
+        for width, offset in _PLANES[bits]:
+            pack_factor = 32 // width
+            mask = (1 << width) - 1
+            for plane_word in range(width):
+                packed_row = words[block * bits + plane_row + plane_word]
+                for col in range(cols):
+                    word = packed_row[col] & 0xFFFFFFFF
+                    for lane in range(pack_factor):
+                        code = (word >> (lane * width)) & mask
+                        out_row = block * 32 + plane_word * pack_factor + lane
+                        result[out_row][col] |= code << offset
+            plane_row += width
+
+    return torch.tensor(result, dtype=torch.int32)
+
+
+def _signed_words(rows: int, cols: int) -> torch.Tensor:
+    generator = torch.Generator().manual_seed(10292)
+    words = torch.randint(
+        0,
+        1 << 31,
+        (rows, cols),
+        dtype=torch.int64,
+        generator=generator,
+    ).to(torch.int32)
+    words ^= torch.tensor(-(1 << 31), dtype=torch.int32)
+    if rows:
+        words[0, 0] = -(1 << 31)
+        if cols > 1:
+            words[0, 1] = -1
+        if cols > 2:
+            words[0, 2] = (1 << 31) - 1
+    return words
+
+
+@pytest.mark.parametrize("bits", PLANAR_FORMAT_BITS)
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
+        ),
+    ],
+)
+def test_planar_unpack_rows_signed_words_match_reference(bits: int, device: str):
+    blocks = 3
+    rows = blocks * bits
+    cols = 7
+    packed = _signed_words(rows, cols).to(device)
+
+    actual = planar_unpack_rows(packed, bits)
+
+    assert actual.dtype == torch.int32
+    assert actual.device.type == device
+    torch.testing.assert_close(actual.cpu(), _reference_unpack_rows(packed, bits))
+
+
+@pytest.mark.parametrize("bits", PLANAR_FORMAT_BITS)
+def test_planar_pack_unpack_signed_words_roundtrip(bits: int):
+    torch.manual_seed(bits)
+    maxq = (1 << bits) - 1
+    codes = torch.randint(0, maxq + 1, (64, 5), dtype=torch.int32)
+    codes[0, :] = 0
+    codes[1, :] = maxq
+
+    packed = planar_pack_rows(codes, bits)
+    assert torch.equal(planar_unpack_rows(packed, bits), codes)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("bits", (3, 5, 6, 7))
+def test_planar_unpack_rows_bounds_cuda_scratch(bits: int):
+    rows = 4096 * bits // 32
+    cols = 4096
+    packed = _signed_words(rows, cols).cuda()
+    output_bytes = 4096 * cols * 4
+
+    # Warm the allocator and record only the unpack call's live peak.
+    planar_unpack_rows(packed, bits)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+
+    result = planar_unpack_rows(packed, bits)
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - before
+
+    # The returned int32 matrix is 64 MiB. Allow a bounded tile of extra
+    # scratch; the old int64 implementation peaked above 500 MiB.
+    scratch_budget = 16 * 2**20
+    assert peak <= output_bytes + scratch_budget, (
+        f"{bits}-bit unpack allocated {peak / 2**20:.1f} MiB for a "
+        f"{output_bytes / 2**20:.1f} MiB result with a "
+        f"{scratch_budget / 2**20:.0f} MiB scratch budget"
+    )
+    assert result.dtype == torch.int32
+    assert result.shape == (4096, cols)
+    assert torch.equal(
+        result[:32].cpu(),
+        _reference_unpack_rows(packed[:bits].cpu(), bits),
+    )

@@ -49,6 +49,8 @@ _PLANES = {
 
 _WORD_BITS = 32
 _MASK32 = (1 << 32) - 1
+# Bound transient decode storage to one small tile of the int32 result.
+_UNPACK_TILE_BYTES = 8 * 1024 * 1024
 
 
 def _require_planar_bits(bits: int) -> None:
@@ -98,18 +100,40 @@ def planar_unpack_rows(packed: torch.Tensor, bits: int) -> torch.Tensor:
         )
 
     blocks = rows // bits
-    words = packed.to(torch.int64).reshape(blocks, bits, cols) & _MASK32
-    result = torch.zeros((blocks, _WORD_BITS, cols), dtype=torch.int64, device=packed.device)
-    row = 0
+    result = torch.empty((blocks * _WORD_BITS, cols), dtype=torch.int32, device=packed.device)
+    if result.numel() == 0:
+        return result
+
+    # Decode directly into int32 tiles. The old int64 path materialized the
+    # widened words, plane codes, and result at once, using many multiples of
+    # the returned int32 matrix as transient storage.
+    bytes_per_block = _WORD_BITS * cols * result.element_size()
+    tile_blocks = max(1, min(blocks, _UNPACK_TILE_BYTES // bytes_per_block))
+    planes = []
     for width, offset in _PLANES[bits]:
         pack_factor = _WORD_BITS // width
-        shifts = (
-            torch.arange(pack_factor, dtype=torch.int64, device=packed.device).view(1, 1, pack_factor, 1) * width
-        )
-        codes = (words[:, row:row + width].unsqueeze(2) >> shifts) & ((1 << width) - 1)
-        result |= codes.reshape(blocks, _WORD_BITS, cols) << offset
-        row += width
-    return result.reshape(blocks * _WORD_BITS, cols).to(torch.int32)
+        shifts = torch.arange(pack_factor, dtype=torch.int32, device=packed.device).view(1, 1, pack_factor, 1) * width
+        planes.append((width, offset, shifts))
+
+    for start in range(0, blocks, tile_blocks):
+        stop = min(start + tile_blocks, blocks)
+        tile = stop - start
+        words = packed[start * bits : stop * bits].reshape(tile, bits, cols)
+        out = result[start * _WORD_BITS : stop * _WORD_BITS].reshape(tile, _WORD_BITS, cols)
+        row = 0
+        for plane_index, (width, offset, shifts) in enumerate(planes):
+            codes = torch.bitwise_right_shift(words[:, row : row + width].unsqueeze(2), shifts)
+            codes.bitwise_and_((1 << width) - 1)
+            if offset:
+                codes.bitwise_left_shift_(offset)
+            codes = codes.reshape(tile, _WORD_BITS, cols)
+            if plane_index == 0:
+                out.copy_(codes)
+            else:
+                out.bitwise_or_(codes)
+            del codes
+            row += width
+    return result
 
 
 def planar_decode_rows(packed: torch.Tensor, row_ids: torch.Tensor, bits: int) -> torch.Tensor:
