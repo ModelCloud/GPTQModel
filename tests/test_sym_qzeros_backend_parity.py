@@ -17,10 +17,16 @@ import torch
 from gptqmodel.nn_modules.qlinear import qzeros_word_for_dtype
 from gptqmodel.nn_modules.qlinear.marlin import MarlinLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.utils.marlin import (
+    marlin_import_exception,
+    marlin_runtime_available,
+    marlin_runtime_error,
+)
 from gptqmodel.utils.model import (
     _normalize_sym_qzeros_to_midpoint,
     gptqmodel_post_init,
 )
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 BITS = 4
@@ -29,6 +35,17 @@ IN_FEATURES = 256
 OUT_FEATURES = 256
 PACK_FACTOR = 32 // BITS
 MIDPOINT = 1 << (BITS - 1)
+
+
+def _marlin_hardware_supported() -> bool:
+    return requires_nvidia_cuda() and torch.cuda.get_device_capability()[0] >= 8
+
+
+def _require_marlin_runtime() -> None:
+    if marlin_import_exception is not None:
+        pytest.skip(f"Marlin kernel unavailable: {marlin_import_exception}")
+    if not marlin_runtime_available(torch.float16):
+        pytest.skip(marlin_runtime_error(torch.float16))
 
 
 def _pack_case(*, zeros_per_group, sym):
@@ -122,10 +139,14 @@ def test_asymmetric_table_is_left_alone():
     assert torch.equal(module.qzeros, before)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Marlin needs CUDA")
+@pytest.mark.skipif(
+    not _marlin_hardware_supported(),
+    reason="Marlin requires NVIDIA CUDA compute capability >= 8.0",
+)
 def test_torch_and_marlin_agree_on_a_nonuniform_symmetric_table():
     """The same packed checkpoint must decode identically on both backends."""
 
+    _require_marlin_runtime()
     case = _pack_case(zeros_per_group=[MIDPOINT, MIDPOINT - 1], sym=True)
     torch_module = _build(TorchLinear, case).cuda()
     marlin_module = _build(MarlinLinear, case).cuda()
@@ -137,3 +158,20 @@ def test_torch_and_marlin_agree_on_a_nonuniform_symmetric_table():
     expected = torch_module(x)
     actual = marlin_module(x)
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    ("cuda_available", "hip", "capability", "expected"),
+    [
+        (False, None, (8, 0), False),
+        (True, "6.0.0", (12, 0), False),
+        (True, None, (7, 5), False),
+        (True, None, (8, 0), True),
+    ],
+)
+def test_marlin_hardware_gate(monkeypatch, cuda_available, hip, capability, expected):
+    monkeypatch.setattr(torch.version, "hip", hip)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda_available)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *args, **kwargs: capability)
+
+    assert _marlin_hardware_supported() is expected
