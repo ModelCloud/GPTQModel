@@ -2125,6 +2125,53 @@ def test_admmq_diagnostics_report_the_float64_eigh_cost(
     assert summary["eigh_seconds_total"] == sum(durations)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA or ROCm")
+def test_admmq_eigh_timing_does_not_synchronize_the_stream(monkeypatch):
+    """The eigh diagnostic must not block the host with stream synchronizations."""
+
+    torch.manual_seed(123)
+    weight = torch.randn(OUT_FEATURES, IN_FEATURES) * 0.2
+    config = _small_config(
+        max_iter=1,
+        update_iter=1,
+        switch_iter=0,
+        refresh_on_stagnation=False,
+        pairswap_mode="off",
+        grid_search="off",
+    )
+    solver = ADMMQ(_make_layer(weight).to("cuda"), qcfg=config)
+    x = _calibration().to("cuda")
+    hessian = x.t() @ x
+
+    synchronizations = []
+    real_stream_synchronize = torch.cuda.Stream.synchronize
+    real_event_synchronize = torch.cuda.Event.synchronize
+    real_synchronize = torch.cuda.synchronize
+
+    def counting_stream_synchronize(stream):
+        synchronizations.append("stream")
+        return real_stream_synchronize(stream)
+
+    def counting_event_synchronize(event):
+        synchronizations.append("event")
+        return real_event_synchronize(event)
+
+    def counting_synchronize(device=None):
+        synchronizations.append("device")
+        return real_synchronize(device)
+
+    monkeypatch.setattr(torch.cuda.Stream, "synchronize", counting_stream_synchronize)
+    monkeypatch.setattr(torch.cuda.Event, "synchronize", counting_event_synchronize)
+    monkeypatch.setattr(torch.cuda, "synchronize", counting_synchronize)
+
+    durations = []
+    solver._prepare_admm_system(weight.to("cuda"), hessian, eigh_durations=durations)
+
+    assert synchronizations == []
+    assert len(durations) == 1
+    assert durations[0].seconds() > 0.0
+
+
 def test_admmq_auto_pairswap_refines_rank_deficient_calibration():
     # Both column pairs are correlated, with no dead input columns. The
     # positive damping is below FP32 resolution, leaving two null directions.
