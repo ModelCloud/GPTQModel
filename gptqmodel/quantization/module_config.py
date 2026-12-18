@@ -248,7 +248,10 @@ def resolve_module_constructor_config(
             if "krot" in overrides:
                 options["krot"] = _normalize_paro_krot(overrides["krot"])
         elif format in (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4):
-            for key in ("had_block", "activation_precision", "pre_mode", "pre_alpha", "rotation"):
+            for key in (
+                "had_block", "activation_precision", "pre_mode", "pre_alpha",
+                "rotation", "rounding",
+            ):
                 if key in overrides:
                     options[key] = overrides[key]
 
@@ -344,6 +347,7 @@ def module_constructor_config(
                 "pre_mode",
                 "pre_alpha",
                 "rotation",
+                "rounding",
             )
         }
 

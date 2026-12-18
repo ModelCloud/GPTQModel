@@ -3440,6 +3440,7 @@ FITQ_EXPORT_FORMATS: Tuple[FORMAT, ...] = (
 )
 # Per-layer rotations MACaQ supports: the block Hadamard, or none.
 MACAQ_ROTATIONS: Tuple[str, ...] = ("hadamard", "none")
+MACAQ_ROUNDING_MODES: Tuple[str, ...] = ("reference", "rne")
 # MACaQ reuses `rotation` for its per-layer transform, so checkpoints carry
 # it under its own key and leave the shared model-wide `rotation` null.
 MACAQ_ROTATION_FIELD = "macaq_rotation"
@@ -10857,7 +10858,8 @@ class MacaqConfig(PreProcessorConfig):
 
     The defaults follow the reference recipe: 32-wide MXFP4 groups, a 32-wide
     block-Hadamard, the H-weighted exponent screen over offsets ``(1, 0, -1)``,
-    and up to 256 greedy flip sweeps with a ``1.0`` ridge.
+    up to 256 greedy flip sweeps with a ``1.0`` ridge, and the reference E2M1
+    midpoint tie behavior (``rounding="reference"``).
     """
 
     bits: int = field(default=4, metadata={"choices": [4]})
@@ -10895,13 +10897,17 @@ class MacaqConfig(PreProcessorConfig):
     # Hessian-weighted per-(row, block) E8M0 exponent screen.
     exp_screen: bool = field(default=True)
     exp_offsets: Tuple[int, ...] = field(default=(1, 0, -1))
+    # E2M1 midpoint rounding. `reference` preserves the upstream MACaQ
+    # weight/activation tie behavior bit-for-bit; `rne` selects OCP MXFP4
+    # round-to-nearest-even for weights and activations.
+    rounding: str = field(default="reference", metadata={"choices": list(MACAQ_ROUNDING_MODES)})
     # Runtime activation precision. `w4a4` uses the native MXFP4 GEMM;
     # `w4a16` keeps bf16 activations and only stores 4-bit weights.
     activation_precision: str = field(default="w4a4")
 
     _DYNAMIC_FIELDS = frozenset({
         "had_block", "rotation", "do_flip", "n_flip_iters", "fast_flip", "compile_flip", "ridge",
-        "pre_mode", "pre_alpha", "exp_screen", "exp_offsets",
+        "pre_mode", "pre_alpha", "exp_screen", "exp_offsets", "rounding",
         "activation_precision",
     })
 
@@ -10912,7 +10918,7 @@ class MacaqConfig(PreProcessorConfig):
     _FACTORY_FORMATS = MACAQ_EXPORT_FORMATS
     _OUTPUT_FIELDS = (
         "sym", "block_size", "had_block", "do_flip", "n_flip_iters", "fast_flip", "compile_flip", "ridge",
-        "pre_mode", "pre_alpha", "exp_screen", "exp_offsets", "activation_precision",
+        "pre_mode", "pre_alpha", "exp_screen", "exp_offsets", "rounding", "activation_precision",
     )
 
     @property
@@ -10937,6 +10943,7 @@ class MacaqConfig(PreProcessorConfig):
             "pre_mode": self.pre_mode,
             "pre_alpha": self.pre_alpha,
             "rotation": self.rotation,
+            "rounding": self.rounding,
         }
 
     def checkpoint_format_for_settings(self) -> FORMAT:
@@ -10998,6 +11005,7 @@ class MacaqConfig(PreProcessorConfig):
                 )
         self.pre_mode = str(self.pre_mode).strip().lower()
         self.activation_precision = str(self.activation_precision).strip().lower()
+        self.rounding = "reference" if self.rounding is None else str(self.rounding).strip().lower()
         if self.exp_offsets is None:
             self.exp_offsets = ()
         elif isinstance(self.exp_offsets, str):
@@ -11042,6 +11050,8 @@ class MacaqConfig(PreProcessorConfig):
             raise ValueError("MacaqConfig: `exp_offsets` must contain at least one offset.")
         if self.activation_precision not in ("w4a4", "w4a16"):
             raise ValueError("MacaqConfig: `activation_precision` must be `w4a4` or `w4a16`.")
+        if self.rounding not in MACAQ_ROUNDING_MODES:
+            raise ValueError("MacaqConfig: `rounding` must be `reference` or `rne`.")
 
         if self.lm_head:
             raise ValueError("MacaqConfig: MACaQ does not quantize the LM head.")

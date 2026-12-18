@@ -35,7 +35,9 @@ The per-Linear recipe is:
    [Rotation-free weight-only MXFP4](#rotation-free-weight-only-mxfp4)).
 3. **OCP MXFP4 round-to-nearest.** Per 32-value block, set the E8M0 exponent to
    `floor(log2(amax)) - 2 + offset` and round each value to the nearest E2M1
-   level.
+   level. `rounding="reference"` (the default) preserves the upstream MACaQ
+   weight/activation tie behavior bit-for-bit; `rounding="rne"` selects the
+   OCP MXFP4 round-to-nearest-even rule at exact midpoints.
 4. **Hessian-weighted exponent screen.** Evaluate a small set of exponent
    offsets (default `(1, 0, -1)`) and keep, per `(row, block)`, the one with the
    lowest diagonal-Hessian-weighted squared error.
@@ -68,8 +70,9 @@ values and scales are generic; MACaQ does not define a new 4-bit number system.
 `FORMAT.MXFP4_MACAQ` names GPT-QModel's native **checkpoint contract** for the
 MACaQ-transformed Linear. In addition to the MXFP4 weight codes and scales,
 the checkpoint stores `pre_scale` and `BH`; its quantization config records
-`activation_precision` and the transform settings. The tensor names, nibble
-packing, and transform metadata are part of this implementation's layout.
+`activation_precision`, `rounding`, and the transform settings. The tensor
+names, nibble packing, and transform metadata are part of this implementation's
+layout.
 A generic MXFP4 checkpoint cannot be loaded as `FORMAT.MXFP4_MACAQ` without
 converting that layout and supplying the required transform state.
 
@@ -77,6 +80,32 @@ converting that layout and supplying the required transform state.
 `pre_mode="none"` leave only the MXFP4 weight codes and scales (plus an
 optional bias), so nothing MACaQ-specific is stored. See
 [Rotation-free weight-only MXFP4](#rotation-free-weight-only-mxfp4).
+
+### E2M1 midpoint rounding
+
+E2M1 magnitudes are `0, 0.5, 1, 1.5, 2, 3, 4, 6`. OCP MXFP4 specifies
+round-to-nearest-even (RNE): at an exact midpoint, the even encoded magnitude
+code wins. `MacaqConfig(rounding="rne")` applies RNE to weights, the exponent
+screen, and W4A4 activations on the Torch and Triton paths, matching
+`nvfp4.round_e2m1` in this repository.
+
+The default `rounding="reference"` preserves the upstream MACaQ reference
+implementation bit-for-bit: weights round every exact midpoint down (`>`), and
+activations round every exact midpoint up (`>=`). Checkpoints without a
+recorded `rounding` field load as `reference`.
+
+| Midpoint | RNE | MACaQ weight (`reference`) | MACaQ activation (`reference`) |
+|---:|---:|---:|---:|
+| 0.25 | 0.0 | 0.0 | 0.5 |
+| 0.75 | 1.0 | 0.5 | 1.0 |
+| 1.25 | 1.0 | 1.0 | 1.5 |
+| 1.75 | 2.0 | 1.5 | 2.0 |
+| 2.5 | 2.0 | 2.0 | 3.0 |
+| 3.5 | 4.0 | 3.0 | 4.0 |
+| 5.0 | 4.0 | 4.0 | 6.0 |
+
+MLX's native `mx.quantize(mode="mxfp4")` / `mx.qqmm` chooses the E2M1 codes for
+the MLX runtime; use `rounding="rne"` for the OCP tie rule across backends.
 
 ## Dense Hugging Face export
 
@@ -671,6 +700,7 @@ diagonal pre-scale.
 | `pre_alpha` | 0.75 | D1 exponent (0.5 symmetric, 1.0 weight-std only) |
 | `exp_screen` | `True` | enable the H-weighted exponent screen |
 | `exp_offsets` | `(1, 0, -1)` | exponent offsets to screen |
+| `rounding` | `"reference"` | E2M1 midpoint rule: `"reference"` (upstream MACaQ weight/activation tie behavior) or `"rne"` (OCP round-to-nearest-even for weights and W4A4 activations) |
 | `activation_precision` | `"w4a4"` | `"w4a4"` or `"w4a16"` |
 
 ## Validation (Llama-3.2-1B-Instruct)

@@ -192,6 +192,7 @@ class MacaqProcessor(SharedInputCaptureProcessor):
             pre_mode=qcfg.pre_mode,
             pre_alpha=qcfg.pre_alpha,
             rotation=qcfg.rotation,
+            rounding=qcfg.rounding,
             dtype=module.module_dtype,
         ).to(module.weight.device)
         replay.load_quant_result(result, bias=linear.bias)

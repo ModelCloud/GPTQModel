@@ -503,7 +503,9 @@ MACaQ stores nibble-packed E2M1 weights with one E8M0 scale per 32 values and
 applies the same D1 balance plus block-Hadamard transform to activations at
 runtime. Use `BACKEND.MACAQ_TRITON` on CUDA for the native block-scaled GEMM;
 `BACKEND.MACAQ_TORCH` is the portable path (CPU, ROCm, XPU, MPS). Set
-`activation_precision="w4a16"` to keep bf16 activations. See the
+`activation_precision="w4a16"` to keep bf16 activations. Use
+`rounding="rne"` for OCP MXFP4 round-to-nearest-even at E2M1 midpoints; the
+default preserves the upstream MACaQ reference tie behavior. See the
 [MACaQ guide](macaq.md) for the recipe, kernel scope, and validation numbers.
 
 ### Experimental GPTQ INT4 with FP8 or NVFP4 activations
