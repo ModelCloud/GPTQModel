@@ -8,9 +8,11 @@ package are not allowed, even as a fallback.
 """
 
 import ast
+import sys
 from pathlib import Path
 
 import pcre
+import pytest
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -85,6 +87,11 @@ def _forbidden_imports(path):
     yield from _forbidden_imports_from_tree(tree)
 
 
+def _has_utf8_bom(path):
+    with path.open("rb") as source:
+        return source.read(3) == b"\xef\xbb\xbf"
+
+
 def test_guard_detects_forbidden_import_forms():
     sources = (
         "import re\n",
@@ -121,9 +128,51 @@ def test_python_sources_have_no_utf8_bom():
     bom_files = [
         str(path.relative_to(REPO))
         for path in _python_files()
-        if path.read_bytes().startswith(b"\xef\xbb\xbf")
+        if _has_utf8_bom(path)
     ]
     assert not bom_files, "UTF-8 BOM found in Python sources:\n" + "\n".join(bom_files)
+
+
+def test_bom_check_reads_only_prefix(monkeypatch):
+    class PrefixOnlyPath:
+        def __init__(self, payload):
+            self.payload = payload
+            self.read_sizes = []
+
+        def relative_to(self, _root):
+            return Path("sample.py")
+
+        def read_bytes(self):
+            raise AssertionError("BOM scan must not read the entire file")
+
+        def open(self, mode="r", *args, **kwargs):
+            assert mode == "rb"
+            path = self
+
+            class Source:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc_info):
+                    return False
+
+                def read(self, size=-1):
+                    path.read_sizes.append(size)
+                    return path.payload[:size]
+
+            return Source()
+
+    module = sys.modules[__name__]
+    clean = PrefixOnlyPath(b"x = 1\n")
+    monkeypatch.setattr(module, "_python_files", lambda: [clean])
+    test_python_sources_have_no_utf8_bom()
+    assert clean.read_sizes == [3]
+
+    with_bom = PrefixOnlyPath(b"\xef\xbb\xbfx = 1\n")
+    monkeypatch.setattr(module, "_python_files", lambda: [with_bom])
+    with pytest.raises(AssertionError, match="UTF-8 BOM found"):
+        test_python_sources_have_no_utf8_bom()
+    assert with_bom.read_sizes == [3]
 
 
 def test_pypcre_exposes_the_re_compatible_surface():
