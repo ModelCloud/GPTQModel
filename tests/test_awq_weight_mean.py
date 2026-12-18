@@ -112,6 +112,29 @@ class _NaNLinear(nn.Linear):
         )
 
 
+class _ParallelLinears(nn.Module):
+    def __init__(self, in_features, out_features, *, count, device, dtype):
+        super().__init__()
+        self.layers = nn.ModuleList(
+            [
+                nn.Linear(
+                    in_features,
+                    out_features,
+                    bias=False,
+                    device=device,
+                    dtype=dtype,
+                )
+                for _ in range(count)
+            ]
+        )
+
+    def forward(self, x):
+        output = self.layers[0](x)
+        for layer in self.layers[1:]:
+            output = output + layer(x)
+        return output
+
+
 class _TestAWQProcessor(AWQProcessor):
     def __init__(self, qcfg: QuantizeConfig):
         super().__init__(
@@ -2016,18 +2039,31 @@ def test_awq_best_scale_all_nan_losses_raise_and_restore(device):
     assert torch.equal(linear.weight, original)
 
 
+@pytest.mark.parametrize("linear_count", [1, 2], ids=["single", "multiple"])
 @pytest.mark.parametrize("device", ["cpu", "cuda:0"])
 @pytest.mark.parametrize("chunked", [True, False], ids=["chunked", "legacy"])
-def test_awq_best_scale_reads_loss_scalar_once(device, chunked):
+def test_awq_best_scale_reads_loss_scalar_once(device, chunked, linear_count):
     if device.startswith("cuda") and not torch.cuda.is_available():
         pytest.skip("CUDA is not available for this test run.")
 
     torch.manual_seed(0)
     processor = _make_scale_search_processor(sym=True, chunked=chunked)
-    linear = nn.Linear(8, 4, bias=False, device=device, dtype=torch.float32)
-    linear.weight.requires_grad_(False)
+    if linear_count == 1:
+        module = nn.Linear(8, 4, bias=False, device=device, dtype=torch.float32)
+        linears = [module]
+    else:
+        module = _ParallelLinears(
+            8,
+            4,
+            count=linear_count,
+            device=device,
+            dtype=torch.float32,
+        )
+        linears = list(module.layers)
+    for linear in linears:
+        linear.weight.requires_grad_(False)
     x = torch.randn(5, 8, device=device, dtype=torch.float32)
-    fp16_output = linear(x).detach().clone()
+    fp16_output = module(x).detach().clone()
     w_mean = torch.linspace(0.2, 1.4, 8, device=device, dtype=torch.float32)
     x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
 
@@ -2037,8 +2073,8 @@ def test_awq_best_scale_reads_loss_scalar_once(device, chunked):
             x,
             w_mean,
             x_mean,
-            linear,
-            [linear],
+            module,
+            linears,
             fp16_output,
             {},
             replay_batch_size=2,
@@ -2046,6 +2082,61 @@ def test_awq_best_scale_reads_loss_scalar_once(device, chunked):
         )
 
     assert recorder.scalar_reads == 1
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_awq_best_scale_classifies_each_linear_for_guard_skip(device):
+    if device.startswith("cuda") and not torch.cuda.is_available():
+        pytest.skip("CUDA is not available for this test run.")
+
+    torch.manual_seed(0)
+    processor = _make_scale_search_processor(sym=True, chunked=True)
+    module = _ParallelLinears(
+        8,
+        4,
+        count=2,
+        device=device,
+        dtype=torch.float32,
+    )
+    safe_linear, overflowing_linear = module.layers
+    with torch.no_grad():
+        safe_linear.weight.fill_(0.01)
+        overflowing_linear.weight.fill_(1.0e6)
+    for linear in module.layers:
+        linear.weight.requires_grad_(False)
+
+    x = torch.randn(5, 8, device=device, dtype=torch.float32)
+    fp16_output = module(x).detach().clone()
+    w_mean = torch.linspace(0.2, 1.4, 8, device=device, dtype=torch.float32)
+    x_mean = torch.linspace(1.6, 0.3, 8, device=device, dtype=torch.float32)
+
+    skip_flags = {}
+    original = processor._pseudo_quantize_tensor_into
+
+    def record(src, dst, *args, **kwargs):
+        skip_flags.setdefault(id(dst), set()).add(
+            bool(kwargs.get("skip_symmetric_bounds", False))
+        )
+        return original(src, dst, *args, **kwargs)
+
+    processor._pseudo_quantize_tensor_into = record
+    try:
+        processor._compute_best_scale(
+            x,
+            w_mean,
+            x_mean,
+            module,
+            list(module.layers),
+            fp16_output,
+            {},
+            replay_batch_size=2,
+            prepared_forward=(x, {}),
+        )
+    finally:
+        del processor._pseudo_quantize_tensor_into
+
+    assert skip_flags[id(safe_linear.weight)] == {True}
+    assert skip_flags[id(overflowing_linear.weight)] == {False}
 
 
 @parameterized.expand([
