@@ -181,7 +181,9 @@ def canonicalize_checkpoint_leaf(name):
         parent = parts[leaf_index - 1] if leaf_index else ""
         if parent == "intermediate":
             return _replace_leaf(parts, leaf_index, "up")
-        if parent == "dense" and "feed_forward" in parts[:leaf_index]:
+        # Container canonicalization may already have renamed ``feed_forward``
+        # to ``mlp``; keep recognizing the nested Reformer FFN layout either way.
+        if parent == "dense" and any(part in {"feed_forward", "mlp"} for part in parts[:leaf_index]):
             return _replace_leaf(parts, leaf_index, "up")
         if parent == "output" and "attention" not in parts[:leaf_index]:
             return _replace_leaf(parts, leaf_index, "down")
@@ -233,6 +235,21 @@ CONTAINER_ALIASES = {
     "shared_mlp": ("shared", "shared_experts"),
 }
 
+# Family-specific container spellings that differ from the shared canonical
+# names only when the primary target is absent from the runtime tree.
+_CONTAINER_FALLBACK_ALIASES = {
+    # RWKV publishes its time-mixing block as ``attention`` but registers it as
+    # ``mixer``.
+    "attention": ("mixer",),
+}
+
+# Released inner wrapper spellings that follow an already-renamed attention
+# container. Reformer publishes ``attention.self_attention`` for runtime
+# ``self_attn.attention``.
+_NESTED_CONTAINER_ALIASES = {
+    "self_attention": "attention",
+}
+
 # Released MoE container spellings that map to ``mlp`` only when the runtime
 # tree does not register the released container itself.
 _AMBIGUOUS_FFN_CONTAINERS = {
@@ -240,9 +257,12 @@ _AMBIGUOUS_FFN_CONTAINERS = {
 }
 
 
-_CONTAINER_CANONICAL_TO_ALIASES: dict[str, tuple[str, ...]] = {}
+_CONTAINER_CANONICAL_TO_ALIASES: dict[str, list[str]] = {}
 for _alias, (_role, _canonical) in CONTAINER_ALIASES.items():
     _CONTAINER_CANONICAL_TO_ALIASES.setdefault(_canonical, []).append(_alias)
+for _alias, _fallbacks in _CONTAINER_FALLBACK_ALIASES.items():
+    for _fallback in _fallbacks:
+        _CONTAINER_CANONICAL_TO_ALIASES.setdefault(_fallback, []).append(_alias)
 _CONTAINER_CANONICAL_TO_ALIASES = {
     canonical: tuple(aliases) for canonical, aliases in _CONTAINER_CANONICAL_TO_ALIASES.items()
 }
@@ -290,9 +310,22 @@ def canonicalize_container_key(name, exists=None):
         alias = CONTAINER_ALIASES.get(part)
         if alias is not None:
             role, target = alias
-            if role not in seen and (exists is None or exists(".".join((*result, target)))):
-                result.append(target)
-                seen.add(role)
+            if role not in seen:
+                if exists is None or exists(".".join((*result, target))):
+                    result.append(target)
+                    seen.add(role)
+                    continue
+                for fallback in _CONTAINER_FALLBACK_ALIASES.get(part, ()):
+                    if exists(".".join((*result, fallback))):
+                        result.append(fallback)
+                        seen.add(role)
+                        break
+                else:
+                    result.append(part)
+                continue
+            nested = _NESTED_CONTAINER_ALIASES.get(part)
+            if nested is not None and (exists is None or exists(".".join((*result, nested)))):
+                result.append(nested)
                 continue
         result.append(part)
     return ".".join(result)

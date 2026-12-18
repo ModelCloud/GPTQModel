@@ -87,7 +87,6 @@ class ReformerHead(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.decoder = nn.Linear(2 * config.hidden_size, config.vocab)
-        self.bias = self.decoder.bias
 
     def forward(self, x):
         return self.decoder(x)
@@ -97,13 +96,26 @@ class ReformerModelWithLMHead(NativePreTrainedModel, GenerationMixin):
     config_class = ReformerConfig
     base_model_prefix = "reformer"
     _no_split_modules = ["ReformerLayer"]
-    _tied_weights_keys = {"lm_head.bias": "lm_head.decoder.bias"}
+    # Older releases serialized constants that the attention code supplies.
+    _keys_to_ignore_on_load_unexpected = {
+        r"^reformer\.encoder\.layers\.\d+\.attention\.self_attention\.(?:self_)?mask_value_float(?:16|32)$",
+    }
 
     def __init__(self, config):
         super().__init__(config)
         self.reformer = ReformerModel(config)
         self.lm_head = ReformerHead(config)
         self.post_init()
+
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        # Released checkpoints can store an unused outer head bias, and some
+        # older exports store the decoder bias under that name alone.
+        if "lm_head.bias" in state_dict:
+            state_dict = dict(state_dict)
+            legacy_bias = state_dict.pop("lm_head.bias")
+            state_dict.setdefault("lm_head.decoder.bias", legacy_bias)
+        return state_dict
 
     def get_input_embeddings(self):
         return self.reformer.get_input_embeddings()

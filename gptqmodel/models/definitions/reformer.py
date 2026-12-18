@@ -13,6 +13,7 @@ class ReformerQModel(BaseQModel):
     pre_lm_head_norm_module = "reformer.encoder.layer_norm"
     layer_modules_strict = False
     lazy_checkpoint_aliases = (
+        (r"^lm_head\.decoder\.bias$", "lm_head.bias"),
         (r"\.self_attn\.layer_norm\.", ".attention.layer_norm."),
         (r"\.self_attn\.output\.out\.", ".attention.output.dense."),
         (r"\.mlp\.layer_norm\.", ".feed_forward.layer_norm."),

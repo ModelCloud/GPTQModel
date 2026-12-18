@@ -76,7 +76,6 @@ def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, kind, a
         if name in tensors:
             torch.testing.assert_close(tensors[name], weight, atol=0, rtol=0)
     dense = unpack_weights(tensors, fmt, 16, torch.float32)
-    dense["lm_head.bias"] = dense["lm_head.decoder.bias"]
     import pcre
 
     from gptqmodel.models.definitions.reformer import ReformerQModel
@@ -86,6 +85,7 @@ def test_reformer_packed_chunking_cached_decoding_and_dispatch(tmp_path, kind, a
         for pattern, replacement in ReformerQModel.lazy_checkpoint_aliases:
             name = pcre.sub(pattern, replacement, name)
         released[name] = value
+    released["lm_head.decoder.bias"] = released["lm_head.bias"]
     upstream.load_state_dict(released, strict=True)
     upstream.to(device)
     reference = ReformerModelWithLMHead(ReformerConfig.from_dict(config.to_dict())).to(device).eval()

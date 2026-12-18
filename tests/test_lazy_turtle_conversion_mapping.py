@@ -1574,9 +1574,10 @@ _DECLARED_LAZY_ALIASES = {
     },
     "mpt": {"model.layers.1.self_attn.fused_qkv.weight": "model.layers.1.attn.Wqkv.weight"},
     "nanochat": {"model.layers.1.mlp.up.weight": "model.layers.1.mlp.fc1.weight"},
+    "reformer": {"lm_head.decoder.bias": "lm_head.bias"},
 }
 # Definitions whose declared rewrites target released spellings the probe list
-# does not contain (the BERT-family attention/FFN leaves, GIT, Reformer, Spark
+# does not contain (the BERT-family attention/FFN leaves, GIT, Spark
 # and the Moss audio tower). They still count as reviewed: the rewrites are the
 # `MODELING_VOCABULARY.md` checkpoint spellings, and the probe list below only
 # needs to include the entries whose output the test can assert.
@@ -1592,7 +1593,6 @@ _DECLARED_ALIAS_ONLY_MODELS = frozenset({
     "hy_v4",
     "megatron-bert",
     "moss_transcribe_diarize",
-    "reformer",
     "rembert",
     "roberta",
     "roberta-prelayernorm",

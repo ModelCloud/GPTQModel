@@ -71,6 +71,16 @@ def test_hybrid_decoder_public_float_quantization_and_packed_reload(tmp_path, fa
         if isinstance(layer, torch.nn.Linear) and (".layers." in name or ".blocks." in name)
         and name.rsplit(".", 1)[-1] not in dense_gates
     }
+    from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
+
+    definition = MODEL_MAP[source_type]
+    convert = getattr(definition, "checkpoint_key_for_load", None)
+    released = [f"{target}.weight" for target in expected_targets]
+    if convert is not None:
+        released = [convert(name) for name in released]
+    expected_targets = {
+        name.removesuffix(".weight") for name in runtime_checkpoint_key_map(wrapper.model, released).values()
+    }
     assert packed == expected_targets
     destination = tmp_path / "packed"
     wrapper.save(str(destination))

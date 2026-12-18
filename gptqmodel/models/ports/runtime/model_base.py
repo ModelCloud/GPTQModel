@@ -668,6 +668,11 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
         return save_pretrained(self, *args, **kwargs)
 
     @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        """Resolve checkpoint aliases that depend on which source keys are present."""
+        return state_dict
+
+    @staticmethod
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
         from .checkpoint_io import load_pretrained_model
 
