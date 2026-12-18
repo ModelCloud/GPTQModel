@@ -240,10 +240,11 @@ smaller qualified envelope at orders above 24.
 | Radeon AI PRO R9700 | 4,928 | 2.30× | 1.60× | 1.50× over 560 cases |
 
 Across both sweeps, relative Frobenius error stayed below `9.3e-8` for
-FP32 and `3.7e-16` for FP64 against an FP64 PyTorch reference. The tiled path
-retains the previous arithmetic. The grouped path changes upper-triangle
-accumulation order, with a maximum relative drift of `1.1e-7` against the
-previous native FP32 solve in the repeat.
+FP32 and `3.7e-16` for FP64 against an FP64 PyTorch reference. All rank-2
+paths accumulate upper-triangle substitutions in descending column order,
+matching the fused NFX solve bit for bit. The grouped path's move to that
+order had a maximum relative drift of `1.1e-7` against the previous native
+FP32 solve in the repeat.
 
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --repetitions 15

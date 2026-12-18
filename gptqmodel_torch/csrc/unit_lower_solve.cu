@@ -421,7 +421,7 @@ __global__ void uls_triangular_kernel(const T* __restrict__ A,
   if (upper) {
     for (int i = C - 1; i >= 0; --i) {
       T sum = static_cast<T>(0);
-      for (int j = i + 1; j < C; ++j) sum += sA[i * srow + j] * sc[j * (wave + 1) + lane];
+      for (int j = C - 1; j > i; --j) sum += sA[i * srow + j] * sc[j * (wave + 1) + lane];
       sc[i * (wave + 1) + lane] = (sc[i * (wave + 1) + lane] - sum) * sR[i];
     }
   } else {

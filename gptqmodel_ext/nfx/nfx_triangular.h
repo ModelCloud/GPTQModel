@@ -246,7 +246,7 @@ __global__ void nfx_triangular_kernel(
   if (upper) {
     for (int i = n - 1; i >= 0; --i) {
       T sum = static_cast<T>(0);
-      for (int j = i + 1; j < n; ++j) sum += sA[i * n + j] * sX[j * stride + threadIdx.x];
+      for (int j = n - 1; j > i; --j) sum += sA[i * n + j] * sX[j * stride + threadIdx.x];
       sX[i * stride + threadIdx.x] = (sX[i * stride + threadIdx.x] - sum) * sR[i];
     }
   } else {

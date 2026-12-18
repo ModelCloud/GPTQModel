@@ -91,12 +91,13 @@ def _triangular_system(n, dtype, *, upper, unit, seed=0):
 @pytest.mark.parametrize("n", [8, 16, 24, 32])
 @pytest.mark.parametrize("upper", [False, True])
 @pytest.mark.parametrize("unit", [False, True])
-def test_fused_nfx_solve_matches_decode_then_solve(dtype, n, upper, unit):
+@pytest.mark.parametrize("width", [48, 1025])
+def test_fused_nfx_solve_matches_decode_then_solve(dtype, n, upper, unit, width):
     """The fused kernel decodes A in shared memory and is exact against the oracle."""
 
     codec = CODECS[dtype]
     system = _triangular_system(n, dtype, upper=upper, unit=unit)
-    rhs = _rhs(n, 48, dtype)
+    rhs = _rhs(n, width, dtype)
     packed, escapes, exp_base = codec.encode(system)
     decoded = codec.decode(packed, escapes, exp_base, n=n, k=n)
     assert torch.equal(decoded, system)
@@ -117,6 +118,30 @@ def test_fused_nfx_solve_matches_decode_then_solve(dtype, n, upper, unit):
     assert torch.equal(fused, compiled), "fused decode+solve changed the arithmetic"
     assert _relative(fused, library) < TOLERANCE[dtype]
     assert _relative(fused, oracle) < TOLERANCE[dtype]
+
+
+@needs_accelerator
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("n", [24, 32])
+def test_fused_nfx_solve_matches_general_native_upper(dtype, n):
+    """The fallback compiled upper solve uses the same accumulation order."""
+
+    from gptqmodel_torch import unit_lower_solve_cuda
+
+    if not unit_lower_solve_cuda.unit_lower_solve_available():
+        pytest.skip("compiled triangular solve extension unavailable")
+    native_solve = unit_lower_solve_cuda.triangular_solve
+
+    codec = CODECS[dtype]
+    system = _triangular_system(n, dtype, upper=True, unit=False)
+    rhs = _rhs(n, 48, dtype)
+    packed, escapes, exp_base = codec.encode(system)
+    decoded = codec.decode(packed, escapes, exp_base, n=n, k=n)
+
+    fused = solve_triangular_nfx(packed, escapes, exp_base, rhs, upper=True)
+    compiled = native_solve(decoded, rhs, upper=True)
+
+    assert torch.equal(fused, compiled)
 
 
 @needs_accelerator
