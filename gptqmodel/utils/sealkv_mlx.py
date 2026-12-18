@@ -318,8 +318,12 @@ def _center_kernel():
                 for (uint i = 1u; i < D / 32u; ++i) maximum = metal::max(maximum, maxima[i]);
             }
             bfloat16_t step_bf16 = bfloat16_t(maximum / 7.0f);
+            if (maximum > 0.0f && as_type<ushort>(step_bf16) == ushort(0)) {
+                step_bf16 = as_type<bfloat16_t>(ushort(1));
+            }
             float scale = float(step_bf16);
-            int level = int(metal::clamp(metal::rint(m / metal::max(scale, 1e-30f)), -8.0f, 7.0f)) + 8;
+            float ratio = scale == 0.0f ? 0.0f : metal::rint(m / scale);
+            int level = int(metal::clamp(ratio, -8.0f, 7.0f)) + 8;
             int other = simd_shuffle_xor(level, 1u);
             if ((col & 1u) == 0u) {
                 packed[ulong(block) * (D / 2u) + (col >> 1)] = uchar(level | (other << 4));
@@ -348,9 +352,17 @@ def center(rotated):
             output_shapes=[rotated.shape, (*mean.shape[:-1], width // 2), (*mean.shape[:-1], 1)],
             output_dtypes=[mx.float32, mx.uint8, mx.bfloat16],
         )
-    step = (mx.abs(mean).max(axis=-1, keepdims=True) / 7.0).astype(mx.bfloat16)
+    amax = mx.abs(mean).max(axis=-1, keepdims=True)
+    step = (amax / 7.0).astype(mx.bfloat16)
+    min_step = mx.array(2.0 ** -133, dtype=mx.bfloat16)
+    step = mx.where((amax > 0) & (step.astype(mx.float32) == 0), min_step, step)
     step_f32 = step.astype(mx.float32)
-    levels = mx.clip(mx.round(mean / mx.maximum(step_f32, 1e-30)), -8, 7).astype(mx.int32)
+    denominator = mx.where(step_f32 == 0, 1.0, step_f32)
+    levels = mx.where(
+        step_f32 == 0,
+        0,
+        mx.clip(mx.round(mean / denominator), -8, 7),
+    ).astype(mx.int32)
     residual = rotated - levels.astype(mx.float32) * step_f32
     return residual, _pack_codes(levels + 8, 4), step
 

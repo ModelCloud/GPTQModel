@@ -30,6 +30,7 @@ _CPTC_TAPS = {
 
 _ValueScaleFit = Literal["per-token", "four-token"]
 _TwoDirectionFit = bool | _ValueScaleFit
+_BF16_MIN_POSITIVE = 2.0 ** -133
 
 
 @dataclass(frozen=True)
@@ -470,12 +471,31 @@ class SealKVLayer(TurboQuantLayer):
                     internal_aligned=internal_aligned, pointer_cache=self._encode_ptrs,
                 )
             else:
-                step = (mean.abs().amax(-1, keepdim=True) / 7).bfloat16()
-                levels = (mean / step.float().clamp_min(1e-30)).round().clamp(-8, 7).long()
-                residual = rotated[name] - levels * step.float()
+                amax = mean.abs().amax(-1, keepdim=True)
+                step = (amax / 7).bfloat16()
+                step = torch.where(
+                    (amax > 0) & (step.float() == 0),
+                    step.new_tensor(_BF16_MIN_POSITIVE),
+                    step,
+                )
+                step_float = step.float()
+                safe_step = torch.where(step_float == 0, torch.ones_like(step_float), step_float)
+                levels = torch.where(
+                    step_float == 0,
+                    torch.zeros_like(mean, dtype=torch.long),
+                    (mean / safe_step).round().clamp(-8, 7).long(),
+                )
+                residual = rotated[name] - levels * step_float
                 packed_mean = _pack_codes(levels + 8, 4)
-                rho = residual.std(-1, correction=0, keepdim=True).clamp_min(1e-12)
-                normalized, scale = 2 * residual / rho, (rho / 2).bfloat16()
+                # Keep the variance in FP32 range without changing ordinary rows.
+                peak = residual.abs().amax(-1, keepdim=True)
+                gain = torch.where(peak > 2.0**48, peak.new_tensor(2.0**-80), 1.0)
+                gain = torch.where(peak < 2.0**-32, 2.0**80, gain)
+                conditioned = residual * gain
+                rho = conditioned.std(-1, correction=0, keepdim=True)
+                safe_rho = torch.where(rho == 0, torch.ones_like(rho), rho)
+                normalized = 2 * conditioned / safe_rho
+                scale = (rho * 0.5 / gain).bfloat16()
                 if self.mlx_backend and normalized.numel():
                     codes = self.mlx_backend.encode_torch(normalized, bits, self.book)
                 else:

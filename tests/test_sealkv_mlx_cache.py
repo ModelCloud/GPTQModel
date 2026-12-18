@@ -16,6 +16,7 @@ mx = pytest.importorskip("mlx.core")
 from gptqmodel.utils.sealkv import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.sealkv_mlx_cache import SealKVMlxCache, make_sealkv_mlx_cache
 from gptqmodel.utils.turboquant import make_kv_quant_cache
+from tests.accelerator_gates import mlx_metal_skip_reason
 
 
 def _torch_layer(config, head_dim):
@@ -92,6 +93,28 @@ def test_mlx_sealkv_cache_head_dim_width():
     )
 
 
+@pytest.mark.parametrize("width", [8, 64])
+def test_mlx_sealkv_residual_scale_survives_fp32_variance_range(width):
+    if reason := mlx_metal_skip_reason():
+        pytest.skip(reason)
+    cache = SealKVMlxCache(SealKVConfig(bits=KVBitsConfig(4, 4)), width, dtype=mx.float32)
+    amplitudes = np.array([0.0, 1.0, 2.0**-85, 2.0**65], dtype=np.float32)
+    rows = np.empty((1, len(amplitudes), 16, width), dtype=np.float32)
+    rows[..., 0::2, :] = amplitudes[None, :, None, None]
+    rows[..., 1::2, :] = -rows[..., 0::2, :]
+    x = mx.array(rows)
+    record = cache._seal({"k": x, "v": -x})
+
+    # Only one rotated channel is nonzero, with magnitude sqrt(width) * amplitude.
+    expected = (torch.from_numpy(amplitudes).double() * ((1 - 1 / width)**0.5 / 2)).bfloat16().float()
+    scale = np.array(record["k_scale"].astype(mx.float32))
+    np.testing.assert_array_equal(scale, np.broadcast_to(expected.numpy()[None, :, None, None], scale.shape))
+    decoded = np.array(cache._read(record, "k", 4))
+    np.testing.assert_array_equal(decoded[:, 0], 0)
+    assert np.any(decoded[:, 1] != 0)
+    np.testing.assert_array_equal(decoded[:, 2:], decoded[:, 1:2] * amplitudes[None, 2:, None, None])
+
+
 def test_mlx_sealkv_update_does_not_commit_failed_evaluation(monkeypatch):
     from gptqmodel.utils import sealkv_mlx_cache
 
@@ -156,12 +179,22 @@ def test_mlx_sealkv_fused_seal_preserves_packed_fields():
         source = block[name].astype(mx.float32).reshape(-1, 128)
         rotated = llvq_rotate_mlx(source, mx.ones((128,)), width=128, blocks=1).reshape(shape) * cache.signs
         mean = rotated.mean(axis=-2, keepdims=True)
-        step = (mx.abs(mean).max(axis=-1, keepdims=True) / 7).astype(mx.bfloat16)
-        levels = mx.clip(mx.round(mean / mx.maximum(step.astype(mx.float32), 1e-30)), -8, 7).astype(mx.int32)
-        residual = rotated - levels.astype(mx.float32) * step.astype(mx.float32)
-        rho = mx.maximum(mx.std(residual, axis=-1, keepdims=True), 1e-12)
+        amax = mx.abs(mean).max(axis=-1, keepdims=True)
+        step = (amax / 7).astype(mx.bfloat16)
+        min_step = mx.array(2.0 ** -133, dtype=mx.bfloat16)
+        step = mx.where((amax > 0) & (step.astype(mx.float32) == 0), min_step, step)
+        step_f32 = step.astype(mx.float32)
+        denominator = mx.where(step_f32 == 0, 1.0, step_f32)
+        levels = mx.where(
+            step_f32 == 0,
+            0,
+            mx.clip(mx.round(mean / denominator), -8, 7),
+        ).astype(mx.int32)
+        residual = rotated - levels.astype(mx.float32) * step_f32
+        rho = mx.std(residual, axis=-1, keepdims=True)
+        safe_rho = mx.where(rho == 0, 1.0, rho)
         expected = {
-            "codes": encode(2.0 * residual / rho, bits, cache.book),
+            "codes": encode(2.0 * residual / safe_rho, bits, cache.book),
             "mean": _pack_codes(levels + 8, 4),
             "scale": (rho / 2.0).astype(mx.bfloat16),
             "step": step,

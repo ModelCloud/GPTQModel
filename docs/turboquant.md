@@ -494,6 +494,21 @@ flowchart LR
 The owning cache releases the tensors when its state is released. Layers with
 different widths or on different devices use distinct table entries.
 
+### SealKV subnormal mean and residual storage
+
+SealKV stores one BF16 mean step per block and one BF16 residual scale per row. The
+encoder computes the 4-bit mean levels against that stored step. If a nonzero
+block maximum produces an `amax / 7` step that rounds to zero in BF16, the
+stored step is clamped to the smallest positive BF16 subnormal (`2^-133`)
+instead of zero, so the packed levels retain the mean. An all-zero mean keeps
+`step = 0` and zero levels.
+
+The residual scale uses half the row's population standard deviation. The
+[residual normalization](#sealkv-cuda-residual-scale-range) keeps the variance
+in FP32 range before restoring the scale to its original units. If the
+deviation is zero, a unit divisor keeps encoder inputs finite for a zero row
+and the stored zero scale makes the decoded residual exactly zero.
+
 ### SealKV update failure and retry
 
 `SealKVLayer.update` publishes new chunks and advances the sequence length
@@ -563,20 +578,27 @@ flowchart TD
 
 ### SealKV CUDA residual scale range
 
-The CUDA codec computes the residual deviation in FP32 and passes it to
-`normalize_residual`. Ordinary rows use the same scale and encoder operand
-as the Torch arithmetic. If the variance exceeds FP32 range, the CUDA kernel
-first divides the residual by its peak and recomputes the centered deviation.
-It restores the units for the stored BF16 scale. The normalized trellis input
-stays in the bounded units.
+The CUDA, Torch and MLX codecs compute the deviation and trellis input in FP32.
+They multiply each residual row by an exact power of two before computing its
+variance. The gain is one for ordinary rows, `2^80` for peaks below `2^-32`,
+and `2^-80` for peaks above `2^48`. This bounds the conditioned peak by
+`2^48` and preserves a representable deviation
+when directly squaring residual differences would underflow or overflow.
+The trellis input uses the deviation in the conditioned units. The stored
+BF16 scale divides half that deviation by the gain.
+
+CUDA uses this arithmetic in the single and paired encoders for 16-token
+blocks, power-of-two head widths 8 through 256, and 2-, 3- or 4-bit residual
+codes. Each launch runs on the current stream. The same encoder serves
+decode-time sealing and prefill chunks. The packed fields and their shapes
+are shared with the Torch fallback.
 
 ```mermaid
 flowchart LR
-    Residual["SealKVLayer._seal residual"] --> Std["Torch FP32 standard deviation"]
-    Std --> Normalizer{"normalize_residual sees a finite deviation"}
-    Normalizer -->|yes| Store["Pack encoder operand and BF16 scale"]
-    Normalizer -->|no| Bounded["Center residual divided by its peak"]
-    Bounded --> Store
+    Residual["Residual row in FP32"] --> Condition["Multiply by power-of-two gain"]
+    Condition --> Std["Compute population standard deviation"]
+    Std --> Trellis["Normalize conditioned row and encode"]
+    Std --> Store["Restore units and store BF16 scale"]
 ```
 
 ### Precision for rotated grouped BF16 decode

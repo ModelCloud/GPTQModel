@@ -49,24 +49,39 @@ def supported(tensor):
 if tl is not None:
 
     @jit
+    def _residual_gain(peak):
+        # Power-of-two conditioning preserves the FP32 arithmetic on ordinary
+        # rows and keeps squared residuals in range on tiny and large rows.
+        return tl.where(
+            peak < 2.0**-32, 2.0**80,
+            tl.where(peak > 2.0**48, 2.0**-80, 1.0),
+        )
+
+    @jit
+    def _normalized_residual(residual, gain, D: tl.constexpr, AXIS: tl.constexpr):
+        conditioned = residual * tl.expand_dims(gain, AXIS)
+        mean = tl.sum(conditioned, AXIS) * (1.0 / D)
+        centered = conditioned - tl.expand_dims(mean, AXIS)
+        rho = tl.sqrt_rn(tl.sum(centered * centered, AXIS) * (1.0 / D))
+        safe_rho = tl.where(rho == 0.0, 1.0, rho)
+        normalized = tl.div_rn(2.0 * conditioned, tl.expand_dims(safe_rho, AXIS))
+        return normalized, rho
+
+    @jit
     def _normalize_residual_rows(RESIDUAL, RHO, NORMALIZED, SCALE, D: tl.constexpr):
         row = tl.program_id(0).to(tl.int64)
         columns = tl.arange(0, D)
         residual = tl.load(RESIDUAL + row * D + columns)
-        rho = tl.maximum(tl.load(RHO + row), 1e-12, propagate_nan=tl.PropagateNan.ALL)
-        if tl.abs(rho) <= 3.4028234663852886e38:
+        rho = tl.load(RHO + row)
+        gain = _residual_gain(tl.max(tl.abs(residual), 0))
+        if gain == 1.0:
             # Match Torch's existing FP32 arithmetic on ordinary rows.
-            normalized = tl.div_rn(2.0 * residual, rho)
+            safe_rho = tl.where(rho == 0.0, 1.0, rho)
+            normalized = tl.div_rn(2.0 * residual, safe_rho)
             scale = rho * 0.5
         else:
-            # The representable standard deviation may outlive an
-            # overflowing FP32 variance. Center and square in bounded units.
-            peak = tl.max(tl.abs(residual), 0)
-            bounded = tl.div_rn(residual, peak)
-            centered = bounded - tl.sum(bounded, 0) * (1.0 / D)
-            bounded_rho = tl.sqrt_rn(tl.sum(centered * centered, 0) * (1.0 / D))
-            normalized = tl.div_rn(2.0 * bounded, bounded_rho)
-            scale = (bounded_rho * 0.5) * peak
+            normalized, conditioned_rho = _normalized_residual(residual, gain, D, 0)
+            scale = tl.div_rn(conditioned_rho * 0.5, gain)
         tl.store(NORMALIZED + row * D + columns, normalized)
         tl.store(SCALE + row, scale)
 
@@ -944,11 +959,20 @@ if tl is not None:
         mean = tl.load(MEAN + head * D + col)
         maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
         step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step = tl.where(
+            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+            9.183549615799121e-41,
+            step.to(tl.float32),
+        ).to(tl.bfloat16)
         step_float = step.to(tl.float32)
-        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
-        level = tl.clamp(
-            libdevice.nearbyint(tl.div_rn(mean, denominator)),
-            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        denominator = tl.where(step_float == 0.0, 1.0, step_float)
+        level = tl.where(
+            step_float == 0.0,
+            0.0,
+            tl.clamp(
+                libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+            ),
         )
         # Torch casts a NaN level to INT64_MIN, whose low nibble is zero.
         codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
@@ -958,22 +982,10 @@ if tl is not None:
         offset = (head * T + tl.arange(0, T))[:, None] * D + col[None, :]
         residual = tl.load(X + offset) - (level * step_float)[None, :]
         tl.store(RESIDUAL + offset, residual)
-        centered = residual - tl.sum(residual, 1)[:, None] * (1.0 / D)
-        variance = tl.sum(centered * centered, 1) * (1.0 / D)
-        rho = tl.sqrt_rn(variance)
-        tl.store(RHO + head * T + tl.arange(0, T), rho)
-        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
-        regular = tl.div_rn(2.0 * residual, rho[:, None])
-        regular_scale = rho * 0.5
-        peak = tl.max(tl.abs(residual), 1)
-        bounded = tl.div_rn(residual, peak[:, None])
-        centered_bounded = bounded - tl.sum(bounded, 1)[:, None] * (1.0 / D)
-        bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 1) * (1.0 / D))
-        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho[:, None])
-        bounded_scale = (bounded_rho * 0.5) * peak
-        overflow = tl.abs(rho) > 3.4028234663852886e38
-        normalized = tl.where(overflow[:, None], bounded_normalized, regular)
-        scale = tl.where(overflow, bounded_scale, regular_scale)
+        gain = _residual_gain(tl.max(tl.abs(residual), 1))
+        normalized, rho = _normalized_residual(residual, gain, D, 1)
+        scale = tl.div_rn(rho * 0.5, gain)
+        tl.store(RHO + head * T + tl.arange(0, T), tl.div_rn(rho, gain))
         tl.store(NORMALIZED + offset, normalized)
         tl.store(SCALE + head * T + tl.arange(0, T), scale)
 
@@ -1019,11 +1031,20 @@ if tl is not None:
         mean = tl.load(MEAN + head * D + col)
         maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
         step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step = tl.where(
+            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+            9.183549615799121e-41,
+            step.to(tl.float32),
+        ).to(tl.bfloat16)
         step_float = step.to(tl.float32)
-        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
-        level = tl.clamp(
-            libdevice.nearbyint(tl.div_rn(mean, denominator)),
-            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        denominator = tl.where(step_float == 0.0, 1.0, step_float)
+        level = tl.where(
+            step_float == 0.0,
+            0.0,
+            tl.clamp(
+                libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+            ),
         )
         codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
         if row % T == 0:
@@ -1032,21 +1053,9 @@ if tl is not None:
             tl.store(STEP + out_head, step)
         offset = row.to(tl.int64) * D + col
         residual = tl.load(X + offset) - level * step_float
-        centered = residual - tl.sum(residual, 0) * (1.0 / D)
-        variance = tl.sum(centered * centered, 0) * (1.0 / D)
-        rho = tl.sqrt_rn(variance)
-        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
-        regular = tl.div_rn(2.0 * residual, rho)
-        regular_scale = rho * 0.5
-        peak = tl.max(tl.abs(residual), 0)
-        bounded = tl.div_rn(residual, peak)
-        centered_bounded = bounded - tl.sum(bounded, 0) * (1.0 / D)
-        bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 0) * (1.0 / D))
-        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho)
-        bounded_scale = (bounded_rho * 0.5) * peak
-        overflow = tl.abs(rho) > 3.4028234663852886e38
-        normalized = tl.where(overflow, bounded_normalized, regular)
-        scale = tl.where(overflow, bounded_scale, regular_scale)
+        gain = _residual_gain(tl.max(tl.abs(residual), 0))
+        normalized, rho = _normalized_residual(residual, gain, D, 0)
+        scale = tl.div_rn(rho * 0.5, gain)
         tl.store(NORMALIZED + offset, normalized)
         tl.store(SCALE + out_row, scale)
         tl.debug_barrier()
@@ -1072,11 +1081,20 @@ if tl is not None:
             mean = tl.load(MEANV + head * D + col)
         maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
         step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step = tl.where(
+            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+            9.183549615799121e-41,
+            step.to(tl.float32),
+        ).to(tl.bfloat16)
         step_float = step.to(tl.float32)
-        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
-        level = tl.clamp(
-            libdevice.nearbyint(tl.div_rn(mean, denominator)),
-            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        denominator = tl.where(step_float == 0.0, 1.0, step_float)
+        level = tl.where(
+            step_float == 0.0,
+            0.0,
+            tl.clamp(
+                libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+            ),
         )
         codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
         if row % T == 0:
@@ -1093,21 +1111,9 @@ if tl is not None:
             residual = tl.load(XK + offset) - level * step_float
         else:
             residual = tl.load(XV + offset) - level * step_float
-        centered = residual - tl.sum(residual, 0) * (1.0 / D)
-        variance = tl.sum(centered * centered, 0) * (1.0 / D)
-        rho = tl.sqrt_rn(variance)
-        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
-        regular = tl.div_rn(2.0 * residual, rho)
-        regular_scale = rho * 0.5
-        peak = tl.max(tl.abs(residual), 0)
-        bounded = tl.div_rn(residual, peak)
-        centered_bounded = bounded - tl.sum(bounded, 0) * (1.0 / D)
-        bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 0) * (1.0 / D))
-        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho)
-        bounded_scale = (bounded_rho * 0.5) * peak
-        overflow = tl.abs(rho) > 3.4028234663852886e38
-        normalized = tl.where(overflow, bounded_normalized, regular)
-        scale = tl.where(overflow, bounded_scale, regular_scale)
+        gain = _residual_gain(tl.max(tl.abs(residual), 0))
+        normalized, rho = _normalized_residual(residual, gain, D, 0)
+        scale = tl.div_rn(rho * 0.5, gain)
         if which == 0:
             tl.store(NORMALIZEDK + offset, normalized)
             tl.store(SCALEK + out_row, scale)

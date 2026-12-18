@@ -54,9 +54,15 @@ def _value_contrast_scale(residual, packed, scale, values, book, fit=True):
 
 def _encode_rows(rows, signs, book, bits):
     residual, mean, step = center(unrotate(rows, signs))
-    rho = mx.maximum(mx.std(residual, axis=-1, keepdims=True), 1e-12)
-    scale = (rho / 2.0).astype(mx.bfloat16)
-    return encode(residual, bits, book, rho=rho), scale, mean, step, residual
+    # Rescale before squaring so the residual standard deviation stays in range.
+    peak = mx.max(mx.abs(residual), axis=-1, keepdims=True)
+    gain = mx.where(peak > 2.0**48, 2.0**-80, 1.0)
+    gain = mx.where(peak < 2.0**-32, 2.0**80, gain)
+    conditioned = residual * gain
+    rho = mx.std(conditioned, axis=-1, keepdims=True)
+    safe_rho = mx.where(rho == 0, 1.0, rho)
+    scale = (rho * 0.5 / gain).astype(mx.bfloat16)
+    return encode(conditioned, bits, book, rho=safe_rho), scale, mean, step, residual
 
 
 def _seal_block(block, signs, book, bits, fit):
