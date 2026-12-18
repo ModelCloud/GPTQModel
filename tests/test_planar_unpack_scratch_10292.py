@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 import torch
 
+from gptqmodel.utils import planar_packing
 from gptqmodel.utils.planar_packing import (
     PLANAR_FORMAT_BITS,
     planar_pack_rows,
@@ -101,6 +102,21 @@ def test_planar_unpack_rows_signed_words_match_reference(bits: int, device: str)
 
 
 @pytest.mark.parametrize("bits", PLANAR_FORMAT_BITS)
+def test_planar_unpack_rows_multiple_tiles_match_reference(bits: int, monkeypatch):
+    blocks = 5
+    rows = blocks * bits
+    cols = 7
+    packed = _signed_words(rows, cols)
+    bytes_per_block = 32 * cols * 4
+    # Force two blocks per tile so the loop covers full and partial tiles.
+    monkeypatch.setattr(planar_packing, "_UNPACK_TILE_BYTES", bytes_per_block * 2)
+
+    actual = planar_unpack_rows(packed, bits)
+
+    assert torch.equal(actual, _reference_unpack_rows(packed, bits))
+
+
+@pytest.mark.parametrize("bits", PLANAR_FORMAT_BITS)
 def test_planar_pack_unpack_signed_words_roundtrip(bits: int):
     torch.manual_seed(bits)
     maxq = (1 << bits) - 1
@@ -140,7 +156,9 @@ def test_planar_unpack_rows_bounds_cuda_scratch(bits: int):
     )
     assert result.dtype == torch.int32
     assert result.shape == (4096, cols)
-    assert torch.equal(
-        result[:32].cpu(),
-        _reference_unpack_rows(packed[:bits].cpu(), bits),
-    )
+    for block in (0, result.shape[0] // 64, result.shape[0] // 32 - 1):
+        expected = _reference_unpack_rows(
+            packed[block * bits : (block + 1) * bits].cpu(),
+            bits,
+        )
+        assert torch.equal(result[block * 32 : (block + 1) * 32].cpu(), expected)
