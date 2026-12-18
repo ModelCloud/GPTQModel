@@ -2400,8 +2400,14 @@ class TorchQuantEmbeddings(TorchLinear):
 
     def _dequantize_embedding_row_chunk(self, rows, state, decode_dtype):
         """Decode one bounded batch of packed embedding rows."""
+        if rows.dtype == torch.int64 and rows.is_cuda:
+            # CUDA ``index_select`` narrows int64 indices to int32 in its
+            # small-index path. Gather the group table first so the original
+            # token IDs are bounds-checked before any packed lookup reads them.
+            groups = torch.gather(state["groups"], 0, rows)
+        else:
+            groups = state["groups"].index_select(0, rows)
         codes = self._embedding_row_codes(rows, state)
-        groups = state["groups"].index_select(0, rows)
         scales = self.scales.index_select(0, groups)
         zeros = state["zeros"].index_select(0, groups)
         # The row gather multiplies in the scale dtype too; a half scale that
@@ -2450,7 +2456,9 @@ class TorchQuantEmbeddings(TorchLinear):
 
         CUDA ``index_select`` narrows int64 indices to int32 in its small-index
         path, so an ID such as ``2**32`` would otherwise alias a valid row.
-        Validate the original indices before either decode path reads them.
+        Eager CUDA forwards instead bounds-check through ``torch.gather``,
+        which preserves the original int64 indices without a host
+        synchronization; compiled CUDA keeps this assertion in the graph.
         """
         if input_ids.dtype not in (torch.int32, torch.int64):
             return
@@ -2470,7 +2478,11 @@ class TorchQuantEmbeddings(TorchLinear):
                 dtype=output_dtype,
                 device=self.scales.device,
             )
-        self._validate_embedding_input_ids(input_ids)
+        # Eager CUDA validates the original int64 IDs in the gathers below,
+        # without a host synchronization. Compiled graphs keep the async
+        # assertion so the check cannot be removed as dead code.
+        if not input_ids.is_cuda or dynamo_is_compiling():
+            self._validate_embedding_input_ids(input_ids)
         # Preserve the stored scale while allowing a single round to the
         # embedding's output dtype when storage and compute precision differ.
         decode_dtype = torch.promote_types(self._decode_dtype(), output_dtype)
@@ -2480,7 +2492,13 @@ class TorchQuantEmbeddings(TorchLinear):
         ):
             rows = self._dequantize_embedding_rows(input_ids, decode_dtype)
             return rows.to(output_dtype).reshape(*input_ids.shape, self.out_features)
-        return F.embedding(input_ids, self.dequantize_weight(dtype=decode_dtype)).to(output_dtype)
+        weight = self.dequantize_weight(dtype=decode_dtype)
+        if input_ids.dtype == torch.int64 and input_ids.is_cuda:
+            # ``F.embedding`` reaches ``index_select``, which narrows int64
+            # indices to int32 on CUDA. Gather one column first so the
+            # original IDs are bounds-checked without a host sync.
+            torch.gather(weight[:, 0], 0, input_ids.reshape(-1))
+        return F.embedding(input_ids, weight).to(output_dtype)
 
 
 __all__ = ["TorchLinear", "TorchQuantEmbeddings", "dequantize_model"]
