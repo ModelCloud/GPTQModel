@@ -65,6 +65,49 @@ class _AdmmNumericalFailure(Exception):
         super().__init__(f"{reason}: {detail}" if detail else reason)
 
 
+class _EighTiming:
+    """Elapsed time for one eigendecomposition attempt.
+
+    CUDA/HIP attempts record events on the current stream so timing does not
+    add host synchronization around the factorization. The elapsed time is
+    resolved when diagnostics are assembled, after the eigensolve completed.
+    """
+
+    __slots__ = ("_end_event", "_seconds", "_start_event", "_started")
+
+    def __init__(self, *, cuda: bool) -> None:
+        self._seconds: Optional[float] = None
+        self._started: Optional[float] = None
+        if cuda:
+            self._start_event = torch.cuda.Event(enable_timing=True)
+            self._end_event = torch.cuda.Event(enable_timing=True)
+            self._start_event.record()
+        else:
+            self._start_event = None
+            self._end_event = None
+            self._started = time.perf_counter()
+
+    def stop(self) -> None:
+        if self._start_event is None:
+            self._seconds = time.perf_counter() - self._started
+        else:
+            self._end_event.record()
+
+    def seconds(self) -> float:
+        if self._seconds is None:
+            # Diagnostics are assembled after the solve's host-side checks
+            # have already retired the end event. Only a failed factorization
+            # can still be in flight here.
+            if not self._end_event.query():
+                self._end_event.synchronize()
+            self._seconds = self._start_event.elapsed_time(self._end_event) / 1000.0
+        return self._seconds
+
+
+def _eigh_seconds(durations: Sequence[_EighTiming]) -> float:
+    return sum(duration.seconds() for duration in durations)
+
+
 #: Penalty growth is capped so a very long run cannot overflow the schedule.
 RHO_CAP = 1e6
 
@@ -417,7 +460,7 @@ class ADMMQ(GPTQ):
         return grids
 
     def _admm_weight_solve(
-        self, weight: torch.Tensor, hessian: torch.Tensor, *, eigh_durations: List[float]
+        self, weight: torch.Tensor, hessian: torch.Tensor, *, eigh_durations: List[_EighTiming]
     ) -> Tuple[torch.Tensor, List[_Grid]]:
         """Run the configured grid first, with an optional alternate standard grid."""
 
@@ -486,7 +529,7 @@ class ADMMQ(GPTQ):
             grid_diagnostics,
             grid_selected=best_norm,
             grid_selection_gain=gain,
-            eigh_seconds=sum(eigh_durations),
+            eigh_seconds=_eigh_seconds(eigh_durations),
         )
         self.admmq_diagnostics = best_diagnostics
         return best_quantized, best_grids
@@ -678,7 +721,7 @@ class ADMMQ(GPTQ):
         weight: torch.Tensor,
         hessian: torch.Tensor,
         *,
-        eigh_durations: List[float],
+        eigh_durations: List[_EighTiming],
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, float]:
         """Prepare the system shared by the candidate grids for this layer attempt."""
 
@@ -693,21 +736,18 @@ class ADMMQ(GPTQ):
         hessian_weight = weight_scaled @ hessian_scaled
 
         # Time only the factorization, after the Hessian cast and earlier
-        # work on this worker's stream have completed.
+        # work on this worker's stream have completed. CUDA/HIP timing uses
+        # stream-ordered events so it adds no host synchronization.
         hessian64 = hessian_scaled.to(torch.float64)
         del hessian_scaled
-        stream = torch.cuda.current_stream(hessian64.device) if hessian64.is_cuda else None
-        if stream is not None:
-            stream.synchronize()
-        eigh_start = time.perf_counter()
+        timing = _EighTiming(cuda=hessian64.is_cuda)
         try:
             eigenvalues64, eigenvectors64 = linalg_dispatch("eigh", hessian64)
-            if stream is not None:
-                stream.synchronize()
         except torch._C._LinAlgError as exc:
             raise _AdmmNumericalFailure("eigh_failure", str(exc), iterations=0) from exc
         finally:
-            eigh_durations.append(time.perf_counter() - eigh_start)
+            timing.stop()
+            eigh_durations.append(timing)
         del hessian64
         if not bool(torch.isfinite(eigenvalues64).all()):
             raise _AdmmNumericalFailure("non_finite_eigenvalues", iterations=0)
@@ -1066,7 +1106,7 @@ class ADMMQ(GPTQ):
         inverse_permutation = None
         original_diagonal = None
         # Count factorization time across grid starts and any CPU retry.
-        eigh_durations: List[float] = []
+        eigh_durations: List[_EighTiming] = []
 
         def solve():
             nonlocal inverse_permutation, original_diagonal
@@ -1170,7 +1210,7 @@ class ADMMQ(GPTQ):
                     self.admmq_diagnostics["fallback_reason"] = reason
                     self.admmq_diagnostics["converged"] = False
                     self.admmq_diagnostics["stop_reason"] = "fallback"
-                self.admmq_diagnostics["eigh_seconds"] = sum(eigh_durations) if eigh_durations else None
+                self.admmq_diagnostics["eigh_seconds"] = _eigh_seconds(eigh_durations) if eigh_durations else None
                 result = self._rtn_fallback_after_hessian_failure(blocksize)
                 if not bool(torch.isfinite(result[0]).all()):
                     raise ValueError(
