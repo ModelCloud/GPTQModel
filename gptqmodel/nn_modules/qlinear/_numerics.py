@@ -20,28 +20,28 @@ from ...utils.torch import dynamo_is_compiling
 # preserve the fused bias epilogues for HIP linear/matmul calls below.
 _WIDE_REDUCE_DEVICES = ("cuda",)
 
-# An FP16/BF16/FP32 bias added to an FP32 tensor is widened exactly in the
-# elementwise kernel, so an explicit FP32 copy only allocates and launches a
-# full-width conversion on every forward. A wider stored bias (FP64) keeps the
-# historical narrowing to FP32.
-_FP32_ADD_BIAS_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+# An FP16/BF16/FP32/FP64 bias added to a wider floating tensor is promoted
+# exactly in the elementwise kernel, so an explicit copy only allocates and
+# launches a full-width conversion on every forward. FP64 must keep its dtype:
+# its low bits can survive a cancellation that FP32 would round away.
+_ADD_BIAS_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 
 
 def fp32_bias_operand(
     bias: torch.Tensor, device: torch.device | None = None
 ) -> torch.Tensor:
-    """Return ``bias`` ready to add to an FP32 tensor without a needless copy.
+    """Return ``bias`` ready to add to a wide tensor without a needless copy.
 
-    When ``device`` is supplied an off-device bias is moved there (and widened
-    in the same operation if its dtype needs it). Without ``device`` the bias
-    keeps its current placement, matching the historical ``bias.float()``
-    behavior.
+    FP16/BF16/FP32/FP64 biases keep their dtype so a wider stored bias is
+    never narrowed before the epilogue. When ``device`` is supplied an
+    off-device bias is moved there in the same dtype. Without ``device`` the
+    bias keeps its current placement.
     """
 
-    if bias.dtype in _FP32_ADD_BIAS_DTYPES and (
-        device is None or bias.device == device
-    ):
-        return bias
+    if bias.dtype in _ADD_BIAS_DTYPES:
+        if device is None or bias.device == device:
+            return bias
+        return bias.to(device=device)
     if device is None:
         return bias.float()
     return bias.to(device=device, dtype=torch.float32)
@@ -212,7 +212,7 @@ def _can_fuse_cpu_hip_bias(
 
 
 class _CudaWideMatmul(torch.autograd.Function):
-    """Differentiate a CUDA FP32-output GEMM, whose aten backward is unavailable."""
+    """Differentiate a CUDA wide-reduction GEMM, whose aten backward is unavailable."""
 
     @staticmethod
     def forward(ctx, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None):
@@ -222,6 +222,12 @@ class _CudaWideMatmul(torch.autograd.Function):
         ctx.weight_dtype = weight.dtype
         ctx.bias_shape = None if bias is None else bias.shape
         ctx.bias_dtype = None if bias is None else bias.dtype
+        compute_dtype = torch.promote_types(
+            torch.promote_types(x.dtype, weight.dtype), torch.float32
+        )
+        if bias is not None:
+            compute_dtype = torch.promote_types(compute_dtype, bias.dtype)
+        ctx.compute_dtype = compute_dtype
         # Keep only the low-precision operands needed by backward. In particular,
         # a bias-only gradient must not hold a dequantized weight until backward.
         ctx.save_for_backward(x if weight.requires_grad else None, weight if x.requires_grad else None)
@@ -230,30 +236,41 @@ class _CudaWideMatmul(torch.autograd.Function):
         reshape_bias = (
             bias is not None and bias.dim() != 1 and bias.shape != flat_shape
         )
-        if bias is None:
-            output = torch.mm(flat_x, weight, out_dtype=torch.float32)
-        elif reshape_bias:
-            # The bias broadcasts against the original batched output. A
-            # flattened activation cannot express that layout in ``addmm``.
-            output = torch.mm(flat_x, weight, out_dtype=torch.float32)
-            output = output.reshape(ctx.input_shape[:-1] + (ctx.output_features,))
-            output = output + fp32_bias_operand(bias)
-        elif dynamo_is_compiling():
-            # Inductor cannot lower `addmm(..., out_dtype=...)` (torch 2.15
-            # raises `tuned_addmm() takes 3 positional arguments but 4 were
-            # given`), which breaks a compiled static-cache decode. Keep the
-            # wide GEMM and add the FP32 bias as a separate elementwise op.
-            output = (
-                torch.mm(flat_x, weight, out_dtype=torch.float32)
-                + fp32_bias_operand(bias)
-            )
+        if compute_dtype == torch.float32:
+            if bias is None:
+                output = torch.mm(flat_x, weight, out_dtype=torch.float32)
+            elif reshape_bias:
+                # The bias broadcasts against the original batched output. A
+                # flattened activation cannot express that layout in ``addmm``.
+                output = torch.mm(flat_x, weight, out_dtype=torch.float32)
+                output = output.reshape(ctx.input_shape[:-1] + (ctx.output_features,))
+                output = output + fp32_bias_operand(bias)
+            elif dynamo_is_compiling():
+                # Inductor cannot lower `addmm(..., out_dtype=...)` (torch 2.15
+                # raises `tuned_addmm() takes 3 positional arguments but 4 were
+                # given`), which breaks a compiled static-cache decode. Keep the
+                # wide GEMM and add the FP32 bias as a separate elementwise op.
+                output = (
+                    torch.mm(flat_x, weight, out_dtype=torch.float32)
+                    + fp32_bias_operand(bias)
+                )
+            else:
+                output = torch.addmm(
+                    _addmm_fp32_bias(bias, flat_x),
+                    flat_x,
+                    weight,
+                    out_dtype=torch.float32,
+                )
         else:
-            output = torch.addmm(
-                _addmm_fp32_bias(bias, flat_x),
-                flat_x,
-                weight,
-                out_dtype=torch.float32,
+            output = torch.mm(
+                flat_x.to(compute_dtype), weight.to(compute_dtype)
             )
+            if bias is not None:
+                if reshape_bias:
+                    output = output.reshape(
+                        ctx.input_shape[:-1] + (ctx.output_features,)
+                    )
+                output = output + bias
         # Return the 2-D product, never a view: a `Function` output that is a
         # view cannot be modified in-place by the caller, which is what PEFT's
         # AdaLoRA wrapper does (`result += output`). The caller reshapes
@@ -265,20 +282,38 @@ class _CudaWideMatmul(torch.autograd.Function):
         saved_x, saved_weight = ctx.saved_tensors
         grad = grad_output.reshape(-1, ctx.output_features)
         grad_x = grad_weight = grad_bias = None
-        if ctx.needs_input_grad[0]:
-            grad_x = torch.mm(grad, saved_weight.t(), out_dtype=torch.float32)
-            grad_x = grad_x.to(ctx.x_dtype).reshape(ctx.input_shape)
-        if ctx.needs_input_grad[1]:
-            flat_x = saved_x.reshape(-1, saved_x.shape[-1])
-            grad_weight = torch.mm(flat_x.t(), grad, out_dtype=torch.float32).to(ctx.weight_dtype)
-        if ctx.needs_input_grad[2]:
-            output_shape = ctx.input_shape[:-1] + (ctx.output_features,)
-            grad_bias = (
-                grad_output.reshape(output_shape)
-                .float()
-                .sum_to_size(ctx.bias_shape)
-                .to(ctx.bias_dtype)
-            )
+        if ctx.compute_dtype == torch.float32:
+            if ctx.needs_input_grad[0]:
+                grad_x = torch.mm(grad, saved_weight.t(), out_dtype=torch.float32)
+                grad_x = grad_x.to(ctx.x_dtype).reshape(ctx.input_shape)
+            if ctx.needs_input_grad[1]:
+                flat_x = saved_x.reshape(-1, saved_x.shape[-1])
+                grad_weight = torch.mm(flat_x.t(), grad, out_dtype=torch.float32).to(ctx.weight_dtype)
+            if ctx.needs_input_grad[2]:
+                output_shape = ctx.input_shape[:-1] + (ctx.output_features,)
+                grad_bias = (
+                    grad_output.reshape(output_shape)
+                    .float()
+                    .sum_to_size(ctx.bias_shape)
+                    .to(ctx.bias_dtype)
+                )
+        else:
+            grad_wide = grad.to(ctx.compute_dtype)
+            if ctx.needs_input_grad[0]:
+                grad_x = torch.mm(
+                    grad_wide, saved_weight.to(ctx.compute_dtype).t()
+                ).to(ctx.x_dtype).reshape(ctx.input_shape)
+            if ctx.needs_input_grad[1]:
+                flat_x = saved_x.reshape(-1, saved_x.shape[-1]).to(ctx.compute_dtype)
+                grad_weight = torch.mm(flat_x.t(), grad_wide).to(ctx.weight_dtype)
+            if ctx.needs_input_grad[2]:
+                output_shape = ctx.input_shape[:-1] + (ctx.output_features,)
+                grad_bias = (
+                    grad_output.reshape(output_shape)
+                    .to(ctx.compute_dtype)
+                    .sum_to_size(ctx.bias_shape)
+                    .to(ctx.bias_dtype)
+                )
         return grad_x, grad_weight, grad_bias
 
 
@@ -321,7 +356,7 @@ def _reshape_reduced_owned(
 def matmul_fp32_reduce(
     x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
 ) -> torch.Tensor:
-    """Keep the CUDA reduction and optional bias in FP32 until output rounding.
+    """Keep the CUDA reduction and optional bias wide until output rounding.
 
     ``weight`` is the ``[in_features, out_features]`` operand of the 2-D
     product. A bias stored wider than the activation dtype is never narrowed
@@ -329,7 +364,10 @@ def matmul_fp32_reduce(
     round away) the partial sum before such a bias cancels it, so those calls
     use the same FP32 epilogue as :func:`linear_fp32_reduce`.
     """
-    wide_bias = linear_needs_wide_bias(x, bias)
+    wide_bias = linear_needs_wide_bias(x, bias) or (
+        bias is not None
+        and _FLOAT_WIDTH.get(bias.dtype, 3) > _FLOAT_WIDTH.get(x.dtype, 3)
+    )
     if wide_bias and (not _wants_fp32_reduce(x) or autocast_active(x.device.type)):
         # Autocast narrows the GEMM operands, so its unfused expression would
         # round the product before a wide bias cancels it.
@@ -346,6 +384,25 @@ def matmul_fp32_reduce(
         # product, so the same FP32 epilogue runs under autocast and adds the
         # stored bias once before the single output rounding.
         flat_x = x.reshape(-1, x.shape[-1])
+        compute_dtype = torch.promote_types(
+            torch.promote_types(x.dtype, weight.dtype), torch.float32
+        )
+        if bias is not None:
+            compute_dtype = torch.promote_types(compute_dtype, bias.dtype)
+        if compute_dtype == torch.float64:
+            wide_x = flat_x.to(compute_dtype)
+            wide_weight = weight.to(compute_dtype)
+            if bias is not None and (bias.dim() == 1 or bias.shape == shape):
+                flat_bias = (
+                    bias if bias.dim() == 1 else bias.reshape(-1, weight.shape[-1])
+                )
+                output = torch.mm(wide_x, wide_weight) + flat_bias
+            elif bias is not None:
+                output = torch.mm(wide_x, wide_weight).reshape(shape) + bias
+                return output.to(x.dtype)
+            else:
+                output = torch.mm(wide_x, wide_weight)
+            return _reshape_reduced(output.to(x.dtype), shape)
         if bias is not None and (bias.dim() == 1 or bias.shape == shape):
             flat_bias = bias if bias.dim() == 1 else bias.reshape(-1, weight.shape[-1])
             if dynamo_is_compiling():
@@ -397,7 +454,7 @@ def matmul_fp32_reduce(
 def linear_wide_bias(
     x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
 ) -> torch.Tensor:
-    """Multiply, add the stored bias in FP32, and round once to the output dtype.
+    """Multiply, add the stored bias in the widest operand dtype, and round once.
 
     Callers select this path when the bias must not be narrowed to the
     activation dtype first. Two cases need it:
@@ -420,6 +477,11 @@ def linear_wide_bias(
     bias_addend = None if bias is None else fp32_bias_operand(bias)
     weight_t = weight.t()
     wide_autograd = _needs_wide_autograd(x, weight, bias)
+    compute_dtype = torch.promote_types(
+        torch.promote_types(flat_x.dtype, weight_t.dtype), torch.float32
+    )
+    if bias_addend is not None:
+        compute_dtype = torch.promote_types(compute_dtype, bias_addend.dtype)
     # A bias that does not broadcast against the flattened 2-D product (for
     # example a per-token bias over a 3-D input) must be added after reshaping,
     # where the original broadcast shape applies.
@@ -436,17 +498,14 @@ def linear_wide_bias(
         if (
             x.device.type == "cuda"
             and not wide_autograd
+            and compute_dtype == torch.float32
             and flat_x.dtype == weight_t.dtype
             and flat_x.dtype in (torch.float16, torch.bfloat16)
         ):
             output = torch.mm(flat_x, weight_t, out_dtype=torch.float32)
         else:
-            # Never narrow below FP32: the low-precision operands are widened for
-            # the reduction, exactly as the previous ``.float()`` pair did, and
-            # only an already-wider operand keeps its precision.
-            compute_dtype = torch.promote_types(
-                torch.promote_types(flat_x.dtype, weight_t.dtype), torch.float32
-            )
+            # Never narrow below FP32 or the stored bias dtype: an FP64 bias
+            # must accumulate in FP64 so cancellation keeps its low bits.
             output = torch.mm(flat_x.to(compute_dtype), weight_t.to(compute_dtype))
         if bias_addend is not None:
             if reshape_bias:
@@ -593,9 +652,12 @@ def _fused_addmm(
 
 
 def linear_fp32_reduce(x, weight, bias=None):
-    if linear_needs_wide_bias(x, bias):
+    if linear_needs_wide_bias(x, bias) or (
+        bias is not None
+        and _FLOAT_WIDTH.get(bias.dtype, 3) > _FLOAT_WIDTH.get(x.dtype, 3)
+    ):
         # A bias that cannot be represented in the activation dtype must be
-        # added after the product in FP32, never narrowed first.
+        # added after the product in a wide accumulator, never narrowed first.
         return linear_wide_bias(x, weight, bias)
     bias = promote_bias(x, bias)
     if _wants_fp32_reduce(x):
