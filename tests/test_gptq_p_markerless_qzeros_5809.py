@@ -258,12 +258,15 @@ def test_model_loader_marks_gptq_p_runtime_as_logical(tmp_path):
         dtype=torch.float16,
         local_files_only=True,
     )
-    name = "model.layers.0.self_attn.q_proj"
-    module = model.model.get_submodule(name)
+    # The Transformers fixture keeps the released ``q_proj`` checkpoint key,
+    # while the GPT-QModel Llama port registers the canonical ``q`` module.
+    source_name = "model.layers.0.self_attn.q_proj"
+    runtime_name = "model.layers.0.self_attn.q"
+    module = model.model.get_submodule(runtime_name)
     assert isinstance(module, TorchLinear)
     assert module._checkpoint_format_on_disk == FORMAT.GPTQ_P
     assert module.qzero_format() == 2
     assert module._buffers["qzeros_format"].item() == 2
     assert int(module.state_dict()["qzeros_format"]) == 2
-    assert torch.equal(module.qzeros, state[f"{name}.qzeros"])
+    assert torch.equal(module.qzeros, state[f"{source_name}.qzeros"])
     _assert_logical(module, 8)
