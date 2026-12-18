@@ -12,6 +12,23 @@ _GRID_DEVICES = ["cpu", pytest.param(
 )]
 
 
+def _scale_clip_bound(bound: torch.Tensor, factor: float) -> torch.Tensor:
+    """Shrink a clip bound with one FP32 multiply and one final rounding.
+
+    Multiplying a half-precision tensor by a Python scalar is backend-defined:
+    HIP rounds the scalar into the tensor dtype before multiplying, while CUDA
+    and CPU keep the product in FP32. The production clip grid multiplies by
+    an FP32 factor tensor and rounds the result once, so make the oracle's
+    rounding order explicit and device-independent.
+    """
+    compute_dtype = (
+        torch.float32
+        if bound.dtype in (torch.float16, torch.bfloat16)
+        else bound.dtype
+    )
+    return (bound.to(compute_dtype) * factor).to(bound.dtype)
+
+
 def _sequential_clip_grid(qcfg, w, input_feat, n_grid=20, max_shrink=0.5):
     """Independent scalar-grid oracle, including low-precision arithmetic.
 
@@ -35,7 +52,7 @@ def _sequential_clip_grid(qcfg, w, input_feat, n_grid=20, max_shrink=0.5):
     )
     original_output = (x_score * w.to(score_dtype)).sum(-1)
     for step in range(int(n_grid * max_shrink)):
-        bound = original_bound * (1 - step / n_grid)
+        bound = _scale_clip_bound(original_bound, 1 - step / n_grid)
         clipped = torch.clamp(w, -bound, bound)
         wide = torch.float64
         if qcfg.sym:
@@ -249,7 +266,7 @@ def _legacy_clip(processor: AWQProcessor, w: torch.Tensor, input_feat: torch.Ten
         input_feat = input_feat.to(w_chunk.device)
         org_out = (input_feat * w_chunk).sum(dim=-1)
         for i_s in range(int(0.5 * 20)):
-            max_val = org_max_val * (1 - i_s / 20)
+            max_val = _scale_clip_bound(org_max_val, 1 - i_s / 20)
             min_val = -max_val
             cur_w = torch.clamp(w_chunk, min_val, max_val)
             q_w = processor.pseudo_quantize_tensor(cur_w)[0]
