@@ -275,13 +275,13 @@ def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
     _tiny_source(source)
     target = torch.device(device, 0) if device == "cuda" else torch.device(device)
     calls = []
-    solve = nvfp4._damped_inverse_factor
+    solve = nvfp4._solve_factor
 
     def record(hessian, damping):
         calls.append(hessian.device)
         return solve(hessian, damping)
 
-    monkeypatch.setattr(nvfp4, "_damped_inverse_factor", record)
+    monkeypatch.setattr(nvfp4, "_solve_factor", record)
 
     def quantize():
         # The expected counts are for one compute device. A shared cohort
