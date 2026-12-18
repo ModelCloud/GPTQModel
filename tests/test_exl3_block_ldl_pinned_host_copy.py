@@ -6,6 +6,7 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from gptqmodel.exllamav3.modules.quant.exl3_lib import quantize
 from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import block_ldl, finalize_capture_H
 from gptqmodel.utils.p2p import copy_tensor_to, safe_module_to, safe_move_to
 
@@ -48,19 +49,20 @@ def test_block_ldl_host_copy(gb10, monkeypatch, fail_solver):
     gpu = hessian.cuda()
     failures = []
     if fail_solver:
-        solver = getattr(torch.linalg, fail_solver)
+        real_dispatch = quantize.linalg_dispatch
 
-        def fail_on_gpu(tensor, *args, **kwargs):
-            if tensor.is_cuda:
-                failures.append(True)
+        def fail_on_gpu(name, *args, **kwargs):
+            tensor = args[0] if args else None
+            if name == fail_solver and tensor is not None and tensor.is_cuda:
+                failures.append(name)
                 raise torch.OutOfMemoryError("out of memory")
-            return solver(tensor, *args, **kwargs)
+            return real_dispatch(name, *args, **kwargs)
 
-        monkeypatch.setattr(torch.linalg, fail_solver, fail_on_gpu)
+        monkeypatch.setattr(quantize, "linalg_dispatch", fail_on_gpu)
 
     with PinnedD2HOnly():
         factor, host = block_ldl(gpu, 16, False)
-    assert len(failures) == int(fail_solver is not None)
+    assert failures == ([fail_solver] if fail_solver else [])
     assert torch.equal(hessian, host)
     assert factor.is_cuda and torch.isfinite(factor).all()
 
