@@ -335,7 +335,21 @@ def test_gptq_save_declares_definition_excluded_gate_for_plain_hf(tmp_path):
         name for name, module in wrapper.model.named_modules() if isinstance(module, BaseQuantLinear)
     }
     assert quantized
-    assert quantized <= set(flat), sorted(quantized - set(flat))[:8]
+    expected_flat = {
+        f"model.layers.{index}.conv.{leaf}"
+        for index in (0,) for leaf in ("in_proj", "out_proj")
+    }
+    expected_flat |= {
+        f"model.layers.{index}.self_attn.{leaf}"
+        for index in (1, 2)
+        for leaf in ("q_proj", "k_proj", "v_proj", "o_proj")
+    }
+    expected_flat |= {
+        f"model.layers.{index}.feed_forward.{leaf}"
+        for index in range(3)
+        for leaf in ("w1", "w2", "w3")
+    }
+    assert set(flat) == expected_flat
 
     # Only attention layers own the sigmoid gate; layer 0 is a conv layer.
     gates = {f"model.layers.{index}.self_attn.g_proj" for index in (1, 2)}
@@ -347,6 +361,18 @@ def test_gptq_save_declares_definition_excluded_gate_for_plain_hf(tmp_path):
     state = {}
     for shard in saved.glob("*.safetensors"):
         state.update(load_file(str(shard)))
+    assert "model.embed_tokens.weight" in state
+    assert "model.token_embedding.weight" not in state
+    for index in (1, 2):
+        for leaf in ("q_proj", "k_proj", "v_proj", "o_proj"):
+            assert f"model.layers.{index}.self_attn.{leaf}.qweight" in state
+        assert f"model.layers.{index}.self_attn.g_proj.weight" in state
+        assert f"model.layers.{index}.self_attn.g_proj.qweight" not in state
+    for index in range(3):
+        for leaf in ("w1", "w2", "w3"):
+            assert f"model.layers.{index}.feed_forward.{leaf}.qweight" in state
+        assert not any(key.startswith(f"model.layers.{index}.mlp.") for key in state)
+        assert not any(key.startswith(f"model.layers.{index}.self_attn.q.") for key in state)
     for gate in gates:
         assert f"{gate}.weight" in state
         assert f"{gate}.qweight" not in state
@@ -360,6 +386,7 @@ def test_gptq_save_declares_definition_excluded_gate_for_plain_hf(tmp_path):
         assert type(module) is nn.Linear, f"plain HF quantized the excluded gate: {gate}"
         assert not hasattr(module, "qweight")
     assert hasattr(plain.model.layers[1].self_attn.q_proj, "qweight")
+    assert hasattr(plain.model.layers[1].feed_forward.w1, "qweight")
     assert not marker.exists()
 
 
