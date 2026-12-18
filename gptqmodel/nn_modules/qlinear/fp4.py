@@ -362,7 +362,12 @@ class TorchFP4Linear(ForwardDtypeLockMixin, nn.Module):
         product, so no expanded weight survives the call.
         """
 
-        compute_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+        compute_dtype = (
+            torch.float64
+            if x.dtype == torch.float64
+            or (isinstance(bias, torch.Tensor) and bias.dtype == torch.float64)
+            else torch.float32
+        )
         if self.weight.dim() != 2:
             # A pack without the ``[out_features, in_features / 2]`` layout has
             # no output-channel axis to tile; decode it in one piece.

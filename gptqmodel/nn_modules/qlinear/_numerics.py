@@ -567,7 +567,7 @@ def needs_wide_bias_epilogue(bias: torch.Tensor | None, activation_dtype: torch.
 
     return (
         bias is not None
-        and activation_dtype in (torch.float16, torch.bfloat16)
+        and activation_dtype in (torch.float16, torch.bfloat16, torch.float32)
         and bias.dtype != activation_dtype
         and _FLOAT_WIDTH.get(bias.dtype, 3) >= _FLOAT_WIDTH.get(activation_dtype, 3)
     )

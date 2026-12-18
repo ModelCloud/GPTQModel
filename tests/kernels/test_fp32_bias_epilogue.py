@@ -11,8 +11,10 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel.nn_modules.qlinear._numerics import (
     linear_fp32_reduce,
+    linear_needs_wide_bias,
     linear_wide_bias,
     matmul_fp32_reduce,
+    needs_wide_bias_epilogue,
 )
 from gptqmodel.nn_modules.qlinear.exllamav2_awq import AwqExllamaV2Linear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -117,6 +119,54 @@ def test_linear_wide_bias_does_not_narrow_fp64_bias(dtype):
     expected = (x.double() @ weight.double().t() + bias).to(dtype)
 
     actual = linear_wide_bias(x, weight, bias)
+
+    assert actual.dtype is dtype
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+def test_fp64_bias_needs_wide_epilogue_for_fp32_activation():
+    bias = torch.tensor([-(1.0 + 2.0**-24)], dtype=torch.float64)
+    x = torch.ones((1, 1), dtype=torch.float32)
+
+    assert needs_wide_bias_epilogue(bias, torch.float32)
+    assert linear_needs_wide_bias(x, bias)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_torch_linear_cpu_preserves_fp64_bias(dtype):
+    in_features = out_features = 32
+    linear = torch.nn.Linear(in_features, out_features, bias=True)
+    linear.weight.data.fill_(1.0)
+    linear.bias.data.zero_()
+    module = TorchLinear(
+        bits=4,
+        group_size=32,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=True,
+        format=FORMAT.GPTQ_V2,
+    )
+    module.pack_block(
+        linear,
+        torch.ones((out_features, 1)),
+        torch.zeros((out_features, 1)),
+        torch.zeros(in_features, dtype=torch.int32),
+    )
+    module = module.eval()
+    module._rocm_gemv_enabled = False
+    module._rocm_gemm_enabled = False
+    bias = torch.full((out_features,), -(1.0 + 2.0**-24), dtype=torch.float64)
+    module.register_buffer("bias", bias)
+    x = torch.zeros((1, in_features), dtype=dtype)
+    x[0, 0] = 1.0
+    expected = (
+        x.double() @ torch.ones((in_features, out_features), dtype=torch.float64) + bias
+    ).to(dtype)
+
+    with torch.inference_mode():
+        actual = module(x)
 
     assert actual.dtype is dtype
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)

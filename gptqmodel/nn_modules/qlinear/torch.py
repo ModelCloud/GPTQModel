@@ -1017,7 +1017,15 @@ class TorchLinear(PackableQuantLinear):
                 if weights.dtype == x.dtype and bias.dtype == x.dtype:
                     out = torch.addmm(bias, x, weights)
                 else:
-                    out = torch.addmm(bias.float(), x.float(), weights.float()).to(x.dtype)
+                    compute_dtype = torch.promote_types(
+                        torch.promote_types(torch.float32, bias.dtype),
+                        torch.promote_types(x.dtype, weights.dtype),
+                    )
+                    out = torch.addmm(
+                        bias.to(compute_dtype),
+                        x.to(compute_dtype),
+                        weights.to(compute_dtype),
+                    ).to(x.dtype)
             out = out.reshape(out_shape)
         else:
             if weights.device != x.device or weights.dtype != x.dtype:
