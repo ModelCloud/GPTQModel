@@ -4,6 +4,10 @@
 
 import json
 import math
+import subprocess
+import sys
+import warnings
+from pathlib import Path
 
 import pytest
 import torch
@@ -307,15 +311,9 @@ def test_embedding_row_decode_matrix_covers_declared_support():
     }
 
 
-DEVICES = [
-    "cpu",
-    pytest.param(
-        "cuda",
-        marks=pytest.mark.skipif(
-            not torch.cuda.is_available(), reason="accelerator required"
-        ),
-    ),
-]
+requires_accelerator = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="accelerator required"
+)
 
 
 def _small_row_decode_embedding(device):
@@ -325,7 +323,6 @@ def _small_row_decode_embedding(device):
     return module.to(device)
 
 
-@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize(
     "invalid_ids",
     [
@@ -337,8 +334,8 @@ def _small_row_decode_embedding(device):
         [0, -1, 1],
     ],
 )
-def test_embedding_row_decode_rejects_out_of_range_ids(device, invalid_ids):
-    module = _small_row_decode_embedding(device)
+def test_embedding_row_decode_rejects_out_of_range_ids(invalid_ids):
+    module = _small_row_decode_embedding("cpu")
     reference = module.dequantize_weight()
 
     dequant_calls = []
@@ -348,36 +345,127 @@ def test_embedding_row_decode_rejects_out_of_range_ids(device, invalid_ids):
         original(*args, **kwargs),
     )[1]
 
-    valid_ids = torch.tensor([[0, 1, 511]], dtype=torch.int64, device=device)
+    valid_ids = torch.tensor([[0, 1, 511]], dtype=torch.int64)
     torch.testing.assert_close(
         module(valid_ids), F.embedding(valid_ids, reference), rtol=0, atol=0
     )
     assert dequant_calls == []
 
     with pytest.raises(IndexError, match="index out of range in self"):
-        module(torch.tensor(invalid_ids, dtype=torch.int64, device=device))
+        module(torch.tensor(invalid_ids, dtype=torch.int64))
     assert dequant_calls == []
 
 
-@pytest.mark.parametrize("device", DEVICES)
-def test_embedding_rejects_out_of_range_int32_ids(device):
-    module = _small_row_decode_embedding(device)
+def test_embedding_rejects_out_of_range_int32_ids():
+    module = _small_row_decode_embedding("cpu")
     with pytest.raises(IndexError, match="index out of range in self"):
-        module(torch.tensor([0, 512, 1], dtype=torch.int32, device=device))
+        module(torch.tensor([0, 512, 1], dtype=torch.int32))
 
 
-@pytest.mark.parametrize("device", DEVICES)
-def test_embedding_full_table_rejects_out_of_range_int64_ids(device):
+def test_embedding_full_table_rejects_out_of_range_int64_ids():
     # More lookups than vocabulary rows selects the whole-table F.embedding
-    # path on CPU; the small table stays below the accelerator row-decode
-    # threshold on CUDA. Both paths must reject IDs that wrap in int32.
-    module = _small_row_decode_embedding(device)
+    # path on CPU. Both decode paths must reject IDs that wrap in int32.
+    module = _small_row_decode_embedding("cpu")
     module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 1 << 60
-    input_ids = torch.full((513,), 1, dtype=torch.int64, device=device)
+    input_ids = torch.full((513,), 1, dtype=torch.int64)
     input_ids[1] = 2**32
 
     with pytest.raises(IndexError, match="index out of range in self"):
         module(input_ids)
+
+
+@pytest.mark.parametrize(
+    ("bits", "fmt"),
+    [
+        (3, FORMAT.GPTQ_V2),
+        (5, FORMAT.GPTQ_P),
+        (8, FORMAT.GPTQ_P),
+    ],
+)
+@pytest.mark.parametrize("invalid_id", [512, -1, 2**32])
+def test_embedding_packed_layouts_reject_out_of_range_ids(bits, fmt, invalid_id):
+    module = _pack_embedding(bits, fmt, vocab=512, dim=64).to(torch.float16)
+    module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 0
+
+    with pytest.raises(IndexError, match="index out of range in self"):
+        module(torch.tensor([0, invalid_id, 1], dtype=torch.int64))
+
+
+_ACCELERATOR_REJECTION_SCRIPT = """
+import sys
+import torch
+
+from gptqmodel.nn_modules.qlinear.torch import TorchQuantEmbeddings
+from gptqmodel.quantization import FORMAT
+
+mode = sys.argv[1]
+device = torch.device("cuda:0")
+module = TorchQuantEmbeddings(
+    bits=4,
+    group_size=32,
+    sym=False,
+    desc_act=False,
+    in_features=512,
+    out_features=64,
+    bias=False,
+    format=FORMAT.GPTQ_V2,
+    compile=False,
+).to(device).eval()
+with torch.no_grad():
+    module.qweight.fill_(0x1234567)
+    module.qzeros.zero_()
+    module.scales.fill_(0.5)
+module.post_init()
+module._triton_dequant_enabled = False
+module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 0 if mode == "row" else 1 << 60
+print("READY", flush=True)
+with torch.no_grad():
+    module(torch.tensor([0, 2**32, 1], dtype=torch.int64, device=device))
+torch.cuda.synchronize()
+print("UNEXPECTED_SUCCESS", flush=True)
+"""
+
+
+@requires_accelerator
+@pytest.mark.parametrize("mode", ["row", "table"])
+def test_embedding_accelerator_rejects_out_of_range_ids(mode):
+    # The device-side bounds check poisons the accelerator context, so run
+    # the invalid lookup in a child process instead of the pytest worker.
+    result = subprocess.run(
+        [sys.executable, "-c", _ACCELERATOR_REJECTION_SCRIPT, mode],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert "READY" in result.stdout
+    assert "UNEXPECTED_SUCCESS" not in result.stdout
+    assert result.returncode != 0
+
+
+@requires_accelerator
+@pytest.mark.parametrize("row_decode", [True, False])
+def test_embedding_eager_forward_is_sync_free_on_accelerator(row_decode):
+    module = _small_row_decode_embedding("cuda")
+    if not row_decode:
+        module.EMBEDDING_ROW_DECODE_MIN_TABLE_BYTES = 1 << 60
+    input_ids = torch.tensor([[0, 1, 511]], dtype=torch.int64, device="cuda")
+
+    with torch.no_grad():
+        module(input_ids)
+    torch.cuda.synchronize()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        torch.cuda.set_sync_debug_mode("error")
+    try:
+        with torch.no_grad():
+            output = module(input_ids)
+    finally:
+        torch.cuda.set_sync_debug_mode("default")
+
+    assert output.shape == (1, 3, 128)
 
 
 def test_embedding_row_decode_keeps_packed_storage(monkeypatch):
