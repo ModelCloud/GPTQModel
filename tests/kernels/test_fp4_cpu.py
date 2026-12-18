@@ -231,6 +231,46 @@ def test_fp4_cpu_forward_promotes_narrow_bias(activation_dtype):
     torch.testing.assert_close(output, oracle, rtol=2e-3, atol=2e-3)
 
 
+@pytest.mark.parametrize("activation_dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_fp4_cpu_forward_preserves_fp64_bias(activation_dtype):
+    """An FP64 bias must not be narrowed before it cancels the FP32 product."""
+
+    expected_value = -(2.0**-24)
+    module = _make_cancellation_linear(
+        bias_dtype=torch.float64,
+        bias_value=-(16 * _FP4_WEIGHT_VALUE + 2.0**-24),
+    )
+    x = torch.full((1, 16), 1.0, dtype=activation_dtype)
+
+    with torch.inference_mode():
+        output = module(x)
+
+    assert output.dtype is activation_dtype
+    torch.testing.assert_close(
+        output, torch.tensor([[expected_value]], dtype=activation_dtype), rtol=0, atol=0
+    )
+
+
+def test_fp4_cpu_wide_forward_preserves_fp64_bias(monkeypatch):
+    """The tiled wide fallback must accumulate in FP64 for an FP64 bias."""
+
+    expected_value = -(2.0**-24)
+    module = _make_cancellation_linear(
+        bias_dtype=torch.float64,
+        bias_value=-(16 * _FP4_WEIGHT_VALUE + 2.0**-24),
+    )
+    monkeypatch.setattr(module, "_cpu_narrow_decode_decidable", lambda dtype: False)
+    x = torch.full((1, 16), 1.0, dtype=torch.float16)
+
+    with torch.inference_mode():
+        output = module(x)
+
+    assert output.dtype is torch.float16
+    torch.testing.assert_close(
+        output, torch.tensor([[expected_value]], dtype=torch.float16), rtol=0, atol=0
+    )
+
+
 def test_fp4_representable_fp32_bias_uses_narrow_epilogue():
     """A wide bias whose values fit the activation dtype must not force the FP32 path.
 
