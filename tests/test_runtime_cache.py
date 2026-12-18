@@ -37,6 +37,22 @@ def test_dynamic_cache_update_matches_framework():
     assert isinstance(theirs, cache.Cache)
 
 
+def test_custom_cache_subclasses_resolve_to_nearest_framework_base():
+    class CustomDynamicCache(cache.DynamicCache):
+        pass
+
+    class CustomCache(cache.Cache):
+        pass
+
+    dynamic = CustomDynamicCache()
+    assert isinstance(dynamic, framework.Cache)
+    assert isinstance(dynamic, framework.DynamicCache)
+
+    plain = CustomCache(layers=[])
+    assert isinstance(plain, framework.Cache)
+    assert not isinstance(plain, framework.DynamicCache)
+
+
 def test_static_cache_matches_framework_for_package_config():
     config = PreTrainedConfig(
         num_hidden_layers=2,
