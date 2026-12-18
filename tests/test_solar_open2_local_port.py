@@ -373,8 +373,8 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
     path = tmp_path / "source"
     source = tiny_model(kda_use_full_proj=full_proj, first_k_dense_replace=int(dense_first))
     for layer in source.model.layers:
-        if hasattr(layer.mlp, "gate"):
-            layer.mlp.gate.e_score_correction_bias.copy_(
+        if hasattr(layer.mlp, "router"):
+            layer.mlp.router.e_score_correction_bias.copy_(
                 torch.tensor([0.000300013, -0.000500017, 0.000700019, -0.000900023])
             )
     source.save_pretrained(path)
@@ -406,10 +406,10 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
     assert packed == expected
     assert len(packed) == (27 if dense_first else 40 if full_proj else 39)
     searched = {(int(row["layer"]), str(row["module"])) for row in wrapper.quant_log if row["loss"] != "not applicable"}
-    assert {(0, "self_attn.q_proj"), (1, "self_attn.q_proj"), (1, "mlp.shared_experts.gate_proj")} <= searched
+    assert {(0, "self_attn.q"), (1, "self_attn.q"), (1, "mlp.shared_experts.gate")} <= searched
     # AWQ folds into both decoder norms and compensates the dense consumers
     # that read the same normed input (router and KDA decay/beta/gate inputs).
-    folded = ("input_layernorm.weight", "post_attention_layernorm.weight", "mlp.gate.weight",
+    folded = ("input_layernorm.weight", "post_attention_layernorm.weight", "mlp.router.weight",
               "self_attn.b_proj.weight", "self_attn.f_proj.weight", "self_attn.f_a_proj.weight",
               "self_attn.g_a_proj.weight")
     before = {k: v.detach().clone() for k, v in wrapper.model.state_dict().items()}
@@ -437,6 +437,40 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
             assert torch.equal(before[key], after[key]), key
         with torch.no_grad():
             torch.testing.assert_close(wrapper.model(ids, use_cache=False).logits, logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_half_precision_load_keeps_router_fp32_and_narrows_mlp_gates(tmp_path, dtype):
+    from gptqmodel import BACKEND, GPTQModel
+
+    path = tmp_path / "source"
+    source = tiny_model(first_k_dense_replace=0)
+    preserved = 1.0 + 2**-12
+    router_weights = {}
+    gate_weights = {}
+    with torch.no_grad():
+        for name, parameter in source.named_parameters():
+            if name.endswith(".router.weight"):
+                parameter[0, 0] = preserved
+                router_weights[name] = parameter.detach().clone()
+            elif name.endswith(".gate.weight"):
+                parameter[0, 0] = preserved
+                gate_weights[name] = parameter.detach().clone()
+    assert router_weights
+    assert any(".experts." in name for name in gate_weights)
+    assert any(".shared_experts." in name for name in gate_weights)
+    source.save_pretrained(path)
+    write_tokenizer(path)
+
+    wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
+    loaded = dict(wrapper.model.named_parameters())
+    for name, expected in router_weights.items():
+        assert loaded[name].dtype == torch.float32, name
+        assert torch.equal(loaded[name], expected), name
+    for name, expected in gate_weights.items():
+        assert loaded[name].dtype == dtype, name
+        assert torch.equal(loaded[name], expected.to(dtype)), name
+    assert loaded["lm_head.weight"].dtype == dtype
 
 
 @pytest.mark.parametrize(
