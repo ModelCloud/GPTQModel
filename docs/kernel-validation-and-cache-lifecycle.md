@@ -33,6 +33,17 @@ requires group size 128 and output widths divisible by its 128-column prefill
 tile. The current flow fails during selection, so AUTO can continue to the next
 compatible backend.
 
+### Shape-blind GPTQ selection
+
+The HF bridge can select AUTO before the layer widths are available. Its
+per-layer dispatcher keeps the selected kernel when its width checks pass.
+The Torch fallback handles partial groups and backend-specific divisibility
+restrictions within the checkpoint's packed layout. Both axes of 3-bit and
+planar 5/6/7-bit GPTQ layers require whole 32-code blocks. The dispatcher
+previously returned the fallback for a misaligned width and its constructor
+rejected the layer. It now checks every known axis before returning the fallback
+and raises the alignment error at selection time.
+
 ### Cached validation failures hold text, not exceptions
 
 `cached_validate_once` caches a kernel's runtime probe for the process. It used

@@ -2127,6 +2127,36 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         return required
 
     @classmethod
+    def packed_dimension_error(
+        cls,
+        *,
+        bits: int,
+        in_features: Optional[int],
+        out_features: Optional[int],
+    ) -> Optional[str]:
+        """Return why a 3-bit or planar GPTQ layer violates 32-alignment.
+
+        These layouts store whole 32-code blocks along both axes, so both
+        dimensions must be 32-aligned regardless of the class-level
+        ``SUPPORTS_*_FEATURES_DIVISIBLE_BY`` declarations. ``_validate`` and
+        shape-aware kernel selection share this rule.
+        """
+        if bits not in PLANAR_BITS and bits != 3:
+            return None
+        for dim_name, dim in (("in_features", in_features), ("out_features", out_features)):
+            if dim is not None and dim % 32 != 0:
+                if bits in PLANAR_BITS:
+                    return (
+                        f"planar {bits}-bit requires `{dim_name}` divisible by 32: "
+                        f"actual {dim_name} = `{dim}`."
+                    )
+                return (
+                    f"3-bit packing requires `{dim_name}` divisible by 32: "
+                    f"actual {dim_name} = `{dim}`."
+                )
+        return None
+
+    @classmethod
     def _validate(cls, bits: int=4, group_size: int=128, desc_act: bool=False, sym: bool=False, pack_dtype:t.dtype=None, dtype: Optional[t.dtype]=None, dynamic:Optional[dict]=None, in_features:int=None,
                   out_features:int=None, device:Optional[DEVICE | t.device]=None, trainable:Optional[bool]=None, adapter:Optional[Adapter]=None,
                   check_platform: bool = True) -> Tuple[bool, Optional[Exception]]:
@@ -2148,30 +2178,18 @@ class GPTQQuantLinear(PackedGroupedQuantLinear):
         if not ok:
             return ok, err
 
-        # Planar-only widths pack whole 32-code blocks, so the packed
-        # dimensions must be 32-aligned regardless of the class-level
-        # SUPPORTS_*_FEATURES_DIVISIBLE_BY declarations.
-        #
-        # 3-bit has no continuous word layout either: the continuous
-        # 10-1-10-1-10 packer and the planar gptq_p split planes both consume
-        # 32-code blocks. Reject a misaligned 3-bit contract here so kernel
-        # selection or module skipping happens before calibration; otherwise
-        # the packers raise only after the full quantization pass (and the
-        # qweight path can index past the last row).
-        if bits in PLANAR_BITS or bits == 3:
-            for dim_name, dim in (("in_features", in_features), ("out_features", out_features)):
-                if dim is not None and dim % 32 != 0:
-                    if bits in PLANAR_BITS:
-                        err = (
-                            f"{cls}: planar {bits}-bit requires `{dim_name}` divisible by 32: "
-                            f"actual {dim_name} = `{dim}`."
-                        )
-                    else:
-                        err = (
-                            f"{cls}: 3-bit packing requires `{dim_name}` divisible by 32: "
-                            f"actual {dim_name} = `{dim}`."
-                        )
-                    return False, NotImplementedError(err)
+        # Planar-only widths and 3-bit have no continuous word layout: the
+        # packers consume whole 32-code blocks. Reject a misaligned contract
+        # here so kernel selection or module skipping happens before
+        # calibration; otherwise the packers raise only after the full
+        # quantization pass (and the qweight path can index past the last row).
+        alignment_error = cls.packed_dimension_error(
+            bits=bits,
+            in_features=in_features,
+            out_features=out_features,
+        )
+        if alignment_error is not None:
+            return False, NotImplementedError(f"{cls}: {alignment_error}")
         return True, None
 
     def _register_gptq_buffers(

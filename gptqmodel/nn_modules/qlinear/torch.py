@@ -521,6 +521,9 @@ class TorchLinear(PackableQuantLinear):
     SUPPORTS_SHARDS = True
     SUPPORTS_TRAINING = True
     SUPPORTS_AUTO_PADDING = True
+    # 2/4/8-bit continuous layouts accept any width; 3-bit and planar
+    # (5/6/7-bit) layers additionally require 32-aligned axes
+    # (`GPTQQuantLinear.packed_dimension_error`).
     SUPPORTS_IN_FEATURES_DIVISIBLE_BY = [1]
     SUPPORTS_OUT_FEATURES_DIVISIBLE_BY = [1]
 
