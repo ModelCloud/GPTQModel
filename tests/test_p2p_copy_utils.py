@@ -325,6 +325,16 @@ def test_p2p_move_nested_does_not_pin_inputs_until_gc():
     # ROCm disables the nested peer path entirely, so the traversal never runs there.
     _require_nested_p2p()
     device = torch.device("cuda:0")
+
+    # An unreachable cycle from an earlier caller must not be reclaimed between
+    # the baseline snapshot and the final allocation check.
+    unreachable = [torch.zeros(1024, device=device)]
+    unreachable.append(unreachable)
+    del unreachable
+
+    # _alive_without_gc runs gc.collect() before the final allocation check.
+    # Collect first so an earlier caller's garbage cannot lower the baseline.
+    gc.collect()
     torch.cuda.empty_cache()
     baseline = torch.cuda.memory_allocated(device)
 
