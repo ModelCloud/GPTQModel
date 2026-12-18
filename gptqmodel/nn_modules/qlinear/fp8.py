@@ -37,7 +37,7 @@ from ...utils.logger import setup_logger
 from ...utils.rocm import IS_ROCM
 from ...utils.tensor import _weight_to_matrix
 from ...utils.torch import TORCH_HAS_COMPILE, dynamo_is_compiling, torch_compile
-from . import WeightOnlyQuantLinear
+from . import WeightOnlyQuantLinear, empty_linear_output
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import autocast_active, fp32_epilogue_context, matmul_fp32_reduce
 
@@ -1621,6 +1621,24 @@ class TorchFP8Linear(WeightOnlyQuantLinear):
         return output
 
     def forward(self, x: torch.Tensor):
+        if x.numel() == 0 and x.shape[-1] == self.in_features:
+            out = empty_linear_output(x, self.out_features)
+            if torch.is_grad_enabled():
+                for operand in (self.weight, self.weight_scale_inv, self.bias):
+                    if operand is None or not operand.requires_grad:
+                        continue
+                    zero = operand.reshape(-1)[:0].to(
+                        device=out.device, dtype=out.dtype
+                    ).sum()
+                    out = out + zero
+            if self.adapter:
+                flat = x.reshape(-1, x.shape[-1])
+                out = self.adapter.apply(
+                    x=flat,
+                    out=out.reshape(-1, self.out_features),
+                ).reshape(out.shape)
+            return out
+
         original_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
         bias = self.bias

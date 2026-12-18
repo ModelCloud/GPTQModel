@@ -28,6 +28,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
+from . import empty_linear_output
 from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales, scale_magnitude_extremes
@@ -803,6 +804,28 @@ class SinqLinear(TorchLinear):
                 f"{type(self).__name__}: `sinq_scale` is missing or has the wrong "
                 "length; reload the checkpoint or repack the layer."
             )
+        if self.input_rows(x) == 0:
+            out = empty_linear_output(x, self.out_features)
+            if torch.is_grad_enabled():
+                for operand in (
+                    self.scales,
+                    self.sinq_scale,
+                    getattr(self, "sinq_zero", None),
+                    self.bias,
+                ):
+                    if operand is None or not operand.requires_grad:
+                        continue
+                    zero = operand.reshape(-1)[:0].to(
+                        device=out.device, dtype=out.dtype
+                    ).sum()
+                    out = out + zero
+            if self.adapter:
+                flat = x.reshape(-1, x.shape[-1])
+                out = self.adapter.apply(
+                    x=flat,
+                    out=out.reshape(-1, self.out_features),
+                ).reshape(out.shape)
+            return out
         out_shape = x.shape[:-1] + (self.out_features,)
         return self._forward(x.reshape(-1, x.shape[-1]), out_shape)
 
