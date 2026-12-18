@@ -279,7 +279,11 @@ validate every field against its table size at the public decoder entry before
 table gathers or kernel launches, and mirror the same checks in the loader's
 state validation. Reject reserved, sign-extended and high-bit values; include a
 valid neighbor so the guard does not reject legal words. Test the dispatch path
-so an invalid word fails before a kernel runs.
+so an invalid word fails before a kernel runs. Keep the validation traceable at
+the kernel's declared compile level: a Python branch on a device value breaks
+fullgraph tracing, so cover valid fullgraph execution and malformed-word
+rejection together. Match the codec's diagnostic so a generic compiler
+assertion or a decoder failure cannot satisfy the regression.
 
 For a zero scale, check the format's encoded zero (the midpoint for biased
 unsigned codes). Pack an all-zero group and a distinguishable active neighbor,

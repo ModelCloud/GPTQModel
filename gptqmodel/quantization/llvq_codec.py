@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 from ..utils.deterministic_order import deterministic_topk
+from ..utils.torch import dynamo_is_compiling
 from .tetra_codec import _golay_words
 
 
@@ -167,6 +168,23 @@ def _invalid_llvq_word_kind(words, gain_count):
     return "shell" if bool((shape >= SHAPE_COUNT).any()) else "gain"
 
 
+def _validate_llvq_words(words, gain_count):
+    if dynamo_is_compiling():
+        shape = words & (GAIN_BIT - 1)
+        gain = words >> 47
+        valid = (shape < SHAPE_COUNT) & (gain >= 0) & (gain < gain_count)
+        # Keep a tensor assertion in the graph so Dynamo preserves the message.
+        # Check the reduced flag on the host before launching the decoder.
+        torch._assert_async(
+            valid.all().cpu(),
+            "LLVQ decode received an invalid shell or gain index.",
+        )
+        return
+    invalid = _invalid_llvq_word_kind(words, gain_count)
+    if invalid is not None:
+        raise ValueError(f"LLVQ decode received an invalid {invalid} index.")
+
+
 def llvq_decode_words(words, scales, gains, tables):
     # Keep the 24-coordinate permutations and suffix-count scratch bounded
     # on full-width layers, including the Hessian replay path.
@@ -177,9 +195,7 @@ def llvq_decode_words(words, scales, gains, tables):
     decoded = scales.new_empty((words.numel(), 24), dtype=torch.float32)
     for start in range(0, words.numel(), batch):
         stop = start + batch
-        invalid = _invalid_llvq_word_kind(words[start:stop], gain_count)
-        if invalid is not None:
-            raise ValueError(f"LLVQ decode received an invalid {invalid} index.")
+        _validate_llvq_words(words[start:stop], gain_count)
         if kernels is not None:
             points = kernels.walk(words[start:stop], None, tables)
         else:
