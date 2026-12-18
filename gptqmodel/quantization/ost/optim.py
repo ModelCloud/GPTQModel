@@ -114,36 +114,38 @@ class OstOptimizer:
         rotation_lr = cosine_learning_rate(self._rotation_lr, self._step - 1, total_steps)
         scaling_lr = cosine_learning_rate(self._scaling_lr, self._step - 1, total_steps)
 
-        for index, (_, param) in enumerate(self._orthogonal):
-            gradient = param.grad
-            if gradient is None:
-                continue
-            gradient = gradient.to(torch.float32)
-            tangent = project_stiefel(gradient, param.to(torch.float32))
-            moment = self._orthogonal_m[index]
-            variance = self._orthogonal_v[index]
-            moment.mul_(self._beta1).add_(tangent, alpha=1.0 - self._beta1)
-            norm_sq = tangent.square().sum(dim=(-2, -1), keepdim=True)
-            variance.mul_(self._beta2).add_(norm_sq, alpha=1.0 - self._beta2)
-            update = (moment / bias1) / ((variance / bias2).sqrt_().add_(self._eps))
-            retracted = retract_qr(param.to(torch.float32), -rotation_lr * update)
-            param.copy_(retracted.to(param.dtype))
-            moment.copy_(project_stiefel(moment, retracted))
+        if rotation_lr != 0.0:
+            for index, (_, param) in enumerate(self._orthogonal):
+                gradient = param.grad
+                if gradient is None:
+                    continue
+                gradient = gradient.to(torch.float32)
+                tangent = project_stiefel(gradient, param.to(torch.float32))
+                moment = self._orthogonal_m[index]
+                variance = self._orthogonal_v[index]
+                moment.mul_(self._beta1).add_(tangent, alpha=1.0 - self._beta1)
+                norm_sq = tangent.square().sum(dim=(-2, -1), keepdim=True)
+                variance.mul_(self._beta2).add_(norm_sq, alpha=1.0 - self._beta2)
+                update = (moment / bias1) / ((variance / bias2).sqrt_().add_(self._eps))
+                retracted = retract_qr(param.to(torch.float32), -rotation_lr * update)
+                param.copy_(retracted.to(param.dtype))
+                moment.copy_(project_stiefel(moment, retracted))
 
-        for index, (_, param) in enumerate(self._scaling):
-            gradient = param.grad
-            if gradient is None:
-                continue
-            gradient = gradient.to(torch.float32)
-            moment = self._scaling_m[index]
-            variance = self._scaling_v[index]
-            moment.mul_(self._beta1).add_(gradient, alpha=1.0 - self._beta1)
-            variance.mul_(self._beta2).addcmul_(gradient, gradient, value=1.0 - self._beta2)
-            update = (moment / bias1) / ((variance / bias2).sqrt_().add_(self._eps))
-            param.add_(-scaling_lr * update.to(param.dtype))
-            # The product S * (1/S) is the equivalence; a zero crossing
-            # would divide by zero during fusion.
-            param.clamp_(min=self._scaling_min)
+        if scaling_lr != 0.0:
+            for index, (_, param) in enumerate(self._scaling):
+                gradient = param.grad
+                if gradient is None:
+                    continue
+                gradient = gradient.to(torch.float32)
+                moment = self._scaling_m[index]
+                variance = self._scaling_v[index]
+                moment.mul_(self._beta1).add_(gradient, alpha=1.0 - self._beta1)
+                variance.mul_(self._beta2).addcmul_(gradient, gradient, value=1.0 - self._beta2)
+                update = (moment / bias1) / ((variance / bias2).sqrt_().add_(self._eps))
+                param.add_(-scaling_lr * update.to(param.dtype))
+                # The product S * (1/S) is the equivalence; a zero crossing
+                # would divide by zero during fusion.
+                param.clamp_(min=self._scaling_min)
 
     @torch.no_grad()
     def orthogonality_error(self) -> float:

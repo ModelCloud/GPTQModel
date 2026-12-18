@@ -8,6 +8,7 @@ import math
 import pytest
 import torch
 
+import gptqmodel.quantization.ost.optim as ost_optim
 from gptqmodel.quantization.ost.optim import (
     OstOptimizer,
     cosine_learning_rate,
@@ -74,6 +75,75 @@ def test_ost_optimizer_updates_orthogonal_and_scaling_parameters():
 
     optimizer.zero_grad()
     assert rotation.grad is None and scaling.grad is None
+
+
+def test_zero_learning_rate_final_step_skips_retraction_and_parameter_updates(monkeypatch):
+    torch.manual_seed(0)
+    rotation = torch.nn.Parameter(_random_orthogonal(16))
+    scaling = torch.nn.Parameter(torch.ones(16))
+    optimizer = OstOptimizer(
+        [("r", rotation)],
+        [("s", scaling)],
+        rotation_learning_rate=0.02,
+        scaling_learning_rate=0.002,
+    )
+    for _ in range(2):
+        rotation.grad = torch.randn_like(rotation)
+        scaling.grad = torch.randn_like(scaling)
+        optimizer.step(3)
+
+    rotation_before = rotation.detach().clone()
+    scaling_before = scaling.detach().clone()
+    retract_calls = 0
+    original_retract = ost_optim.retract_qr
+
+    def counted_retract(*args, **kwargs):
+        nonlocal retract_calls
+        retract_calls += 1
+        return original_retract(*args, **kwargs)
+
+    monkeypatch.setattr(ost_optim, "retract_qr", counted_retract)
+    rotation.grad = torch.randn_like(rotation)
+    scaling.grad = torch.randn_like(scaling)
+    optimizer.step(3)
+
+    assert torch.equal(rotation.detach(), rotation_before)
+    assert torch.equal(scaling.detach(), scaling_before)
+    assert retract_calls == 0
+    assert optimizer.step_index == 3
+
+
+@pytest.mark.parametrize(
+    ("rotation_lr", "scaling_lr", "rotation_changes", "scaling_changes"),
+    [
+        (0.0, 0.002, False, True),
+        (0.02, 0.0, True, False),
+    ],
+)
+def test_zero_learning_rate_skips_only_its_parameter_group(
+    rotation_lr,
+    scaling_lr,
+    rotation_changes,
+    scaling_changes,
+):
+    torch.manual_seed(0)
+    rotation = torch.nn.Parameter(_random_orthogonal(16))
+    scaling = torch.nn.Parameter(torch.ones(16))
+    optimizer = OstOptimizer(
+        [("r", rotation)],
+        [("s", scaling)],
+        rotation_learning_rate=rotation_lr,
+        scaling_learning_rate=scaling_lr,
+    )
+    rotation_before = rotation.detach().clone()
+    scaling_before = scaling.detach().clone()
+    rotation.grad = torch.randn_like(rotation)
+    scaling.grad = torch.randn_like(scaling)
+
+    optimizer.step(1)
+
+    assert torch.equal(rotation.detach(), rotation_before) != rotation_changes
+    assert torch.equal(scaling.detach(), scaling_before) != scaling_changes
 
 
 def test_rotation_adam_uses_a_manifold_norm_per_head():
