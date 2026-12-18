@@ -57,7 +57,7 @@ def test_live_decoder_owners_plan_tags_and_aliases(layout, kv_heads, bias, devic
             assert spec is not None, key
             resolved.add(canonical_owner)
             if canonical_owner.startswith("linear_attn") and canonical_owner not in {
-                "linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out",
+                "linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.out_proj",
             }:
                 assert not spec.quantize, key
         for prefix in ("mlp.gate", "mlp.up", "mlp.down"):
