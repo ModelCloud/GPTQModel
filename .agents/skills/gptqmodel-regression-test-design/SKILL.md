@@ -478,6 +478,11 @@ for discrete codes, cast order, fusion, bias and acceptance limits. For
 calibration objectives and candidate ranking, use the
 [quantization quality skill](../gptqmodel-quantization-quality/SKILL.md).
 
+- For bitwise parity between native solvers, verify pivot order, explicit
+  fused operations under each entry point's build flags, and the diagonal
+  epilogue. Use a cancellation residual and a finite quotient whose
+  precomputed reciprocal overflows or becomes subnormal. Call the native
+  entry points directly so a library fallback cannot satisfy the test.
 - Follow source → fit → stored fields → decoded output. Test the last
   representable value, its first unrepresentable neighbor, and exact zero.
   Put opposite finite extrema in one group to expose span overflow. For tiny

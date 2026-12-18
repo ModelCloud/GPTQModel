@@ -140,6 +140,27 @@ def test_matrix_solve_reads_padded_rhs_views(device, dtype, rows, width, column_
     assert storage[0].isnan().all() and storage[-1].isnan().all()
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("rows", [24, 32])
+@pytest.mark.parametrize("upper", [False, True])
+def test_matrix_solve_matches_across_warp_width(device, dtype, rows, upper):
+    generator = torch.Generator(device=device).manual_seed(rows)
+    factor = torch.randn((rows, rows), device=device, dtype=dtype, generator=generator) * 0.05
+    triangle = torch.triu(torch.ones_like(factor, dtype=torch.bool), 1)
+    if not upper:
+        triangle = triangle.mT
+    factor = torch.where(triangle, factor, torch.zeros_like(factor))
+    factor.diagonal().fill_(2.0)
+    rhs = torch.randn((rows, 1025), device=device, dtype=dtype, generator=generator)
+    if not native.solve_triangular_supported(factor, rhs, upper=upper):
+        pytest.skip("wide RHS is outside the measured envelope on this device")
+
+    narrow = native.solve_triangular(factor, rhs[:, :48].contiguous(), upper=upper)
+    wide = native.solve_triangular(factor, rhs, upper=upper)
+
+    assert torch.equal(narrow, wide[:, :48])
+
+
 def test_triangular_rejects_rhs_without_a_unit_stride(device):
     matrix = torch.eye(28, device=device)
     rhs = torch.empty((56, 128), device=device)[::2, ::2]

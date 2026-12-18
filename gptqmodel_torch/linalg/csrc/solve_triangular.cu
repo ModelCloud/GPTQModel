@@ -227,10 +227,10 @@ __global__ void solve_matrix_columns(
       T sum = 0;
       #pragma unroll
       for (int index = 0; index < step; ++index) {
-        // Accumulate in increasing column order as in the general solver.
-        const int prev = Upper ? step - 1 - index : index;
-        const int pivot = Upper ? rows - 1 - prev : prev;
-        sum = fma(triangle[row][pivot], solved[prev], sum);
+        // Upper solves accumulate in descending column order, matching the
+        // warp kernel and the fused NFX solve bit for bit.
+        const int pivot = Upper ? rows - 1 - index : index;
+        sum = fma(triangle[row][pivot], solved[index], sum);
       }
       const T value = column_major ? (StageRhs ? tile[row][lane] : rhs[column * rhs_col_stride + row])
                                   : rhs[row * rhs_row_stride + column];
@@ -286,6 +286,8 @@ __global__ void solve_rhs_warp(const T* factor, const T* rhs, T* output,
   const T value = lane < rows ? rhs[lane * rhs_row_stride + column * rhs_col_stride] : T(0);
   // A warp owns one RHS. Each lane retains one row's dot product and
   // broadcasts its solved value when that row becomes the pivot.
+  // Upper pivots are visited in descending column order; the tiled and NFX
+  // kernels use the same order so every compiled path agrees bit for bit.
   T sum = 0;
   for (int step = 0; step < rows; ++step) {
     const int k = Upper ? rows - 1 - step : step;

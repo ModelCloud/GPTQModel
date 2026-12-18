@@ -91,17 +91,18 @@ def _triangular_system(n, dtype, *, upper, unit, seed=0):
 @pytest.mark.parametrize("n", [8, 16, 24, 32])
 @pytest.mark.parametrize("upper", [False, True])
 @pytest.mark.parametrize("unit", [False, True])
-def test_fused_nfx_solve_matches_decode_then_solve(dtype, n, upper, unit):
-    """The fused kernel decodes A in shared memory and is exact against the oracle."""
+@pytest.mark.parametrize("width", [48, 1025])
+def test_fused_nfx_solve_matches_decode_then_solve(dtype, n, upper, unit, width):
+    """The fused kernel matches the compiled solve and is close to the FP64 oracle."""
 
     codec = CODECS[dtype]
     system = _triangular_system(n, dtype, upper=upper, unit=unit)
-    rhs = _rhs(n, 48, dtype)
+    rhs = _rhs(n, width, dtype)
     packed, escapes, exp_base = codec.encode(system)
     decoded = codec.decode(packed, escapes, exp_base, n=n, k=n)
     assert torch.equal(decoded, system)
 
-    fused = solve_triangular_nfx(
+    fused = nfx_triangular_solve(
         packed, escapes, exp_base, rhs, upper=upper, unit_diagonal=unit
     )
     compiled = solve_triangular(decoded, rhs, upper=upper, unit_diagonal=unit)
@@ -117,6 +118,49 @@ def test_fused_nfx_solve_matches_decode_then_solve(dtype, n, upper, unit):
     assert torch.equal(fused, compiled), "fused decode+solve changed the arithmetic"
     assert _relative(fused, library) < TOLERANCE[dtype]
     assert _relative(fused, oracle) < TOLERANCE[dtype]
+
+
+@needs_accelerator
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize("n", [24, 32])
+def test_fused_nfx_solve_matches_general_native_upper(dtype, n):
+    """The fallback compiled upper solve uses the same accumulation order."""
+
+    from gptqmodel_torch import unit_lower_solve_cuda
+
+    if not unit_lower_solve_cuda.unit_lower_solve_available():
+        pytest.skip("compiled triangular solve extension unavailable")
+    native_solve = unit_lower_solve_cuda.triangular_solve
+
+    codec = CODECS[dtype]
+    system = _triangular_system(n, dtype, upper=True, unit=False)
+    rhs = _rhs(n, 48, dtype)
+    packed, escapes, exp_base = codec.encode(system)
+    decoded = codec.decode(packed, escapes, exp_base, n=n, k=n)
+
+    fused = nfx_triangular_solve(packed, escapes, exp_base, rhs, upper=True)
+    compiled = native_solve(decoded, rhs, upper=True)
+
+    assert torch.equal(fused, compiled)
+
+
+@needs_accelerator
+@pytest.mark.parametrize("dtype,exponents", [(torch.float32, (-130, 127)), (torch.float64, (-1025, 1023))])
+@pytest.mark.parametrize("upper", [False, True])
+def test_fused_and_general_solve_preserve_extreme_diagonal_quotients(dtype, exponents, upper):
+    from gptqmodel_torch import unit_lower_solve_cuda
+
+    diagonal = torch.tensor([2.0**power for power in exponents] * 12, device="cuda", dtype=dtype)
+    system = torch.diag(diagonal)
+    rhs = diagonal[:, None].expand(-1, 48).contiguous()
+    packed, escapes, exp_base = CODECS[dtype].encode(system)
+    expected = torch.ones_like(rhs)
+
+    fused = nfx_triangular_solve(packed, escapes, exp_base, rhs, upper=upper)
+    general = unit_lower_solve_cuda.triangular_solve(system, rhs, upper=upper)
+
+    torch.testing.assert_close(fused, expected, rtol=0, atol=0)
+    torch.testing.assert_close(general, expected, rtol=0, atol=0)
 
 
 @needs_accelerator
@@ -150,7 +194,7 @@ def test_fused_nf12_solve_matches_float64_oracle(upper, unit):
     decoded = nf12.codec.decode(packed, escapes, exp_base, n=n, k=n)
     assert torch.equal(decoded, system)
 
-    fused = solve_triangular_nfx(
+    fused = nfx_triangular_solve(
         packed, escapes, exp_base, rhs, upper=upper, unit_diagonal=unit
     )
     reference = torch.linalg.solve_triangular(
@@ -186,7 +230,7 @@ def test_fused_nfx_solve_handles_escaped_groups(dtype, codec, n, tolerance):
     decoded = codec.decode(packed, escapes, exp_base, n=n, k=n)
     assert torch.equal(decoded, system)
 
-    fused = solve_triangular_nfx(packed, escapes, exp_base, rhs)
+    fused = nfx_triangular_solve(packed, escapes, exp_base, rhs)
     oracle = torch.linalg.solve_triangular(decoded.double(), rhs.double(), upper=False)
     assert _relative(fused, oracle) < tolerance
 

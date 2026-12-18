@@ -240,10 +240,18 @@ smaller qualified envelope at orders above 24.
 | Radeon AI PRO R9700 | 4,928 | 2.30× | 1.60× | 1.50× over 560 cases |
 
 Across both sweeps, relative Frobenius error stayed below `9.3e-8` for
-FP32 and `3.7e-16` for FP64 against an FP64 PyTorch reference. The tiled path
-retains the previous arithmetic. The grouped path changes upper-triangle
-accumulation order, with a maximum relative drift of `1.1e-7` against the
-previous native FP32 solve in the repeat.
+FP32 and `3.7e-16` for FP64 against an FP64 PyTorch reference. The grouped
+path's move to descending upper-triangle order had a maximum relative drift
+of `1.1e-7` against the previous native FP32 solve in the repeat.
+
+The native rank-2 kernels, general fallback, and fused NFX solve use explicit
+fused multiply-adds in descending column order for upper solves and ascending
+order for lower solves. On their shared FP32 and FP64 domain, these kernels
+use the same arithmetic for each RHS column. They multiply by a precomputed
+reciprocal when it is finite and normal, and divide the residual by the
+diagonal otherwise. In the general fallback, blocks whose reciprocals are
+all finite and normal use a multiply-only substitution loop. NF12 solves in
+FP32 and rounds the output to BF16.
 
 ```bash
 PYTHONPATH=. python scripts/benchmark_gpu_triangular_solve.py --matrix-sweep --repetitions 15

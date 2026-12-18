@@ -34,6 +34,7 @@
 #include <c10/cuda/CUDAGuard.h>
 
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -376,6 +377,24 @@ torch::Tensor uls_dl(torch::Tensor backsolved, torch::Tensor solution, torch::Te
 // memory, so the sweep needs no block sync. ``blockIdx.x`` selects the system
 // and ``blockIdx.y`` a right-hand-side column tile, so one system with a wide
 // right-hand side still fills the device.
+template <int C, typename T>
+__device__ __noinline__ void uls_triangular_exceptional_sweep(
+    const T* matrix, const T* reciprocals, T* column, int rhs_pitch, bool upper) {
+  constexpr int factor_pitch = C + 1;
+  for (int step = 0; step < C; ++step) {
+    const int row = upper ? C - 1 - step : step;
+    const T* coefficients = matrix + row * factor_pitch;
+    T sum = T(0);
+    for (int index = 0; index < step; ++index) {
+      const int pivot = upper ? C - 1 - index : index;
+      sum = fma(coefficients[pivot], column[pivot * rhs_pitch], sum);
+    }
+    const T residual = column[row * rhs_pitch] - sum;
+    const T inverse = reciprocals[row];
+    column[row * rhs_pitch] = inverse != T(0) ? residual * inverse : residual / coefficients[row];
+  }
+}
+
 template <typename T, int C>
 __global__ void uls_triangular_kernel(const T* __restrict__ A,
                                       const T* __restrict__ B,
@@ -385,6 +404,8 @@ __global__ void uls_triangular_kernel(const T* __restrict__ A,
   // carry one type in a translation unit, and the delta-rule kernels above own
   // ``smem`` as float.
   extern __shared__ __align__(16) unsigned char uls_tri_smem[];
+  __shared__ int exceptional_reciprocal;
+  if (threadIdx.x == 0) exceptional_reciprocal = 0;
   T* smem = reinterpret_cast<T*>(uls_tri_smem);
   const int srow = C + 1;  // padded shared row stride
   T* sA = smem;
@@ -409,8 +430,14 @@ __global__ void uls_triangular_kernel(const T* __restrict__ A,
     sA[i * srow + j] = value;
   }
   __syncthreads();
-  if (threadIdx.x == 0)
-    for (int i = 0; i < C; ++i) sR[i] = static_cast<T>(1) / sA[i * srow + i];
+  // A wave has at least C lanes. Each row publishes its reciprocal once.
+  if (threadIdx.x < C) {
+    const int i = threadIdx.x;
+    const T inverse = T(1) / sA[i * srow + i];
+    const bool normal = isfinite(inverse) && fabs(inverse) >= std::numeric_limits<T>::min();
+    sR[i] = normal ? inverse : T(0);
+    if (!normal) atomicExch(&exceptional_reciprocal, 1);
+  }
   __syncthreads();
 
   const int per_warp = C * (wave + 1);
@@ -418,16 +445,23 @@ __global__ void uls_triangular_kernel(const T* __restrict__ A,
   for (int i = 0; i < C; ++i)
     sc[i * (wave + 1) + lane] = (active && i < n) ? B[sys * n * stride + i * stride + col] : static_cast<T>(0);
 
-  if (upper) {
+  // Keep the common substitution loop free of per-row divide checks.
+  if (exceptional_reciprocal) {
+    uls_triangular_exceptional_sweep<C>(sA, sR, sc + lane, wave + 1, upper);
+  } else if (upper) {
     for (int i = C - 1; i >= 0; --i) {
-      T sum = static_cast<T>(0);
-      for (int j = i + 1; j < C; ++j) sum += sA[i * srow + j] * sc[j * (wave + 1) + lane];
+      T sum = T(0);
+      for (int j = C - 1; j > i; --j) {
+        sum = fma(sA[i * srow + j], sc[j * (wave + 1) + lane], sum);
+      }
       sc[i * (wave + 1) + lane] = (sc[i * (wave + 1) + lane] - sum) * sR[i];
     }
   } else {
     for (int i = 0; i < C; ++i) {
-      T sum = static_cast<T>(0);
-      for (int j = 0; j < i; ++j) sum += sA[i * srow + j] * sc[j * (wave + 1) + lane];
+      T sum = T(0);
+      for (int j = 0; j < i; ++j) {
+        sum = fma(sA[i * srow + j], sc[j * (wave + 1) + lane], sum);
+      }
       sc[i * (wave + 1) + lane] = (sc[i * (wave + 1) + lane] - sum) * sR[i];
     }
   }

@@ -25,6 +25,7 @@
 
 #include <c10/util/BFloat16.h>
 
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -231,10 +232,11 @@ __global__ void nfx_triangular_kernel(
   }
   __syncthreads();
 
-  if (unit_diagonal)
-    for (int i = threadIdx.x; i < n; i += blockDim.x) sA[i * n + i] = static_cast<T>(1);
-  if (threadIdx.x == 0)
-    for (int i = 0; i < n; ++i) sR[i] = static_cast<T>(1) / sA[i * n + i];
+  for (int i = threadIdx.x; i < n; i += blockDim.x) {
+    const T inverse = unit_diagonal ? T(1) : T(1) / sA[i * n + i];
+    // Match the dense solver's direct divide for exceptional reciprocals.
+    sR[i] = isfinite(inverse) && fabs(inverse) >= std::numeric_limits<T>::min() ? inverse : T(0);
+  }
   __syncthreads();
 
   const int stride = blockDim.x;
@@ -246,14 +248,22 @@ __global__ void nfx_triangular_kernel(
   if (upper) {
     for (int i = n - 1; i >= 0; --i) {
       T sum = static_cast<T>(0);
-      for (int j = i + 1; j < n; ++j) sum += sA[i * n + j] * sX[j * stride + threadIdx.x];
-      sX[i * stride + threadIdx.x] = (sX[i * stride + threadIdx.x] - sum) * sR[i];
+      for (int j = n - 1; j > i; --j) {
+        sum = fma(sA[i * n + j], sX[j * stride + threadIdx.x], sum);
+      }
+      const T residual = sX[i * stride + threadIdx.x] - sum;
+      const T inverse = sR[i];
+      sX[i * stride + threadIdx.x] = inverse != T(0) ? residual * inverse : residual / sA[i * n + i];
     }
   } else {
     for (int i = 0; i < n; ++i) {
       T sum = static_cast<T>(0);
-      for (int j = 0; j < i; ++j) sum += sA[i * n + j] * sX[j * stride + threadIdx.x];
-      sX[i * stride + threadIdx.x] = (sX[i * stride + threadIdx.x] - sum) * sR[i];
+      for (int j = 0; j < i; ++j) {
+        sum = fma(sA[i * n + j], sX[j * stride + threadIdx.x], sum);
+      }
+      const T residual = sX[i * stride + threadIdx.x] - sum;
+      const T inverse = sR[i];
+      sX[i * stride + threadIdx.x] = inverse != T(0) ? residual * inverse : residual / sA[i * n + i];
     }
   }
 
