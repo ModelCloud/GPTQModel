@@ -53,19 +53,22 @@ if tl is not None:
         row = tl.program_id(0).to(tl.int64)
         columns = tl.arange(0, D)
         residual = tl.load(RESIDUAL + row * D + columns)
-        rho = tl.maximum(tl.load(RHO + row), 1e-12, propagate_nan=tl.PropagateNan.ALL)
+        rho = tl.load(RHO + row)
         if tl.abs(rho) <= 3.4028234663852886e38:
             # Match Torch's existing FP32 arithmetic on ordinary rows.
-            normalized = tl.div_rn(2.0 * residual, rho)
+            safe_rho = tl.where(rho == 0.0, 1.0, rho)
+            normalized = tl.div_rn(2.0 * residual, safe_rho)
             scale = rho * 0.5
         else:
             # The representable standard deviation may outlive an
             # overflowing FP32 variance. Center and square in bounded units.
             peak = tl.max(tl.abs(residual), 0)
-            bounded = tl.div_rn(residual, peak)
+            safe_peak = tl.where(peak == 0.0, 1.0, peak)
+            bounded = tl.div_rn(residual, safe_peak)
             centered = bounded - tl.sum(bounded, 0) * (1.0 / D)
             bounded_rho = tl.sqrt_rn(tl.sum(centered * centered, 0) * (1.0 / D))
-            normalized = tl.div_rn(2.0 * bounded, bounded_rho)
+            safe_bounded_rho = tl.where(bounded_rho == 0.0, 1.0, bounded_rho)
+            normalized = tl.div_rn(2.0 * bounded, safe_bounded_rho)
             scale = (bounded_rho * 0.5) * peak
         tl.store(NORMALIZED + row * D + columns, normalized)
         tl.store(SCALE + row, scale)
@@ -944,11 +947,20 @@ if tl is not None:
         mean = tl.load(MEAN + head * D + col)
         maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
         step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step = tl.where(
+            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+            9.183549615799121e-41,
+            step.to(tl.float32),
+        ).to(tl.bfloat16)
         step_float = step.to(tl.float32)
-        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
-        level = tl.clamp(
-            libdevice.nearbyint(tl.div_rn(mean, denominator)),
-            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        denominator = tl.where(step_float == 0.0, 1.0, step_float)
+        level = tl.where(
+            step_float == 0.0,
+            0.0,
+            tl.clamp(
+                libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+            ),
         )
         # Torch casts a NaN level to INT64_MIN, whose low nibble is zero.
         codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
@@ -962,14 +974,16 @@ if tl is not None:
         variance = tl.sum(centered * centered, 1) * (1.0 / D)
         rho = tl.sqrt_rn(variance)
         tl.store(RHO + head * T + tl.arange(0, T), rho)
-        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
-        regular = tl.div_rn(2.0 * residual, rho[:, None])
+        safe_rho = tl.where(rho == 0.0, 1.0, rho)
+        regular = tl.div_rn(2.0 * residual, safe_rho[:, None])
         regular_scale = rho * 0.5
         peak = tl.max(tl.abs(residual), 1)
-        bounded = tl.div_rn(residual, peak[:, None])
+        safe_peak = tl.where(peak == 0.0, 1.0, peak)
+        bounded = tl.div_rn(residual, safe_peak[:, None])
         centered_bounded = bounded - tl.sum(bounded, 1)[:, None] * (1.0 / D)
         bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 1) * (1.0 / D))
-        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho[:, None])
+        safe_bounded_rho = tl.where(bounded_rho == 0.0, 1.0, bounded_rho)
+        bounded_normalized = tl.div_rn(2.0 * bounded, safe_bounded_rho[:, None])
         bounded_scale = (bounded_rho * 0.5) * peak
         overflow = tl.abs(rho) > 3.4028234663852886e38
         normalized = tl.where(overflow[:, None], bounded_normalized, regular)
@@ -1019,11 +1033,20 @@ if tl is not None:
         mean = tl.load(MEAN + head * D + col)
         maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
         step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step = tl.where(
+            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+            9.183549615799121e-41,
+            step.to(tl.float32),
+        ).to(tl.bfloat16)
         step_float = step.to(tl.float32)
-        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
-        level = tl.clamp(
-            libdevice.nearbyint(tl.div_rn(mean, denominator)),
-            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        denominator = tl.where(step_float == 0.0, 1.0, step_float)
+        level = tl.where(
+            step_float == 0.0,
+            0.0,
+            tl.clamp(
+                libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+            ),
         )
         codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
         if row % T == 0:
@@ -1035,14 +1058,16 @@ if tl is not None:
         centered = residual - tl.sum(residual, 0) * (1.0 / D)
         variance = tl.sum(centered * centered, 0) * (1.0 / D)
         rho = tl.sqrt_rn(variance)
-        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
-        regular = tl.div_rn(2.0 * residual, rho)
+        safe_rho = tl.where(rho == 0.0, 1.0, rho)
+        regular = tl.div_rn(2.0 * residual, safe_rho)
         regular_scale = rho * 0.5
         peak = tl.max(tl.abs(residual), 0)
-        bounded = tl.div_rn(residual, peak)
+        safe_peak = tl.where(peak == 0.0, 1.0, peak)
+        bounded = tl.div_rn(residual, safe_peak)
         centered_bounded = bounded - tl.sum(bounded, 0) * (1.0 / D)
         bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 0) * (1.0 / D))
-        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho)
+        safe_bounded_rho = tl.where(bounded_rho == 0.0, 1.0, bounded_rho)
+        bounded_normalized = tl.div_rn(2.0 * bounded, safe_bounded_rho)
         bounded_scale = (bounded_rho * 0.5) * peak
         overflow = tl.abs(rho) > 3.4028234663852886e38
         normalized = tl.where(overflow, bounded_normalized, regular)
@@ -1072,11 +1097,20 @@ if tl is not None:
             mean = tl.load(MEANV + head * D + col)
         maximum = tl.reduce(tl.abs(mean), 0, _maximum_propagating_nan)
         step = (maximum * (1.0 / 7.0)).to(tl.bfloat16)
+        step = tl.where(
+            (maximum > 0.0) & (step.to(tl.float32) == 0.0),
+            9.183549615799121e-41,
+            step.to(tl.float32),
+        ).to(tl.bfloat16)
         step_float = step.to(tl.float32)
-        denominator = tl.maximum(step_float, 1e-30, propagate_nan=tl.PropagateNan.ALL)
-        level = tl.clamp(
-            libdevice.nearbyint(tl.div_rn(mean, denominator)),
-            -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+        denominator = tl.where(step_float == 0.0, 1.0, step_float)
+        level = tl.where(
+            step_float == 0.0,
+            0.0,
+            tl.clamp(
+                libdevice.nearbyint(tl.div_rn(mean, denominator)),
+                -8.0, 7.0, propagate_nan=tl.PropagateNan.ALL,
+            ),
         )
         codes = tl.where(libdevice.isnan(level), 0.0, level).to(tl.int32) + 8
         if row % T == 0:
@@ -1096,14 +1130,16 @@ if tl is not None:
         centered = residual - tl.sum(residual, 0) * (1.0 / D)
         variance = tl.sum(centered * centered, 0) * (1.0 / D)
         rho = tl.sqrt_rn(variance)
-        rho = tl.maximum(rho, 1e-12, propagate_nan=tl.PropagateNan.ALL)
-        regular = tl.div_rn(2.0 * residual, rho)
+        safe_rho = tl.where(rho == 0.0, 1.0, rho)
+        regular = tl.div_rn(2.0 * residual, safe_rho)
         regular_scale = rho * 0.5
         peak = tl.max(tl.abs(residual), 0)
-        bounded = tl.div_rn(residual, peak)
+        safe_peak = tl.where(peak == 0.0, 1.0, peak)
+        bounded = tl.div_rn(residual, safe_peak)
         centered_bounded = bounded - tl.sum(bounded, 0) * (1.0 / D)
         bounded_rho = tl.sqrt_rn(tl.sum(centered_bounded * centered_bounded, 0) * (1.0 / D))
-        bounded_normalized = tl.div_rn(2.0 * bounded, bounded_rho)
+        safe_bounded_rho = tl.where(bounded_rho == 0.0, 1.0, bounded_rho)
+        bounded_normalized = tl.div_rn(2.0 * bounded, safe_bounded_rho)
         bounded_scale = (bounded_rho * 0.5) * peak
         overflow = tl.abs(rho) > 3.4028234663852886e38
         normalized = tl.where(overflow, bounded_normalized, regular)

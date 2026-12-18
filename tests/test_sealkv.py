@@ -114,6 +114,116 @@ def test_sealed_payload_and_replay(device, kb, vb, codebook):
         assert error < {2: 0.20, 3: 0.065, 4: 0.025}[bits]
 
 
+def test_sealkv_fallback_tiny_mean_keeps_step_and_reconstruction():
+    from gptqmodel.utils.turboquant import _unpack_codes
+
+    config = LlamaConfig(
+        hidden_size=8, head_dim=8, num_attention_heads=1, num_key_value_heads=1, num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 4))).layers[0]
+    states = torch.empty(1, 1, 0, 8, dtype=torch.float32)
+    layer.lazy_initialization(states, states)
+
+    x = torch.full((1, 1, 16, 8), 1e-40, dtype=torch.float32)
+    record = layer._seal({"k": x, "v": x.clone()})
+
+    assert record["k_step"].dtype is torch.bfloat16
+    assert record["k_step"].float().item() > 0
+    levels = _unpack_codes(record["k_mean"], 4, 8) - 8
+    assert levels.ne(0).any()
+    decoded = layer._read(record, "k", 4)
+    torch.testing.assert_close(decoded, x, rtol=5e-2, atol=0)
+    torch.testing.assert_close(decoded.mean(), x.mean(), rtol=5e-2, atol=0)
+
+
+def test_sealkv_fallback_zero_mean_tiny_residual_keeps_scale():
+    from gptqmodel.utils.turboquant import _unpack_codes
+
+    config = LlamaConfig(
+        hidden_size=8, head_dim=8, num_attention_heads=1, num_key_value_heads=1, num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 4))).layers[0]
+    states = torch.empty(1, 1, 0, 8, dtype=torch.float32)
+    layer.lazy_initialization(states, states)
+
+    x = torch.empty(1, 1, 16, 8, dtype=torch.float32)
+    x[..., 0::2, :] = 1e-20
+    x[..., 1::2, :] = -1e-20
+    record = layer._seal({"k": x, "v": x.clone()})
+
+    assert record["k_step"].float().item() == 0
+    assert (_unpack_codes(record["k_mean"], 4, 8) - 8).eq(0).all()
+    scale = record["k_scale"].float()
+    assert (scale > 0).all()
+    assert (scale < 1e-18).all()
+    decoded = layer._read(record, "k", 4)
+    relative = (decoded.double() - x.double()).norm() / x.double().norm()
+    assert relative < 0.25
+
+
+def test_sealkv_fallback_zero_block_decodes_zero():
+    config = LlamaConfig(
+        hidden_size=8, head_dim=8, num_attention_heads=1, num_key_value_heads=1, num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 4))).layers[0]
+    states = torch.empty(1, 1, 0, 8, dtype=torch.float32)
+    layer.lazy_initialization(states, states)
+
+    x = torch.zeros(1, 1, 16, 8, dtype=torch.float32)
+    record = layer._seal({"k": x, "v": x.clone()})
+
+    assert record["k_step"].float().item() == 0
+    assert (record["k_scale"].float() == 0).all()
+    assert torch.equal(layer._read(record, "k", 4), x)
+
+
+def test_sealkv_fallback_mixed_head_magnitudes_keep_independent_steps():
+    config = LlamaConfig(
+        hidden_size=16, head_dim=8, num_attention_heads=2, num_key_value_heads=2, num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 4))).layers[0]
+    states = torch.empty(1, 2, 0, 8, dtype=torch.float32)
+    layer.lazy_initialization(states, states)
+
+    x = torch.empty(1, 2, 16, 8, dtype=torch.float32)
+    x[:, 0] = 1e-40
+    x[:, 1] = 1.0
+    record = layer._seal({"k": x, "v": x.clone()})
+
+    steps = record["k_step"].float().flatten()
+    assert (steps > 0).all()
+    decoded = layer._read(record, "k", 4)
+    torch.testing.assert_close(decoded[:, 0], x[:, 0], rtol=5e-2, atol=0)
+    torch.testing.assert_close(decoded[:, 1], x[:, 1], rtol=5e-2, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_sealkv_cuda_tiny_mean_keeps_step_and_reconstruction():
+    from gptqmodel.utils import sealkv_cuda
+    from gptqmodel.utils.turboquant import _unpack_codes
+
+    config = LlamaConfig(
+        hidden_size=8, head_dim=8, num_attention_heads=1, num_key_value_heads=1, num_hidden_layers=1,
+    )
+    layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 4))).layers[0]
+    x = torch.full((1, 1, 16, 8), 1e-40, device="cuda", dtype=torch.float32)
+    if not sealkv_cuda.supported(x):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
+    states = torch.empty(1, 1, 0, 8, device="cuda", dtype=torch.float32)
+    layer.lazy_initialization(states, states)
+    assert layer.cuda_backend is sealkv_cuda
+
+    record = layer._seal({"k": x, "v": x.clone()})
+
+    assert record["k_step"].dtype is torch.bfloat16
+    assert record["k_step"].float().item() > 0
+    levels = _unpack_codes(record["k_mean"], 4, 8) - 8
+    assert levels.ne(0).any()
+    decoded = layer._read(record, "k", 4)
+    torch.testing.assert_close(decoded, x, rtol=5e-2, atol=0)
+    torch.testing.assert_close(decoded.mean(), x.mean(), rtol=5e-2, atol=0)
+
+
 def test_replay_reuses_only_unchanged_consecutive_blocks():
     from gptqmodel.utils.sealkv import _packed_group_view, _PackedBlock
 

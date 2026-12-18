@@ -156,12 +156,22 @@ def test_mlx_sealkv_fused_seal_preserves_packed_fields():
         source = block[name].astype(mx.float32).reshape(-1, 128)
         rotated = llvq_rotate_mlx(source, mx.ones((128,)), width=128, blocks=1).reshape(shape) * cache.signs
         mean = rotated.mean(axis=-2, keepdims=True)
-        step = (mx.abs(mean).max(axis=-1, keepdims=True) / 7).astype(mx.bfloat16)
-        levels = mx.clip(mx.round(mean / mx.maximum(step.astype(mx.float32), 1e-30)), -8, 7).astype(mx.int32)
-        residual = rotated - levels.astype(mx.float32) * step.astype(mx.float32)
-        rho = mx.maximum(mx.std(residual, axis=-1, keepdims=True), 1e-12)
+        amax = mx.abs(mean).max(axis=-1, keepdims=True)
+        step = (amax / 7).astype(mx.bfloat16)
+        min_step = mx.array(2.0 ** -133, dtype=mx.bfloat16)
+        step = mx.where((amax > 0) & (step.astype(mx.float32) == 0), min_step, step)
+        step_f32 = step.astype(mx.float32)
+        denominator = mx.where(step_f32 == 0, 1.0, step_f32)
+        levels = mx.where(
+            step_f32 == 0,
+            0,
+            mx.clip(mx.round(mean / denominator), -8, 7),
+        ).astype(mx.int32)
+        residual = rotated - levels.astype(mx.float32) * step_f32
+        rho = mx.std(residual, axis=-1, keepdims=True)
+        safe_rho = mx.where(rho == 0, 1.0, rho)
         expected = {
-            "codes": encode(2.0 * residual / rho, bits, cache.book),
+            "codes": encode(2.0 * residual / safe_rho, bits, cache.book),
             "mean": _pack_codes(levels + 8, 4),
             "scale": (rho / 2.0).astype(mx.bfloat16),
             "step": step,

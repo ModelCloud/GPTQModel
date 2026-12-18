@@ -494,6 +494,22 @@ flowchart LR
 The owning cache releases the tensors when its state is released. Layers with
 different widths or on different devices use distinct table entries.
 
+### SealKV subnormal mean and residual storage
+
+SealKV stores one BF16 mean step and one BF16 residual scale per block. The
+encoder computes the 4-bit mean levels against that stored step. If a nonzero
+block maximum produces an `amax / 7` step that rounds to zero in BF16, the
+stored step is clamped to the smallest positive BF16 subnormal (`2^-133`)
+instead of zero, so the packed levels retain the mean. An all-zero mean keeps
+`step = 0` and zero levels.
+
+The residual scale uses the actual row standard deviation. Only an exactly
+zero deviation substitutes a unit divisor during normalization, and the stored
+scale remains zero, so a zero block reconstructs as zero and tiny residuals do
+not acquire a fixed `1e-12` scale. The Torch fallback, CUDA center/encode
+kernels, and MLX cache share this contract while keeping the existing packed
+layout and BF16 metadata dtypes.
+
 ### SealKV update failure and retry
 
 `SealKVLayer.update` publishes new chunks and advances the sequence length
