@@ -14,6 +14,25 @@ Start with the layer as inference sees it. State tensor orientation, input and o
 - For shared calibration, run sibling projections in both orders against fresh controls with matched random state. Vary one of scales, permutation, damping, or fallback at a time. Confirm same-policy reuse and changed-policy recomputation. Check the factor, actual decoded outputs and diagnostic metadata. Where concurrency exists, exercise cold private workers and shared captures separately.
 - Enumerate methods from the current public registry, then trace optional solvers, weight-only paths and platform-specific implementations. For a weight-only codec, check dead/outlier blocks, stored scales and decoded forward error. For an activation-aware method include the capture and solver. Identify native hardware exercised and distinguish code inspection, controlled interventions and measured regressions.
 
+## Scale candidates and checkpoint storage
+
+Exercise both failure boundaries in [A-SINQ](../../../tests/test_sinq.py).
+Keep the real fit, scoring and packer in the test.
+
+- **Invalid fold.** A finite positive input scale can overflow a product
+  or division. Try FP32 weights of `1e20` with a scale of `1e30`, and a
+  tiny divisor such as `1e-40`. Require a representability error and pair
+  it with a valid extreme. Cover uniform and NF4 fits and both tiling modes.
+- **Invalid storage.** Use the eight-point uniform grid from
+  `test_sinq_awq_uniform_search_falls_back_when_candidate_scale_overflows`.
+  Compare each fit with plain SINQ by projecting the weight error on the
+  same tokens in FP64. Find a lower-error fit whose finite positive row scale becomes
+  zero or infinity in FP16. With only that challenger and a packable plain
+  fit, require the identity result (`None`). Add a storable improvement and
+  require it to win. Quantize with that scale, check finite positive FP16
+  row scales and run `SinqLinear.pack` and `post_init`. A codebook-only
+  guard can leave uniform search selecting an unpackable winner.
+
 ## Ambient autocast during capture and solve
 
 Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.
