@@ -345,7 +345,7 @@ def moe_router_checkpoint_candidates(name):
     return ()
 
 
-def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
+def native_checkpoint_key_mapping(runtime_names, checkpoint_keys, base_model_prefix=None):
     """Exact source -> runtime key renames for a direct Transformers load.
 
     The lazy loader validates every rename against the runtime names; the
@@ -360,25 +360,42 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
     from .attention_keys import ATTENTION_PROJECTION_ALIASES, canonicalize_attention_key
 
     runtime = set(runtime_names)
+    prefix = (base_model_prefix or "").strip(".")
     modules = set()
     for name in runtime:
         parts = name.split(".")
         modules.update(".".join(parts[:index]) for index in range(1, len(parts)))
 
     def has_module(path):
-        return path in modules
+        if path in modules:
+            return True
+        return bool(prefix) and f"{prefix}.{path}" in modules
+
+    def resolve_runtime(candidate):
+        if candidate in runtime:
+            return candidate
+        if prefix:
+            if not candidate.startswith(f"{prefix}."):
+                prefixed = f"{prefix}.{candidate}"
+                if prefixed in runtime:
+                    return prefixed
+            elif candidate[len(prefix) + 1 :] in runtime:
+                return candidate[len(prefix) + 1 :]
+        return None
 
     mapping = {}
     for key in checkpoint_keys:
+        if key in runtime:
+            continue
         container = canonicalize_container_key(key, exists=has_module)
         attention = canonicalize_attention_key(container)
         # Nemotron-H puts attention under a hybrid mixer's slot. Resolve a
         # direct projection only when its runtime destination actually exists.
-        prefix, _, leaf = attention.rpartition(".")
-        owner, _, projection = prefix.rpartition(".")
+        attention_prefix, _, leaf = attention.rpartition(".")
+        owner, _, projection = attention_prefix.rpartition(".")
         if owner.endswith(".mixer") and projection in ATTENTION_PROJECTION_ALIASES:
             candidate = ".".join((owner, ATTENTION_PROJECTION_ALIASES[projection], leaf))
-            if candidate in runtime:
+            if resolve_runtime(candidate) is not None:
                 attention = candidate
         candidates = (
             canonicalize_moe_router(canonicalize_checkpoint_leaf(attention)),
@@ -389,8 +406,9 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
             container,
         )
         for candidate in candidates:
-            if candidate != key and candidate in runtime:
-                mapping[key] = candidate
+            resolved = resolve_runtime(candidate)
+            if candidate != key and resolved is not None:
+                mapping[key] = resolved
                 break
         if key in mapping:
             continue
@@ -416,8 +434,9 @@ def native_checkpoint_key_mapping(runtime_names, checkpoint_keys):
                 canonicalize_moe_router(rewritten_container),
                 rewritten_container,
             ):
-                if candidate in runtime:
-                    mapping[key] = candidate
+                resolved = resolve_runtime(candidate)
+                if resolved is not None:
+                    mapping[key] = resolved
                     break
             if key in mapping:
                 break

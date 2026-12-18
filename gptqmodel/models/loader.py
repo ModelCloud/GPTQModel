@@ -272,10 +272,28 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
     # asked for checkpoint-side names (for example quantized module aliases),
     # where a module name is not a parameter name.
     runtime_names = _runtime_checkpoint_names(model) if to_runtime else frozenset()
+    base_prefix = (getattr(model, "base_model_prefix", "") or "").strip(".") if to_runtime else ""
 
     def has_module(path: str) -> bool:
         prefix = path + "."
-        return any(runtime.startswith(prefix) for runtime in runtime_names)
+        if any(runtime.startswith(prefix) for runtime in runtime_names):
+            return True
+        if base_prefix:
+            prefixed = f"{base_prefix}.{path}."
+            return any(runtime.startswith(prefixed) for runtime in runtime_names)
+        return False
+
+    def resolve_runtime(candidate: str) -> Optional[str]:
+        if candidate in runtime_names:
+            return candidate
+        if base_prefix:
+            if not candidate.startswith(f"{base_prefix}."):
+                prefixed = f"{base_prefix}.{candidate}"
+                if prefixed in runtime_names:
+                    return prefixed
+            elif candidate[len(base_prefix) + 1 :] in runtime_names:
+                return candidate[len(base_prefix) + 1 :]
+        return None
 
     def rename_once(name: str) -> str:
         if explicit is not None:
@@ -309,15 +327,17 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
             return renamed
 
         candidate = canonical(renamed)
-        if candidate in runtime_names:
-            return candidate
+        resolved = resolve_runtime(candidate)
+        if resolved is not None:
+            return resolved
 
         # ``canonicalize_moe_router`` turns a dense ``mlp.gate`` into
         # ``mlp.router``. Families that mix dense and routed layers only have
         # the router on some layers, so fall back to the leaf-only rename.
         leaf_candidate = canonicalize_checkpoint_leaf(canonicalize_attention_key(renamed))
-        if leaf_candidate in runtime_names:
-            return leaf_candidate
+        resolved = resolve_runtime(leaf_candidate)
+        if resolved is not None:
+            return resolved
 
         # Some shells keep a released projection leaf inside a renamed
         # attention container or MoE router submodule. For example,
@@ -327,12 +347,14 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
         # Accept container-only and container+router renames when the leaf
         # rewrite misses.
         container_candidate = canonicalize_container_key(renamed, exists=has_module)
-        if container_candidate in runtime_names:
-            return container_candidate
+        resolved = resolve_runtime(container_candidate)
+        if resolved is not None:
+            return resolved
 
         router_candidate = canonicalize_moe_router(container_candidate)
-        if router_candidate in runtime_names:
-            return router_candidate
+        resolved = resolve_runtime(router_candidate)
+        if resolved is not None:
+            return resolved
 
         if renamed == name:
             return renamed
@@ -346,11 +368,13 @@ def _checkpoint_key_converter(cls, model, *, to_runtime: bool):
             candidate = rename_once(current)
             if candidate == current:
                 break
-            if candidate in runtime_names:
-                return candidate
+            resolved = resolve_runtime(candidate)
+            if resolved is not None:
+                return resolved
             canonical_candidate = canonical(candidate)
-            if canonical_candidate in runtime_names:
-                return canonical_candidate
+            resolved = resolve_runtime(canonical_candidate)
+            if resolved is not None:
+                return resolved
             current = candidate
         return renamed
 

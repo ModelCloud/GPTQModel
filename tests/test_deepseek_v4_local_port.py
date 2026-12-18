@@ -206,6 +206,32 @@ def test_public_load_ignores_checkpoint_python(checkpoint, monkeypatch, trust, b
 
 @pytest.mark.parametrize("attention", ATTENTION_TYPES)
 @pytest.mark.parametrize("mlp", MLP_TYPES)
+def test_released_checkpoint_keys_convert_to_runtime_names(attention, mlp):
+    from gptqmodel.models.loader import _checkpoint_key_converter
+
+    model = native_model(attention, mlp)
+    runtime = set(model.state_dict())
+    released = source_checkpoint(model)
+    convert = _checkpoint_key_converter(DeepSeekV4QModel, model, to_runtime=True)
+
+    def is_fused_expert(key):
+        return ".experts." in key and key.endswith((".w1.weight", ".w2.weight", ".w3.weight"))
+
+    for prefix in ("", "model."):
+        unmapped = []
+        for key in released:
+            if is_fused_expert(key):
+                continue
+            source_key = key if key.startswith(("lm_head.", "model.")) else prefix + key
+            converted = convert(source_key)
+            if converted not in runtime:
+                unmapped.append((source_key, converted))
+        assert unmapped == []
+    assert all(convert(name) == name for name in runtime)
+
+
+@pytest.mark.parametrize("attention", ATTENTION_TYPES)
+@pytest.mark.parametrize("mlp", MLP_TYPES)
 def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, mlp):
     reference = native_model(attention, mlp)
     source = tmp_path / "source"

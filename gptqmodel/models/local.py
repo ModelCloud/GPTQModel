@@ -178,7 +178,11 @@ class LocalModelLoader:
             runtime = set(model.state_dict())
         except Exception:
             return None
-        mapping = native_checkpoint_key_mapping(runtime, keys)
+        mapping = native_checkpoint_key_mapping(
+            runtime,
+            keys,
+            base_model_prefix=getattr(model, "base_model_prefix", None),
+        )
         if self.checkpoint_key_for_load is not None:
             for key in keys:
                 if key in runtime:
