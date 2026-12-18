@@ -45,7 +45,7 @@ def _pack(quant, value, pack_impl, post_init=True, inference=False):
         quant,
         layer,
         torch.ones(SIZE, 1),
-        torch.full((SIZE, 1), 8),
+        torch.full((SIZE, 1), 1 << (quant.bits - 1)),
         torch.zeros(SIZE, dtype=torch.int32),
     )
     kwargs = {
