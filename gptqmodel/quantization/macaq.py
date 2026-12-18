@@ -294,7 +294,13 @@ def mxfp4_rtn_signed_index(
     # blocks like a constant 2**-50 that are exactly representable as
     # 4 * 2**-52 (#5627).
     amax = torch.where(amax == 0, torch.full_like(amax, 1e-12), amax)
-    log2_scale = torch.floor(torch.log2(amax)) - 2.0 + float(exp_offset)
+    if rounding == "rne":
+        # A rounded log2 can promote the float immediately below a power of two.
+        _, exponent = torch.frexp(amax)
+        peak_exponent = torch.where(torch.isfinite(amax), exponent.to(amax.dtype) - 1.0, amax)
+    else:
+        peak_exponent = torch.floor(torch.log2(amax))
+    log2_scale = peak_exponent - 2.0 + float(exp_offset)
     # Clamp the finite exponent to E8M0's actual range *before* the codes are
     # computed.  Inf/NaN are left alone so the packer can still emit 0xFF.
     log2_scale = torch.where(

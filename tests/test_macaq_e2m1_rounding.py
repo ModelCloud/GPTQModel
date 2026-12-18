@@ -97,6 +97,34 @@ def test_mxfp4_rtn_signed_index_rne_weights_and_activations():
     assert torch.equal(decoded_neg[0, : len(MIDPOINTS) + 1], -expected)
 
 
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda",
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator"),
+        ),
+    ],
+)
+def test_rne_weight_scale_distinguishes_a_power_of_two_from_its_predecessor(device):
+    weight = torch.zeros((2, BLOCK), device=device)
+    power = torch.tensor(8.0, device=device)
+    weight[:, 0] = power
+    weight[0, 0] = torch.nextafter(power, torch.zeros_like(power))
+    weight[:, 1] = 3.5
+
+    result = macaq.macaq_quantize_weight(
+        weight, torch.eye(BLOCK, device=device), BLOCK,
+        rotation="none", pre_mode="none", do_flip=False, exp_screen=False, rounding="rne",
+    )
+
+    # Below 8 the scale is 1 and 3.5 ties to 4. At 8 the scale
+    # doubles and 3.5 / 2 ties to 2.
+    assert result.W_scales.view(torch.uint8).flatten().tolist() == [127, 128]
+    assert result.W_packed[:, 0].tolist() == [0x67, 0x46]
+
+
 def test_macaq_quantize_activations_rne_and_reference():
     row = _midpoint_block()
     rne = macaq.macaq_quantize_activations(row, rounding="rne")
@@ -374,6 +402,29 @@ def test_triton_activation_quantizers_honor_rounding(rounding):
         row.to(torch.bfloat16), None, bh, rounding=rounding
     ).to(torch.float32)
     assert torch.equal(fused_decoded, expected_fused)
+
+
+@pytest.mark.skipif(
+    not triton_mxfp4_available(),
+    reason="MACaQ Triton kernels require NVIDIA CUDA or ROCm gfx1201",
+)
+@pytest.mark.parametrize("fused", [False, True])
+def test_triton_rne_activation_packing_at_e8m0_floor(fused):
+    row = torch.zeros((1, 2 * BLOCK), dtype=torch.bfloat16, device="cuda")
+    # The first group needs the smallest E8M0 scale. The control group
+    # has identical normalized values and a unit scale.
+    values = torch.tensor([4.0, 3.5, 2.0 if fused else 0.75, -2.5])
+    row[0, :4] = (values * 2.0**-127).to(row.device)
+    row[0, BLOCK : BLOCK + 4] = values.to(row.device)
+    if fused:
+        identity = torch.eye(BLOCK, dtype=row.dtype, device=row.device)
+        packed, scales = macaq_triton.rot_scale_quantize_mxfp4(row, bh=identity, rounding="rne")
+    else:
+        packed, scales = macaq_triton.quantize_mxfp4(row, rounding="rne")
+
+    expected_group = [0x66, 0xC4 if fused else 0xC2] + [0] * (BLOCK // 2 - 2)
+    assert scales.tolist() == [[0, 127]]
+    assert packed.tolist() == [expected_group * 2]
 
 
 @pytest.mark.skipif(
