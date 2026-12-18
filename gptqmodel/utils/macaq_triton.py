@@ -45,7 +45,6 @@ log = setup_logger()
 try:  # pragma: no cover - import availability is environment dependent
     import triton
     import triton.language as tl
-    from triton.language.extra import libdevice
 
     from .triton_jit import jit as triton_jit
     TRITON_AVAILABLE = True
@@ -156,18 +155,20 @@ if TRITON_AVAILABLE:
             exponent = (peak_bits >> 23) - 127 - 2
             # For an all-zero block use the Torch path's scale, 2**-42.
             exponent = tl.where(peak_bits == 0, -42, tl.maximum(exponent, -127))
-            # Scaling by an integer power of two avoids the reciprocal of a
-            # subnormal FP32 scale, which can corrupt the FP4 codes.
-            abs_lo = libdevice.ldexp(tl.abs(lo), -exponent[:, None])
-            abs_hi = libdevice.ldexp(tl.abs(hi), -exponent[:, None])
         else:
             # Keep the reference path's historical zero-block scale (#5627).
             amax = tl.where(amax == 0.0, 1e-20, amax)
             exponent = tl.floor(tl.log2(amax)) - 2.0
-            exponent = tl.minimum(tl.maximum(exponent, -127.0), 127.0)
-            scale = tl.exp2(exponent)[:, None]
-            abs_lo = tl.abs(lo) / scale
-            abs_hi = tl.abs(hi) / scale
+            # log2 of a finite FP32 peak can round up to 128. The packed
+            # scale for a non-finite block is replaced by byte 255.
+            exponent = tl.minimum(tl.maximum(exponent, -127.0), 126.0)
+            exponent = exponent.to(tl.int32)
+        # The inverse of every reachable scale is a normal FP32 number,
+        # including 2**127 at the E8M0 floor. Build it directly so the
+        # multiply preserves subnormal inputs without using ldexp.
+        inv_scale = ((127 - exponent) << 23).to(tl.float32, bitcast=True)[:, None]
+        abs_lo = tl.abs(lo) * inv_scale
+        abs_hi = tl.abs(hi) * inv_scale
 
         code_lo = _e2m1_magnitude(abs_lo, RNE)
         code_hi = _e2m1_magnitude(abs_hi, RNE)

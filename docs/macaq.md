@@ -203,7 +203,7 @@ before the final checkpoint module is created.
 | Operation | Apply the configured pre-scale and rotation, round the transformed activation to BF16, then pack E2M1 values and E8M0 scales. The GEMM uses FP32 accumulation and adds bias before casting to the input dtype. |
 | Dispatch | Decode and prefill both use groups of 32 contiguous columns. The Triton runtime accepts FP16, BF16 and FP32 inputs on its supported NVIDIA and ROCm devices. It uses the direct packer for plain inputs, the fused packer for a 32-wide rotation, and the direct packer after a Torch transform for wider rotations. The portable Torch kernel is also selectable. |
 | Layout and lifetime | Activations use low nibble first with one scale byte per group. The packed activations are per-forward scratch. The stored weight layout and transform tensors are shared by both rounding modes. |
-| Numerics | RNE uses the exact peak exponent and scales by a power of two before applying the E2M1 midpoint comparisons. Exact-zero RNE groups use scale byte 85. Non-finite groups use byte 255. Reference mode retains its existing scale arithmetic and midpoint comparisons. |
+| Numerics | Both modes normalize by multiplying by the exact FP32 inverse power of two, including `2**127` for scale byte 0. RNE extracts the exact peak exponent and uses nearest-even midpoint comparisons. Reference mode uses the floored log2 of the peak and rounds midpoint magnitudes up. Exact-zero groups use scale byte 85 for RNE and 58 for reference. Non-finite groups use byte 255. |
 | Execution | All launches use the operand device and its current stream. The rounding mode is a compile-time specialization of the Triton packers. Warmed kernels support graph capture. |
 
 ### Activation row offsets are 64-bit
