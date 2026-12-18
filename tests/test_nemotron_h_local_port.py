@@ -214,6 +214,68 @@ def test_public_native_loading_ignores_malicious_config_and_model_maps(tmp_path,
         torch.testing.assert_close(actual.model.state_dict()[name], value, atol=0, rtol=0)
 
 
+def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path):
+    from safetensors.torch import save_file
+
+    model = native()
+    _convert_model_with_defuser(NemotronHQModel, model, cleanup_original=False)
+    state = {
+        name.replace("model.", "backbone.", 1) if name.startswith("model.") else name: value.contiguous()
+        for name, value in model.state_dict().items()
+    }
+    released = tmp_path / "released"
+    model.config.save_pretrained(released)
+    save_file(state, str(released / "model.safetensors"), metadata={"format": "pt"})
+
+    loaded, info = NemotronHQModel.loader.from_pretrained(
+        str(released), output_loading_info=True, attn_implementation="eager"
+    )
+    assert not info["missing_keys"], info["missing_keys"]
+    assert not info["unexpected_keys"], info["unexpected_keys"]
+    for bank in ("up", "down"):
+        expected = torch.stack(
+            [state[f"backbone.layers.3.mixer.experts.{index}.{bank}.weight"] for index in range(4)]
+        )
+        torch.testing.assert_close(
+            loaded.state_dict()[f"model.layers.3.mixer.experts.{bank}"], expected, atol=0, rtol=0
+        )
+
+    incomplete = tmp_path / "incomplete"
+    incomplete.mkdir()
+    model.config.save_pretrained(incomplete)
+    save_file(
+        {key: value for key, value in state.items() if ".experts.3." not in key},
+        str(incomplete / "model.safetensors"),
+        metadata={"format": "pt"},
+    )
+    _, incomplete_info = NemotronHQModel.loader.from_pretrained(
+        str(incomplete), output_loading_info=True, attn_implementation="eager"
+    )
+    assert "model.layers.3.mixer.experts.up" in incomplete_info["missing_keys"]
+    assert "model.layers.3.mixer.experts.down" in incomplete_info["missing_keys"]
+
+    fused = native()
+    fused_state = {
+        name.replace("model.", "backbone.", 1) if name.startswith("model.") else name: value.contiguous()
+        for name, value in fused.state_dict().items()
+    }
+    fused_dir = tmp_path / "fused"
+    fused.config.save_pretrained(fused_dir)
+    save_file(fused_state, str(fused_dir / "model.safetensors"), metadata={"format": "pt"})
+    fused_loaded, fused_info = NemotronHQModel.loader.from_pretrained(
+        str(fused_dir), output_loading_info=True, attn_implementation="eager"
+    )
+    assert not fused_info["missing_keys"], fused_info["missing_keys"]
+    assert not fused_info["unexpected_keys"], fused_info["unexpected_keys"]
+    for bank in ("up", "down"):
+        torch.testing.assert_close(
+            fused_loaded.state_dict()[f"model.layers.3.mixer.experts.{bank}"],
+            fused_state[f"backbone.layers.3.mixer.experts.{bank}"],
+            atol=0,
+            rtol=0,
+        )
+
+
 def source_oracle(model, ids):
     """Scalar recurrence + source MLP/router/attention equations; no native helpers.
 

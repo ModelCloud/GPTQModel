@@ -581,6 +581,16 @@ def _candidate_prefixes(prefix: str, base_prefix: str) -> tuple[str, ...]:
     return (prefix,)
 
 
+def _renamed_checkpoint_keys(checkpoint_keys: set[str], existing_mapping) -> set[str]:
+    renamings = [entry for entry in existing_mapping or () if is_weight_renaming(entry)]
+    if not renamings:
+        return checkpoint_keys
+    # Match the load pass: renamings run before converters, and some renamings
+    # keep per-key state. Probe a copy in the engine's sorted key order.
+    probe = copy.deepcopy(renamings)
+    return {apply_renamings(key, probe) for key in sorted(checkpoint_keys, key=dot_natural_key)}
+
+
 _GATED_BANKS = ("gate_up_proj", "fused_gate_up")
 _SINGLE_BANKS = (
     ("down_proj", ("down", "down_proj", "w2"), expert_projection_bias_candidates("down_proj")),
@@ -610,6 +620,7 @@ def _split_expert_weight_converters(model, state_dict, checkpoint_files, existin
     checkpoint_keys = _collect_checkpoint_keys(state_dict, checkpoint_files)
     if not checkpoint_keys:
         return []
+    checkpoint_keys = _renamed_checkpoint_keys(checkpoint_keys, existing_mapping)
 
     base_prefix = getattr(model, "base_model_prefix", "") or ""
     converters = []
