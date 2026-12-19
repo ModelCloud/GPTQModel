@@ -18,6 +18,7 @@ from gptqmodel.quantization.gar import (
     compute_global_perm,
     compute_local_perms,
     extend_perm_with_tail,
+    invert_perm,
 )
 
 
@@ -88,3 +89,29 @@ def test_the_uncovered_tail_keeps_its_columns():
     extended = extend_perm_with_tail(perm, 70)
 
     assert extended.tolist() == list(range(70))
+
+
+@pytest.mark.parametrize("groupsize", [0, -1, -8])
+def test_non_positive_groupsize_raises_value_error(groupsize):
+    diagonal = torch.ones(16)
+    with pytest.raises(ValueError, match="groupsize must be positive"):
+        compute_local_perms(diagonal, groupsize)
+    with pytest.raises(ValueError, match="groupsize must be positive"):
+        compute_global_perm(diagonal, groupsize)
+    with pytest.raises(ValueError, match="groupsize must be positive"):
+        compose_final_perm([], torch.empty(0, dtype=torch.long), groupsize)
+
+
+def test_compose_final_perm_handles_empty_list():
+    empty_global = torch.empty(0, dtype=torch.long)
+    result = compose_final_perm([], empty_global, 16)
+    assert result.shape == (0,)
+    assert result.dtype == torch.long
+
+
+@pytest.mark.parametrize("dtype", [torch.int16, torch.int32, torch.int64])
+def test_invert_perm_preserves_integer_dtypes(dtype):
+    perm = torch.tensor([3, 0, 4, 1, 2], dtype=dtype)
+    inv = invert_perm(perm)
+    assert inv.dtype == dtype
+    assert torch.equal(inv[perm.to(torch.long)], torch.arange(perm.numel(), dtype=dtype))
