@@ -422,6 +422,56 @@ with gradients set to `None`, call `out.sum().backward()`, and require a
 present, correctly shaped zero gradient for every participating leaf.
 Check that frozen leaves keep `grad is None` and `no_grad()` builds no graph.
 
+### Adapter application across linear paths
+
+Trace each return to the point where the adapter runs. The tensor helper
+`empty_linear_output(x, out_features)` builds the base result. The module
+method `self.empty_linear_output(x)` already applies the adapter. Two calls
+can produce the same empty values and zero gradients as one.
+
+- Attach an adapter that records its `apply(x=..., out=...)` arguments.
+  Require [one call per empty forward](../../../tests/test_empty_batch_adapter_once_10337.py)
+  for `(0, K)` and `(2, 0, K)`. Check the shapes seen by the adapter and the
+  public result separately since some paths flatten the input.
+- On a rank-three input with bias, record the adapter-free result. Have the
+  adapter return a new tensor with an exactly representable update such as
+  `out + 1`. Choose small values so zero, one and two updates differ. Assert
+  one call and compare the returned values, shape, dtype and device with the
+  expected single update. A call alone misses a discarded return value.
+- Exercise each affected dispatch branch. For [SINQ](../../../tests/test_sinq_tiled_adapter_10364.py),
+  change uniform 1D to NF4 or 2D scales to reach tiled decode. Force
+  multiple tiles and a short tail as in
+  [`test_sinq_tiled_forward_decodes_bounded_columns`](../../../tests/test_sinq.py).
+  Verify one update on the complete output across all columns.
+
+### Quantized embedding lookups
+
+**Token bounds.** For vocabulary size `V`, mix valid IDs with one invalid
+ID at a time. Require rejection of `-1`, `V` and an int64 ID such as
+`2**32 + 1` that becomes a valid row after narrowing. For each decoder,
+first confirm dispatch with a valid query containing `0` and `V - 1`.
+Keep the query shape fixed when replacing an ID. Distinguish an empty
+query from nonempty IDs into a zero-width table. The latter still requires
+bounds checks even when there is no column to gather.
+
+For [device assertions](../../../tests/test_quantized_embeddings.py), run
+each invalid case in a fresh subprocess. Synchronize a valid control and
+emit a readiness marker before the bad lookup. Synchronize again and check
+for the expected device error so a setup crash cannot pass. Separately
+verify that valid eager lookups avoid host synchronization after warmup.
+Exercise compiled validation where supported.
+
+**Decode cost.** On accelerators, vary vocabulary size at fixed query length.
+For an eligible table, check [row decode](../../../tests/test_embedding_gpu_row_decode_10248.py)
+at `V // 12` tokens and whole-table decode one token beyond. For tables
+below the 64 MiB threshold, look up one token and
+compare [split-plane and single-plane GPTQ_P](../../../tests/test_planar_embedding_row_decode_10291.py)
+at identical dimensions. Only split planes bypass the size floor. Use meta
+tensors for policy checks. On device, compare requested rows with an
+independent reference, guard against full dequantization on the row path
+and measure incremental peak allocation after warmup. A correct result can
+hide a temporary vocabulary-sized unpack.
+
 ### Native kernel input bounds
 
 When fixing a native entry-point validator, derive each accepted alignment from

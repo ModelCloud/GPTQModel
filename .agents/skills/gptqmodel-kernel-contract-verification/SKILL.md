@@ -94,6 +94,10 @@ Fill every field. Write "n/a" instead of leaving a field out.
    unequal per-expert row counts and empty experts. For [zero-row linear
    shortcuts](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches),
    check width rejection, dense decode avoidance and supported gradients.
+   For [attached adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
+   verify one update per forward across early returns and tile boundaries.
+   For [quantized embeddings](../gptqmodel-regression-test-design/SKILL.md#quantized-embedding-lookups),
+   check original ID bounds and peak scratch on both sides of the decode gate.
 3. **Real data where it matters.** Random weights miss outliers and
    distribution-dependent cancellation. Include at least one fixture with real
    quantized weights.
