@@ -28,6 +28,9 @@ def compute_local_perms(
     (e.g. to derive max-based group scores without another kernel launch).
     """
 
+    if groupsize <= 0:
+        raise ValueError(f"groupsize must be positive, got {groupsize}")
+
     n = diag_H.numel()
     num_groups = n // groupsize
     if num_groups == 0:
@@ -64,6 +67,9 @@ def compute_global_perm(
     Returns a (num_groups,) LongTensor with the order of groups by a chosen metric.
     metric ∈ {"max", "mean", "sum", "median"}.
     """
+    if groupsize <= 0:
+        raise ValueError(f"groupsize must be positive, got {groupsize}")
+
     n = diag_H.numel()
     num_groups = n // groupsize
     if num_groups == 0:
@@ -101,7 +107,11 @@ def compose_final_perm(local_perms, global_perm, groupsize: int) -> torch.Tensor
       p[new_pos] = old_index
     """
     # Make (G, S) LongTensor on a single device
+    if groupsize <= 0:
+        raise ValueError(f"groupsize must be positive, got {groupsize}")
     if isinstance(local_perms, list):
+        if not local_perms:
+            return torch.empty(0, dtype=torch.long, device=global_perm.device)
         # Ensure same device & dtype across elements
         device = local_perms[0].device
         local = torch.stack([lp.to(device=device, dtype=torch.long) for lp in local_perms], dim=0)
@@ -145,5 +155,7 @@ def invert_perm(perm):
         inv (Tensor): The inverse permutation such that inv[perm] == torch.arange(len(perm)).
     """
     inv = torch.empty_like(perm)
-    inv[perm] = torch.arange(perm.numel(), device=perm.device)
+    inv[perm.to(dtype=torch.long)] = torch.arange(
+        perm.numel(), device=perm.device, dtype=perm.dtype
+    )
     return inv
