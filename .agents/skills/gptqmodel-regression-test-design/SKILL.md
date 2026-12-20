@@ -127,6 +127,27 @@ leave an initialized weight in place, and checking the translator's candidate
 names alone stops before the copy. The [lazy mapping fixtures](../../../tests/test_lazy_turtle_conversion_mapping.py)
 provide small shells and local shard helpers.
 
+**Published module names.** Name the source, runtime and export paths
+independently. A local reload can accept aliases that an external reader
+rejects. For an [LFM3 GPTQ export](../../../tests/test_lfm3_local_port.py),
+expect the packed runtime `mlp.gate` at `feed_forward.w1.qweight` and keep
+`self_attn.g_proj.weight` dense in the same decoder layer.
+
+- Check the saved shard keys and any index against hand-written full paths.
+  When Optimum needs `modules_in_block_to_quantize`, check the list of lists
+  and compare its flattened entries with the exact published packed owners.
+  Reject duplicates and any entry matching the end of an excluded gate path.
+  Deriving expectations from the writer's converter can hide the same wrong
+  name in both places.
+- For a supported plain Transformers export, use a separate
+  `AutoModelForCausalLM.from_pretrained` test. Check that the projection
+  has `qweight` and the excluded gate is still a dense linear. Keep the
+  artifact checks runnable without Optimum.
+- For [header inspection](../../../tests/test_standalone_checkpoint_inspection.py),
+  vary only the accepted path spelling. For each name, check the logical
+  parameter count, then corrupt the `qzeros` width and require the same
+  row-major AWQ embedding error under both spellings.
+
 **Parity across a rename.** Name each side of the comparison. A local
 equation or AWQ group reads the port's `self_attn.q`. A pinned Qwen3
 reference expects `self_attn.q_proj`. Translate the weights once in the
@@ -491,6 +512,10 @@ calibration objectives and candidate ranking, use the
   representable value, its first unrepresentable neighbor, and exact zero.
   Put opposite finite extrema in one group to expose span overflow. For tiny
   signals, measure relative error so a collapsed tile cannot pass.
+- Isolate where a finite result can be lost. Exercise [decode and reduction
+  overflow](../gptqmodel-torch-oracle-numerics/SKILL.md#kernel-scale-operands)
+  separately. For [wide bias](../gptqmodel-torch-oracle-numerics/references/kernel-bias.md#reduction-and-dispatch),
+  put the low bits in the bias and then in the dot product.
 - For refits, choose a candidate that improves the wide objective but fails
   after storage rounding. Split a group across processing blocks to expose
   stale updates. Compare packed codes and replay with an independent serial

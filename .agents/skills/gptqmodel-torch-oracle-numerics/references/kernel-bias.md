@@ -19,6 +19,13 @@ the wrapper and any direct launcher whose bias contract changes.
   its rounding error.
   [GPTQ wide-bias fallback](../../../../docs/low-precision-bias-epilogue.md#portable-gptq-fallback),
   [INT8 cancellation tests](../../../../tests/test_int8_bias_cancellation.py).
+- Where FP64 bias is supported, isolate two ways FP32 can erase the result.
+  Add bias `-(1 + 2**-24)` to a unit dot product. Then use inputs
+  `[1, 2**-12]`, weights `[1.5, 2**-12]` and bias `-1.5`. Narrowing the
+  bias loses the first residue. Rounding the dot product to FP32 before
+  widening loses the second. Require exactly `-2**-24` and `+2**-24` on
+  the [CPU path](../../../../tests/kernels/test_fp32_bias_epilogue.py).
+  A typical absolute tolerance accepts zero for both.
 - Cross the affected decode, prefill, and portable fallback paths with absent
   bias, representable bias, and a genuinely inexact wide bias. FP16 and BF16
   are incomparable, so use a value that exercises the gate for each dtype.
