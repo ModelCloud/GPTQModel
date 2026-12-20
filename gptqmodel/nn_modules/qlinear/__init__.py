@@ -909,17 +909,52 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     def input_rows(self, x: t.Tensor) -> int:
         return input_rows(x)
 
-    def empty_linear_output(self, x: t.Tensor) -> t.Tensor:
-        """Return an empty output for any-rank Linear input.
+    def empty_linear_output(
+        self,
+        x: t.Tensor,
+        operands: Tuple[Optional[t.Tensor], ...] = (),
+    ) -> Optional[t.Tensor]:
+        """Return the empty Linear output, or ``None`` for normal dispatch.
 
-        Applying an adapter is intentional: it preserves the same composition
-        semantics as the non-empty path while still avoiding a native M=0
-        kernel launch. Bias addition has no observable effect for zero elements.
+        A Linear input with zero leading rows has no values to compute, so
+        decoding the dense weight or launching an M=0 kernel is wasted work
+        (#7834, #10260). Only zero-row inputs with the declared feature width
+        take this path. A zero-row input with another width is a shape error
+        and raises here before any backend decodes or launches a kernel (the
+        empty ``[N, 0]`` case otherwise reaches a zero-iteration decode and
+        divides by zero). Nonempty and scalar inputs return ``None`` so the
+        caller keeps its ordinary validation and dispatch.
+
+        ``operands`` lists the weight-side tensors that the ordinary forward
+        differentiates (for example trainable scales and bias). Each trainable
+        operand receives a shaped zero gradient even when the activation is
+        frozen (#10267, #10287). The adapter is applied exactly once, keeping
+        its trainable projections connected (#7886).
         """
 
+        if x.ndim == 0 or x.numel() != 0:
+            return None
+        if x.shape[-1] != self.in_features:
+            raise RuntimeError(
+                f"{type(self).__name__} expected input width {self.in_features}, "
+                f"got {x.shape[-1]} for a zero-row input with shape {tuple(x.shape)}"
+            )
+
         out = empty_linear_output(x, self.out_features)
+        if t.is_grad_enabled():
+            for operand in operands:
+                if operand is None or not operand.requires_grad:
+                    continue
+                zero = operand.reshape(-1)[:0].to(
+                    device=out.device, dtype=out.dtype
+                ).sum()
+                out = out + zero
         if self.adapter is not None:
-            out = self.adapter.apply(x=x, out=out)
+            flat = x.reshape(-1, x.shape[-1])
+            out = self.adapter.apply(
+                x=flat,
+                out=out.reshape(-1, self.out_features),
+            ).reshape(out.shape)
         return out
 
     def smooth_block_size(self) -> int:

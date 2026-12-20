@@ -401,6 +401,7 @@ def test_representative_qlinear_empty_shape_without_native_extension(linear_cls)
     # These forwards all check the common helper before touching backend state;
     # constructing a minimal shell keeps this test independent of extensions.
     module = object.__new__(linear_cls)
+    module.in_features = 8
     module.out_features = 11
     module.adapter = None
     module.training = True
