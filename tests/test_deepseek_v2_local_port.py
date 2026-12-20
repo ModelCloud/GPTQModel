@@ -7,7 +7,9 @@ import json
 
 import pytest
 import torch
+from native_parity_naming import align_state, load_oracle_state
 from safetensors.torch import load_file, save_file
+from transformers import DeepseekV2Config as NativeDeepseekV2Config
 from transformers import DeepseekV2ForCausalLM as NativeModel
 from transformers.cache_utils import DynamicCache, DynamicLayer, StaticCache
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import (
@@ -23,6 +25,7 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM
 from gptqmodel.models.ports.native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2MLP
+from gptqmodel.models.ports.runtime import DynamicCache as RuntimeDynamicCache
 from gptqmodel.quantization.config import AWQConfig, QuantizeConfig
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
@@ -32,6 +35,8 @@ from tests.tiny_tokenizer import write_tiny_tokenizer
 
 def config(**overrides):
     values = tiny_config().to_dict()
+    if "rope_scaling" in overrides:
+        values.pop("rope_parameters", None)
     values.update(overrides)
     return DeepseekV2Config(**values)
 
@@ -39,6 +44,16 @@ def config(**overrides):
 def model(**overrides):
     torch.manual_seed(271)
     return DeepseekV2ForCausalLM(config(**overrides)).eval()
+
+
+def load_native_state(native, state):
+    """Load canonical runtime weights into a released-vocabulary native model."""
+    target = native.state_dict()
+    pairs, missing, unexpected = align_state(state, target)
+    assert not missing and not unexpected, (
+        f"native state mismatch: missing={missing[:8]} unexpected={unexpected[:8]}"
+    )
+    native.load_state_dict({target_key: state[source_key] for source_key, target_key in pairs.items()}, strict=True)
 
 
 def save_checkpoint(path, hf_model, malicious=False):
@@ -63,7 +78,7 @@ def test_tiny_cpu_experts_after_native_model_construction(dtype):
     native = NativeModel(tiny_config()).eval().to(dtype)
     native.set_experts_implementation("eager")
     actual = model().to(dtype)
-    actual.load_state_dict(native.state_dict())
+    load_oracle_state(actual, native.state_dict())
     ids = torch.tensor([[1, 4, 7]])
     torch.testing.assert_close(
         actual(ids, use_cache=False).logits,
@@ -79,7 +94,7 @@ def test_tiny_cpu_experts_after_native_model_construction(dtype):
 def test_native_numerics_conversion_and_compressed_cache(q_rank, method):
     actual = model(q_lora_rank=q_rank, topk_method=method, routed_scaling_factor=2.3)
     native = NativeModel(tiny_config(q_lora_rank=q_rank, topk_method=method, routed_scaling_factor=2.3)).eval()
-    assert native.load_state_dict(actual.state_dict()).missing_keys == []
+    load_native_state(native, actual.state_dict())
     ids = torch.tensor([[1, 4, 7, 9, 12], [0, 1, 8, 6, 5]])
     mask = (ids != 0).long()
     expected = native(ids, attention_mask=mask, use_cache=False).logits
@@ -90,9 +105,9 @@ def test_native_numerics_conversion_and_compressed_cache(q_rank, method):
     # transpose, loss, or an extra retained fused parameter.
     for i in range(actual.config.n_routed_experts):
         for name, tensor in (
-            ("gate_proj", fused["model.layers.1.mlp.experts.gate_up_proj"][i, :12]),
-            ("up_proj", fused["model.layers.1.mlp.experts.gate_up_proj"][i, 12:]),
-            ("down_proj", fused["model.layers.1.mlp.experts.down_proj"][i]),
+            ("gate", fused["model.layers.1.mlp.experts.gate_up_proj"][i, :12]),
+            ("up", fused["model.layers.1.mlp.experts.gate_up_proj"][i, 12:]),
+            ("down", fused["model.layers.1.mlp.experts.down_proj"][i]),
         ):
             torch.testing.assert_close(actual.state_dict()[f"model.layers.1.mlp.experts.{i}.{name}.weight"], tensor, rtol=0, atol=0)
     assert not any(k.endswith(("experts.gate_up_proj", "experts.down_proj")) for k in actual.state_dict())
@@ -121,7 +136,7 @@ def test_native_numerics_conversion_and_compressed_cache(q_rank, method):
 @torch.inference_mode()
 def test_routing_matches_independent_legacy_oracle(method, normalize, top_k):
     hf_model = model(topk_method=method, norm_topk_prob=normalize, num_experts_per_tok=top_k, routed_scaling_factor=3.7)
-    router = hf_model.model.layers[1].mlp.gate
+    router = hf_model.model.layers[1].mlp.router
     x = torch.randn(2, 5, 24)
     logits = x.reshape(-1, 24).float() @ router.weight.float().T
     scores = logits.softmax(-1)
@@ -148,7 +163,7 @@ def test_routing_matches_independent_legacy_oracle(method, normalize, top_k):
 @torch.inference_mode()
 def test_normalized_routing_applies_finite_scale(method, scale):
     hf_model = model(topk_method=method, norm_topk_prob=True, routed_scaling_factor=scale)
-    router = hf_model.model.layers[1].mlp.gate
+    router = hf_model.model.layers[1].mlp.router
     x = torch.randn(2, 5, 24)
     logits = x.flatten(0, 1).float() @ router.weight.float().T
     probabilities = logits.softmax(-1)
@@ -180,11 +195,11 @@ def test_normalized_routing_matches_native_selection_with_scale(method):
     scale = 3.7
     native = NativeModel(tiny_config(topk_method=method, norm_topk_prob=True, routed_scaling_factor=scale)).eval()
     actual = model(topk_method=method, norm_topk_prob=True, routed_scaling_factor=scale)
-    assert native.load_state_dict(actual.state_dict()).missing_keys == []
+    load_native_state(native, actual.state_dict())
     torch.manual_seed(0)
     x = torch.randn(2, 5, 24)
     native_logits, native_weights, native_indices = native.model.layers[1].mlp.gate(x)
-    actual_logits, actual_weights, actual_indices = actual.model.layers[1].mlp.gate(x)
+    actual_logits, actual_weights, actual_indices = actual.model.layers[1].mlp.router(x)
     torch.testing.assert_close(actual_logits, native_logits, rtol=0, atol=0)
     assert torch.equal(actual_indices, native_indices)
     # Transformers 5.23 does not renormalize. Compare against the native
@@ -223,7 +238,9 @@ def test_public_cache_failure_retry_is_transactional(monkeypatch, return_dict, s
     with monkeypatch.context() as patch:
         handle = None
         if stage == "loss":
-            patch.setattr(hf_model, "loss_function", fail)
+            from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
+
+            patch.setitem(LOSS_MAPPING, hf_model.loss_type or "ForCausalLM", fail)
         else:
             module = hf_model.lm_head if stage == "head" else hf_model.model.layers[int(stage[-1])]
             handle = module.register_forward_hook(fail)
@@ -248,7 +265,7 @@ def test_public_cache_failure_retry_is_transactional(monkeypatch, return_dict, s
     retry = hf_model(ids[:, 2:], past_key_values=prefix, use_cache=True, return_dict=return_dict, **kwargs)
     logits = retry.logits if return_dict else retry[1 if kwargs else 0]
     cache = retry.past_key_values if return_dict else retry[2 if kwargs else 1]
-    assert type(cache) is DynamicCache
+    assert type(cache) in (RuntimeDynamicCache, DynamicCache)
     assert cache is prefix
     assert cache.layers is layers
     assert [layer.get_seq_length() for layer in cache.layers] == [5, 5, 5]
@@ -283,7 +300,7 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
         q_lora_rank=q_rank, num_hidden_layers=3, first_k_dense_replace=native_dense,
         norm_topk_prob=False, initializer_range=0.2,
     ), experts_implementation="eager").eval().to(dtype)
-    native.load_state_dict(hf_model.state_dict(), strict=True)
+    load_native_state(native, hf_model.state_dict())
     native.model.rotary_emb = NativeRotaryEmbedding(config=native.config)
     ids = torch.tensor([[1, 4, 7, 9, 12, 6], [1, 8, 5, 3, 11, 4]])
 
@@ -347,7 +364,9 @@ def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, retu
     with monkeypatch.context() as patch:
         handle = None
         if stage == "loss":
-            patch.setattr(hf_model, "loss_function", fail)
+            from gptqmodel.models.ports.runtime.loss import LOSS_MAPPING
+
+            patch.setitem(LOSS_MAPPING, hf_model.loss_type or "ForCausalLM", fail)
         else:
             target = hf_model.lm_head if stage == "head" else hf_model.model.layers[0]
             handle = target.register_forward_hook(fail)
@@ -378,7 +397,7 @@ def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, retu
 
 @torch.inference_mode()
 def test_tuple_conversion_failure_rolls_back_public_cache(monkeypatch):
-    from transformers.modeling_outputs import MoeCausalLMOutputWithPast
+    from gptqmodel.models.ports.runtime import MoeCausalLMOutputWithPast
 
     hf_model = model(initializer_range=0.2)
     ids = torch.tensor([[1, 4, 7, 9, 12]])
@@ -549,9 +568,12 @@ def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, cons
     expected = hf_model(ids, position_ids=positions, use_cache=False).logits
     # Native computation with the same learned tensors and an uncast FP32 RoPE
     # recipe independently qualifies long-position low-precision LM numerics.
-    reference = NativeModel(cfg).eval().to(dtype=dtype)
-    reference.load_state_dict(hf_model.state_dict())
-    reference.model.rotary_emb = NativeRotaryEmbedding(config=cfg)
+    native_cfg = NativeDeepseekV2Config(**cfg.to_dict())
+    reference = NativeModel(native_cfg).eval()
+    reference.set_experts_implementation("eager")
+    reference = reference.to(dtype=dtype)
+    load_native_state(reference, hf_model.state_dict())
+    reference.model.rotary_emb = NativeRotaryEmbedding(config=native_cfg)
     torch.testing.assert_close(expected, reference(ids, position_ids=positions, use_cache=False).logits, rtol=0, atol=0)
     hf_model.save_pretrained(tmp_path, safe_serialization=True)
     restored = DeepseekV2ForCausalLM.from_pretrained(tmp_path, dtype=dtype).eval()
@@ -573,7 +595,7 @@ def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, cons
         actual = hf_model(ids, position_ids=pos, use_cache=False).logits
         torch.testing.assert_close(actual, reference(ids, position_ids=pos, use_cache=False).logits, rtol=0, atol=0)
     rotary = hf_model.model.rotary_emb
-    native = NativeRotaryEmbedding(config=cfg)
+    native = NativeRotaryEmbedding(config=native_cfg)
     x = torch.zeros(1, 6, cfg.hidden_size)
     if rope_type == "dynamic":
         native(x, torch.as_tensor(rotary.max_seq_len_cached - 1).reshape(1, 1))
@@ -604,7 +626,7 @@ def test_dense_periodic_and_optional_shared_layout_parity(routed, shared, freq, 
     if shared is None:
         for i in expected_moe:
             handles.append(native.model.layers[i].mlp.shared_experts.register_forward_hook(lambda _m, _a, out: torch.zeros_like(out)))
-    native.load_state_dict(actual.state_dict(), strict=True)
+    load_native_state(native, actual.state_dict())
     ids = torch.tensor([[1, 9, 8, 6], [1, 3, 4, 7]])
     try:
         torch.testing.assert_close(actual(ids).logits, native(ids).logits, rtol=0, atol=0)
@@ -728,6 +750,13 @@ def test_legacy_yarn_metadata_and_native_cache_roundtrip(tmp_path, q_rank):
     }
     hf_model = model(q_lora_rank=q_rank, max_position_embeddings=160, rope_scaling=rope, rope_theta=10000.0)
     save_checkpoint(tmp_path, hf_model, malicious=True)
+    payload = json.loads((tmp_path / "config.json").read_text())
+    rope_parameters = payload.pop("rope_parameters")
+    payload["rope_theta"] = rope_parameters.pop("rope_theta", 10000.0)
+    rope_parameters.pop("rope_type", None)
+    rope_parameters["type"] = "yarn"
+    payload["rope_scaling"] = rope_parameters
+    (tmp_path / "config.json").write_text(json.dumps(payload))
     selected = load_model_config(tmp_path, trust_remote_code=True)
     assert selected.rope_parameters["rope_type"] == "yarn"
     assert selected.rope_parameters["factor"] == 40.0
