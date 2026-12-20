@@ -57,6 +57,12 @@ For a loaded GPTQ checkpoint, trace the source format through
 even when the requested format matches the source. Exercise the
 [same-format and conversion cases](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint).
 
+After a transform [splits a tied head](../gptqmodel-regression-test-design/SKILL.md#tied-embeddings-and-independent-heads),
+verify the writer publishes `tie_word_embeddings=False` and preserves the
+independent head payload. [Reload both variants](../../../tests/test_ostquant_e2e.py)
+and compare the dense `weight` or packed `qweight` exactly with its pre-save
+value. Check storage independence from the embedding and fixed-token logits.
+
 ## Verify packed size
 
 When a packed layout or its size claim changes, sum the payload byte ranges

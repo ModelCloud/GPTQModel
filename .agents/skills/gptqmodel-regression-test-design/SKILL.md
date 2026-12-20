@@ -91,6 +91,28 @@ eager execution, while a control shows the outer trace is active.
   Use the [serialization skill](../gptqmodel-checkpoint-serialization/SKILL.md)
   for container and index requirements.
 
+#### Tied embeddings and independent heads
+
+Vary the checkpoint keys, parameter objects and storage independently. For
+[strict loading](../../../tests/test_weight_loader.py), store a tied pair
+under each name in turn. Overwrite the destination with a sentinel first.
+Assert one loaded key for the pair, no missing alias, restored values and
+the original tie.
+Omit both keys and check that the load report names both. For a
+[lazy shell](../../../tests/test_lm_head_tied_detection.py), give a shared
+meta placeholder an explicitly empty tie snapshot. Check that the looper
+allows head quantization. Meta pointers cannot establish sharing.
+
+For a transform that unties a materialized head, stamp the tie with
+`snapshot_tied_weights_keys`. Run once with the same parameter. On a
+fresh model, wrap the embedding weight as `nn.Parameter(weight.detach())`
+and clear the config flag. Assert distinct objects with identical storage
+and data pointers. Use `nn.Parameter(weight.detach().clone())` with the
+same flag as the independent control. After [OSTQuant](../../../tests/test_ostquant_transforms.py),
+check logit neutrality, independent storage, the cleared flag and removal
+of the pair from the snapshot. Inject a failure after splitting and check
+restoration of the original bindings, values, flag and snapshot before retry.
+
 #### Re-saving a loaded packed checkpoint
 
 Save once, load through `GPTQModel.load`, then save **the loaded model** and
@@ -350,7 +372,8 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   the write still accepts stored state produced under autocast. Keep the
   public input dtype fixed and change the autocast scope between prefill and
   decode. Compare the next output and cached state with the original path.
-- For changed configuration, give the override and default different observable
+- For changed configuration, test [inherited options](references/configuration-and-replay.md#inherited-quantizer-options)
+  globally and per layer. Give the override and default different observable
   effects and follow resolution into dispatch. For calibration replay, preserve
   the original rows, mask, routing and RNG state in an independent control.
   [Configuration, placement and replay](references/configuration-and-replay.md)
@@ -541,6 +564,11 @@ maximum can overflow in any of them. Pair the non-finite source regression with
 a finite source that overflows after the transform, and require the same
 quantize-time error. A comment that claims an invariant ("never", "always")
 needs a guard on the final value; otherwise correct the comment.
+
+For a [scale search](../gptqmodel-quantization-quality/SKILL.md#scale-candidates-and-checkpoint-storage),
+separate an invalid fold from a finite fit that fails only at the storage
+cast. Check which candidate wins and pack it. A packer rejection alone
+leaves the search free to discard a valid alternative.
 
 If a caller and a callee both run the same check, keep both only when the
 caller must fail earlier, for example to avoid a misleading error. Record that

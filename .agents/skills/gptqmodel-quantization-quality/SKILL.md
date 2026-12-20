@@ -34,6 +34,25 @@ the previous grid. Probe immediately after load, before fitting again.
   using fresh pairs. Require the source bounds, identical probe output and
   finite FP16 storage. Keep derived bounds out of the serialized state.
 
+## Scale candidates and checkpoint storage
+
+Exercise both failure boundaries in [A-SINQ](../../../tests/test_sinq.py).
+Keep the real fit, scoring and packer in the test.
+
+- **Invalid fold.** A finite positive input scale can overflow a product
+  or division. Try FP32 weights of `1e20` with a scale of `1e30`, and a
+  tiny divisor such as `1e-40`. Require a representability error and pair
+  it with a valid extreme. Cover uniform and NF4 fits and both tiling modes.
+- **Invalid storage.** Use the eight-point uniform grid from
+  `test_sinq_awq_uniform_search_falls_back_when_candidate_scale_overflows`.
+  Compare each fit with plain SINQ by projecting the weight error on the
+  same tokens in FP64. Find a lower-error fit whose finite positive row scale becomes
+  zero or infinity in FP16. With only that challenger and a packable plain
+  fit, require the identity result (`None`). Add a storable improvement and
+  require it to win. Quantize with that scale, check finite positive FP16
+  row scales and run `SinqLinear.pack` and `post_init`. A codebook-only
+  guard can leave uniform search selecting an unpackable winner.
+
 ## Ambient autocast during capture and solve
 
 Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.
