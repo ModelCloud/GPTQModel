@@ -19,7 +19,6 @@ from ...models._const import DEVICE, HAS_CUDA, PLATFORM
 from ...nn_modules.qlinear import (
     PackableQuantLinear,
     _device_family,
-    empty_linear_output,
     require_no_forward,
 )
 from ...quantization import FORMAT, METHOD
@@ -878,38 +877,14 @@ class TorchLinear(PackableQuantLinear):
             return super()._apply(fn, recurse=recurse)
 
     def forward(self, x: torch.Tensor):
-        # if x.size(-1) != self.padded_infeatures:
-        #     x = F.pad(x, (0, self.padded_infeatures - self.in_features))
-
-        # An empty batch has no values to compute, so decoding the dense weight
-        # only materializes memory proportional to in_features * out_features
-        # (#7834). Preserve the input's batch dimensions and dtype.
-        # Only an empty batch with the declared input width may skip decoding.
-        # A zero-width input (e.g. ``[N, 0]``) is a shape error, just as it is
-        # for ``nn.Linear``, so let it fall through to the matmul (#7902).
-        if x.numel() == 0 and x.shape[-1] == self.in_features:
-            out = empty_linear_output(x, self.out_features)
-            if torch.is_grad_enabled():
-                # A dense affine layer keeps its trainable weight-side operands
-                # connected even when the batch has no rows, so backward yields
-                # zero gradients instead of dropping them from the graph
-                # (#10267). A zero-length slice reduction adds the graph edge
-                # without reading or decoding any weight.
-                for operand in (self.scales, self.bias):
-                    if operand is None or not operand.requires_grad:
-                        continue
-                    zero = operand.reshape(-1)[:0].sum().to(
-                        device=out.device, dtype=out.dtype
-                    )
-                    out = out + zero
-            if self.adapter:
-                # The adapter's operands are trainable even when the batch is
-                # empty (an expert that received no tokens). Applying it keeps
-                # them connected so backward yields a zero gradient (#7886).
-                flat = x.reshape(-1, x.shape[-1])
-                out = self.adapter.apply(
-                    x=flat, out=out.reshape(-1, self.out_features),
-                ).reshape(out.shape)
+        # An empty batch has no values to compute, so the shared helper skips
+        # decoding the dense weight (#7834), validates the feature width before
+        # any decode, and keeps trainable operands and the adapter connected
+        # (#10267, #7886). Nonempty inputs return None and take normal dispatch.
+        out = self.empty_linear_output(
+            x, operands=(getattr(self, "scales", None), self.bias)
+        )
+        if out is not None:
             return out
 
         out_shape = x.shape[:-1] + (self.out_features,)
