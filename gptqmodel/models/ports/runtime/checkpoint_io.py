@@ -845,11 +845,14 @@ def _materialize_non_persistent_buffers(model) -> None:
 
             template = None
             template_buffers = {}
+            values = {}
+            # Resolve constructor-computed values before registering any buffer
+            # so shared aliases cannot fall back to uninitialized memory when
+            # the template exposes the value under another registered name.
             for name in pending:
                 buffer = buffers[name]
-                value = materialized.get(id(buffer))
-                if value is not None:
-                    module.register_buffer(name, value, persistent=False)
+                key = id(buffer)
+                if key in materialized or key in values:
                     continue
                 if template is None:
                     with torch.device("cpu"):
@@ -859,13 +862,22 @@ def _materialize_non_persistent_buffers(model) -> None:
                             target_model=model,
                         )
                     if template is not None:
-                        template_buffers = dict(template.named_buffers(recurse=False))
+                        template_buffers = dict(
+                            template.named_buffers(recurse=False, remove_duplicate=False)
+                        )
                 source = template_buffers.get(name)
                 if source is not None and not source.is_meta and source.shape == buffer.shape:
-                    value = source.detach().to(device="cpu", dtype=buffer.dtype)
-                else:
+                    values[key] = source.detach().to(device="cpu", dtype=buffer.dtype)
+
+            for name in pending:
+                buffer = buffers[name]
+                key = id(buffer)
+                value = materialized.get(key)
+                if value is None:
+                    value = values.get(key)
+                if value is None:
                     value = torch.empty_like(buffer, device="cpu")
-                materialized[id(buffer)] = value
+                materialized[key] = value
                 module.register_buffer(name, value, persistent=False)
     finally:
         torch.random.set_rng_state(rng_state)

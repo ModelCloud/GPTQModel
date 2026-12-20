@@ -144,3 +144,112 @@ def test_materialization_keeps_already_computed_non_persistent_buffers():
     _move_missing_keys_from_meta_to_device(model, set())
 
     assert torch.equal(model.holder.position_ids, expected)
+
+
+class _AliasedBuffers(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.config = config
+        values = torch.arange(config.num_positions, dtype=torch.float32)
+        self.register_buffer("persistent_source", values, persistent=True)
+        self.register_buffer("position_ids", values, persistent=False)
+        self.register_buffer("position_ids_alias", values, persistent=False)
+
+
+class _AliasedBufferModel(PreTrainedModel):
+    config_class = _BufferConfig
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.holder = _AliasedBuffers(config)
+        self.post_init()
+
+
+def test_from_pretrained_preserves_shared_non_persistent_aliases(tmp_path):
+    config = _BufferConfig(num_positions=8)
+    config.save_pretrained(tmp_path)
+    loaded = torch.full((config.num_positions,), 9.0)
+    save_file({"holder.persistent_source": loaded}, tmp_path / "model.safetensors")
+
+    model = _AliasedBufferModel.from_pretrained(tmp_path)
+
+    expected = torch.arange(config.num_positions, dtype=torch.float32)
+    assert torch.equal(model.holder.position_ids, expected)
+    assert torch.equal(model.holder.position_ids_alias, expected)
+    assert model.holder.position_ids.data_ptr() == model.holder.position_ids_alias.data_ptr()
+    assert torch.equal(model.holder.persistent_source, loaded)
+
+
+def test_missing_persistent_init_preserves_rng_and_skips_nonpersistent_keys():
+    config = _BufferConfig(hidden_size=4, num_positions=6)
+    with torch.device("meta"):
+        model = _NonPersistentBufferModel(config)
+
+    torch.manual_seed(1234)
+    before = torch.random.get_rng_state().clone()
+    _move_missing_keys_from_meta_to_device(
+        model,
+        {"missing.weight", "missing.bias", "holder.position_ids"},
+    )
+
+    assert torch.equal(torch.random.get_rng_state(), before)
+    assert model.missing.weight.device.type == "cpu"
+    assert model.missing.bias.device.type == "cpu"
+    assert torch.equal(model.holder.position_ids, torch.arange(config.num_positions)[None])
+    assert model.holder.position_ids.device.type == "cpu"
+
+
+def test_materialization_casts_template_buffer_to_model_dtype():
+    config = _BufferConfig(hidden_size=4, num_positions=6)
+    with torch.device("meta"):
+        model = _NonPersistentBufferModel(config)
+    model.holder._buffers["scaled_positions"] = model.holder.scaled_positions.to(torch.float64)
+
+    _move_missing_keys_from_meta_to_device(model, set())
+
+    expected = torch.arange(config.num_positions, dtype=torch.float32) * 0.5 - 1.0
+    assert model.holder.scaled_positions.dtype == torch.float64
+    assert torch.equal(model.holder.scaled_positions, expected.to(torch.float64))
+
+
+def test_materialization_falls_back_when_template_shape_differs():
+    config = _BufferConfig(hidden_size=4, num_positions=6)
+    with torch.device("meta"):
+        model = _NonPersistentBufferModel(config)
+    config.num_positions = 10
+
+    _move_missing_keys_from_meta_to_device(model, set())
+
+    assert model.holder.position_ids.shape == (1, 6)
+    assert model.holder.position_ids.dtype == torch.int64
+    assert model.holder.position_ids.device.type == "cpu"
+    assert model.holder.scaled_positions.shape == (6,)
+    assert model.holder.scaled_positions.dtype == torch.float32
+    assert model.holder.scaled_positions.device.type == "cpu"
+
+
+class _NoTemplateBuffers(nn.Module):
+    def __init__(self, config, extra):
+        super().__init__()
+        self.register_buffer("probe", torch.arange(4), persistent=False)
+
+
+class _NoTemplateModel(PreTrainedModel):
+    config_class = _BufferConfig
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.holder = _NoTemplateBuffers(config, 3)
+        self.post_init()
+
+
+def test_materialization_falls_back_when_template_cannot_be_built():
+    config = _BufferConfig(hidden_size=4, num_positions=6)
+    with torch.device("meta"):
+        model = _NoTemplateModel(config)
+
+    _move_missing_keys_from_meta_to_device(model, set())
+
+    assert model.holder.probe.shape == (4,)
+    assert model.holder.probe.dtype == torch.int64
+    assert model.holder.probe.device.type == "cpu"
