@@ -815,21 +815,94 @@ def _mark_tied_weights_as_initialized(model, loading_info) -> None:
         }
 
 
-def _named_non_persistent_buffers(model):
-    for name, tensor in model.named_buffers():
-        parent_name, _, buf_name = name.rpartition(".")
-        parent = model.get_submodule(parent_name) if parent_name else model
-        if buf_name in parent._non_persistent_buffers_set:
-            yield name, tensor
+def _is_non_persistent_buffer(model, name: str) -> bool:
+    module_path, _, attr = name.rpartition(".")
+    try:
+        parent = model.get_submodule(module_path) if module_path else model
+    except AttributeError:
+        return False
+    return attr in getattr(parent, "_non_persistent_buffers_set", ())
+
+
+def _materialize_non_persistent_buffers(model) -> None:
+    """Move meta non-persistent buffers to CPU with their constructor values.
+
+    The model is built on ``meta``, so buffers computed in ``__init__`` (for
+    example CLIP ``position_ids``) have no storage. Filling them with
+    ``torch.empty_like`` leaves arbitrary data that ``_init_weights`` does not
+    repair. Rebuild the owning module on CPU and copy the constructor-computed
+    buffer instead. Buffers that are already materialized are left untouched.
+    """
+
+    from ....utils.structure import _build_module_init_template
+
+    fallback_config = getattr(model, "config", None)
+    materialized = {}
+    # Template construction must not perturb the RNG stream consumed later by
+    # `initialize_weights()` for genuinely missing persistent tensors.
+    rng_state = torch.random.get_rng_state()
+    try:
+        for module in model.modules():
+            non_persistent = getattr(module, "_non_persistent_buffers_set", None)
+            if not non_persistent:
+                continue
+            buffers = module._buffers
+            pending = [
+                name
+                for name in non_persistent
+                if isinstance(buffers.get(name), torch.Tensor) and buffers[name].is_meta
+            ]
+            if not pending:
+                continue
+
+            template = None
+            template_buffers = {}
+            values = {}
+            # Resolve constructor-computed values before registering any buffer
+            # so shared aliases cannot fall back to uninitialized memory when
+            # the template exposes the value under another registered name.
+            for name in pending:
+                buffer = buffers[name]
+                key = id(buffer)
+                if key in materialized or key in values:
+                    continue
+                if template is None:
+                    with torch.device("cpu"):
+                        template = _build_module_init_template(
+                            module,
+                            fallback_config=fallback_config,
+                            target_model=model,
+                        )
+                    if template is not None:
+                        template_buffers = dict(
+                            template.named_buffers(recurse=False, remove_duplicate=False)
+                        )
+                source = template_buffers.get(name)
+                if source is not None and not source.is_meta and source.shape == buffer.shape:
+                    values[key] = source.detach().to(device="cpu", dtype=buffer.dtype)
+
+            for name in pending:
+                buffer = buffers[name]
+                key = id(buffer)
+                value = materialized.get(key)
+                if value is None:
+                    value = values.get(key)
+                if value is None:
+                    value = torch.empty_like(buffer, device="cpu")
+                materialized[key] = value
+                module.register_buffer(name, value, persistent=False)
+    finally:
+        torch.random.set_rng_state(rng_state)
 
 
 def _move_missing_keys_from_meta_to_device(model, missing_keys) -> None:
     tied_keys = getattr(model, "all_tied_weights_keys", {}) or {}
     for key in missing_keys - tied_keys.keys():
+        if _is_non_persistent_buffer(model, key):
+            continue
         param = model.get_parameter_or_buffer(key)
         _load_parameter_into_model(model, key, torch.empty_like(param, device="cpu"))
-    for key, buffer in _named_non_persistent_buffers(model):
-        _load_parameter_into_model(model, key, torch.empty_like(buffer, device="cpu"))
+    _materialize_non_persistent_buffers(model)
 
 
 def _adjust_missing_and_unexpected_keys(model, loading_info) -> None:
