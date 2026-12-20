@@ -82,14 +82,17 @@ def _is_dynamic_cache(cache):
     cache_type = type(cache)
     return cache_type is DynamicCache or (
         cache_type.__name__ == "DynamicCache"
+        and cache_type.__qualname__ == "DynamicCache"
         and cache_type.__module__ == "transformers.cache_utils"
     )
 
 
 def _is_dynamic_layer(layer_type):
     return layer_type is DynamicLayer or (
-        getattr(layer_type, "__name__", None) == "DynamicLayer"
-        and getattr(layer_type, "__module__", None) == "transformers.cache_utils"
+        isinstance(layer_type, type)
+        and layer_type.__name__ == "DynamicLayer"
+        and layer_type.__qualname__ == "DynamicLayer"
+        and layer_type.__module__ == "transformers.cache_utils"
     )
 
 
@@ -115,7 +118,7 @@ def _cache_transaction(cache, num_layers):
         )
         or any(not _is_dynamic_layer(type(layer)) for layer in cache.layers)
     ):
-        raise TypeError("DeepSeek V2 cache must be a non-offloaded native DynamicCache with DynamicLayer layers")
+        raise TypeError("DeepSeek V2 cache must be a non-offloaded DynamicCache with DynamicLayer layers")
     lengths = [layer.get_seq_length() for layer in cache.layers]
     if len(cache.layers) not in (0, num_layers) or len(set(lengths)) > 1:
         raise ValueError("DeepSeek V2 cache must have a complete, uniform decoder prefix")
