@@ -139,6 +139,16 @@ native boundary, a decoded weight outside FP32 with a finite final result,
 and a zero row. Check any cached verdict against the live scale payload before
 using it during capture or tracing.
 
+For [MXFP8 W8A16](../../../tests/kernels/test_nvfp4_w4a16.py), separate
+decode overflow from reduction overflow. Decode E4M3 code `0x7e` as
+`448 * 2**(scale_byte - 127)` in FP64. With BF16 inputs, use E8M0 bytes
+`246` and `247` with activation `2**-100`. Only the second weight exceeds
+FP32. Then keep byte `246` and put `2`, `-2` and `0.25` at indices
+`0`, `128` and `255` of an otherwise zero row with `block_k=64`.
+The weight fits, but the first product overflows FP32 before cancellation.
+Include a unit-scale channel in the same output tile. Compare both channels
+exactly after rounding the FP64 result once to BF16.
+
 ## Acceptance limits
 
 - **Quantization:** Packed codes, indices, and other discrete outputs must match

@@ -126,6 +126,10 @@ and link any corresponding repository issues.
 - For [re-saves](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint),
   verify which instance produced the second export and whether a changed
   layout field reaches validation on the same-format path.
+- For a [checkpoint rename](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields),
+  follow one packed projection and one excluded neighbor through the shards,
+  module selection metadata and receiving loader. Check whether the expected
+  paths came from the same mapping under review.
 - Choose the smallest coherent fix at the owning layer. Reuse an existing
   contract or implementation where it fits and avoid duplicating conversions,
   guards, or state across consumers. Check the scope of a shared fix before
@@ -159,6 +163,9 @@ and link any corresponding repository issues.
   dispatch predicate bounds the operand its kernel reads. Look for a
   [same-row batch comparison](../gptqmodel-regression-test-design/SKILL.md#when-batch-size-changes-where-a-weight-rounds)
   that distinguishes an unsafe narrow path from a valid fast path.
+- For [wide arithmetic](../gptqmodel-regression-test-design/SKILL.md#arithmetic-and-tensor-geometry),
+  check which intermediate first overflows or loses a bit. Verify that
+  rounding that intermediate early actually fails the assertion.
 - For [AWQ rounding](../gptqmodel-regression-test-design/SKILL.md#awq-affine-rounding),
   check that the oracle widens before division and distinguishes a true
   half-step from one created by FP32 division.

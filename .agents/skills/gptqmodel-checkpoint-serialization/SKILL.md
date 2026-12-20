@@ -42,6 +42,10 @@ and placement policy in GPT-QModel. Follow the
    reads. Check the published file list, README and checksum file name only
    the intended safetensors payloads. Do not add a `torch.save` checkpoint
    write.
+5. For renamed owners, check which namespace each reader matches. Compare
+   [published module names](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields)
+   in the packed keys and Optimum inclusion list against the receiving model.
+   Test definition and dynamic exclusions separately.
 
 Writer examples: `gptqmodel/models/writer.py`, `gptqmodel/utils/model_dequant.py`,
 `gptqmodel/looper/input_cache.py`, and `save_blockfloat_checkpoint` /
