@@ -166,6 +166,12 @@ and link any corresponding repository issues.
 - For [wide arithmetic](../gptqmodel-regression-test-design/SKILL.md#arithmetic-and-tensor-geometry),
   check which intermediate first overflows or loses a bit. Verify that
   rounding that intermediate early actually fails the assertion.
+- For [linear adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
+  trace which helper owns the update on each return. Check that the test
+  catches both a repeated empty call and a dropped nonempty result.
+- For [embedding dispatch](../gptqmodel-regression-test-design/SKILL.md#quantized-embedding-lookups),
+  ask which operation sees the original token IDs when the output has zero
+  columns. Verify that a memory comparison actually reached distinct decoders.
 - For [AWQ rounding](../gptqmodel-regression-test-design/SKILL.md#awq-affine-rounding),
   check that the oracle widens before division and distinguishes a true
   half-step from one created by FP32 division.
