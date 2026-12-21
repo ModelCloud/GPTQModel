@@ -346,10 +346,12 @@ def _host_awq_best_scale(
 class _ScalarReadRecorder(torch.utils._python_dispatch.TorchDispatchMode):
     def __init__(self) -> None:
         self.scalar_reads = 0
+        self.scalar_read_devices: list[torch.device] = []
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         if str(func).startswith("aten._local_scalar_dense"):
             self.scalar_reads += 1
+            self.scalar_read_devices.append(args[0].device)
         return func(*args, **(kwargs or {}))
 
 
@@ -1904,24 +1906,33 @@ def test_awq_clip_search_nan_grid_keeps_unclipped_bound():
     assert torch.equal(best_max_val, torch.ones(64, 2, 1, dtype=torch.float16))
 
 
-def test_awq_pseudo_quantize_nan_guard_uses_one_host_read():
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_awq_pseudo_quantize_nan_guard_uses_one_host_read(device):
     """The exit guard covers NaN inputs without a second full-weight scan."""
+    if device.startswith("cuda") and not torch.cuda.is_available():
+        pytest.skip("CUDA is not available for this test run.")
 
     processor = _TestAWQProcessor(
         QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8)
     )
     torch.manual_seed(0)
-    w = torch.randn(16, 8)
+    w = torch.randn(16, 8, device=device)
 
-    # The symmetric scale limit is cached per process. Count both the first
-    # call after a cold cache and a warm call, so the result cannot depend on
-    # which earlier test happened to fill the cache.
+    # The symmetric scale limit is cached per process. Its first construction
+    # reads a CPU constant, which is not an accelerator synchronization. Count
+    # both the cold and warm calls so the result cannot depend on test order.
     _awq_symmetric_scale_limit.cache_clear()
-    for _ in range(2):
+    for cold in (True, False):
         recorder = _ScalarReadRecorder()
         with recorder:
             processor.pseudo_quantize_tensor(w)
-        assert recorder.scalar_reads == 1
+        reads = recorder.scalar_read_devices
+        assert reads[-1] == w.device
+        if cold:
+            assert len(reads) == 2
+            assert reads[0].type == "cpu"
+        else:
+            assert reads == [w.device]
     assert _awq_symmetric_scale_limit.cache_info().misses == 1
 
     nan_weights = w.clone()
