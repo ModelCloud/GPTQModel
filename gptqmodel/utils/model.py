@@ -58,8 +58,6 @@ from ..nn_modules.qlinear import (
     qzeros_word_for_dtype,
 )
 from ..nn_modules.qlinear._g_idx import canonical_g_idx, has_group_layout
-from ..nn_modules.qlinear.marlin import MarlinLinear
-from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
 from ..quantization import FORMAT, QuantizeConfig
 from ..quantization.config import (
     FORMAT_FIELD_CHECKPOINT,
@@ -876,6 +874,8 @@ def create_quant_module(
     install: bool = True,
 
 ):
+    from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
+
     # An adapter only covers the modules named by its PEFT target list and
     # actually present in its tensor file. Passing it to every quantized module
     # made a standard partial LoRA (q_proj/v_proj only) assert on the modules it
@@ -1069,6 +1069,8 @@ def create_quant_layer(
         bias_dtype: Optional[torch.dtype] = None,
 
 ) -> Type[BaseQuantLinear]:
+    from ..nn_modules.qlinear.torch import TorchQuantEmbeddings
+
     if any(isinstance(module, candidate) for candidate in linear_candidates):
         return type(module)
 
@@ -2869,6 +2871,7 @@ def _materialize_hf_sym_qzeros(model) -> None:
             # the replacement, which *does* read the words. Rebuild that
             # placeholder instead of discarding it, or the portable kernel
             # decodes an empty/undefined zero point.
+            from ..nn_modules.qlinear.marlin import MarlinLinear
             from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
 
             if not isinstance(module, (MarlinLinear, AwqMarlinLinear)):

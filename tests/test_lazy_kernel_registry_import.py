@@ -77,8 +77,63 @@ def test_import_gptqmodel_skips_optional_backend_modules():
                 # core package helpers, not optional kernel backends.
                 and not name.rsplit(".", 1)[-1].startswith("_")
             ]
-            assert len(kernel_modules) <= 12, (
+            assert not kernel_modules, (
                 f"kernel discovery ran eagerly at import time: {{sorted(kernel_modules)}}"
+            )
+            """
+        )
+    )
+
+
+def test_ftq_linear_exports_resolve_lazily():
+    _assert_ok(
+        _run(
+            """
+            import sys
+            import gptqmodel
+
+            assert "gptqmodel.nn_modules.qlinear.ftq" not in sys.modules
+            assert "FTQLinear" in dir(gptqmodel)
+            assert "FTQGroupedLinear" in dir(gptqmodel)
+
+            from gptqmodel import FTQGroupedLinear, FTQLinear
+
+            assert "gptqmodel.nn_modules.qlinear.ftq" in sys.modules
+            assert FTQLinear.__name__ == "FTQLinear"
+            assert FTQGroupedLinear.__name__ == "FTQGroupedLinear"
+            assert gptqmodel.FTQLinear is FTQLinear
+            assert gptqmodel.FTQGroupedLinear is FTQGroupedLinear
+
+            try:
+                gptqmodel._missing_export_probe
+            except AttributeError:
+                pass
+            else:
+                raise AssertionError("missing package attribute should raise AttributeError")
+            """
+        )
+    )
+
+
+def test_importing_model_helpers_and_fusion_does_not_load_kernels():
+    _assert_ok(
+        _run(
+            """
+            import sys
+            import gptqmodel
+            import gptqmodel.models.base
+            import gptqmodel.models.fusion
+            import gptqmodel.models.loader
+            import gptqmodel.utils.model
+
+            kernel_modules = [
+                name for name in sys.modules
+                if name.startswith("gptqmodel.nn_modules.qlinear.")
+                and name.count(".") == 3
+                and not name.rsplit(".", 1)[-1].startswith("_")
+            ]
+            assert not kernel_modules, (
+                f"importing model helpers loaded kernel modules: {sorted(kernel_modules)}"
             )
             """
         )

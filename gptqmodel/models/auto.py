@@ -50,7 +50,7 @@ if 'CUDA_VISIBLE_DEVICES' in os.environ and 'ROCR_VISIBLE_DEVICES' in os.environ
 
 import os.path  # noqa: E402
 from os.path import isdir, join  # noqa: E402
-from typing import Any, Dict, List, Optional, Union  # noqa: E402
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
 from .ports.runtime import PreTrainedConfig, PreTrainedTokenizerBase  # noqa: E402
@@ -62,7 +62,6 @@ except RuntimeError:
     TRANSFORMERS_VERSION = "not installed"
 
 from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
-from ..nn_modules.qlinear.torch import TorchLinear  # noqa: E402
 from ..quantization import (  # noqa: E402
     METHOD,
     QUANT_CONFIG_FILENAME,
@@ -387,6 +386,19 @@ from .definitions.xlm_causal import XLMDecoderQModel  # noqa: E402
 from .definitions.xlnet_decoder import XLNetDecoderQModel  # noqa: E402
 from .definitions.xlstm import xLSTMQModel  # noqa: E402
 from .definitions.zaya import ZayaQModel  # noqa: E402
+
+
+if TYPE_CHECKING:
+    from ..nn_modules.qlinear.torch import TorchLinear
+
+
+def __getattr__(name: str):
+    if name == "TorchLinear":
+        from ..nn_modules.qlinear.torch import TorchLinear
+
+        globals()[name] = TorchLinear
+        return TorchLinear
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 MODEL_MAP = {
@@ -1709,6 +1721,8 @@ class GPTQModel:
             )
 
             qcfg = quantized_model.quantize_config
+            from ..nn_modules.qlinear.torch import TorchLinear
+
             qModules: Dict[str, TorchLinear] = find_modules(module=quantized_model.model, layers=[TorchLinear])
             # for name, module in qModules.items():
             #     quantized_weights[name] = module.dequantize_weight()

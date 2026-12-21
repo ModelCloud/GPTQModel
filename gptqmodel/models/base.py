@@ -40,10 +40,6 @@ from ..nn_modules.qlinear._fused_train_state import (
     QZEROS_FORMAT_BUFFER,
     ensure_cpu_inference_layout,
 )
-from ..nn_modules.qlinear.fp4 import TorchFP4Linear
-from ..nn_modules.qlinear.fp8 import TorchFP8Linear
-from ..nn_modules.qlinear.lookahead import configure_default_lookahead
-from ..nn_modules.qlinear.torch import TorchLinear
 from ..quantization.awq.fold_rules import (
     DROP,
     RAISE,
@@ -228,6 +224,7 @@ if TYPE_CHECKING:
     from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
+    from ..nn_modules.qlinear.torch import TorchLinear
     from .fusion import FusionPlanner
 
 
@@ -6006,6 +6003,9 @@ class BaseQModel(nn.Module):
         if not isinstance(self.model, nn.Module):
             return
 
+        from ..nn_modules.qlinear.lookahead import configure_default_lookahead
+        from ..nn_modules.qlinear.torch import TorchLinear
+
         quant_modules = [module for module in self.model.modules() if isinstance(module, TorchLinear)]
         if not quant_modules:
             return
@@ -7903,6 +7903,8 @@ class BaseQModel(nn.Module):
     ) -> Optional[nn.Module]:
         """Rebuild one linear submodule as a TorchFP8Linear forward wrapper."""
 
+        from ..nn_modules.qlinear.fp8 import TorchFP8Linear
+
         if not isinstance(target_submodule, nn.Linear):
             return None
         if any(name in self._decoder_declared_floatx_format() for name in ("mxfp8", "nvfp8")):
@@ -8012,6 +8014,8 @@ class BaseQModel(nn.Module):
         target_dtype: torch.dtype,
     ) -> Optional[nn.Module]:
         """Rebuild one linear submodule as a native NVFP4 forward wrapper."""
+
+        from ..nn_modules.qlinear.fp4 import TorchFP4Linear
 
         if not isinstance(target_submodule, nn.Linear):
             return None
