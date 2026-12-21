@@ -92,10 +92,6 @@ class OmniAudioLayer(GradientCheckpointingLayer):
 
 
 class OmniAudioEncoder(Qwen2PreTrainedModel):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
-
     main_input_name = "input_features"
     _can_record_outputs = {"hidden_states": OmniAudioLayer, "attentions": OmniAudioAttention}
 

@@ -11,6 +11,8 @@ introspection and the loss dispatch. Checkpoint load/save live in
 
 from __future__ import annotations
 
+import inspect
+import sys
 from itertools import cycle
 
 import pcre
@@ -151,7 +153,9 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             # Composite configs apply scalar writes recursively. Let each child resolve its own backend.
             config._attn_implementation = {"": attention} if config.sub_configs else attention
         if config._experts_implementation is None:
-            config._experts_implementation = "eager"
+            config._experts_implementation_internal = (
+                "grouped_mm" if self._can_set_experts_implementation() else "eager"
+            )
 
         candidates = [name for name in LOSS_MAPPING if name in type(self).__name__]
         self.loss_type = max(candidates, key=len) if candidates else None
@@ -184,8 +188,20 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
 
     @classmethod
     def _can_set_experts_implementation(cls) -> bool:
+        """Mirror the framework 5.26 source heuristic for dynamic expert dispatch."""
         cached = getattr(cls, "_can_set_experts_implementation_cached_value", None)
-        return cached if isinstance(cached, bool) else True
+        if isinstance(cached, bool):
+            return cached
+        class_module = sys.modules.get(cls.__module__)
+        if class_module is None:
+            return False
+        try:
+            code = inspect.getsource(class_module)
+        except (OSError, TypeError):
+            return False
+        can_set = "@use_experts_implementation" in code
+        cls._can_set_experts_implementation_cached_value = can_set
+        return can_set
 
     @classmethod
     def _can_set_attn_implementation(cls) -> bool:

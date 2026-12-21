@@ -17,15 +17,27 @@ from .configuration_qwen4_moe import Qwen4MoeConfig, Qwen4MoeTextConfig, Qwen4Mo
 class Qwen4MoeTextModel(Qwen4TextModel):
     config_class = Qwen4MoeTextConfig
 
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
 
 class Qwen4MoeVisionModel(Qwen4VisionModel):
     config_class = Qwen4MoeVisionConfig
+
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
 
 
 class Qwen4MoeModel(Qwen4Model):
     config_class = Qwen4MoeConfig
     text_model_class = Qwen4MoeTextModel
     vision_model_class = Qwen4MoeVisionModel
+
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
 
 
 class _LoadShardedPLE:
@@ -42,7 +54,15 @@ class Qwen4MoeForCausalLM(_LoadShardedPLE, Qwen4ForCausalLM):
     config_class = Qwen4MoeTextConfig
     model_class = Qwen4MoeTextModel
 
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
 
 class Qwen4MoeForConditionalGeneration(_LoadShardedPLE, Qwen4ForConditionalGeneration):
     config_class = Qwen4MoeConfig
     model_class = Qwen4MoeModel
+
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True

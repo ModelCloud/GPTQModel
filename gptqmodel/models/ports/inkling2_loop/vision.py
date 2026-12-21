@@ -20,6 +20,7 @@ class Inkling2LoopVisionModel(TypedPreTrainedModel):
     config_class = Inkling2LoopVisionConfig
     config: Inkling2LoopVisionConfig
     base_model_prefix = "vision_tower"
+    _can_set_experts_implementation_cached_value = True
     main_input_name = "pixel_values"
     _no_split_modules = ["Inkling2LoopVisionLayer"]
 

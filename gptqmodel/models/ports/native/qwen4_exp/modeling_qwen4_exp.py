@@ -61,6 +61,10 @@ class Qwen4ExpTextModel(Qwen4TextModel):
     layer_class = Qwen4ExpTextDecoderLayer
     _no_split_modules = ["Qwen4ExpTextDecoderLayer"]
 
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return True
+
 
 class Qwen4ExpForCausalLM(Qwen3MoeForCausalLM, Qwen4ExpPreTrainedModel):
     config_class = Qwen4ExpTextConfig

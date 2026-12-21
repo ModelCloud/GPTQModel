@@ -99,6 +99,8 @@ class AriaModel(LlavaPreTrainedModel):
     config_class = AriaConfig
     get_placeholder_mask = LlavaModel.get_placeholder_mask
     _no_split_modules = ["AriaTextDecoderLayer", "SmolVLMEncoderLayer"]
+    # Routed experts live in aria_text; match Transformers' module-level heuristic.
+    _can_set_experts_implementation_cached_value = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -165,6 +167,7 @@ class AriaModel(LlavaPreTrainedModel):
 class AriaForConditionalGeneration(LlavaForConditionalGeneration):
     config_class = AriaConfig
     _no_split_modules = AriaModel._no_split_modules
+    _can_set_experts_implementation_cached_value = True
 
     def __init__(self, config):
         LlavaPreTrainedModel.__init__(self, config)

@@ -723,6 +723,10 @@ def test_vendored_family_call_variants_match_transformers(family):
             native_config_class.from_dict(dict(spec["config"])), vendored_config_class.from_dict(dict(spec["config"])),
             attn_implementation="eager",
         )
+        assert vendored.get_experts_implementation() == native.get_experts_implementation(), (
+            f"{name}: experts implementation differs; "
+            f"vendored={vendored.get_experts_implementation()} native={native.get_experts_implementation()}"
+        )
         class_unsupported, class_failures, class_compared, class_raised = assert_variants_match(
             native, vendored, name, inputs, atol=RECURRENT_TOLERANCE.get(family)
         )
