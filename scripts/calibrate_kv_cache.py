@@ -35,6 +35,7 @@ from typing import Any
 import torch
 
 from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig, TurboQuantConfig
+from gptqmodel.models.ports.runtime import DummyLayer
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
@@ -51,8 +52,12 @@ def _dense_bytes(cache) -> tuple[int, list[int]]:
 
 
 def _quant_bytes(cache) -> tuple[int, list[int]]:
-    per_layer = [layer.storage_bytes() for layer in cache.layers]
-    return sum(per_layer), per_layer
+    per_layer = [0 if isinstance(layer, DummyLayer) else layer.storage_bytes() for layer in cache.layers]
+    total = sum(per_layer)
+    cache_total = cache.storage_bytes()
+    if total != cache_total:
+        raise AssertionError(f"per-layer quantized storage ({total}) does not match cache storage ({cache_total})")
+    return cache_total, per_layer
 
 
 def _decoder_config(config):
