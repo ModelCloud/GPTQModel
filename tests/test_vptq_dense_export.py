@@ -54,6 +54,34 @@ def _source(tmp_path, *, bias=False):
     return path
 
 
+def _fused_source(tmp_path, family):
+    path = tmp_path / f"source_{family}"
+    kwargs = {
+        "vocab_size": 64,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
+        "max_position_embeddings": 64,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "ffn_dim": 128,
+        "rotary_dim": 16,
+        "attention_types": [[["global"], 1]],
+        "sliding_window": 32,
+    }
+    if family == "mixtral":
+        kwargs.update(num_local_experts=2, num_experts_per_tok=1)
+    config = AutoConfig.for_model(family, **kwargs)
+    config._attn_implementation = "eager"
+    model = AutoModelForCausalLM.from_config(config).eval().half()
+    model.save_pretrained(path)
+    save_tokenizer(path)
+    return path
+
+
 def _quantize(source, **overrides):
     kwargs = {
         "bits": 2,
@@ -116,6 +144,96 @@ def test_vptq_dense_export_matches_the_kernel_weight(tmp_path, sharded):
         assert torch.equal(state[name], weight), name
     assert "model.embed_tokens.weight" in state
     assert "quantization_config" not in json.loads((dense / "config.json").read_text())
+
+
+@pytest.mark.parametrize("family", ["phi3", "mixtral"])
+def test_vptq_dense_export_fuses_split_mlp_and_experts(tmp_path, family):
+    """VPTQ dense export publishes the fused projections Transformers 5.26 loads."""
+    model = _quantize(_fused_source(tmp_path, family))
+    kernel_weights, _ = _kernel_state(model)
+
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint), max_shard_size="2KB")
+    index = json.loads((checkpoint / "model.safetensors.index.json").read_text())
+    weight_map = index["weight_map"]
+
+    if family == "phi3":
+        gate_key = "model.layers.0.mlp.gate.indices"
+        up_key = "model.layers.0.mlp.up.indices"
+        expected = {
+            "model.layers.0.mlp.gate_up_proj.weight": torch.cat(
+                [
+                    kernel_weights["model.layers.0.mlp.gate_proj.weight"],
+                    kernel_weights["model.layers.0.mlp.up_proj.weight"],
+                ],
+                dim=0,
+            ),
+            "model.layers.0.mlp.down_proj.weight": kernel_weights[
+                "model.layers.0.mlp.down_proj.weight"
+            ],
+        }
+    else:
+        gate_key = "model.layers.0.mlp.experts.0.gate.indices"
+        up_key = "model.layers.0.mlp.experts.0.up.indices"
+        gate_up = []
+        down = []
+        for expert in range(2):
+            gate_up.append(
+                torch.cat(
+                    [
+                        kernel_weights[f"model.layers.0.mlp.experts.{expert}.gate_proj.weight"],
+                        kernel_weights[f"model.layers.0.mlp.experts.{expert}.up_proj.weight"],
+                    ],
+                    dim=0,
+                )
+            )
+            down.append(
+                kernel_weights[f"model.layers.0.mlp.experts.{expert}.down_proj.weight"]
+            )
+        expected = {
+            "model.layers.0.mlp.experts.gate_up_proj": torch.stack(gate_up, dim=0),
+            "model.layers.0.mlp.experts.down_proj": torch.stack(down, dim=0),
+        }
+
+    assert gate_key in weight_map and up_key in weight_map
+    assert weight_map[gate_key] != weight_map[up_key], (
+        "fixture must place gate and up projections in different source shards"
+    )
+
+    dense = tmp_path / "dense"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    state = _read_dense(dense)
+    for key, value in expected.items():
+        assert key in state, key
+        assert torch.equal(state[key], value), key
+    if family == "phi3":
+        assert "model.layers.0.mlp.gate_proj.weight" not in state
+        assert "model.layers.0.mlp.up_proj.weight" not in state
+    else:
+        for expert in range(2):
+            for projection in ("gate_proj", "up_proj", "down_proj"):
+                assert (
+                    f"model.layers.0.mlp.experts.{expert}.{projection}.weight" not in state
+                )
+
+    loaded, info = AutoModelForCausalLM.from_pretrained(
+        str(dense), dtype=torch.float32, output_loading_info=True
+    )
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    for key, value in expected.items():
+        assert torch.equal(loaded.state_dict()[key], value), key
+
+    ids = torch.tensor([[1, 3, 5, 7]])
+    with torch.inference_mode():
+        logits = loaded(ids).logits
+        torch.manual_seed(999)
+        reloaded = AutoModelForCausalLM.from_pretrained(
+            str(dense), dtype=torch.float32
+        ).eval()
+        repeat = reloaded(ids).logits
+    assert torch.isfinite(logits).all()
+    assert torch.equal(logits, repeat)
 
 
 def test_vptq_dense_export_requires_the_shape_sidecar(tmp_path):

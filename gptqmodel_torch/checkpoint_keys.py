@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Checkpoint spellings for canonical embedding, feed-forward, and norm leaves."""
 
+from dataclasses import dataclass
+from typing import Optional
+
 # GLM2/3/4 store gate and up rows in one matrix. The generic FFN alias
 # dense_h_to_4h -> up identifies a different layout in other families.
 CHATGLM_FUSED_GATE_UP = ".mlp.fused_gate_up."
@@ -89,6 +92,26 @@ DEFAULT_CHECKPOINT_LEAVES = {
     "mlp_layer_norm": "feed_forward_layer_norm",
     "out_bias": "dense_bias",
 }
+
+
+@dataclass(frozen=True)
+class DenseExportFusion:
+    """One tensor that dense export must reconstruct from split source weights.
+
+    Each inner source group is concatenated along ``concat_dim``. When
+    ``stack_dim`` is set, the concatenated groups are stacked along that
+    dimension in order, which turns per-expert projections into one bank.
+    """
+
+    target: str
+    source_groups: tuple[tuple[str, ...], ...]
+    concat_dim: int = 0
+    stack_dim: Optional[int] = None
+
+    @property
+    def source_keys(self) -> tuple[str, ...]:
+        return tuple(key for group in self.source_groups for key in group)
+
 
 _ALIAS_TO_CANONICAL = {
     **dict.fromkeys(TOKEN_EMBEDDING_ALIASES, "token_embedding"),
@@ -554,3 +577,145 @@ def apply_checkpoint_key_replacements(name, replacements):
         if runtime in name:
             name = name.replace(runtime, published)
     return name
+
+
+def split_projection_source_key(name: str):
+    """Return ``(module_prefix, canonical_projection, field_suffix)`` for FFN weights."""
+    parts = name.split(".")
+    for index, part in enumerate(parts):
+        canonical = _ALIAS_TO_CANONICAL.get(part, part)
+        if canonical in {"gate", "up", "down"}:
+            return (
+                ".".join(parts[:index]),
+                canonical,
+                ".".join(parts[index + 1 :]),
+            )
+    return None
+
+
+def dense_export_gate_up_fusions(source_keys, *, parent_filter):
+    """Build fused dense-MLP tensors for models whose schema uses ``gate_up_proj``."""
+    parents = {}
+    fused_parents = set()
+    for key in source_keys:
+        parts = key.split(".")
+        for index, part in enumerate(parts):
+            if _ALIAS_TO_CANONICAL.get(part, part) == "fused_gate_up":
+                parent = ".".join(parts[:index])
+                if parent_filter(parent):
+                    fused_parents.add(parent)
+        split = split_projection_source_key(key)
+        if split is None:
+            continue
+        parent, projection, _ = split
+        if projection not in {"gate", "up"} or not parent_filter(parent):
+            continue
+        parents.setdefault(parent, set()).add(projection)
+
+    fusions = []
+    for parent in sorted(parents):
+        projections = parents[parent]
+        if parent in fused_parents:
+            raise ValueError(
+                f"Checkpoint contains both split gate/up projections and a fused "
+                f"gate_up projection for `{parent}`"
+            )
+        missing = {"gate", "up"} - projections
+        if missing:
+            raise ValueError(
+                f"Incomplete gate/up projection pair for `{parent}`: missing {sorted(missing)}"
+            )
+        fusions.append(
+            DenseExportFusion(
+                target=f"{parent}.fused_gate_up.weight",
+                source_groups=((f"{parent}.gate.weight", f"{parent}.up.weight"),),
+                concat_dim=0,
+            )
+        )
+    return tuple(fusions)
+
+
+def dense_export_expert_bank_fusions(source_keys, *, num_experts=None):
+    """Build fused expert banks from per-expert ``gate``/``up``/``down`` weights."""
+    split = {}
+    fused_gate_up = set()
+    fused_down = set()
+    for key in source_keys:
+        parts = key.split(".")
+        for index, part in enumerate(parts):
+            if index < 1 or parts[index - 1] != "experts":
+                continue
+            canonical = _ALIAS_TO_CANONICAL.get(part, part)
+            if canonical == "fused_gate_up":
+                fused_gate_up.add(".".join(parts[:index]))
+            elif canonical == "down":
+                fused_down.add(".".join(parts[:index]))
+
+        split_info = split_projection_source_key(key)
+        if split_info is None:
+            continue
+        module, projection, _ = split_info
+        module_parts = module.split(".")
+        if (
+            len(module_parts) < 2
+            or module_parts[-2] != "experts"
+            or not module_parts[-1].isdigit()
+        ):
+            continue
+        experts_prefix = ".".join(module_parts[:-1])
+        expert_index = int(module_parts[-1])
+        split.setdefault(experts_prefix, {}).setdefault(expert_index, set()).add(projection)
+
+    fusions = []
+    for experts_prefix in sorted(split):
+        by_index = split[experts_prefix]
+        indices = sorted(by_index)
+        if indices != list(range(len(indices))):
+            raise ValueError(
+                f"Expert indices for `{experts_prefix}` are not contiguous from 0: {indices}"
+            )
+        if num_experts is not None:
+            expected = int(num_experts)
+            if expected <= 0:
+                raise ValueError(f"Invalid expert count for `{experts_prefix}`: {num_experts}")
+            if len(indices) != expected:
+                raise ValueError(
+                    f"Expected {expected} experts for `{experts_prefix}`, found {len(indices)}"
+                )
+        for expert_index in indices:
+            missing = {"gate", "up", "down"} - by_index[expert_index]
+            if missing:
+                raise ValueError(
+                    f"Incomplete expert projections for `{experts_prefix}.{expert_index}`: "
+                    f"missing {sorted(missing)}"
+                )
+        if experts_prefix in fused_gate_up or experts_prefix in fused_down:
+            raise ValueError(
+                f"Checkpoint contains both per-expert and fused projections for `{experts_prefix}`"
+            )
+        fusions.append(
+            DenseExportFusion(
+                target=f"{experts_prefix}.fused_gate_up",
+                source_groups=tuple(
+                    (
+                        f"{experts_prefix}.{index}.gate.weight",
+                        f"{experts_prefix}.{index}.up.weight",
+                    )
+                    for index in indices
+                ),
+                concat_dim=0,
+                stack_dim=0,
+            )
+        )
+        fusions.append(
+            DenseExportFusion(
+                target=f"{experts_prefix}.down",
+                source_groups=tuple(
+                    (f"{experts_prefix}.{index}.down.weight",)
+                    for index in indices
+                ),
+                concat_dim=0,
+                stack_dim=0,
+            )
+        )
+    return tuple(fusions)

@@ -415,6 +415,48 @@ and float32. Only a checkpoint that declares none of them falls back to
 bfloat16. An fp16 GPTQ checkpoint therefore dequantizes to `dtype=float16` with F16
 tensors instead of being rewritten as bf16 (#4455).
 
+### Fused MLP and expert projections
+
+Defuser splits a Transformers 5.26 fused `gate_up_proj` or 3-D expert bank
+into quantizable per-projection modules. Dense export now reconstructs the
+receiving schema instead of publishing those split names. A model definition
+opts in with `dense_export_fusions()`, which returns `DenseExportFusion` specs
+for each target; Phi-3 and Mixtral use this hook for `gate_up_proj` and the
+Mixtral `experts.gate_up_proj` / `experts.down_proj` banks. A checkpoint that
+already carries the fused tensor is left unchanged.
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Split source weights | One-to-one remap published `gate_proj` / `up_proj` and per-expert `.0.gate_proj.weight` | `dense_export_fusions()` plans the fused target and its ordered source keys |
+| Cross-shard sources | Each shard was written independently | `_DenseExportFusionCollector` spools incomplete fragments as temporary safetensors and emits the target on the shard that completes it |
+| Resume | Every completed shard was reused | Shards containing fusion source keys are rebuilt so the fused target is never reconstructed from a partial export |
+| Incomplete or conflicting sources | Split tensors were emitted and Transformers silently initialized the missing fused parameter | Export raises `ValueError` instead of publishing an incomplete layout |
+
+`_DENSE_EXPORT_KEY_VOCABULARY` is bumped to `published_v5` so a `resume=True`
+export rebuilds shards written under the previous one-to-one layout.
+
+```mermaid
+flowchart TD
+    A["dequantize_model(source, target)"] --> B["_collect_source_file_keys"]
+    B --> C["_resolve_dense_export_fusions<br/>model dense_export_fusions hook"]
+    C --> D{"fusions?"}
+    D -- no --> E["_remap_export_tensors + write shard"]
+    D -- yes --> F["_DenseExportFusionCollector.process_shard"]
+    F --> G{"all source members collected?"}
+    G -- no --> H["spool current fragments<br/>to temporary safetensors"]
+    H --> I["write remaining tensors"]
+    G -- yes --> J["concat gate/up and stack experts<br/>emit fused target"]
+    J --> I
+    I --> K["_remap_export_tensors + write shard"]
+    K --> L{"more shards?"}
+    L -- yes --> F
+    L -- no --> M["finish validates every target"]
+    M -- missing --> X["ValueError"]
+    M -- complete --> N["publish dense index and config"]
+    style X fill:#f8d7da,stroke:#b02a37
+    style N fill:#d9f2d9,stroke:#2e7d32
+```
+
 ### The `GPTQModel.export()` and MLX conversion APIs were removed
 
 `GPTQModel.export(model_id_or_path, target_path, format)` no longer exists. It

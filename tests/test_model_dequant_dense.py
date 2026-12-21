@@ -90,6 +90,178 @@ def _packed_module(prefix, bits, in_features, out_features, group_size, seed):
     return tensors, _oracle_weight(codes, zeros, scales, group_size)
 
 
+def _write_sharded_checkpoint(path: Path, config: dict, shards: list[dict[str, torch.Tensor]]) -> None:
+    """Write a safetensors checkpoint whose tensors are split across explicit shards."""
+    path.mkdir()
+    (path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    weight_map = {}
+    count = len(shards)
+    for index, tensors in enumerate(shards, start=1):
+        filename = f"model-{index:05d}-of-{count:05d}.safetensors"
+        save_file(
+            {name: tensor.contiguous() for name, tensor in tensors.items()},
+            str(path / filename),
+        )
+        weight_map.update(dict.fromkeys(tensors, filename))
+    (path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": weight_map}),
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("family", ["phi3", "mixtral"])
+def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family):
+    """Dense export publishes fused projections for Phi-3 and Mixtral across shards."""
+    from safetensors.torch import load_file
+
+    torch.manual_seed(37)
+    common = {
+        "vocab_size": 64,
+        "hidden_size": 64,
+        "intermediate_size": 128,
+        "num_hidden_layers": 1,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 4,
+        "max_position_embeddings": 64,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "tie_word_embeddings": False,
+    }
+    if family == "phi3":
+        cfg = AutoConfig.for_model(
+            "phi3",
+            ffn_dim=128,
+            rotary_dim=16,
+            sliding_window=32,
+            **common,
+        )
+    else:
+        cfg = AutoConfig.for_model(
+            "mixtral",
+            num_local_experts=2,
+            num_experts_per_tok=1,
+            **common,
+        )
+    stock = AutoModelForCausalLM.from_config(cfg).eval().float()
+    state = {name: tensor.detach().clone() for name, tensor in stock.state_dict().items()}
+
+    shards = []
+    expected = {}
+    if family == "phi3":
+        gate_up = state.pop("model.layers.0.mlp.gate_up_proj.weight")
+        down = state.pop("model.layers.0.mlp.down_proj.weight")
+        gate, up = gate_up.chunk(2, dim=0)
+        expected_by_projection = {}
+        for projection, weight, seed in (
+            ("gate", gate, 1),
+            ("up", up, 2),
+            ("down", down, 3),
+        ):
+            packed, oracle = _packed_module(
+                f"model.layers.0.mlp.{projection}",
+                4,
+                weight.shape[1],
+                weight.shape[0],
+                32,
+                seed,
+            )
+            shards.append(packed)
+            expected_by_projection[projection] = oracle
+        expected["model.layers.0.mlp.gate_up_proj.weight"] = torch.cat(
+            [expected_by_projection["gate"], expected_by_projection["up"]],
+            dim=0,
+        )
+        expected["model.layers.0.mlp.down_proj.weight"] = expected_by_projection["down"]
+    else:
+        router = state.pop("model.layers.0.mlp.gate.weight")
+        state["model.layers.0.mlp.router.weight"] = router
+        gate_up_bank = state.pop("model.layers.0.mlp.experts.gate_up_proj")
+        down_bank = state.pop("model.layers.0.mlp.experts.down_proj")
+        gates = []
+        ups = []
+        downs = []
+        for expert in range(2):
+            gate, up = gate_up_bank[expert].chunk(2, dim=0)
+            down = down_bank[expert]
+            for projection, weight, seed in (
+                ("gate", gate, 10 + expert * 3),
+                ("up", up, 11 + expert * 3),
+                ("down", down, 12 + expert * 3),
+            ):
+                packed, oracle = _packed_module(
+                    f"model.layers.0.mlp.experts.{expert}.{projection}",
+                    4,
+                    weight.shape[1],
+                    weight.shape[0],
+                    32,
+                    seed,
+                )
+                shards.append(packed)
+                if projection == "gate":
+                    gates.append(oracle)
+                elif projection == "up":
+                    ups.append(oracle)
+                else:
+                    downs.append(oracle)
+        expected["model.layers.0.mlp.experts.gate_up_proj"] = torch.stack(
+            [torch.cat([gate, up], dim=0) for gate, up in zip(gates, ups)],
+            dim=0,
+        )
+        expected["model.layers.0.mlp.experts.down_proj"] = torch.stack(downs, dim=0)
+    shards.append(state)
+
+    source = tmp_path / f"{family}_source"
+    config = cfg.to_dict()
+    config["quantization_config"] = {
+        "quant_method": "gptq",
+        "checkpoint_format": "gptq_v2",
+        "bits": 4,
+        "group_size": 32,
+        "sym": True,
+        "desc_act": False,
+    }
+    _write_sharded_checkpoint(source, config, shards)
+
+    out = tmp_path / f"{family}_dense"
+    dequantize_model(source, out, target_dtype=torch.float32, device="cpu")
+    dense = {}
+    for shard in sorted(out.glob("*.safetensors")):
+        dense.update(load_file(str(shard)))
+    for key, value in expected.items():
+        assert key in dense, key
+        torch.testing.assert_close(dense[key], value.to(torch.float32), rtol=1e-4, atol=1e-4)
+    if family == "phi3":
+        assert "model.layers.0.mlp.gate_proj.weight" not in dense
+        assert "model.layers.0.mlp.up_proj.weight" not in dense
+    else:
+        for expert in range(2):
+            for projection in ("gate_proj", "up_proj", "down_proj"):
+                assert f"model.layers.0.mlp.experts.{expert}.{projection}.weight" not in dense
+        assert "model.layers.0.mlp.gate.weight" in dense
+
+    reloaded, info = AutoModelForCausalLM.from_pretrained(
+        str(out), dtype=torch.float32, output_loading_info=True
+    )
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    for key, value in expected.items():
+        torch.testing.assert_close(
+            reloaded.state_dict()[key], value.to(torch.float32), rtol=1e-4, atol=1e-4
+        )
+    with torch.no_grad():
+        logits = reloaded(torch.tensor([[1, 3, 5, 7]])).logits
+    assert torch.isfinite(logits).all()
+
+    dequantize_model(source, out, target_dtype=torch.float32, device="cpu", resume=True)
+    resumed = {}
+    for shard in sorted(out.glob("*.safetensors")):
+        resumed.update(load_file(str(shard)))
+    assert set(resumed) == set(dense)
+    for key in expected:
+        torch.testing.assert_close(resumed[key], dense[key])
+
+
 def _tiny_llama_checkpoint(path: Path, *, bits: int, lm_head_bits: int, legacy_config: bool):
     hidden = 32
     vocab = 64
@@ -633,7 +805,7 @@ def test_resume_rebuilds_when_the_export_key_vocabulary_changes(tmp_path):
     assert _reusable_resume_shards(out, identity) == set()
 
     # Previous family mappings and Conv1D layout rules must invalidate resumes.
-    for vocabulary in ("published_v2", "published_v3"):
+    for vocabulary in ("published_v2", "published_v3", "published_v4"):
         older_identity = {**identity, "export_key_vocabulary": vocabulary}
         _write_resume_manifest(out, older_identity, ["model.safetensors"])
         assert _reusable_resume_shards(out, identity) == set()
