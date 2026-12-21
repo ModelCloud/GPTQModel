@@ -42,6 +42,7 @@ from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.quantization.awq.utils.packing_utils import pack_awq
 from gptqmodel.utils.gemv import calculate_zeros_width
 from gptqmodel.utils.model import convert_gptq_v2_to_v1_format
+from gptqmodel.utils.python import has_gil_disabled
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -978,9 +979,37 @@ def _optimized_pickle_kernel(kind):
     raise AssertionError(kind)
 
 
+def _assert_pickle_round_trip(tmp_path, kind, module, compiled_attr):
+    target = tmp_path / f"{kind}.pt"
+    torch.save(module, str(target))
+    restored = torch.load(str(target), weights_only=False)
+
+    x = torch.randn(2, module.in_features, dtype=torch.float16)
+    with torch.inference_mode():
+        eager = restored(x)
+        optimized = module(x)
+    # The restored module runs eager; the live module is compiled except for
+    # VPTQ under free-threading, so the two differ only by fp16 rounding in the
+    # fused epilogue.
+    torch.testing.assert_close(eager, optimized, rtol=1e-2, atol=1e-5)
+
+    assert restored.optimized is False
+    if compiled_attr == "_compiled_forward":
+        # The FP8/EXL3 forward reads the attribute directly.
+        assert restored._compiled_forward is None
+    else:
+        assert compiled_attr not in restored.__dict__
+        # The eager class method is restored instead of a compiled shadow.
+        assert isinstance(getattr(restored, compiled_attr), types.MethodType)
+
+
 @pytest.mark.parametrize("kind", ["torch", "fp8", "exl3", "vptq"])
 def test_optimized_cpu_kernels_pickle_round_trip(tmp_path, kind):
-    """#4091 item 6: every kernel that stores a compiled callable must pickle."""
+    """#4091 item 6: kernels that store a compiled callable must pickle.
+
+    VPTQLinear skips its per-layer wrapper under free-threading (#5228), so
+    the eager module must remain picklable instead.
+    """
 
     module = _optimized_pickle_kernel(kind).eval()
     module.optimize()
@@ -993,28 +1022,33 @@ def test_optimized_cpu_kernels_pickle_round_trip(tmp_path, kind):
         "exl3": "_compiled_forward",
         "vptq": "dequantize",
     }[kind]
-    assert compiled_attr in module.__dict__, f"{type(module).__name__} did not compile"
-
-    target = tmp_path / f"{kind}.pt"
-    torch.save(module, str(target))
-    restored = torch.load(str(target), weights_only=False)
-
-    x = torch.randn(2, module.in_features, dtype=torch.float16)
-    with torch.inference_mode():
-        eager = restored(x)
-        compiled = module(x)
-    # The restored module runs eager; compiled and eager differ only by fp16
-    # rounding in the fused epilogue.
-    torch.testing.assert_close(eager, compiled, rtol=1e-2, atol=1e-5)
-
-    assert restored.optimized is False
-    if compiled_attr == "_compiled_forward":
-        # The FP8/EXL3 forward reads the attribute directly.
-        assert restored._compiled_forward is None
+    if kind == "vptq" and has_gil_disabled():
+        # VPTQLinear deliberately skips its per-layer wrapper under
+        # free-threading (#5228): one code object is shared by every layer and
+        # dynamo's per-code-object cache is not thread-safe. Keep the eager
+        # module picklable instead of requiring a compiled shadow.
+        assert compiled_attr not in module.__dict__, (
+            f"{type(module).__name__} installed a per-layer compiled wrapper "
+            "with the GIL disabled"
+        )
     else:
-        assert compiled_attr not in restored.__dict__
-        # The eager class method is restored instead of a compiled shadow.
-        assert isinstance(getattr(restored, compiled_attr), types.MethodType)
+        assert compiled_attr in module.__dict__, f"{type(module).__name__} did not compile"
+
+    _assert_pickle_round_trip(tmp_path, kind, module, compiled_attr)
+
+
+def test_vptq_pickle_round_trip_under_free_threaded_policy(tmp_path, monkeypatch):
+    """Eager VPTQ serialization stays covered when the GIL is enabled."""
+
+    from gptqmodel.nn_modules.qlinear import vptq_torch
+
+    monkeypatch.setattr(vptq_torch, "has_gil_disabled", lambda: True)
+    module = _optimized_pickle_kernel("vptq").eval()
+    module.optimize()
+
+    assert module.optimized is True
+    assert "dequantize" not in module.__dict__
+    _assert_pickle_round_trip(tmp_path, "vptq", module, "dequantize")
 
 
 def _runtime_layout_shell(cls, flag: str):
