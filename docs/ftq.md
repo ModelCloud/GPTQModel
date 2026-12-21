@@ -40,9 +40,22 @@ The stand-alone reader accepts FTQ Safetensors v1 entries for 16×16 tiles, incl
 - **Grouped experts** take routed activations in expert order and a token count for each expert. Fixed-rate expert banks need matching projection shapes, layouts, and input rotations. Passing an up bank fuses the gate's SiLU and multiplication with the up projection in the FP32 epilogue. A second grouped bank can apply down projections to those activations.
 
 ```python
-from gptqmodel import FTQGroupedLinear
+import torch
+from gptqmodel import FTQGroupedLinear, FTQLinear
 
-# gates, ups, and downs contain packed expert projections in router order.
+# Build tiny packed expert projections in router order.
+def expert_bank():
+    return [
+        FTQLinear.from_linear(torch.nn.Linear(16, 16, bias=False), bits=4)
+        for _ in range(2)
+    ]
+
+gates = expert_bank()
+ups = expert_bank()
+downs = expert_bank()
+routed_tokens = torch.randn(3, 16)
+counts = (1, 2)
+
 gate_up = FTQGroupedLinear(gates, up=ups)
 down = FTQGroupedLinear(downs)
 out = down(gate_up(routed_tokens, counts), counts)

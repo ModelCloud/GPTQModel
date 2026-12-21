@@ -233,6 +233,8 @@ NOT_EXECUTED_BLOCKS = {
          "0e79ffe3c2e3", "placeholder `/path/to/quantized-llama` checkpoint"),
     ("docs/fusion-planner.md", 4): (
          "16c7de48defa", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
+    ("docs/ftq.md", 0): (
+        "0715ef6dd998", "downloads `unsloth/Llama-3.2-1B` and needs CUDA"),
     ("docs/g2ptq.md", 0): (
          "a0b6476b79a0", "placeholder `model-path` and undefined `calibration`"),
     ("docs/gguf-cpp-activation-quantization.md", 0): (
