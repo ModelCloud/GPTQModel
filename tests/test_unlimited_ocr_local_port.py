@@ -223,6 +223,69 @@ def test_main_gptq_checkpoint_names_map_to_native_modules(suffix):
         assert UnlimitedOCRQModel.checkpoint_key_for_save(native + suffix) == native + suffix
 
 
+@pytest.mark.parametrize("legacy", [
+    "model.embed_tokens.weight",
+    "model.token_embedding.weight",
+    "model.language_model.embed_tokens.weight",
+])
+def test_legacy_text_embedding_maps_to_canonical(legacy):
+    canonical = "model.language_model.token_embedding.weight"
+    assert UnlimitedOCRQModel.checkpoint_key_for_load(legacy) == canonical
+    assert UnlimitedOCRQModel.checkpoint_key_for_load(canonical) == canonical
+
+
+@pytest.mark.parametrize("legacy", [
+    "model.embed_tokens.weight",
+    "model.token_embedding.weight",
+    "model.language_model.embed_tokens.weight",
+])
+def test_legacy_text_embedding_loads_into_canonical_slot(tmp_path, legacy):
+    from safetensors.torch import load_file, save_file
+
+    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel_torch.defusing.modeling.update_module import update_module
+
+    source = source_fixture(tmp_path / "source", legacy=True)
+    path = tmp_path / "source" / "model.safetensors"
+    state = load_file(str(path))
+    state[legacy] = state.pop("model.token_embedding.weight")
+    save_file(state, str(path), metadata={"format": "pt"})
+    loaded = GPTQModel.load(
+        str(tmp_path / "source"), device="cpu", backend=BACKEND.TORCH,
+        dtype=torch.float32, attn_implementation="eager",
+    )
+    update_module(source, cleanup_original=False)
+    update_module(loaded.model, cleanup_original=False)
+    torch.testing.assert_close(
+        loaded.model.state_dict()["model.language_model.token_embedding.weight"],
+        source.state_dict()["model.language_model.token_embedding.weight"],
+        rtol=0,
+        atol=0,
+    )
+
+
+def test_out_of_model_patch_embedding_keeps_legacy_and_canonical_spellings():
+    assert set(UnlimitedOCRQModel.out_of_model_tensors["tensors"]) == {
+        "model.vision_model.embeddings.patch_embedding.weight",
+        "model.vision_tower.vision_encoder.embeddings.patch_embedding.weight",
+    }
+
+
+def test_unlimited_ocr_ignores_unused_patch_embedding_in_load_report():
+    from types import SimpleNamespace
+
+    from gptqmodel.models.ports.runtime.checkpoint_io import _adjust_missing_and_unexpected_keys
+
+    model = UnlimitedOcrForConditionalGeneration(tiny_config())
+    loading_info = SimpleNamespace(
+        missing_keys={"model.language_model.token_embedding.weight"},
+        unexpected_keys={"model.vision_tower.vision_encoder.embeddings.patch_embedding.weight"},
+    )
+    _adjust_missing_and_unexpected_keys(model, loading_info)
+    assert loading_info.unexpected_keys == set()
+    assert loading_info.missing_keys == {"model.language_model.token_embedding.weight"}
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_actual_public_hostile_load_image_cache_and_two_saves(tmp_path, monkeypatch, legacy, trust, bypass):
@@ -338,27 +401,27 @@ def independent_decoder(model, ids, positions):
         return x * angles.cos() + torch.cat([-b, a], dim=-1) * angles.sin()
 
     def mlp(x, root):
-        gate = linear(x, root + ".gate_proj")
-        return linear((gate * gate.sigmoid()) * linear(x, root + ".up_proj"), root + ".down_proj")
+        gate = linear(x, root + ".gate")
+        return linear((gate * gate.sigmoid()) * linear(x, root + ".up"), root + ".down")
 
-    x = state["model.language_model.embed_tokens.weight"][ids]
+    x = state["model.language_model.token_embedding.weight"][ids]
     for index in range(config.num_hidden_layers):
         root = f"model.language_model.layers.{index}"
         y = norm(x, root + ".input_layernorm")
-        q = rotate(linear(y, root + ".self_attn.q_proj").view(*ids.shape, heads, width).transpose(1, 2))
-        k = rotate(linear(y, root + ".self_attn.k_proj").view(*ids.shape, kv_heads, width).transpose(1, 2))
-        v = linear(y, root + ".self_attn.v_proj").view(*ids.shape, kv_heads, width).transpose(1, 2)
+        q = rotate(linear(y, root + ".self_attn.q").view(*ids.shape, heads, width).transpose(1, 2))
+        k = rotate(linear(y, root + ".self_attn.k").view(*ids.shape, kv_heads, width).transpose(1, 2))
+        v = linear(y, root + ".self_attn.v").view(*ids.shape, kv_heads, width).transpose(1, 2)
         k = k.repeat_interleave(heads // kv_heads, dim=1)
         v = v.repeat_interleave(heads // kv_heads, dim=1)
         scores = q @ k.transpose(-1, -2) / width ** 0.5
         mask = torch.arange(ids.shape[1])[None, :] <= torch.arange(ids.shape[1])[:, None]
         weights = scores.masked_fill(~mask, -torch.inf).softmax(dim=-1)
-        x = x + linear((weights @ v).transpose(1, 2).reshape(*ids.shape, -1), root + ".self_attn.o_proj")
+        x = x + linear((weights @ v).transpose(1, 2).reshape(*ids.shape, -1), root + ".self_attn.out")
         y = norm(x, root + ".post_attention_layernorm")
         if config.mlp_layer_types[index] == "dense":
             value = mlp(y, root + ".mlp")
         else:
-            scores = linear(y, root + ".mlp.gate").softmax(dim=-1)
+            scores = linear(y, root + ".mlp.router").softmax(dim=-1)
             if config.topk_method == "group_limited_greedy":
                 grouped = scores.view(*ids.shape, config.n_group, -1).amax(dim=-1)
                 groups = grouped.topk(config.topk_group, dim=-1).indices
@@ -411,10 +474,10 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
                             dtype=torch.float16, attn_implementation="eager")
     update_module(source, cleanup_original=False)
     expected_count = {"dense": 14, "mixed": 26, "sparse": 38}[layout]
-    projections = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+    projections = ("q", "k", "v", "out", "gate", "up", "down")
     # Scale search folds into the decoder norms and compensates the router;
     # the vision tower, projector, embeddings and final norm stay exact.
-    folded = ("input_layernorm.weight", "post_attention_layernorm.weight", "mlp.gate.weight")
+    folded = ("input_layernorm.weight", "post_attention_layernorm.weight", "mlp.router.weight")
     dense = {key: value.to(torch.float16).clone() for key, value in source.state_dict().items()
              if not (key.startswith("model.language_model.layers.")
                      and (any(f".{p}." in key for p in projections) or key.endswith(folded)))}
@@ -453,11 +516,11 @@ def test_public_image_awq_scale_search_pack_infer_two_reloads(tmp_path, monkeypa
     assert sum(isinstance(module, AwqTorchLinear) for module in loaded.model.modules()) == expected_count
     for index, layer_types in enumerate(source.config.text_config.mlp_layer_types):
         groups = applied[index]
-        assert groups["input_layernorm"] == ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj")
-        assert groups["self_attn.v_proj"] == ("self_attn.o_proj",)
+        assert groups["input_layernorm"] == ("self_attn.q", "self_attn.k", "self_attn.v")
+        assert groups["self_attn.v"] == ("self_attn.out",)
         mlp = "mlp.shared_experts" if layer_types == "sparse" else "mlp"
-        assert {f"{mlp}.gate_proj", f"{mlp}.up_proj"} <= set(groups["post_attention_layernorm"])
-        assert groups[f"{mlp}.up_proj"] == (f"{mlp}.down_proj",)
+        assert {f"{mlp}.gate", f"{mlp}.up"} <= set(groups["post_attention_layernorm"])
+        assert groups[f"{mlp}.up"] == (f"{mlp}.down",)
     for key, value in dense.items():
         torch.testing.assert_close(loaded.model.state_dict()[key], value, rtol=0, atol=0)
     packed = {key: value.detach().clone() for key, value in loaded.model.state_dict().items()}

@@ -125,7 +125,7 @@ class TestUnlimitedOCR(ModelTest):
         inputs = self.model.prepare_dataset(
             [{"image": str(image_path), "text": "<image>\nFree OCR."}]
         )[0]
-        data_device = self.model.model.model.language_model.embed_tokens.weight.device
+        data_device = self.model.model.model.language_model.token_embedding.weight.device
         inputs = self.model.move_input_capture_example(inputs, data_device)
 
         prompt_length = inputs["input_ids"].shape[1]

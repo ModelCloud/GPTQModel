@@ -12,7 +12,8 @@ from ..runtime import Chunk
 
 _LEGACY_VISION_QKV = pcre.compile(r"model\.vision_model\.transformer\.layers\.(\d+)\.self_attn\.qkv_proj\.(weight|bias)")
 _LEGACY_ROOTS = (
-    "model.layers.", "model.embed_tokens.", "model.norm.",
+    "model.layers.", "model.embed_tokens.", "model.token_embedding.",
+    "model.language_model.embed_tokens.", "model.norm.",
     "model.sam_model.", "model.vision_model.", "model.projector.layers.",
 )
 
@@ -20,7 +21,9 @@ _LEGACY_ROOTS = (
 @cache
 def checkpoint_mapping():
     pairs = [
-        (r"model\.language_model\.embed_tokens\.", "model.embed_tokens."),
+        (r"model\.language_model\.token_embedding\.", "model.embed_tokens."),
+        (r"model\.language_model\.token_embedding\.", "model.token_embedding."),
+        (r"model\.language_model\.token_embedding\.", "model.language_model.embed_tokens."),
         (r"model\.language_model\.layers\.", "model.layers."),
         (r"model\.language_model\.norm\.", "model.norm."),
         (r"model\.view_separator$", "model.view_seperator"),
