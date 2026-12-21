@@ -225,6 +225,33 @@ def test_materialization_rejects_template_shape_mismatch():
     assert model.holder.scaled_positions.is_meta
 
 
+class _ContainerOnlyModule(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
+        self.initialized = False
+
+
+class _ContainerInitModel(PreTrainedModel):
+    config_class = _BufferConfig
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.container = _ContainerOnlyModule(config)
+        self.post_init()
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, _ContainerOnlyModule):
+            module.initialized = True
+
+
+def test_container_initializer_runs_for_modules_without_direct_parameters():
+    model = _ContainerInitModel(_BufferConfig(hidden_size=4))
+    assert model.container.initialized
+    assert torch.isfinite(model.container.proj.weight).all()
+
+
 class _NoTemplateBuffers(nn.Module):
     def __init__(self, config, extra):
         super().__init__()

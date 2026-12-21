@@ -428,12 +428,12 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
     def _initialize_weights(self, module: nn.Module, is_custom_code: bool = True) -> None:
         if getattr(module, "_is_hf_initialized", False):
             return
-        if is_custom_code and all(
-            getattr(param, "_is_hf_initialized", False) for param in module.parameters(recurse=False)
+        direct_parameters = list(module.parameters(recurse=False))
+        direct_buffers = [buffer for buffer in module.buffers(recurse=False) if buffer is not None]
+        if is_custom_code and (direct_parameters or direct_buffers) and all(
+            getattr(param, "_is_hf_initialized", False) for param in direct_parameters
         ) and all(
-            getattr(buffer, "_is_hf_initialized", False)
-            for buffer in module.buffers(recurse=False)
-            if buffer is not None
+            getattr(buffer, "_is_hf_initialized", False) for buffer in direct_buffers
         ):
             module._is_hf_initialized = True
             return
