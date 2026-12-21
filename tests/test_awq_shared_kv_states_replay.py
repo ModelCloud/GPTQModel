@@ -308,11 +308,11 @@ def _consumer_nodes(definition, model, consumer_idx):
     layer = model.model.layers[consumer_idx]
     hidden = model.config.hidden_size
     features = {
-        "self_attn.q_proj": torch.randn(4, hidden),
-        "self_attn.o_proj": torch.randn(4, hidden),
-        "mlp.gate_proj": torch.randn(4, hidden),
-        "mlp.up_proj": torch.randn(4, hidden),
-        "mlp.down_proj": torch.randn(4, model.config.intermediate_size),
+        "self_attn.q": torch.randn(4, hidden),
+        "self_attn.out": torch.randn(4, hidden),
+        "mlp.gate": torch.randn(4, hidden),
+        "mlp.up": torch.randn(4, hidden),
+        "mlp.down": torch.randn(4, model.config.intermediate_size),
     }
     return layer, definition.awq_get_modules_for_scaling(layer, features, {})
 
@@ -325,7 +325,7 @@ def _consumer_nodes(definition, model, consumer_idx):
 def test_gemma4_consumer_fold_scores_only_the_norm_fed_projection(
     definition_cls, model_factory
 ):
-    """``o_proj`` reads the attention output, so it must not join the norm fold."""
+    """The output projection reads the attention output, so it must not join the norm fold."""
 
     model = model_factory()
     definition = _definition(definition_cls, model)
@@ -338,11 +338,11 @@ def test_gemma4_consumer_fold_scores_only_the_norm_fed_projection(
     assert len(input_norm_nodes) == 1
     node = input_norm_nodes[0]
     assert [get_op_name(layer, member) for member in node["layers"]] == [
-        "self_attn.q_proj"
+        "self_attn.q"
     ]
     # Replaying the attention block needs the producer's K/V; scoring the
     # single norm-fed projection needs no cross-layer state.
-    assert node["module2inspect"] is layer.self_attn.q_proj
+    assert node["module2inspect"] is layer.self_attn.q
 
 
 @pytest.mark.parametrize(
@@ -461,7 +461,8 @@ def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_
     for layer_idx in (2, 3):
         attention = qmodel.model.model.layers[layer_idx].self_attn
         assert attention.is_kv_shared_layer
-        assert isinstance(attention.q_proj, AwqTorchLinear)
-        # `o_proj` no longer joins the input-norm fold, but it must still be
-        # quantized: the group retarget must not leave a consumer dense.
-        assert isinstance(attention.o_proj, AwqTorchLinear)
+        assert isinstance(attention.q, AwqTorchLinear)
+        # The output projection no longer joins the input-norm fold, but it
+        # must still be quantized: the group retarget must not leave a consumer
+        # dense.
+        assert isinstance(attention.out, AwqTorchLinear)

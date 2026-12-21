@@ -311,8 +311,8 @@ def _reference_attention_output(consumer, capture):
 
 
 @pytest.mark.parametrize(("builder", "router_path"), [
-    (_tiny_glm_moe_dsa_checkpoint, "model.layers.1.mlp.gate"),
-    (_tiny_glm5_next_checkpoint, "model.language_model.layers.3.mlp.gate"),
+    (_tiny_glm_moe_dsa_checkpoint, "model.layers.1.mlp.router"),
+    (_tiny_glm5_next_checkpoint, "model.language_model.layers.3.mlp.router"),
 ], ids=["glm-moe-dsa", "glm5-next"])
 def test_glm_checkpoint_load_binds_router_geometry(tmp_path, builder, router_path):
     model = _load(builder(tmp_path, n_group=2)).model
