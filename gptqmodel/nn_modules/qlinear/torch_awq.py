@@ -140,6 +140,10 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         module._decode_range_key = None
         module._decode_range_fits = True
         module._decode_range_fits_by_dtype = {}
+        module._decode_exact_key = None
+        module._decode_exact_fits = True
+        module._decode_exact_fits_by_dtype = {}
+        module._decode_exact_fits_by_dtype_key = None
 
     def post_init(self):
         # `scales` and `bias` keep the precision they were loaded with. The

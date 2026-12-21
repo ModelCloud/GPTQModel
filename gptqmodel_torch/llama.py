@@ -13,6 +13,7 @@ from torch.nn import functional as F
 from .attention import split_heads
 from .attention_keys import SPLIT_PROJECTION_ALIASES
 from .awq import awq_decode_dtype, awq_linear
+from .decode_dtype import decode_dtypes_for_activations
 from .dimensions import StandaloneConfigBoundary, embedding_rows
 from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
 from .llama_layers import GatedMLP, LlamaRMSNorm
@@ -45,6 +46,8 @@ def packed_linear(config, in_features, out_features, group_size, bias):
 
 
 class _AWQLinear(nn.Module):
+    _ACTIVATION_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+
     def __init__(self, in_features, out_features, group_size, bias, *, row_tile_size=0):
         super().__init__()
         group = in_features if group_size == -1 else group_size
@@ -60,17 +63,37 @@ class _AWQLinear(nn.Module):
         self.register_buffer("qzeros", torch.empty(in_features // group, out_features // 8, dtype=torch.int32))
         self.register_buffer("scales", torch.empty(in_features // group, out_features))
         self.bias = nn.Parameter(torch.zeros(out_features)) if bias else None
-        self._decode_dtype = None
+        self._decode_dtype_by_activation = {}
+
+    def _refresh_decode_dtypes(self):
+        scales = getattr(self, "scales", None)
+        if (
+            not isinstance(scales, torch.Tensor)
+            or scales.numel() == 0
+            or scales.device.type == "meta"
+        ):
+            self._decode_dtype_by_activation = {
+                dtype: dtype for dtype in self._ACTIVATION_DTYPES
+            }
+            return
+        self._decode_dtype_by_activation = decode_dtypes_for_activations(
+            scales, scales.dtype, 4, self._ACTIVATION_DTYPES
+        )
 
     def set_scales(self, scales, *, device):
-        self._decode_dtype = awq_decode_dtype(scales, 4)
         self.scales = scales.to(device=device)
+        self._refresh_decode_dtypes()
 
     def _apply(self, fn, recurse=True):
         dtype = self.scales.dtype
+        was_meta = self.scales.is_meta
         result = super()._apply(fn, recurse=recurse)
-        if self.scales.dtype != dtype:
-            self._decode_dtype = None
+        if self.scales.device.type == "meta":
+            self._decode_dtype_by_activation = {
+                dtype: dtype for dtype in self._ACTIVATION_DTYPES
+            }
+        elif self.scales.dtype != dtype or was_meta:
+            self._refresh_decode_dtypes()
         return result
 
     def _load_from_state_dict(
@@ -78,7 +101,7 @@ class _AWQLinear(nn.Module):
     ):
         has_scales = prefix + "scales" in state_dict
         if has_scales:
-            self._decode_dtype = None
+            self._decode_dtype_by_activation = {}
         previous_errors = len(error_msgs)
         super()._load_from_state_dict(
             state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
@@ -86,12 +109,15 @@ class _AWQLinear(nn.Module):
         if has_scales and len(error_msgs) == previous_errors and not self.scales.is_meta:
             # Copy loads preserve the destination dtype. Derive the metadata
             # from the actual registered buffer after the load finishes.
-            self._decode_dtype = awq_decode_dtype(self.scales, 4)
+            self._refresh_decode_dtypes()
 
     def forward(self, x):
+        decode_dtype = self._decode_dtype_by_activation.get(x.dtype)
+        if decode_dtype is None:
+            decode_dtype = awq_decode_dtype(self.scales, 4, activation_dtype=x.dtype)
         return awq_linear(
             x, self.qweight, self.qzeros, self.scales, bits=4, group_size=self.group_size, bias=self.bias,
-            row_tile_size=self.row_tile_size, decode_dtype=self._decode_dtype,
+            row_tile_size=self.row_tile_size, decode_dtype=decode_dtype,
         )
 
 

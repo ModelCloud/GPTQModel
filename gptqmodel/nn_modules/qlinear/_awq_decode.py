@@ -1,13 +1,18 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
-"""Range-aware decode dtype selection for AWQ dense fallbacks."""
+"""Range- and precision-aware decode dtype selection for AWQ dense fallbacks."""
 
 import torch
 
+from gptqmodel_torch.decode_dtype import (
+    minimum_decode_dtype,
+    range_safe_decode_dtype,
+    scales_exact_in_dtype,
+)
+
 from ...utils.torch import dynamo_is_compiling
 from ._decode_dtype import extremes_fit_dtype, scale_magnitude_extremes
-from ._numerics import needs_wide_bias_epilogue, scales_narrowed_by
 from ._runtime_cache import tensor_cache_key
 
 
@@ -15,6 +20,7 @@ from ._runtime_cache import tensor_cache_key
 # activation dtypes, plus the FP32 fallback. Their range answers are computed
 # eagerly so a compiled graph can read them as plain Python constants (#4794).
 _DECODE_RANGE_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+_DECODE_EXACT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
 
 class AwqDecodeRangeMixin:
@@ -29,9 +35,13 @@ class AwqDecodeRangeMixin:
     subnormal it becomes ``0``. Either corruption happens inside the decoder,
     before any FP32 accumulation can help.
 
-    The bound is conservative: it does not decode the packed codes, so it may
-    pick a wide decode for a layer whose actual codes stay in range. A false
-    positive spends a wider decode instead of returning wrong output.
+    A half activation also decodes in its own dtype only when every stored
+    scale value round-trips through it exactly; otherwise the decode promotes
+    to FP32 so the checkpoint precision is preserved.
+
+    The range bound is conservative: it does not decode the packed codes, so
+    it may pick a wide decode for a layer whose actual codes stay in range. A
+    false positive spends a wider decode instead of returning wrong output.
     """
 
     # Defaults make the mixin usable before the first explicit refresh. A
@@ -43,6 +53,10 @@ class AwqDecodeRangeMixin:
     # ``tensor_cache_key`` of the scales ``_decode_range_fits_by_dtype``
     # describes, so an eager forward can reuse those answers too.
     _decode_range_fits_by_dtype_key = None
+    _decode_exact_key = None
+    _decode_exact_fits = True
+    _decode_exact_fits_by_dtype = None
+    _decode_exact_fits_by_dtype_key = None
 
     def _stored_decode_range_fits(self, dtype: torch.dtype) -> bool:
         """Whether every representable decoded weight stays in ``dtype``'s range."""
@@ -103,6 +117,48 @@ class AwqDecodeRangeMixin:
 
         return extremes_fit_dtype(scale_magnitude_extremes(self.scales), self.bits, dtype)
 
+    def _stored_scales_exact(self, dtype: torch.dtype) -> bool:
+        """Whether every stored scale value round-trips through ``dtype`` exactly."""
+
+        scales = getattr(self, "scales", None)
+        if (
+            not isinstance(scales, torch.Tensor)
+            or scales.numel() == 0
+            or scales.device.type == "meta"
+        ):
+            return True
+        if scales.dtype == dtype:
+            return True
+        if dtype == torch.float32 and scales.dtype in (torch.float16, torch.bfloat16, torch.float32):
+            return True
+        if dynamo_is_compiling() or (
+            scales.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
+        ):
+            precomputed = getattr(self, "_decode_exact_fits_by_dtype", None)
+            if precomputed is None:
+                return False
+            return precomputed.get(dtype, False)
+
+        scales_key = tensor_cache_key(scales)
+        precomputed = getattr(self, "_decode_exact_fits_by_dtype", None)
+        if (
+            precomputed is not None
+            and dtype in precomputed
+            and scales_key == self._decode_exact_fits_by_dtype_key
+        ):
+            return precomputed[dtype]
+
+        key = (scales_key, dtype)
+        if key == self._decode_exact_key:
+            return self._decode_exact_fits
+
+        exact = scales_exact_in_dtype(scales, dtype)
+        self._decode_exact_key = key
+        self._decode_exact_fits = exact
+        if precomputed is not None:
+            precomputed[dtype] = exact
+        return exact
+
     def _refresh_decode_range_fits(self) -> None:
         """Recompute the per-dtype answers read inside a compiled graph.
 
@@ -120,31 +176,48 @@ class AwqDecodeRangeMixin:
         if scales is None or scales.numel() == 0 or scales.device.type == "meta":
             self._decode_range_fits_by_dtype = dict.fromkeys(_DECODE_RANGE_DTYPES, True)
             self._decode_range_fits_by_dtype_key = None
+            self._decode_exact_fits_by_dtype = dict.fromkeys(_DECODE_EXACT_DTYPES, True)
+            self._decode_exact_fits_by_dtype_key = None
             return
         carried = self.__dict__.get("_decode_range_carry")
         if carried is not None and carried[0] == (scales.dtype, tuple(scales.shape)):
-            self._decode_range_fits_by_dtype = dict(carried[1])
+            range_answers, exact_answers = carried[1]
+            self._decode_range_fits_by_dtype = dict(range_answers)
+            self._decode_exact_fits_by_dtype = dict(exact_answers)
         else:
             extremes = scale_magnitude_extremes(scales)
             self._decode_range_fits_by_dtype = {
                 dtype: extremes_fit_dtype(extremes, self.bits, dtype)
                 for dtype in _DECODE_RANGE_DTYPES
             }
+            self._decode_exact_fits_by_dtype = {
+                dtype: (
+                    True
+                    if dtype == scales.dtype
+                    or (dtype == torch.float32 and scales.dtype != torch.float64)
+                    else scales_exact_in_dtype(scales, dtype)
+                )
+                for dtype in _DECODE_EXACT_DTYPES
+            }
         self._decode_range_fits_by_dtype_key = tensor_cache_key(scales)
+        self._decode_exact_fits_by_dtype_key = self._decode_range_fits_by_dtype_key
 
     def _decode_range_snapshot(self):
         """The per-dtype answers, if they describe the live scales; else ``None``."""
 
         scales = getattr(self, "scales", None)
         answers = getattr(self, "_decode_range_fits_by_dtype", None)
+        exact_answers = getattr(self, "_decode_exact_fits_by_dtype", None)
         if (
             not answers
+            or not exact_answers
             or not isinstance(scales, torch.Tensor)
             or scales.device.type == "meta"
             or self._decode_range_fits_by_dtype_key != tensor_cache_key(scales)
+            or self._decode_exact_fits_by_dtype_key != self._decode_range_fits_by_dtype_key
         ):
             return None
-        return (scales.dtype, tuple(scales.shape)), dict(answers)
+        return (scales.dtype, tuple(scales.shape)), (dict(answers), dict(exact_answers))
 
     def _checkpoint_scale_dtype(self) -> torch.dtype | None:
         """The stored scale dtype, ignoring a runtime in-place widening.
@@ -158,48 +231,25 @@ class AwqDecodeRangeMixin:
         scales = getattr(self, "scales", None)
         return None if not isinstance(scales, torch.Tensor) else scales.dtype
 
-    def _wide_bias_needs_stored_scales(self, activation_dtype: torch.dtype) -> bool:
-        """Whether a wide bias epilogue needs the checkpoint scale precision.
-
-        A bias stored wider than the activation is added to the FP32 product
-        before the single output cast (``linear_wide_bias``), so the decoder is
-        the last place a scale can be rounded. Narrowing an FP32 checkpoint
-        scale to a half dtype there loses bits that no later epilogue can
-        recover: an exactly representable FP16 output comes back as zero when
-        the bias cancels the product (#5764). The test is dtype-only so a
-        compiled graph or a CUDA-graph capture keeps a plain Python constant.
-        """
-
-        return needs_wide_bias_epilogue(
-            getattr(self, "bias", None), activation_dtype
-        ) and scales_narrowed_by(self._checkpoint_scale_dtype(), activation_dtype)
-
     def _decode_dtype_for_activation(self, activation_dtype: torch.dtype) -> torch.dtype:
         """Return the dtype that decodes the checkpoint without precision loss.
 
-        FP32 and wider activations already decode at their own precision.
-        FP16/BF16 activations decode in their own dtype only while the stored
-        scales keep every decoded weight finite and nonzero-representable, and
-        only when the activation dtype can hold those scale values exactly;
-        otherwise the decode uses FP32 and the product accumulates wide, so a
-        stored scale is never rounded away inside the decoder. The decision is
-        keyed by the live scale tensor, so a checkpoint load, a device/dtype
-        move, or a ``clear_weight_cache()`` selects the next decode instead of
-        reusing a stale answer.
+        A wide activation decodes in its own dtype. An FP16/BF16 activation
+        decodes in its own dtype only when every stored scale value round-trips
+        through it exactly and the decoded weight grid stays finite and
+        nonzero-representable; otherwise the decode promotes to FP32 (or FP64
+        for a pathological scale). The decision is keyed by the live scale
+        tensor, so a checkpoint load, a device/dtype move, or a
+        ``clear_weight_cache()`` selects the next decode instead of reusing a
+        stale answer.
         """
 
-        if activation_dtype not in (torch.float16, torch.bfloat16):
-            return activation_dtype
-        scale_is_lossy = self._wide_bias_needs_stored_scales(activation_dtype)
-        if self._stored_decode_range_fits(activation_dtype) and not scale_is_lossy:
-            return activation_dtype
-        # FP32 holds every FP16 checkpoint scale exactly and covers the whole
-        # BF16 scale range in every ordinary case. Only a checkpoint whose
-        # scale magnitude exceeds the FP32 weight range (a BF16 scale above
-        # ~2.3e37 at four bits) needs the wider decode.
-        if self._stored_decode_range_fits(torch.float32):
-            return torch.float32
-        return torch.float64
+        candidate = minimum_decode_dtype(
+            self._checkpoint_scale_dtype(),
+            activation_dtype,
+            self._stored_scales_exact,
+        )
+        return range_safe_decode_dtype(candidate, self.bits, self._stored_decode_range_fits)
 
 
 __all__ = ["AwqDecodeRangeMixin"]

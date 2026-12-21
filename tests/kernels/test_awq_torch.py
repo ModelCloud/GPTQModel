@@ -549,12 +549,18 @@ def test_awq_torch_decode_range_threshold_neighbors(device, label, scale, fits_f
     module = _pack_layer(
         scale=scale, code=15, zero=0, scale_dtype=torch.float32, device=device
     )
+    stored = torch.tensor(scale, dtype=torch.float32)
+    exact_fp16 = torch.equal(stored.to(torch.float16).to(torch.float32), stored)
+    exact_bf16 = torch.equal(stored.to(torch.bfloat16).to(torch.float32), stored)
     assert module._decode_dtype_for_activation(torch.float16) is (
-        torch.float16 if fits_fp16 else torch.float32
+        torch.float16 if fits_fp16 and exact_fp16 else torch.float32
     )
-    # BF16 keeps the FP32 exponent range, so every FP16 boundary case stays in
-    # the activation dtype there.
-    assert module._decode_dtype_for_activation(torch.bfloat16) is torch.bfloat16
+    # BF16 holds the FP16 boundary values only when the FP32 checkpoint scale
+    # round-trips through BF16 exactly; the upper neighbors have more mantissa
+    # bits than BF16 and must decode in FP32.
+    assert module._decode_dtype_for_activation(torch.bfloat16) is (
+        torch.bfloat16 if exact_bf16 else torch.float32
+    )
 
     # The input keeps the reduction inside the FP16 output range; the test
     # is about decoded weights, not about an overflowing visible sum.
