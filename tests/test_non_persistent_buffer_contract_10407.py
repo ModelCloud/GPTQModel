@@ -602,3 +602,207 @@ def test_all_loaders_use_owner_declared_on_alias_member(tmp_path, path):
     assert torch.equal(model.holder.value, expected)
     assert torch.equal(model.holder.value_alias, expected)
     assert model.holder.value.untyped_storage()._cdata == model.holder.value_alias.untyped_storage()._cdata
+
+
+class _StridedBuffers(nn.Module):
+    def __init__(self):
+        super().__init__()
+        values = torch.arange(9, dtype=torch.float32).reshape(3, 3)
+        self.register_buffer("anchor", torch.zeros(1))
+        self.register_buffer("transposed", values.T, persistent=False)
+        self.register_buffer("row", values[1], persistent=False)
+
+    def rebuild_non_persistent_buffers(self):
+        values = torch.arange(9, dtype=torch.float32).reshape(3, 3)
+        return {"transposed": values.T.contiguous(), "row": values[1].clone()}
+
+
+class _StridedBufferModel(PreTrainedModel):
+    config_class = _ContractConfig
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.holder = _StridedBuffers()
+        self.post_init()
+
+
+@pytest.mark.parametrize("path", PATH_NAMES)
+def test_all_loaders_copy_rebuilt_values_into_original_view_layout(tmp_path, path):
+    tensors = {"holder.anchor": torch.ones(1)}
+    holder, _ = _load_holder(path, tmp_path, _StridedBufferModel, _ContractConfig(), tensors)
+
+    expected = torch.tensor([[0., 3., 6.], [1., 4., 7.], [2., 5., 8.]])
+    torch.testing.assert_close(holder.transposed, expected)
+    torch.testing.assert_close(holder.row, torch.tensor([3., 4., 5.]))
+    assert holder.transposed.stride() == (1, 3)
+    assert holder.row.storage_offset() == 3
+    assert holder.transposed.untyped_storage()._cdata == holder.row.untyped_storage()._cdata
+
+
+class _DerivedFirstBuffers(nn.Module):
+    def __init__(self):
+        super().__init__()
+        values = torch.arange(4, dtype=torch.float32)
+        self.register_buffer("derived", values, persistent=False)
+        self.register_buffer("derived_alias", values, persistent=False)
+        self.register_buffer("persistent", values)
+
+    def rebuild_non_persistent_buffers(self):
+        return {"derived_alias": torch.arange(4, dtype=torch.float32)}
+
+
+class _DerivedFirstModel(PreTrainedModel):
+    config_class = _ContractConfig
+    holder_class = _DerivedFirstBuffers
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.holder = self.holder_class()
+        self.post_init()
+
+
+@pytest.mark.parametrize("path", PATH_NAMES)
+def test_all_loaders_resolve_alias_from_later_name_and_load_persistent_sibling(tmp_path, path):
+    checkpoint_value = torch.full((4,), 42.0)
+    tensors = {"holder.persistent": checkpoint_value}
+    holder, _ = _load_holder(path, tmp_path, _DerivedFirstModel, _ContractConfig(), tensors)
+
+    expected = torch.arange(4, dtype=torch.float32)
+    torch.testing.assert_close(holder.derived, expected)
+    torch.testing.assert_close(holder.derived_alias, expected)
+    torch.testing.assert_close(holder.persistent, checkpoint_value)
+    assert holder.derived.untyped_storage()._cdata == holder.derived_alias.untyped_storage()._cdata
+    assert holder.derived.untyped_storage()._cdata != holder.persistent.untyped_storage()._cdata
+
+
+@pytest.mark.parametrize("path", PATH_NAMES)
+def test_all_loaders_ignore_checkpoint_keys_for_nonpersistent_buffers(tmp_path, path):
+    tensors = {
+        "holder.persistent": torch.full((4,), 42.0),
+        "holder.derived": torch.full((4,), 99.0),
+        "holder.derived_alias": torch.full((4,), 99.0),
+    }
+    holder, _ = _load_holder(path, tmp_path, _DerivedFirstModel, _ContractConfig(), tensors)
+
+    expected = torch.arange(4, dtype=torch.float32)
+    torch.testing.assert_close(holder.derived, expected)
+    torch.testing.assert_close(holder.derived_alias, expected)
+    torch.testing.assert_close(holder.persistent, tensors["holder.persistent"])
+
+
+def test_recursive_lazy_leaves_skipped_nonpersistent_buffers_untouched(tmp_path):
+    model = _meta_shell(_NoTemplateModel, _ContractConfig())
+    _write_checkpoint(tmp_path, model.config, {"holder.anchor": torch.ones(1)})
+    source = _open_source(tmp_path)
+    probe = model.holder.probe
+
+    materialize_submodule_from_source(
+        target_model=model,
+        checkpoint_source=source,
+        target_submodule=model.holder,
+        device=torch.device("cpu"),
+        skip_module_types=(_NoTemplateBuffers,),
+    )
+
+    assert probe.is_meta
+    assert model.holder.probe is probe
+
+
+def test_rebuilder_uses_cpu_default_under_meta_context():
+    with torch.device("meta"):
+        model = _StridedBufferModel(_ContractConfig())
+        _move_missing_keys_from_meta_to_device(model, set())
+
+    assert model.holder.transposed.device.type == "cpu"
+
+
+class _PersistentViewBuffers(_DerivedFirstBuffers):
+    def rebuild_non_persistent_buffers(self):
+        return {"derived": self.persistent}
+
+
+class _PersistentViewModel(_DerivedFirstModel):
+    holder_class = _PersistentViewBuffers
+
+
+@pytest.mark.parametrize("path", PATH_NAMES)
+def test_all_loaders_isolate_rebuilt_buffers_from_live_checkpoint_storage(tmp_path, path):
+    checkpoint_value = torch.tensor([1., 3., 5., 7.])
+    tensors = {"holder.persistent": checkpoint_value}
+    holder, _ = _load_holder(path, tmp_path, _PersistentViewModel, _ContractConfig(), tensors)
+
+    torch.testing.assert_close(holder.derived, checkpoint_value)
+    holder.derived.add_(10)
+    torch.testing.assert_close(holder.derived_alias, checkpoint_value + 10)
+    torch.testing.assert_close(holder.persistent, checkpoint_value)
+
+
+def test_recursive_lazy_moves_materialized_aliases_to_selected_ordinal(tmp_path):
+    if torch.cuda.device_count() < 2:
+        pytest.skip("requires two accelerators")
+    checkpoint_value = torch.ones(1)
+    _write_checkpoint(tmp_path, _ContractConfig(), {"holder.anchor": checkpoint_value})
+    source = _open_source(tmp_path)
+    shell = _meta_shell(_StridedBufferModel, _ContractConfig())
+    values = torch.arange(9, dtype=torch.float32, device="cuda:0").reshape(3, 3)
+    shell.holder.transposed = values.T
+    shell.holder.row = values[1]
+    destination = torch.device("cuda:1")
+
+    materialize_submodule_from_source(
+        target_model=shell,
+        checkpoint_source=source,
+        target_submodule=shell.holder,
+        device=destination,
+    )
+
+    holder = shell.holder
+    expected = torch.tensor([[0., 3., 6.], [1., 4., 7.], [2., 5., 8.]])
+    assert holder.anchor.device == holder.transposed.device == holder.row.device == destination
+    torch.testing.assert_close(holder.transposed.cpu(), expected)
+    torch.testing.assert_close(holder.row.cpu(), torch.tensor([3., 4., 5.]))
+    assert holder.transposed.untyped_storage()._cdata == holder.row.untyped_storage()._cdata
+
+
+def test_recursive_lazy_separates_checkpoint_value_from_materialized_aliases(tmp_path):
+    checkpoint_value = torch.full((4,), 42.0)
+    config = _ContractConfig()
+    _write_checkpoint(tmp_path, config, {"holder.persistent": checkpoint_value})
+    source = _open_source(tmp_path)
+    model = _DerivedFirstModel(config)
+    derived = model.holder.derived
+
+    materialize_submodule_from_source(
+        target_model=model,
+        checkpoint_source=source,
+        target_submodule=model.holder,
+        device=torch.device("cpu"),
+    )
+
+    holder = model.holder
+    assert holder.derived is holder.derived_alias is derived
+    torch.testing.assert_close(holder.derived, torch.arange(4, dtype=torch.float32))
+    torch.testing.assert_close(holder.persistent, checkpoint_value)
+    assert holder.persistent.untyped_storage()._cdata != derived.untyped_storage()._cdata
+
+
+def test_declared_initializer_owns_its_sliced_alias():
+    class _DeclaredAliasedBuffers(nn.Module):
+        NON_PERSISTENT_BUFFER_OWNERS = {"values": "_initialize_values"}
+
+        def __init__(self):
+            super().__init__()
+            values = torch.arange(5, dtype=torch.float32)
+            self.register_buffer("values", values, persistent=False)
+            self.register_buffer("tail", values[2:], persistent=False)
+
+        def _initialize_values(self, target):
+            target.fill_(33.0)
+
+    with torch.device("meta"):
+        module = _DeclaredAliasedBuffers()
+    _move_missing_keys_from_meta_to_device(module, set())
+
+    torch.testing.assert_close(module.values, torch.full((5,), 33.0))
+    torch.testing.assert_close(module.tail, torch.full((3,), 33.0))
+    assert module.values.untyped_storage()._cdata == module.tail.untyped_storage()._cdata

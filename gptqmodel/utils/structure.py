@@ -796,6 +796,15 @@ def _required_storage_elements(
     return (required_bytes + base_element_size - 1) // base_element_size
 
 
+def _same_buffer_view(left: torch.Tensor, right: torch.Tensor) -> bool:
+    return (
+        left.dtype == right.dtype
+        and left.shape == right.shape
+        and left.stride() == right.stride()
+        and left.storage_offset() == right.storage_offset()
+    )
+
+
 def _prepare_alias_base(
     source: torch.Tensor,
     target: torch.Tensor,
@@ -818,15 +827,17 @@ def _prepare_alias_base(
     source_elements = (
         source.untyped_storage().nbytes() // source.element_size()
     )
-    if source.dtype == target.dtype and source_elements >= required:
-        base = _flat_storage_tensor(source.detach())
-        if base.device != resolved_device:
-            base = base.to(device=resolved_device)
-        return base, False
+    if (
+        source_elements >= required
+        and _same_buffer_view(source, target)
+        and not (source.is_conj() or source.is_neg())
+    ):
+        # A factory can return a view of live checkpoint-owned storage.
+        return safe_move_to(_flat_storage_tensor(source.detach()), resolved_device, copy=True), False
 
     base = torch.zeros(required, dtype=target.dtype, device=resolved_device)
     view = _alias_view(base, target, owner_path=owner_path, name=name)
-    view.copy_(source.detach())
+    view.copy_(safe_move_to(source.detach(), resolved_device))
     return base, True
 
 
@@ -883,12 +894,14 @@ def resolve_non_persistent_buffers(
     if not requests:
         return []
 
-    rng_state = torch.random.get_rng_state()
+    rng_state = (
+        torch.random.get_rng_state() if any(_is_meta_buffer(request.buffer) for request in requests) else None
+    )
     try:
         # Lazy materializers call this under `torch.inference_mode()`. Derived
         # buffers are owned by the module, not by the load transaction, so build
         # normal tensors that an initializer or scratch consumer can mutate later.
-        with torch.inference_mode(False), torch.no_grad():
+        with torch.inference_mode(False), torch.no_grad(), torch.device("cpu"):
             return _resolve_non_persistent_buffers(
                 requests,
                 target_model=target_model,
@@ -896,7 +909,8 @@ def resolve_non_persistent_buffers(
                 device=device,
             )
     finally:
-        torch.random.set_rng_state(rng_state)
+        if rng_state is not None:
+            torch.random.set_rng_state(rng_state)
 
 
 def _resolve_non_persistent_buffers(
@@ -986,11 +1000,11 @@ def _resolve_non_persistent_buffers(
             if base.device != resolved_device:
                 # Move the complete shared storage once. Moving one alias view
                 # would truncate storage needed by its siblings.
-                base = base.to(device=resolved_device)
+                base = safe_move_to(base, resolved_device)
             for index, request in zip(indices, group):
                 if (
                     not _is_meta_buffer(request.buffer)
-                    and request.buffer.device == resolved_device
+                    and request.buffer.device == base.device
                 ):
                     resolved[index] = request.buffer
                 else:
@@ -1002,67 +1016,58 @@ def _resolve_non_persistent_buffers(
                     )
             continue
 
-        declared_position = next(
+        representative_position = next(
             (
                 position
                 for position, request in enumerate(group)
-                if _declared_non_persistent_buffer_owner(
-                    request.owner_module, request.name
-                )
-                is not None
+                if _declared_non_persistent_buffer_owner(request.owner_module, request.name) is not None
             ),
-            0,
+            None,
         )
-        if declared_position:
-            order = [declared_position] + [
-                position
-                for position in range(len(group))
-                if position != declared_position
-            ]
-            group = [group[position] for position in order]
-            indices = [indices[position] for position in order]
+        has_declared_owner = representative_position is not None
+        if representative_position is None:
+            # An alias may only be registered on the shell. Use a member for
+            # which the owner actually supplied a value.
+            representative_position = next(
+                (
+                    position
+                    for position, request in enumerate(group)
+                    if owner_sources[id(request.owner_module)][0].get(request.name) is not None
+                ),
+                0,
+            )
 
-        representative = group[0]
-        source = _resolve_owned_non_persistent_buffer(
-            representative,
-            target_model=target_model,
-            device=resolved_device,
-        )
-        if source is None:
-            sources, missing_reason = owner_sources[
-                id(representative.owner_module)
-            ]
-            source = _validate_non_persistent_source(
-                sources.get(representative.name),
-                representative.buffer,
-                owner_path=representative.owner_path,
-                name=representative.name,
-                missing_reason=missing_reason,
+        representative = group[representative_position]
+        rebuild_device = torch.device("cpu")
+        if has_declared_owner:
+            source = _resolve_owned_non_persistent_buffer(
+                representative,
+                target_model=target_model,
+                device=rebuild_device,
             )
+            missing_reason = "initializer did not produce a value"
         else:
-            _validate_non_persistent_source(
-                source,
-                representative.buffer,
-                owner_path=representative.owner_path,
-                name=representative.name,
-                missing_reason="initializer did not produce a value",
-            )
+            sources, missing_reason = owner_sources[id(representative.owner_module)]
+            source = sources.get(representative.name)
+        source = _validate_non_persistent_source(
+            source,
+            representative.buffer,
+            owner_path=representative.owner_path,
+            name=representative.name,
+            missing_reason=missing_reason,
+        )
         base, allocated_base = _prepare_alias_base(
             source,
             representative.buffer,
             group,
-            resolved_device=resolved_device,
+            resolved_device=rebuild_device,
             owner_path=representative.owner_path,
             name=representative.name,
         )
 
-        resolved[indices[0]] = _alias_view(
-            base,
-            representative.buffer,
-            owner_path=representative.owner_path,
-            name=representative.name,
-        )
-        for index, request in zip(indices[1:], group[1:]):
+        for position, request in enumerate(group):
+            if position == representative_position:
+                continue
             view = _alias_view(
                 base,
                 request.buffer,
@@ -1072,7 +1077,7 @@ def _resolve_non_persistent_buffers(
             owned = _resolve_owned_non_persistent_buffer(
                 request,
                 target_model=target_model,
-                device=resolved_device,
+                device=rebuild_device,
                 placeholder=view,
             )
             if owned is not None:
@@ -1089,20 +1094,14 @@ def _resolve_non_persistent_buffers(
                         request.name,
                         "initializer replaced an aliased buffer instead of filling it",
                     )
-                resolved[index] = view
                 continue
+
             sources, missing_reason = owner_sources[id(request.owner_module)]
             alias_source = sources.get(request.name)
+            same_view = _same_buffer_view(request.buffer, representative.buffer)
             if alias_source is None:
-                if allocated_base:
-                    raise NonPersistentBufferError(
-                        request.owner_path,
-                        request.name,
-                        missing_reason,
-                    )
-                # The group's shared storage is already resolved, so an alias
-                # without its own source inherits the same backing bytes.
-                resolved[index] = view
+                if allocated_base and not same_view:
+                    raise NonPersistentBufferError(request.owner_path, request.name, missing_reason)
                 continue
             alias_source = _validate_non_persistent_source(
                 alias_source,
@@ -1111,9 +1110,25 @@ def _resolve_non_persistent_buffers(
                 name=request.name,
                 missing_reason=missing_reason,
             )
-            if allocated_base:
-                view.copy_(alias_source.detach())
-            resolved[index] = view
+            if has_declared_owner and (not allocated_base or same_view):
+                continue
+            if (
+                allocated_base
+                or _buffer_storage_key(alias_source) != _buffer_storage_key(source)
+                or not _same_buffer_view(alias_source, request.buffer)
+                or alias_source.is_conj()
+                or alias_source.is_neg()
+            ):
+                view.copy_(safe_move_to(alias_source.detach(), rebuild_device))
+
+        base = safe_move_to(base, resolved_device)
+        for index, request in zip(indices, group):
+            resolved[index] = _alias_view(
+                base,
+                request.buffer,
+                owner_path=request.owner_path,
+                name=request.name,
+            )
 
     if any(tensor is None for tensor in resolved):
         raise RuntimeError("Non-persistent buffer resolver left an unresolved slot")

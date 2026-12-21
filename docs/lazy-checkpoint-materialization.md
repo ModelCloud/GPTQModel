@@ -75,9 +75,9 @@ publishes nothing when any group fails.
 | Situation | Before | After |
 | --- | --- | --- |
 | Missing constructor template | Eager registered `empty_like` with uninitialized values; lazy left the buffer meta | `NonPersistentBufferError` naming the owner path and buffer |
-| Shared aliases | Buffers resolved independently, so aliases could lose shared storage | One shared base storage per group, including sliced views and device moves |
+| Shared aliases | Buffers resolved independently, so aliases could lose shared storage | One base per group. The resolver can use a later alias as the source and copies values into the shell's view layout when needed. |
 | Already materialized sentinel | Lazy preserved it; eager only skipped non-meta buffers | Preserved on the requested device |
-| Checkpoint-owned persistent sibling | Could share storage with a derived buffer | Checkpoint value stays on separate storage |
+| Checkpoint-owned persistent sibling | A checkpoint copy could overwrite an already materialized derived buffer | The loader replaces the persistent slot when the buffers share storage. It ignores checkpoint entries for derived slots. |
 | Explicit owner | No extension point | `rebuild_non_persistent_buffers()`, `NON_PERSISTENT_BUFFER_OWNERS`, or `non_persistent_buffer_owner(name)` |
 | Shape mismatch | Eager fell back to `empty_like`; lazy skipped the slot | Atomic failure before any alias group is published |
 | RNG stream | Eager restored it; lazy template construction consumed it | Resolver restores the caller's RNG state on every path |
@@ -89,25 +89,28 @@ flowchart TD
     C --> D{"Group already materialized?"}
     D -- Yes --> E["Preserve value; move complete storage if requested"]
     D -- No --> F{"Declared owner or scratch?"}
-    F -- Yes --> G["Run initializer on the shared view"]
+    F -- Yes --> G["Run initializer on the shared CPU view"]
     F -- No --> H{"rebuild_non_persistent_buffers()?"}
     H -- Yes --> I["Use owner factory mapping"]
     H -- No --> J["Build constructor template"]
     I --> K["Validate shape, dtype, and device"]
     J --> K
     G --> K
-    E --> K
-    K --> L["Publish all resolved buffers as persistent=False"]
+    E --> L
+    K --> T["Copy values into shell views and move the shared storage"]
+    T --> L["Publish all resolved buffers as persistent=False"]
     K -. "missing or mismatched value" .-> X["NonPersistentBufferError with owner path and buffer name"]
     classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
     class X failure;
 ```
 
 `resolve_non_persistent_buffers` also handles aliases whose first registered
-buffer is a sliced view: the resolver keeps the complete backing storage when
-moving or casting, then creates each target view with its original shape,
-stride, and offset. Checkpoint-owned persistent siblings are never folded into
-the derived alias group.
+buffer is a sliced view. Owner hooks and constructor templates build values
+on CPU. If a source matches the shell layout and covers the group, the
+resolver copies its backing storage. Otherwise, it copies the rebuilt values
+into views with the shell's shape, stride, and offset. The resolver moves
+the completed storage once, then recreates the views on the requested
+device.
 
 ## Direct-meta materialization
 
