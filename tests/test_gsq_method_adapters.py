@@ -76,11 +76,13 @@ def test_awq_gsq_saturates_like_native_packing():
 def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel import CalibrationConfig, GPTQModel
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.definitions.llama import LlamaQModel
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.quantization import AWQConfig, GSQConfig
     from gptqmodel.quantization.config import ParoConfig, RTNConfig
     from gptqmodel.utils.backend import BACKEND
@@ -92,10 +94,6 @@ def test_gsq_method_checkpoint_roundtrip(tmp_path, method):
                          attention_bias=False)
     config._attn_implementation = "eager"
     model = LlamaForCausalLM(config).half().eval()
-    if method == "awq":
-        from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
-
-        model.model.rotary_emb = LlamaRotaryEmbedding(config)
     source = tmp_path / "dense"
     model.save_pretrained(source)
     tokenizer = PreTrainedTokenizerFast(
@@ -277,11 +275,13 @@ def test_qqq_channelwise_candidates_decode_the_packer_fp32_scale(scale_value):
 def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel import CalibrationConfig, GPTQModel
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.definitions.llama import LlamaQModel
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.nn_modules.qlinear.qqq import QQQTorchLinear
     from gptqmodel.quantization import GSQConfig
     from gptqmodel.quantization.config import QQQConfig
@@ -310,8 +310,8 @@ def test_qqq_gsq_torch_checkpoint_roundtrip(tmp_path):
         backend=BACKEND.QQQ_TORCH,
     )
     for layer in wrapper.model.model.layers:
-        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                     "mlp.gate", "mlp.up", "mlp.down"):
             assert isinstance(layer.get_submodule(name), QQQTorchLinear)
     checkpoint = tmp_path / "quantized"
     wrapper.save(str(checkpoint))

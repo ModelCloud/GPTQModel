@@ -119,7 +119,8 @@ def test_dynamic_layer_bits_rejects_unsupported_overrides(dynamic):
 
 
 def _one_block_fixture():
-    from transformers.models.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 
     torch.manual_seed(0)
     config = LlamaConfig(vocab_size=128, hidden_size=256, intermediate_size=768,
@@ -142,8 +143,8 @@ def test_block_exports_mixed_projection_widths():
     batches = [(hidden[0], kwargs)
                for hidden, kwargs in zip(cache.layer_inputs, cache.layer_input_kwargs)]
 
-    widths = {'self_attn.q_proj': 3, 'self_attn.k_proj': 3, 'self_attn.v_proj': 2,
-              'self_attn.o_proj': 2, 'mlp.gate_proj': 2, 'mlp.up_proj': 2, 'mlp.down_proj': 3}
+    widths = {'self_attn.q': 3, 'self_attn.k': 3, 'self_attn.v': 2,
+              'self_attn.out': 2, 'mlp.gate': 2, 'mlp.up': 2, 'mlp.down': 3}
     gsq = GSQTrainingConfig(enabled=False, epochs=1, batch_size=2, microbatch_size=2, qk_steps=4)
     packed, result = quantize_llama_gsq_block(model.model.layers[0], batches, bits=widths,
                                               group_size=128, gsq=gsq, pack=True)
@@ -255,9 +256,9 @@ def test_mixed_export_publishes_per_module_bits():
     checkpoint that does not publish the assignment would rebuild every layer
     at the single top-level width.
     """
-    from transformers.models.llama.modeling_llama import LlamaConfig, LlamaForCausalLM
-
     from gptqmodel.looper.gsq_training_model import prepare_llama_gsq_export
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
     torch.manual_seed(0)
@@ -267,8 +268,8 @@ def test_mixed_export_publishes_per_module_bits():
     config._attn_implementation = 'eager'
     model = LlamaForCausalLM(config).eval()
 
-    names = ('self_attn.q_proj', 'self_attn.k_proj', 'self_attn.v_proj', 'self_attn.o_proj',
-             'mlp.gate_proj', 'mlp.up_proj', 'mlp.down_proj')
+    names = ('self_attn.q', 'self_attn.k', 'self_attn.v', 'self_attn.out',
+             'mlp.gate', 'mlp.up', 'mlp.down')
     for layer in model.model.layers:
         for name in names:
             source = layer.get_submodule(name)
