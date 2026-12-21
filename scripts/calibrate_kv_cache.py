@@ -295,7 +295,8 @@ def _measure_model(
                     "budget_max_context_tokens": budget.max_context_tokens(),
                 }
             )
-            del output, cache
+            # Drop every local reference before the next row's memory snapshot.
+            del result_cache, output, cache
             gc.collect()
             _empty_cache(cuda_device)
     finally:
