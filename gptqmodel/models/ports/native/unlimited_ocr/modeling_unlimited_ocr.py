@@ -377,6 +377,10 @@ class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextPreTrainedMod
 
 class UnlimitedOcrPreTrainedModel(DeepseekOcr2PreTrainedModel):
     config_class = UnlimitedOcrConfig
+    _keys_to_ignore_on_load_unexpected = [
+        r"model\.vision_model\.embeddings\.patch_embedding\.",
+        r"model\.vision_tower\.vision_encoder\.embeddings\.patch_embedding\.",
+    ]
 
 
 class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrPreTrainedModel):

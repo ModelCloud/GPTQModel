@@ -2232,7 +2232,18 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(r"(^|model\.)view_seperator", r"\1view_separator"),
             WeightRenaming(r"(^|model\.)projector\.layers\.weight", r"\1multi_modal_projector.weight"),
             WeightRenaming(r"(^|model\.)projector\.layers\.bias", r"\1multi_modal_projector.bias"),
-            WeightRenaming(r"(^|model\.)embed_tokens\.", r"\1language_model.embed_tokens."),
+            WeightRenaming(
+                r"(^model\.|(?<=\.)model\.|^)embed_tokens\.",
+                r"\1language_model.token_embedding.",
+            ),
+            WeightRenaming(
+                r"(^model\.|(?<=\.)model\.|^)token_embedding\.",
+                r"\1language_model.token_embedding.",
+            ),
+            WeightRenaming(
+                r"(^model\.|(?<=\.)model\.|^)language_model\.embed_tokens\.",
+                r"\1language_model.token_embedding.",
+            ),
             WeightRenaming(r"(^|model\.)layers\.", r"\1language_model.layers."),
             WeightRenaming(r"(^|model\.)norm\.", r"\1language_model.norm."),
         ],

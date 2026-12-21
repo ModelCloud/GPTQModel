@@ -28,7 +28,15 @@ class UnlimitedOCRQModel(BaseQModel):
         tokenizer_class="gptqmodel.models.ports.unlimited_ocr.UnlimitedOcrTokenizer",
     )
     modules_with_direct_meta_tensors = ["model"]
-    out_of_model_tensors = {"tensors": ["model.vision_model.embeddings.patch_embedding.weight"]}
+    # Legacy checkpoints use the pre-canonical vision-model spelling while
+    # canonical checkpoints use the vision-tower spelling. Preserve either
+    # unused tensor byte-for-byte across export.
+    out_of_model_tensors = {
+        "tensors": [
+            "model.vision_model.embeddings.patch_embedding.weight",
+            "model.vision_tower.vision_encoder.embeddings.patch_embedding.weight",
+        ],
+    }
     require_trust_remote_code = False
     require_load_processor = True
     support_batch_quantize = False
