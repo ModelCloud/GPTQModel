@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from test_checkpoint_devices import intercept_placement_transfer
 
 from gptqmodel.looper.checkpoint import CheckpointConfig, CheckpointExtension
 from gptqmodel.looper.checkpoint_store import CheckpointError
@@ -71,10 +72,9 @@ def test_exact_tensor_and_metadata_telemetry(device):
 @pytest.mark.parametrize("in_place", [False, True])
 def test_corrupted_transfer_fails_even_with_telemetry_disabled(monkeypatch, in_place):
     data = ContinuationCodec.dumps(torch.ones(2))
-    monkeypatch.setattr(
-        torch.Tensor,
-        "to",
-        lambda tensor, **kwargs: tensor.add_(1) if in_place else tensor + 1,
+    intercept_placement_transfer(
+        monkeypatch,
+        transform=lambda tensor: tensor.add_(1) if in_place else tensor + 1,
     )
     with (
         device_telemetry_scope(False),
@@ -85,7 +85,7 @@ def test_corrupted_transfer_fails_even_with_telemetry_disabled(monkeypatch, in_p
 
 def test_corrupted_transfer_reports_actual_failure(monkeypatch):
     data = ContinuationCodec.dumps(torch.ones(2))
-    monkeypatch.setattr(torch.Tensor, "to", lambda tensor, **kwargs: tensor + 1)
+    intercept_placement_transfer(monkeypatch, transform=lambda tensor: tensor + 1)
     with pytest.raises(ValueError, match="restore mismatch"):
         ContinuationCodec.loads(data)
     (restored,) = records("checkpoint_tensor_restored")
@@ -155,7 +155,7 @@ def test_topology_rejection_has_no_restore_success(tmp_path):
 
 def test_restore_failure_never_reports_success(tmp_path, monkeypatch):
     commit(tmp_path)
-    monkeypatch.setattr(torch.Tensor, "to", lambda tensor, **kwargs: tensor + 1)
+    intercept_placement_transfer(monkeypatch, transform=lambda tensor: tensor + 1)
     with (
         CheckpointExtension(CheckpointConfig(tmp_path), Adapter()) as extension,
         pytest.raises(ValueError, match="restore mismatch"),
