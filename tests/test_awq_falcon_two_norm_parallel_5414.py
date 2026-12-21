@@ -13,14 +13,14 @@ separate branches, so the fold changed the model (relative logit error ~0.2).
 """
 
 import torch
-from transformers import AutoConfig, AutoModelForCausalLM
+from transformers import AutoConfig
 
-from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from tests.test_awq_scaling_groups import (
     _features,
     _foldable_groups,
+    _tiny_model,
     _worst_relative_change,
 )
 
@@ -38,18 +38,10 @@ BASE = {
 
 
 def _tiny_falcon(**overrides):
-    qmodel_cls = MODEL_MAP["falcon"]
-    torch.manual_seed(0)
-    hf_model = AutoModelForCausalLM.from_config(
-        AutoConfig.for_model("falcon", **BASE, **overrides)
-    ).eval()
-    tree = qmodel_cls._resolve_effective_module_tree(hf_model, None)
-    qmodel = qmodel_cls.__new__(qmodel_cls)
-    torch.nn.Module.__init__(qmodel)
-    qmodel.__dict__["model"] = hf_model
-    qmodel.__dict__["effective_module_tree"] = tree
-    qmodel.__dict__["module_tree"] = tree
-    layer = hf_model.transformer.h[0]
+    hf_model, qmodel, layers, tree = _tiny_model(
+        "falcon", AutoConfig.for_model("falcon", **BASE, **overrides)
+    )
+    layer = layers[0]
     nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, ModulePlan.from_tree(tree)), {})
     return hf_model, layer, nodes
 
@@ -79,11 +71,11 @@ def test_two_norm_parallel_groups_use_their_branch_norm():
     # the attention output projection's input), so only the two norm folds
     # remain.
     assert groups == {
-        "ln_attn": {"self_attention.query_key_value"},
-        "ln_mlp": {"mlp.dense_h_to_4h"},
+        "ln_attn": {"self_attn.fused_qkv"},
+        "ln_mlp": {"mlp.up"},
     }
     # The attention output projection must never scale the MLP input.
-    assert "self_attention.dense" not in groups
+    assert "self_attn.out" not in groups
 
 
 def test_two_norm_parallel_fold_preserves_logits():
@@ -108,10 +100,10 @@ def test_single_norm_parallel_control_keeps_the_shared_group():
     groups = _groups_by_source(layer, nodes)
 
     assert groups["input_layernorm"] == {
-        "self_attention.query_key_value",
-        "mlp.dense_h_to_4h",
+        "self_attn.fused_qkv",
+        "mlp.up",
     }
-    assert "self_attention.dense" not in groups
+    assert "self_attn.out" not in groups
 
 
 def test_sequential_control_keeps_the_post_attention_norm_group():
@@ -121,6 +113,6 @@ def test_sequential_control_keeps_the_post_attention_norm_group():
     # As above, the width-dropped `query_key_value -> dense` candidate is not
     # part of the declaration plan.
     assert groups == {
-        "input_layernorm": {"self_attention.query_key_value"},
-        "post_attention_layernorm": {"mlp.dense_h_to_4h"},
+        "input_layernorm": {"self_attn.fused_qkv"},
+        "post_attention_layernorm": {"mlp.up"},
     }
