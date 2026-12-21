@@ -109,8 +109,11 @@ def _write_sharded_checkpoint(path: Path, config: dict, shards: list[dict[str, t
     )
 
 
-@pytest.mark.parametrize("family", ["phi3", "mixtral"])
-def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family):
+@pytest.mark.parametrize(
+    ("family", "legacy_experts"),
+    [("phi3", 0), ("mixtral", 0), ("mixtral", 1), ("mixtral", 2)],
+)
+def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family, legacy_experts):
     """Dense export publishes fused projections for Phi-3 and Mixtral across shards."""
     from safetensors.torch import load_file
 
@@ -175,7 +178,8 @@ def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family):
         expected["model.layers.0.mlp.down_proj.weight"] = expected_by_projection["down"]
     else:
         router = state.pop("model.layers.0.mlp.gate.weight")
-        state["model.layers.0.mlp.router.weight"] = router
+        router_key = "model.layers.0.block_sparse_moe.gate.weight" if legacy_experts else "model.layers.0.mlp.router.weight"
+        state[router_key] = router
         gate_up_bank = state.pop("model.layers.0.mlp.experts.gate_up_proj")
         down_bank = state.pop("model.layers.0.mlp.experts.down_proj")
         gates = []
@@ -189,8 +193,13 @@ def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family):
                 ("up", up, 11 + expert * 3),
                 ("down", down, 12 + expert * 3),
             ):
+                if expert < legacy_experts:
+                    legacy_projection = {"gate": "w1", "up": "w3", "down": "w2"}[projection]
+                    prefix = f"model.layers.0.block_sparse_moe.experts.{expert}.{legacy_projection}"
+                else:
+                    prefix = f"model.layers.0.mlp.experts.{expert}.{projection}"
                 packed, oracle = _packed_module(
-                    f"model.layers.0.mlp.experts.{expert}.{projection}",
+                    prefix,
                     4,
                     weight.shape[1],
                     weight.shape[0],
@@ -251,7 +260,9 @@ def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family):
         )
     with torch.no_grad():
         logits = reloaded(torch.tensor([[1, 3, 5, 7]])).logits
-    assert torch.isfinite(logits).all()
+        stock.load_state_dict(expected, strict=False)
+        reference = stock(torch.tensor([[1, 3, 5, 7]])).logits
+    torch.testing.assert_close(logits, reference)
 
     dequantize_model(source, out, target_dtype=torch.float32, device="cpu", resume=True)
     resumed = {}
@@ -260,6 +271,32 @@ def test_dequantize_model_fuses_split_mlp_and_expert_banks(tmp_path, family):
     assert set(resumed) == set(dense)
     for key in expected:
         torch.testing.assert_close(resumed[key], dense[key])
+    assert not list(tmp_path.glob(".gptqmodel-dense-export-fusion-*"))
+
+
+def test_dequantize_model_rejects_a_fusion_with_no_decoded_members(tmp_path):
+    parent = "model.layers.0.mlp"
+    gate, _ = _packed_module(f"{parent}.gate", 4, 32, 32, 32, 1)
+    up, _ = _packed_module(f"{parent}.up", 4, 32, 32, 32, 2)
+    config = {
+        "model_type": "phi3",
+        "quantization_config": {
+            "quant_method": "gptq",
+            "checkpoint_format": "gptq_v2",
+            "bits": 4,
+            "group_size": 32,
+            "ignored_layers": [f"{parent}.gate", f"{parent}.up"],
+        },
+    }
+    source = tmp_path / "source"
+    out = tmp_path / "dense"
+    _write_sharded_checkpoint(source, config, [gate, up, {f"{parent}.down.weight": torch.eye(32)}])
+
+    with pytest.raises(ValueError, match=r"Incomplete dense export fusion.*fused_gate_up"):
+        dequantize_model(source, out, device="cpu")
+
+    assert not (out / "model.safetensors.index.json").exists()
+    assert not (out / "config.json").exists()
 
 
 def _tiny_llama_checkpoint(path: Path, *, bits: int, lm_head_bits: int, legacy_config: bool):

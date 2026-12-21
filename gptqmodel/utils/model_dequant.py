@@ -104,6 +104,8 @@ if TYPE_CHECKING:
     from compressed_tensors.compressors.base import BaseCompressor
     from compressed_tensors.quantization.quant_scheme import QuantizationScheme
 
+    from gptqmodel_torch.checkpoint_keys import DenseExportFusion
+
 
 def load_json(path: Path) -> dict:
     if not path.exists():
@@ -3118,19 +3120,23 @@ def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str]
     return lambda name: bool(hook(name))
 
 
-def _collect_source_file_keys(model_path: Path, files: Sequence[str]) -> Dict[str, set[str]]:
+def _collect_source_file_keys(
+    model_path: Path, files: Sequence[str], export_key_fn: Callable[[str], str]
+) -> Dict[str, set[str]]:
     """Read safetensors headers once so dense export can plan fused tensors."""
     file_keys: Dict[str, set[str]] = {}
     for filename in files:
         with safe_open(model_path / filename, framework="pt", device="cpu") as reader:
-            file_keys[filename] = set(reader.keys())
+            file_keys[filename] = {export_key_fn(name) for name in reader.keys()}
     return file_keys
 
 
-def _resolve_dense_export_fusions(config: Dict[str, Any], source_keys: Iterable[str]):
-    """Return family-specific fused tensors the dense export must reconstruct."""
+def _resolve_dense_export_fusion_hook(
+    config: Dict[str, Any],
+) -> Callable[[Dict[str, Any], Iterable[str]], Sequence[DenseExportFusion]] | None:
+    """Return the model's fusion planner when it opts in to dense export fusion."""
     if not (isinstance(config, dict) and config.get("model_type")):
-        return ()
+        return None
     try:
         from ..models.auto import MODEL_MAP_CASEFOLD
 
@@ -3138,12 +3144,20 @@ def _resolve_dense_export_fusions(config: Dict[str, Any], source_keys: Iterable[
     except Exception:
         qmodel_cls = None
     if qmodel_cls is None:
-        return ()
+        return None
     raw_hook = inspect.getattr_static(qmodel_cls, "dense_export_fusions", None)
     if not isinstance(raw_hook, (classmethod, staticmethod)):
-        return ()
-    hook = getattr(qmodel_cls, "dense_export_fusions")
-    fusions = tuple(hook(config, tuple(source_keys)))
+        return None
+    return getattr(qmodel_cls, "dense_export_fusions")
+
+
+def _resolve_dense_export_fusions(
+    hook: Callable[[Dict[str, Any], Iterable[str]], Sequence[DenseExportFusion]],
+    config: Dict[str, Any],
+    source_keys: Iterable[str],
+) -> tuple[DenseExportFusion, ...]:
+    """Return validated fusion plans for the normalized source keys."""
+    fusions = tuple(hook(config, source_keys))
     seen_targets = set()
     seen_members = set()
     for fusion in fusions:
@@ -3161,7 +3175,7 @@ def _resolve_dense_export_fusions(config: Dict[str, Any], source_keys: Iterable[
 
 def _fusion_source_files(
     file_keys: Dict[str, set[str]],
-    fusions: Sequence[Any],
+    fusions: Sequence[DenseExportFusion],
 ) -> set[str]:
     """Return source shards whose fragments must be re-read on resume."""
     from gptqmodel_torch.checkpoint_keys import split_projection_source_key
@@ -3183,7 +3197,7 @@ def _fusion_source_files(
 
 
 def _fuse_export_tensors(
-    fusion: Any,
+    fusion: DenseExportFusion,
     tensors: Sequence[torch.Tensor],
     target_dtype: torch.dtype,
 ) -> torch.Tensor:
@@ -3227,32 +3241,28 @@ def _fuse_export_tensors(
 class _DenseExportFusionCollector:
     """Collect split export tensors across shards and emit each fused target once."""
 
-    def __init__(self, fusions: Sequence[Any], *, target_dtype: torch.dtype) -> None:
+    def __init__(
+        self,
+        fusions: Sequence[DenseExportFusion],
+        *,
+        export_key_fn: Callable[[str], str],
+        output_path: Path,
+        target_dtype: torch.dtype,
+    ) -> None:
         from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
 
         self._fusions = tuple(fusions)
         self._target_dtype = target_dtype
+        self._export_key_fn = export_key_fn
         self._canonicalize = canonicalize_checkpoint_leaf
         self._member_to_group: Dict[str, int] = {}
         for index, fusion in enumerate(self._fusions):
             for member in fusion.source_keys:
-                if member in self._member_to_group:
-                    raise ValueError(f"Tensor '{member}' is used by more than one dense export fusion")
                 self._member_to_group[member] = index
-        self._collected: Dict[int, set[str]] = {}
         self._seen_members: set[str] = set()
-        self._member_paths: Dict[str, Path] = {}
-        self._temp_dir = Path(tempfile.mkdtemp(prefix="gptqmodel-dense-export-fusion-"))
+        self._fragments: Dict[int, list[Path]] = {}
+        self._temp_dir = Path(tempfile.mkdtemp(prefix=".gptqmodel-dense-export-fusion-", dir=output_path.parent))
         self._spool_index = 0
-        self._readers = ExitStack()
-        self._open_readers: Dict[Path, object] = {}
-
-    def _reader(self, path: Path):
-        reader = self._open_readers.get(path)
-        if reader is None:
-            reader = self._readers.enter_context(safe_open(path, framework="pt", device="cpu"))
-            self._open_readers[path] = reader
-        return reader
 
     def process_shard(self, tensors: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
         """Remove fusion source tensors from this shard and return tensors to write."""
@@ -3260,7 +3270,7 @@ class _DenseExportFusionCollector:
         regular: Dict[str, torch.Tensor] = {}
         regular_canonical = set()
         for name, tensor in tensors.items():
-            canonical = self._canonicalize(str(name))
+            canonical = self._canonicalize(self._export_key_fn(name))
             group_index = self._member_to_group.get(canonical)
             if group_index is None:
                 if canonical in regular_canonical:
@@ -3271,64 +3281,49 @@ class _DenseExportFusionCollector:
                 regular[name] = tensor
                 continue
             group_tensors = current.setdefault(group_index, {})
-            if canonical in self._seen_members or canonical in group_tensors:
+            if canonical in self._seen_members:
                 raise ValueError(
                     f"Conflicting source tensors for dense export fusion member '{canonical}'"
                 )
             self._seen_members.add(canonical)
             group_tensors[canonical] = tensor
 
-        completed = []
         for group_index, group_tensors in current.items():
             fusion = self._fusions[group_index]
-            available = self._collected.get(group_index, set()) | set(group_tensors)
-            if available != set(fusion.source_keys):
+            members = fusion.source_keys
+            if not self._seen_members.issuperset(members):
+                spool_path = self._temp_dir / f"fragments-{self._spool_index:06d}.safetensors"
+                self._spool_index += 1
+                save_file(
+                    {name: tensor.cpu().contiguous() for name, tensor in group_tensors.items()},
+                    str(spool_path),
+                )
+                self._fragments.setdefault(group_index, []).append(spool_path)
                 continue
-            ordered = []
-            for member in fusion.source_keys:
-                if member in group_tensors:
-                    ordered.append(group_tensors[member])
-                else:
-                    ordered.append(self._reader(self._member_paths[member]).get_tensor(member))
-            fused = _fuse_export_tensors(fusion, ordered, self._target_dtype)
             if fusion.target in regular_canonical:
                 raise ValueError(f"Conflicting exported tensor name '{fusion.target}'")
-            regular_canonical.add(fusion.target)
-            regular[fusion.target] = fused
-            completed.append(group_index)
-
-        for group_index in completed:
-            self._collected.pop(group_index, None)
-
-        for group_index, group_tensors in current.items():
-            if group_index in completed:
-                continue
-            if not group_tensors:
-                continue
-            spool_path = self._temp_dir / f"fragments-{self._spool_index:06d}.safetensors"
-            self._spool_index += 1
-            save_file(
-                {name: tensor.cpu().contiguous() for name, tensor in group_tensors.items()},
-                str(spool_path),
+            for spool_path in self._fragments.pop(group_index, ()):
+                with safe_open(spool_path, framework="pt", device="cpu") as reader:
+                    group_tensors.update((name, reader.get_tensor(name)) for name in reader.keys())
+                spool_path.unlink()
+            regular[fusion.target] = _fuse_export_tensors(
+                fusion, [group_tensors[member] for member in members], self._target_dtype
             )
-            self._collected.setdefault(group_index, set()).update(group_tensors)
-            for member in group_tensors:
-                self._member_paths[member] = spool_path
+            group_tensors.clear()
+            regular_canonical.add(fusion.target)
 
         return regular
 
     def finish(self) -> None:
         pending = []
-        for group_index, collected in self._collected.items():
-            fusion = self._fusions[group_index]
-            missing = sorted(set(fusion.source_keys) - collected)
+        for fusion in self._fusions:
+            missing = sorted(set(fusion.source_keys) - self._seen_members)
             if missing:
                 pending.append(f"{fusion.target}: {missing}")
         if pending:
             raise ValueError("Incomplete dense export fusion: " + "; ".join(pending))
 
     def close(self) -> None:
-        self._readers.close()
         shutil.rmtree(self._temp_dir, ignore_errors=True)
 
 
@@ -3407,9 +3402,15 @@ def dequantize_model(
     files, index = list_safetensor_files(model_path)
     if not files:
         raise RuntimeError("No safetensor files to convert")
-    source_file_keys = _collect_source_file_keys(model_path, files)
-    source_keys = set().union(*source_file_keys.values()) if source_file_keys else set()
-    export_fusions = _resolve_dense_export_fusions(config, source_keys)
+    export_key_fn = _resolve_dense_export_key_fn(config)
+    fusion_hook = _resolve_dense_export_fusion_hook(config)
+    source_file_keys = {}
+    export_fusions = ()
+    if fusion_hook is not None:
+        source_file_keys = _collect_source_file_keys(model_path, files, export_key_fn)
+        export_fusions = _resolve_dense_export_fusions(
+            fusion_hook, config, set().union(*source_file_keys.values())
+        )
 
     device_str = normalize_device(device)
     if device_str is not None:
@@ -3469,8 +3470,6 @@ def dequantize_model(
         else None
     )
 
-    export_key_fn = _resolve_dense_export_key_fn(config)
-
     # Only decoded linear weights need to be laid out for the published module.
     # VPTQ already applies the layout declared in its shape sidecar.
     export_transpose_fn = _resolve_dense_export_transpose_fn(config)
@@ -3518,6 +3517,8 @@ def dequantize_model(
         if export_fusions:
             fusion_collector = _DenseExportFusionCollector(
                 export_fusions,
+                export_key_fn=export_key_fn,
+                output_path=output_path,
                 target_dtype=target_dtype,
             )
         for idx, filename in enumerate(files):
