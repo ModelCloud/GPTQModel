@@ -260,7 +260,8 @@ def test_e4m3_projection_saturates_monotonically_for_large_finite_inputs(global_
 
     global_scale = torch.tensor(global_scale_val)
     max_grid = 448.0 * global_scale_val
-    scales = torch.tensor([max_grid, max_grid * 2.5, 1e10, 1e20, 1e38])
+    just_above = torch.nextafter(torch.tensor(max_grid), torch.tensor(float("inf"))).item()
+    scales = torch.tensor([max_grid, just_above, max_grid * 2.5, 1e10, 1e20, torch.finfo(torch.float32).max])
 
     projected = project_e4m3_scale(scales, global_scale)
     assert projected.tolist() == [max_grid] * scales.numel()
@@ -315,11 +316,27 @@ def test_e4m3_projection_zero_scale_uses_the_smallest_positive_grid_value():
     assert projected.tolist() == [smallest]
 
 
-def test_e4m3_encode_and_project_keep_the_smallest_positive_scale():
-    global_scale = torch.tensor(2.0**-140)
-    scale = torch.tensor([2.0**-149])
-    assert encode_e4m3_codes(scale, global_scale).tolist() == [1]
-    assert project_e4m3_scale(scale, global_scale).tolist() == [2.0**-149]
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires an accelerator"
+    )),
+])
+@pytest.mark.parametrize(("multiplier", "expected_code"), [
+    (2.0**-141, 2),
+    (2.0**-141 + 2.0**-149, 1),
+    (2.0**-140, 1),
+])
+def test_e4m3_encode_and_project_keep_the_smallest_positive_scale(device, multiplier, expected_code):
+    # At 2**-141, code 1 (2**-9) lands halfway between zero and
+    # the smallest FP32 subnormal, so code 2 is the first usable scale.
+    global_scale = torch.tensor(multiplier, dtype=torch.float32, device=device)
+    scales = torch.tensor([0.0, 2.0**-149], dtype=torch.float32, device=device)
+    codes = encode_e4m3_codes(scales, global_scale)
+    projected = project_e4m3_scale(scales, global_scale)
+    assert codes.tolist() == [expected_code, expected_code]
+    assert projected.tolist() == [2.0**-149, 2.0**-149]
+    assert (decode_e4m3_codes(codes) * global_scale).tolist() == projected.tolist()
 
 
 @pytest.mark.parametrize("amax", [-1.0, -1e-30])
