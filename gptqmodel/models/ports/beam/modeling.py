@@ -125,6 +125,20 @@ class Experts(nn.Module):
         self.down = nn.Parameter(torch.empty(c.experts, c.hidden_size, c.moe_intermediate_size))
         self.act_fn = ACT2FN[c.hidden_act]
 
+    @property
+    def gate_up_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``gate_up_proj``."""
+        return self.fused_gate_up
+
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
+    def _apply_gate(self, gate_up):
+        gate, up = gate_up.chunk(2, dim=-1)
+        return beam_gated_product(gate, up, self.act_fn)
+
     def _forward_routed(self, x, indices, weights):
         out = torch.zeros_like(x, dtype=torch.float32)
         for expert in indices.unique():

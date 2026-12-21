@@ -100,6 +100,16 @@ class Inkling2LoopExperts(nn.Module):
         )
         self.act_fn = _expert_activation(config)
 
+    @property
+    def gate_up_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``gate_up_proj``."""
+        return self.fused_gate_up
+
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(
         self,
         hidden_states: torch.Tensor,

@@ -39,6 +39,16 @@ class AriaExperts(nn.Module):
         self.fused_gate_up = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, 2 * config.intermediate_size))
         self.down = nn.Parameter(torch.empty(self.num_experts, config.intermediate_size, config.hidden_size))
 
+    @property
+    def gate_up_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``gate_up_proj``."""
+        return self.fused_gate_up
+
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
+
     def forward(self, x, indices, scores):
         result = torch.zeros_like(x)
         for expert in indices.unique().tolist():
