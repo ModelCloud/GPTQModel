@@ -217,6 +217,8 @@ def test_standalone_awq_linear_module_precomputes_the_activation_aware_decode(
         decode_dtype=expected,
     )
     torch.testing.assert_close(actual, explicit, rtol=0, atol=0)
+    compiled = torch.compile(layer, backend="eager", fullgraph=True)
+    torch.testing.assert_close(compiled(x), explicit, rtol=0, atol=0)
     scale_only = awq_linear(
         x,
         layer.qweight,
@@ -304,3 +306,57 @@ def test_awq_linear_matches_the_independent_fp64_oracle(
 
     actual = awq_linear(x, qweight, qzeros, scales, bits=4, group_size=32)
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("device", _DEVICES, ids=str)
+@pytest.mark.parametrize(
+    "activation_dtype,ulp", [(torch.float32, 2.0**-12), (torch.float64, 2.0**-30)]
+)
+def test_integrated_awq_forward_keeps_wide_activations(device, activation_dtype, ulp):
+    qweight, qzeros, scales = _fixture(scale=0.125, scale_dtype=torch.float16)
+    qweight, qzeros, scales = qweight.to(device), qzeros.to(device), scales.to(device)
+    module = _integrated(qweight, qzeros, scales)
+    x = torch.tensor([[1.0] * 32, [1.0 + ulp] * 32], dtype=activation_dtype, device=device)
+    expected = torch.tensor([[60.0] * 16, [60.0 * (1.0 + ulp)] * 16], dtype=x.dtype, device=device)
+
+    standalone = awq_linear(x, qweight, qzeros, scales, bits=4, group_size=32)
+    torch.testing.assert_close(standalone, expected, rtol=0, atol=0)
+    torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+    with torch.autocast(device, dtype=torch.bfloat16):
+        torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _DEVICES, ids=str)
+def test_standalone_awq_linear_rejects_post_forward_dtype_changes(device):
+    qweight, qzeros, scales = _fixture(scale=0.125, scale_dtype=torch.bfloat16)
+    layer = _AWQLinear(32, 16, 32, False).to(device=device)
+    layer.qweight.copy_(qweight)
+    layer.qzeros.copy_(qzeros)
+    layer.set_scales(scales, device=device)
+    x = torch.ones((1, 32), dtype=torch.float16, device=device)
+    expected = torch.full((1, 16), 60.0, dtype=x.dtype, device=device)
+    torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
+
+    with pytest.raises(RuntimeError, match="first called with"):
+        layer(x.float())
+    with pytest.raises(RuntimeError, match="Weight dtypes are frozen"):
+        layer.float()
+    with pytest.raises(RuntimeError, match="Weight dtypes are frozen"):
+        layer.set_scales(scales.float(), device=device)
+    with pytest.raises(RuntimeError, match="Weight dtypes are frozen"):
+        layer.load_state_dict({"scales": scales.float()}, assign=True, strict=False)
+    assert layer.scales.dtype is torch.bfloat16
+    torch.testing.assert_close(layer(x), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _DEVICES, ids=str)
+def test_standalone_awq_narrow_decode_keeps_fp64_bias(device):
+    qweight, qzeros, scales = _fixture(scale=1.0, scale_dtype=torch.float32, code=1)
+    qweight, qzeros, scales = qweight.to(device), qzeros.to(device), scales.to(device)
+    x = torch.full((1, 32), 4096.0, dtype=torch.float16, device=device)
+    bias = torch.full((16,), -(32 * 4096.0) + 2.0**-10, dtype=torch.float64, device=device)
+    expected = torch.full((1, 16), 2.0**-10, dtype=x.dtype, device=device)
+
+    assert awq_decode_dtype(scales, 4, activation_dtype=x.dtype) is torch.float16
+    actual = awq_linear(x, qweight, qzeros, scales, bits=4, group_size=32, bias=bias)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)

@@ -699,6 +699,10 @@ wider than the scales, require decoding at the activation precision. Compare
 both paths with an independent wide oracle and keep a separate range-overflow
 case for the FP32/FP64 fallback.
 
+Call the full forward on each runtime with a low bit that would disappear if
+the input were rounded before decode dtype selection. Use a fresh module per
+activation dtype as required by the [forward dtype contract](../../../contracts/kernel/forward-dtype.md).
+
 ## Make coverage executable and report it honestly
 
 The PR's validation table must name: invariant/trigger, test node, red evidence,

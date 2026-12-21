@@ -6,6 +6,7 @@
 import torch
 
 from gptqmodel_torch.decode_dtype import (
+    decode_scale_properties,
     minimum_decode_dtype,
     range_safe_decode_dtype,
     scales_exact_in_dtype,
@@ -14,13 +15,6 @@ from gptqmodel_torch.decode_dtype import (
 from ...utils.torch import dynamo_is_compiling
 from ._decode_dtype import extremes_fit_dtype, scale_magnitude_extremes
 from ._runtime_cache import tensor_cache_key
-
-
-# The dtypes `_decode_dtype_for_activation` can ask about: the two half
-# activation dtypes, plus the FP32 fallback. Their range answers are computed
-# eagerly so a compiled graph can read them as plain Python constants (#4794).
-_DECODE_RANGE_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
-_DECODE_EXACT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
 
 class AwqDecodeRangeMixin:
@@ -174,9 +168,10 @@ class AwqDecodeRangeMixin:
 
         scales = getattr(self, "scales", None)
         if scales is None or scales.numel() == 0 or scales.device.type == "meta":
-            self._decode_range_fits_by_dtype = dict.fromkeys(_DECODE_RANGE_DTYPES, True)
+            self._decode_range_fits_by_dtype, self._decode_exact_fits_by_dtype = (
+                decode_scale_properties(scales, self.bits)
+            )
             self._decode_range_fits_by_dtype_key = None
-            self._decode_exact_fits_by_dtype = dict.fromkeys(_DECODE_EXACT_DTYPES, True)
             self._decode_exact_fits_by_dtype_key = None
             return
         carried = self.__dict__.get("_decode_range_carry")
@@ -185,20 +180,9 @@ class AwqDecodeRangeMixin:
             self._decode_range_fits_by_dtype = dict(range_answers)
             self._decode_exact_fits_by_dtype = dict(exact_answers)
         else:
-            extremes = scale_magnitude_extremes(scales)
-            self._decode_range_fits_by_dtype = {
-                dtype: extremes_fit_dtype(extremes, self.bits, dtype)
-                for dtype in _DECODE_RANGE_DTYPES
-            }
-            self._decode_exact_fits_by_dtype = {
-                dtype: (
-                    True
-                    if dtype == scales.dtype
-                    or (dtype == torch.float32 and scales.dtype != torch.float64)
-                    else scales_exact_in_dtype(scales, dtype)
-                )
-                for dtype in _DECODE_EXACT_DTYPES
-            }
+            self._decode_range_fits_by_dtype, self._decode_exact_fits_by_dtype = (
+                decode_scale_properties(scales, self.bits)
+            )
         self._decode_range_fits_by_dtype_key = tensor_cache_key(scales)
         self._decode_exact_fits_by_dtype_key = self._decode_range_fits_by_dtype_key
 
@@ -249,7 +233,7 @@ class AwqDecodeRangeMixin:
             activation_dtype,
             self._stored_scales_exact,
         )
-        return range_safe_decode_dtype(candidate, self.bits, self._stored_decode_range_fits)
+        return range_safe_decode_dtype(candidate, self._stored_decode_range_fits)
 
 
 __all__ = ["AwqDecodeRangeMixin"]

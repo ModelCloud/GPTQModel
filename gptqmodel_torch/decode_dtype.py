@@ -61,7 +61,8 @@ def decode_dtype_for_extremes(
 
 
 _HALF_DTYPES = (torch.float16, torch.bfloat16)
-_EXACT_SCALE_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+_RANGE_DTYPES = (*_HALF_DTYPES, torch.float32)
+_EXACT_SCALE_DTYPES = (*_RANGE_DTYPES, torch.float64)
 
 
 def scales_exact_in_dtype(scales: torch.Tensor, dtype: torch.dtype) -> bool:
@@ -82,7 +83,8 @@ def scales_exact_in_dtype(scales: torch.Tensor, dtype: torch.dtype) -> bool:
         return True
     if dtype == torch.float64 and scales.dtype in _EXACT_SCALE_DTYPES:
         return True
-    return bool(torch.equal(scales.to(dtype).to(scales.dtype), scales))
+    values = scales.detach()
+    return torch.equal(values.to(dtype).to(values.dtype), values)
 
 
 def minimum_decode_dtype(
@@ -115,7 +117,7 @@ def minimum_decode_dtype(
     return activation_dtype
 
 
-def range_safe_decode_dtype(candidate: torch.dtype, bits: int, range_fits) -> torch.dtype:
+def range_safe_decode_dtype(candidate: torch.dtype, range_fits) -> torch.dtype:
     """Promote ``candidate`` when the decoded weight grid does not fit it."""
 
     if candidate == torch.float64:
@@ -154,58 +156,27 @@ def decode_dtype_for_activation(
         extremes = scale_magnitude_extremes(scales)
     return range_safe_decode_dtype(
         candidate,
-        bits,
         lambda dtype: extremes_fit_dtype(extremes, bits, dtype),
     )
 
 
-def decode_dtypes_for_activations(
-    scales: torch.Tensor,
-    scale_dtype: torch.dtype,
-    bits: int,
-    activation_dtypes,
-) -> dict[torch.dtype, torch.dtype]:
-    """Resolve the decode dtype for several activation dtypes with one scale scan."""
+def decode_scale_properties(scales: torch.Tensor | None, bits: int):
+    """Return range and exactness facts about the scales for candidate decode operands."""
 
-    activation_dtypes = tuple(activation_dtypes)
     if not isinstance(scales, torch.Tensor) or scales.numel() == 0 or scales.device.type == "meta":
-        return {
-            dtype: minimum_decode_dtype(scale_dtype, dtype, lambda _dtype: True)
-            for dtype in activation_dtypes
-        }
+        return dict.fromkeys(_RANGE_DTYPES, True), dict.fromkeys(_HALF_DTYPES, True)
 
-    exact_cache = {}
-
-    def exact(dtype: torch.dtype) -> bool:
-        if dtype not in exact_cache:
-            exact_cache[dtype] = scales_exact_in_dtype(scales, dtype)
-        return exact_cache[dtype]
-
-    candidates = {
-        dtype: minimum_decode_dtype(scale_dtype, dtype, exact)
-        for dtype in activation_dtypes
-    }
-    extremes = None
-    if any(candidate != torch.float64 for candidate in candidates.values()):
-        extremes = scale_magnitude_extremes(scales)
-    return {
-        dtype: (
-            torch.float64
-            if candidate == torch.float64
-            else range_safe_decode_dtype(
-                candidate,
-                bits,
-                lambda target: extremes_fit_dtype(extremes, bits, target),
-            )
-        )
-        for dtype, candidate in candidates.items()
-    }
+    extremes = scale_magnitude_extremes(scales)
+    return (
+        {dtype: extremes_fit_dtype(extremes, bits, dtype) for dtype in _RANGE_DTYPES},
+        {dtype: scales_exact_in_dtype(scales, dtype) for dtype in _HALF_DTYPES},
+    )
 
 
 __all__ = [
     "decode_dtype_for_activation",
     "decode_dtype_for_extremes",
-    "decode_dtypes_for_activations",
+    "decode_scale_properties",
     "extremes_fit_dtype",
     "minimum_decode_dtype",
     "range_safe_decode_dtype",

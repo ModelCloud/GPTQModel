@@ -54,7 +54,7 @@ flowchart TD
     E -- "no" --> G{"scale values round-trip<br/>through activation dtype?"}
     G -- "yes" --> H["candidate = activation dtype"]
     G -- "no" --> F
-    D --> I["range_safe_decode_dtype(candidate, bits)"]
+    D --> I["range_safe_decode_dtype(candidate, range_fits)"]
     F --> I
     H --> I
     I --> J{"candidate float64?"}
@@ -92,9 +92,9 @@ a wider temporary, never a wrong value.
 | Stored buffers | kept checkpoint dtype | unchanged |
 | Persistent weights | packed only | packed only; the wide decode is call-local |
 
-`AwqTorchLinear.SUPPORTS_DTYPES` still lists FP16 and BF16, and the returned
-tensor keeps the activation dtype. Only the intermediate weight and product are
-wider.
+Backend selection for `AwqTorchLinear` advertises FP16 and BF16.
+Direct FP32 and FP64 forwards preserve the activation precision in the
+decode and reduction. The returned tensor keeps the activation dtype.
 
 ## Mixed scale and activation precision
 
@@ -103,17 +103,18 @@ dtype differed from the activation dtype:
 
 | Checkpoint scales | Activation | Before: standalone | Before: integrated | After: both |
 | --- | --- | --- | --- | --- |
-| FP16 | FP32 | FP16 decode | FP32 decode | FP32 decode |
+| FP16 | FP32 | FP16 decode | FP16 decode | FP32 decode |
 | BF16, exact in FP16 | FP16 | BF16 decode | FP16 decode | FP16 decode |
 | BF16, inexact in FP16 | FP16 | BF16 decode | FP16 decode | FP32 decode |
-| FP16 | BF16 | FP16 decode | BF16 decode | FP32 decode |
+| FP16, inexact in BF16 | BF16 | FP16 decode | BF16 decode | FP32 decode |
 | FP32, lossy in half | FP16/BF16 | FP32 (standalone scale dtype) | half decode without wide bias | FP32 decode |
 | FP32, exact in half | FP16/BF16 | FP32 decode | half decode | half decode |
 
 `scales_exact_in_dtype` checks the actual stored values by a round-trip cast, so
 an FP32 scale such as `1 + 2**-12` promotes while `1 + 2**-10` stays in FP16.
-The standalone `_AWQLinear` precomputes the per-activation answers when the
-scales are loaded or replaced, so a forward performs no host-side scale scan.
+Both modules prepare the scales' representability and decoded range for
+candidate operand dtypes. Forward selects one decode dtype from those facts
+and the module's activation dtype without scanning the scale tensor.
 
 ## Failure and ambiguity contract
 
@@ -125,8 +126,8 @@ scales are loaded or replaced, so a forward performs no host-side scale scan.
 | FP16 scale below the smallest subnormal | decode `0` | wide decode, nonzero output |
 | Zero scale stored in the checkpoint | decode `0` | stays `0` (checkpoint value, not a cast) |
 | BF16 scale `1e38`, four bits | FP32 decode also `inf` | FP64 decode; BF16 output finite |
-| `torch.compile` / inductor | eager decode | reads the precomputed per-dtype answers; no host-side value read |
-| CUDA graph capture | eager decode | reads the precomputed per-dtype answers; no host sync |
+| `torch.compile` / inductor on a prepared module | eager decode | uses prepared scale properties without reading a device scalar |
+| CUDA graph capture on a prepared module | eager decode | uses prepared scale properties without a host sync |
 | Scale replaced or mutated | decode followed the buffer | cache key uses identity/version/device/dtype/shape; `clear_weight_cache()` also resets |
 | BF16 scale exact in FP16, FP16 activation | standalone BF16 decode | both decode FP16; scale values preserved |
 | FP16 scale, FP32 activation | standalone FP16 decode | both decode FP32 |
@@ -163,9 +164,10 @@ source scale value (never `module.scales`):
 - `test_awq_torch_decode_range_widens_past_fp32` — a BF16 scale beyond the FP32
   weight range decodes in FP64.
 - `test_awq_decode_dtype_mixed_precision.py` — the standalone and integrated
-  paths select the same decode dtype for FP16/BF16/FP32 scales and activation
-  dtypes, match an independent FP64 oracle, and keep the standalone module's
-  precomputed answer in sync.
+  paths select the same decode dtype for mixed precision, match an independent
+  FP64 oracle, and preserve FP32 and FP64 activation values through the full
+  forward. The standalone module uses the prepared scale properties under
+  compilation and rejects dtype changes after its first eager forward.
 - `test_awq_fp32_scale_wide_bias_5764.py` — a lossy FP32 scale stays wide even
   with a half bias; an exact FP32 scale keeps the half decode.
 
@@ -185,19 +187,28 @@ produce the exactly representable FP16 result 3.75.
 The previous standalone projection reconstructed in the live scale buffer's
 dtype before multiplying by the activation. The loader could also round the
 saved scale into the activation dtype before the projection saw it. The
-standalone loader now preserves packed scales and computes one decode dtype per
-activation dtype from the stored values and range. A raw tensor call to
-`awq_linear` determines the same answer at the call boundary.
+standalone loader now preserves packed scales and prepares their range and
+exactness properties. A raw eager tensor call to `awq_linear` determines the
+same answer at the call boundary. Under compilation or graph capture, a raw
+call without an explicit `decode_dtype` uses a conservative wide decode to
+avoid a host-side value read.
+
+| Path | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Standalone module scale load | Stored a decode decision for each activation dtype | Stores scale properties and selects the decode dtype for the module's fixed input dtype |
+| Integrated direct FP32 or FP64 forward | Cast the input to FP16 before dtype selection | Uses the input's dtype through selection and wide reduction |
+| Standalone CUDA narrow decode with FP64 bias | Converted the bias to FP32 for the reduction | Uses an FP64 reduction and adds the original bias before rounding |
 
 ```mermaid
 flowchart LR
     A["Checkpoint scales"] --> B["_AWQLinear.set_scales"]
     B --> C["Keep scales in checkpoint dtype"]
-    B --> D["Choose decode dtype per activation dtype<br/>from scale values and range"]
-    C --> E["awq_linear"]
+    B --> D["decode_scale_properties"]
+    C --> E["_AWQLinear.forward"]
     D --> E
-    E --> F["Select decode dtype by x.dtype"]
-    F --> G["dequantize_gemm with call-local scale operand"]
-    G --> H["Reduce projection and add bias"]
-    H --> I["Round to activation dtype"]
+    E --> F{"Input dtype matches first eager forward?"}
+    F -- "no" --> J["Raise RuntimeError"]
+    F -- "yes or first forward" --> G["Select decode dtype from scale properties and x.dtype"]
+    G --> H["awq_linear"]
+    H --> I["Decode, reduce, add bias, and round to activation dtype"]
 ```

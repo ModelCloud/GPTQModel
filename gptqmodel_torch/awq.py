@@ -431,6 +431,7 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         x.device.type == "cuda" and torch.version.hip is None
         and x.dtype == weight.dtype and x.dtype in (torch.float16, torch.bfloat16)
         and not torch.is_autocast_enabled("cuda")
+        and (bias is None or bias.dtype != torch.float64)
     ):
         # CUDA can split the reduction and round each partial sum in the output dtype.
         # The FP32-output operators have no autograd formula, so keep the existing
