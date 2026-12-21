@@ -8,8 +8,9 @@ This is a calibration driver, not a serving allocator.  It loads a checkpoint
 once per policy, runs one forward per token length with a fresh cache, and
 reports:
 
-* the bytes retained by the actual dense / TurboQuant / SealKV cache, using
-  the runtime storage accounting (which excludes shared codebooks);
+* the unique retained backing-storage bytes of the actual dense cache and the
+  runtime storage accounting for quantized policies (which excludes shared
+  codebooks), reported separately from the dense cache's logical K/V payload;
 * the current dense KVCacheEstimate for the same checkpoint;
 * the TurboQuant packed-storage formula, when the checkpoint has only full
   attention layers (the case TurboQuantDynamicCache supports);
@@ -17,8 +18,12 @@ reports:
   on CUDA, because that number also contains activations and allocator
   workspace.
 
-The dense estimate is expected to match the measured dense cache exactly.
-A policy row makes the gap visible: KVCacheEstimate currently only models the
+For full-attention layers the dense estimate is expected to match the measured
+dense logical payload. Sliding-window layers retain window - 1 cached tokens
+while KVCacheEstimate budgets the full window, so their logical payload can be
+one token per sliding layer below the estimate. Retained backing storage can
+exceed that payload while a cache keeps a view into a larger allocation. A
+policy row makes the gap visible: KVCacheEstimate currently only models the
 dense dtype and does not consume TurboQuantConfig / SealKVConfig.
 """
 
@@ -35,11 +40,40 @@ from typing import Any
 import torch
 
 from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig, TurboQuantConfig
-from gptqmodel.models.ports.runtime import DummyLayer
+from gptqmodel.models.ports.runtime import DummyLayer, id_tensor_storage
 from gptqmodel.utils.turboquant import make_kv_quant_cache
 
 
 def _dense_bytes(cache) -> tuple[int, list[int]]:
+    """Unique backing-storage bytes retained by the dense K/V cache.
+
+    A sliding-window layer stores its tail as a view into the full prefill
+    allocation, so ``numel() * element_size()`` reports logical payload rather
+    than live storage. Each backing allocation is counted once across all
+    layers and attributed to the first layer that references it.
+    """
+
+    seen: set[tuple[torch.device, int, int]] = set()
+    per_layer = []
+    for layer in cache.layers:
+        total = 0
+        for name in ("keys", "values"):
+            tensor = getattr(layer, name, None)
+            if tensor is None:
+                continue
+            key = id_tensor_storage(tensor)
+            nbytes = key[2]
+            if nbytes == 0 or key in seen:
+                continue
+            seen.add(key)
+            total += nbytes
+        per_layer.append(total)
+    return sum(per_layer), per_layer
+
+
+def _dense_logical_bytes(cache) -> tuple[int, list[int]]:
+    """Logical K/V payload bytes held by each dense cache layer."""
+
     per_layer = []
     for layer in cache.layers:
         total = 0
@@ -241,8 +275,12 @@ def _measure_model(
 
             if policy is None:
                 actual, per_layer = _dense_bytes(result_cache)
+                logical, per_layer_logical = _dense_logical_bytes(result_cache)
             else:
                 actual, per_layer = _quant_bytes(result_cache)
+                # Quantized storage accounting reports the policy's retained
+                # payload, so mirror it instead of synthesizing a dense view.
+                logical, per_layer_logical = actual, per_layer
 
             dense_estimate = estimate.kv_bytes_for(tokens) if estimate is not None else None
             per_layer_dense = []
@@ -257,11 +295,18 @@ def _measure_model(
                 else None
             )
             per_layer_max_abs_delta = None
+            per_layer_logical_max_abs_delta = None
             if estimate is not None and len(per_layer) == len(per_layer_dense):
                 per_layer_max_abs_delta = max(
                     (abs(actual_i - expected_i) for actual_i, expected_i in zip(per_layer, per_layer_dense)),
                     default=0,
                 )
+                per_layer_logical_max_abs_delta = max(
+                    (abs(logical_i - expected_i) for logical_i, expected_i in zip(per_layer_logical, per_layer_dense)),
+                    default=0,
+                )
+            # For dense caches, ``actual`` is unique retained backing storage
+            # and ``logical`` is the payload KVCacheEstimate models.
             rows.append(
                 {
                     "model": model_path.name,
@@ -271,13 +316,17 @@ def _measure_model(
                     "tokens": tokens,
                     "actual_cache_bytes": actual,
                     "actual_cache_per_token": actual / tokens if tokens else 0,
+                    "logical_cache_bytes": logical,
                     "dense_estimate_bytes": dense_estimate,
                     "actual_vs_dense_estimate": (actual / dense_estimate if dense_estimate else None),
+                    "logical_vs_dense_estimate": (logical / dense_estimate if dense_estimate else None),
                     "turboquant_predicted_bytes": predicted_policy,
                     "policy_prediction_error_bytes": (None if predicted_policy is None else actual - predicted_policy),
                     "per_layer_actual": per_layer,
+                    "per_layer_logical": per_layer_logical,
                     "per_layer_dense_estimate": per_layer_dense,
                     "per_layer_max_abs_delta": per_layer_max_abs_delta,
+                    "per_layer_logical_max_abs_delta": per_layer_logical_max_abs_delta,
                     "weights_bytes": budget.weights_bytes,
                     "device_free_bytes_after_forward": after_free,
                     # This is the whole forward allocation delta, including
@@ -317,6 +366,7 @@ def _print_rows(rows: list[dict[str, Any]]) -> None:
         print(
             f"{row['model']} {row['policy']} tokens={row['tokens']} "
             f"actual={row['actual_cache_bytes']} "
+            f"logical={row['logical_cache_bytes']} "
             f"dense_est={dense_text} "
             f"ratio={ratio_text} "
             f"turbo_pred={target_text} "
