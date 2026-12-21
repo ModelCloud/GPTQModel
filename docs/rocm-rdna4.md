@@ -46,7 +46,7 @@ table instead of a single module-level constant set.
 
 | Backend | gfx1200 | gfx1201 | gfx1250 | Notes |
 |---|---|---|---|---|
-| GPTQ Torch (fused GEMV / small-M GEMM / dequant) | ✅ (family table) | ✅ measured | ✅ (family table) | Per-arch launch table: RDNA4 GEMV `block_n=16/num_warps=4`, GEMM `(32, 32)/num_warps=4`, gate `(32, 17408)`; `tl.dot` lowers to `v_wmma_f32_16x16x16_f16`; **fused small-M GEMM is FP16-only** (BF16 goes through dequantize + matmul), GEMV keeps both dtypes |
+| GPTQ Torch (fused GEMV / small-M GEMM / dequant) | ✅ (family table) | ✅ measured | ✅ (family table) | Per-arch launch table: RDNA4 GEMV `block_n=16/num_warps=4`, GEMM `(32, 32)/num_warps=4`, base gate `(16, 17408)` with a [measured extension through M=32](#small-m-gptq-gemm-dispatch); `tl.dot` lowers to `v_wmma_f32_16x16x16_f16`; **fused small-M GEMM is FP16-only** (BF16 goes through dequantize + matmul), GEMV keeps both dtypes |
 | GPTQ Triton dequant (`triton_utils/dequant.py`) | ✅ (family table) | ✅ measured | ✅ (family table) | Per-arch launch table: RDNA4 `x_block=2048/num_warps=4/num_stages=1` (74.5 us geomean vs the CDNA tile's 81.7 us on gfx1201). Output is bit-identical to the CDNA tile; the tile only changes the launch shape |
 | AWQ Triton GEMM (`FORMAT.GEMM` → `AwqGEMMTritonLinear`) | ✅ | ✅ measured (per-device plan table) | ✅ (family table) | portable Triton; capability-based dispatch removed for ROCm. A HIP host reports a seven-field `device_identity` (the HIP arch is appended, `capability` is `None`), and the scheduler now has an exact-match RDNA4 rule set instead of always falling back to the generic tile. Measured 1.67x-10.01x faster than that generic policy at the 4090 rule shapes (`(M,N,K,G)` in the M<=128 band), FP16 only. See *AWQ GEMM scheduler on RDNA4* below |
 | AWQ `FORMAT.GEMV` / `GEMV_FAST` / `LLM_AWQ` | ❌ native / ✅ `FORMAT.GEMV` via `AWQ_GEMV_TRITON`, `GEMV_FAST`/`LLM_AWQ` via portable Torch | ❌ native / ✅ same split measured | ❌ native / ✅ same split (family table) | The native CUDA extension (`gemv_forward`/`gemmv2_forward`/`gemv_fast_forward_decode`) is still CUDA-only and hipcc rejects it (`cuda_fp16.h`, CUDA inline asm, 64-bit-only warp mask); the native classes keep `SUPPORTS_DEVICES=[DEVICE.CUDA]`. **`FORMAT.GEMV`**: `BACKEND.AWQ_GEMV_TRITON` runs the same packed layout with a portable Triton kernel (`quantization/awq/modules/triton/gemv.py`, FP32 accumulation, weights staying packed, output dtype == input dtype). AUTO quantize resolves it (`awq_gemv_pack_backend`), while the generic AUTO load order keeps its `SUPPORTS_FORMATS` priority `0`, so reload a GEMV checkpoint with `BACKEND.AWQ_GEMV_TRITON`; measured 6.6-30.7x faster than the split dequantize+matmul path, at parity (0.81-1.38x) with the `FORMAT.GEMM` Triton GEMM at M==1. **`FORMAT.GEMV_FAST`/`FORMAT.LLM_AWQ`** have no Triton kernel: `AwqGEMVFastTorchLinear`/`LLMAwqTorchLinear` read the identical interleaved INT16 layout in portable Torch, dequantizing a bounded FP32 tile per forward and retaining only the packed storage. AUTO quantize resolves them through `awq_gemv_fast_pack_backend` -> `BACKEND.AWQ_TORCH` (#5109), and an AUTO load resolves the same reader through `PORTABLE_FALLBACK`, so quantize -> save -> reload completes on ROCm. A CPU-only host resolves `FORMAT.GEMV` to `BACKEND.AWQ_TORCH` (`AwqGEMVTorchLinear`) and the other two to their Torch readers as well |
@@ -319,8 +319,9 @@ group_size 128, median of 30 iterations after warm-up:
 | 17408 | 5120 | 8 | 331.1 | 686.2 | 2.07x |
 | 6144 | 6144 | 128 | 396.6 | 269.2 | 0.68x (split wins) |
 
-The fused path therefore covers `max_in_features=17408` on RDNA4 while
-`small_m_max` stays 16 (M>=32 was 0.98x at K=4864/N=896 and M>=64 regressed).
+These measurements set the RDNA4 base gate to `(16, 17408)`. The
+[small-M dispatch table](#small-m-gptq-gemm-dispatch) lists the projections
+that also use the fused kernel through M=32.
 
 Launch-table sweep (K=4096, N=4096, M=8, us): `(16,16)` 86.3, `(32,16)` 87.5,
 `(16,32)` 85.4, `(32,32)` 69.6, `(16,64)` 146.6, `(32,64)` 186.6. Across all
@@ -465,15 +466,47 @@ explicit `dequantize_weight() + matmul`), the gate still holds for BF16:
 | 8192 | 2048 | 0.98-1.07x | 0.77-0.79x |
 
 BF16 is never the larger win and loses outright at 2048x2048 and 8192x2048, so
-`{float16}` stays the RDNA4 `gemm_fused_dtypes()` value. The FP16 M-band was
-extended to M=2..32 based on M=17/32 module replay measurements; the BF16 dtype
-gate above was measured at M=2..16 and remains unchanged. The programme-covered
-shapes are now `(32, 17408)` gate, `(32, 32, 256, 4, 2)` tile, `(512,
-block_n=16, 4)` GEMV.
+`{float16}` stays the RDNA4 `gemm_fused_dtypes()` value. The GEMM tile is
+`(32, 32, 256, 4, 2)` and the GEMV tile is `(512, block_n=16, 4)`.
 
 Note for `(K=8192, N=2048)`: FP16 fused is ~1.0x, i.e. the bottom edge of the
 gate's measured range. It is left enabled because it is not a regression, but it
 is the shape to re-check if the tile ever changes.
+
+### Small-M GPTQ GEMM dispatch
+
+[TorchLinear](../gptqmodel/nn_modules/qlinear/torch.py) checks the architecture,
+dtype, projection shape, and packed operands before dispatching
+[gptq_gemm](../gptqmodel/nn_modules/triton_utils/gptq_gemm.py). The kernel
+decodes the existing INT32 GPTQ weights and zero points using `g_idx` and the
+stored scales, rounds weights to the activation dtype, and accumulates in
+FP32. TorchLinear adds any bias in FP32 before returning the activation dtype.
+The ROCm tile uses one reduction per output element.
+
+The table applies to eager TorchLinear forwards with streaming disabled.
+
+| Input | Previous path | Current path |
+|---|---|---|
+| M=1 with eligible packed operands | Fused GEMV | Fused GEMV |
+| M=2..16 with eligible RDNA4 FP16 packed operands and K ≤ 17408 | Fused GEMM | Fused GEMM |
+| M=17..32 on gfx1201, FP16 GPTQ, 4-bit, group size 128, `desc_act=False`, K/N in the table below | Dequantize + matmul | Fused GEMM |
+| Other ROCm inputs with M≥17 | Dequantize + matmul | Dequantize + matmul |
+
+The extension uses the same forward mode, alignment, scale range, and
+runtime packed-layout checks as the base gate. Fused GEMM requires V2 zeros
+and K and N divisible by 32. It holds no expanded weights across forwards.
+For a baseline, set the module gate back to M=16 in the same checkout and
+replay the same packed projection.
+
+| K | N | Measured replay speedup at M=17 and M=32 |
+|---:|---:|---:|
+| 4096 | 11008 | about 2.5x |
+| 5120 | 12288 | 2.7x–2.8x |
+| 11008 | 4096 | 2.7x–2.8x |
+
+The serial K loop can dominate narrow projections. For K=17408 and N=32 it
+ran with one output tile, and fused replay at M=32 took about 2.9x as long
+as the split path.
 
 ### AWQ GEMV Triton (decode, M == 1)
 

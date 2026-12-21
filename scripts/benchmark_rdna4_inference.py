@@ -9,7 +9,7 @@ For every (K, N) shape and every M band this compares the path that
 ``dequantize_weight() + matmul`` reference:
 
 * ``M == 1``        single-token decode (fused GEMV candidate)
-* ``M in 2..32``    small-batch prefill (fused small-M GEMM candidate)
+* ``M in 2..32``    small-batch prefill (the projection gate decides for M > 16)
 * ``M in 64, 128``  larger prefill; the fused gate rejects these by design
 
 The reported ``fused_dispatch`` column comes from the module's own predicates
@@ -58,7 +58,7 @@ import torch
 
 
 # (K = in_features, N = out_features); a spread of decode and prefill projections.
-DEFAULT_SHAPES = ((2048, 2048), (4096, 4096), (5120, 8192), (8192, 2048))
+DEFAULT_SHAPES = ((4096, 11008), (5120, 12288), (11008, 4096), (17408, 32))
 SMALL_M = tuple(range(2, 33))
 LARGE_M = (64, 128)
 DEFAULT_DTYPE = "float16"

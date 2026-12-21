@@ -1,7 +1,8 @@
 """Fused GPTQ GEMM for small-batch forward passes.
 
-The small-M band is architecture-specific: CDNA4 covers M in 2..16 and RDNA4
-covers M in 2..32.
+The ROCm small-M band covers M in 2..16. On gfx1201, TorchLinear extends it
+through M=32 for selected FP16 GPTQ projections. See
+``docs/rocm-rdna4.md`` for the dispatch limits.
 
 ``TorchLinear`` normally dequantizes the whole weight matrix and then calls
 ``torch.matmul``. That materializes an ``in_features x out_features``
@@ -59,9 +60,9 @@ K=N=4096 (71us vs 87us) and 1.17x at K=N=6144. ``tl.dot`` lowers to
 assembly), so the win is real matrix-core throughput, not an FMA fallback.
 ``num_warps=8`` measured 1.4x-1.9x slower.
 
-The gate covers M in 2..32: M=17..32 still execute one 32-row block row. On
-the tested FP16 projections M=17/32 beat the split path by 1.5x-2.9x (2.6x at
-K=4096 N=11008), while M=512 reversed to ~0.3x on wide shapes.
+M=17..32 fit in one 32-row block row. The serial K loop can still
+underutilize the device on narrow projections, so TorchLinear only extends
+the gate for measured shapes.
 
 The activation dtype is a separate gate, applied by ``TorchLinear`` (see
 ``gptqmodel.utils.arch.gemm_fused_dtypes``): the RDNA4 fused small-M GEMM is a
@@ -148,11 +149,9 @@ _LAUNCH_CONFIGS: dict[str, GemmLaunch] = {
     # (block_m, block_n) in {16, 32}^2 with num_warps=4 found (32, 32) has the
     # lowest worst-case regret (1.138x, mean 1.031x) against (16, 16)'s 1.365x /
     # 1.116x, and it is up to 1.19x faster on wave32 (K=4096: 71us vs 87us).
-    # M=17..32 remain in one 32-row block row and measured 1.5x-2.9x faster
-    # than the split path in FP16; M=512 reversed to ~0.3x on wide shapes.
     "rdna4": GemmLaunch(
         block_m=32, block_n=32, block_k=256, num_warps=4, num_stages=2,
-        small_m_max=32, max_in_features=17408,
+        small_m_max=16, max_in_features=17408,
     ),
     # Ada (RTX 4090, SM 8.9): the packed-load rewrite loads every int32 word
     # once and unpacks it in registers, so the serial-K and narrow-grid losses

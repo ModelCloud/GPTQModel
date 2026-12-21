@@ -70,7 +70,7 @@ def test_classification_table(monkeypatch, name, fused, cls, wave):
 def test_gate_limits_keep_cdna_values_and_disable_unknown(monkeypatch):
     assert arch.gate_limits("gfx950") == (16, 5120)
     # RDNA4 re-measured on gfx1201: the CDNA 5120 K-loop bound does not apply.
-    assert arch.gate_limits("gfx1201:sramecc+") == (32, 17408)
+    assert arch.gate_limits("gfx1201:sramecc+") == (16, 17408)
     assert arch.gate_limits("gfx942") == (0, 0)
     assert arch.gate_limits("gfx1100") == (0, 0)
     assert arch.gate_limits("gfx9999") == (0, 0)

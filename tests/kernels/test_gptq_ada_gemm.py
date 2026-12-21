@@ -89,7 +89,7 @@ def test_ada_launch_entry_is_measured_tile():
         ("sm_100", (16, 32, 128, 4, 2, 64, 0, 0, True, True)),
         ("sm_120", (16, 32, 128, 4, 2, 64, 0, 0, True, True)),
         ("gfx950", (16, 16, 256, 4, 2, 16, 5120, 0)),
-        ("gfx1201", (32, 32, 256, 4, 2, 32, 17408, 0)),
+        ("gfx1201", (32, 32, 256, 4, 2, 16, 17408, 0)),
         ("gfx942", None),
         ("sm_80", None),
         ("sm_90", None),
@@ -120,7 +120,7 @@ def test_ada_gate_and_dtypes():
     # Unchanged for the AMD families (the output cap stays disabled).
     assert gate_limits("gfx950") == (16, 5120)
     assert gate_max_out_features("gfx950") == 0
-    assert gate_limits("gfx1201") == (32, 17408)
+    assert gate_limits("gfx1201") == (16, 17408)
     assert gate_max_out_features("gfx1201") == 0
     # Unregistered targets still keep the fused path off.
     for arch_id in ("sm_80", "sm_90", "gfx942", ""):
@@ -135,7 +135,7 @@ def test_ada_gate_and_dtypes():
         "ada": ADA_GATE,
         "blackwell": BLACKWELL_GATE,
         "cdna4": (16, 5120),
-        "rdna4": (32, 17408),
+        "rdna4": (16, 17408),
     }
     assert gate_max_out_features(None) == 0
     assert arch.gate_limits(None) == _KNOWN_HOST_GATES.get(host_family, (0, 0))

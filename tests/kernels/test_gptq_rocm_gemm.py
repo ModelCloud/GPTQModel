@@ -82,9 +82,9 @@ def _fake_rocm_device(monkeypatch, name):
         ("gfx950", (16, 16, 256, 4, 2, 16, 5120)),
         ("gfx942", None),
         ("gfx1100", None),
-        ("gfx1200", (32, 32, 256, 4, 2, 32, 17408)),
-        ("gfx1201:sramecc+:xnack-", (32, 32, 256, 4, 2, 32, 17408)),
-        ("gfx1250", (32, 32, 256, 4, 2, 32, 17408)),
+        ("gfx1200", (32, 32, 256, 4, 2, 16, 17408)),
+        ("gfx1201:sramecc+:xnack-", (32, 32, 256, 4, 2, 16, 17408)),
+        ("gfx1250", (32, 32, 256, 4, 2, 16, 17408)),
         # Ada (RTX 4090) and Blackwell have their own packed-load tile; they
         # are not gfx strings, but the shared tuning-family vocabulary routes
         # them here.
@@ -129,10 +129,7 @@ def test_rdna4_launch_is_measured_not_a_cdna_placeholder():
     assert rdna != cdna
     assert (rdna.block_m, rdna.block_n) == (32, 32)
     assert rdna.num_warps == 4 and rdna.num_stages == 2
-    # The 32-row tile covers M=17..32 in one block row; CDNA keeps its measured
-    # 16-row band.
-    assert rdna.small_m_max == 32
-    assert cdna.small_m_max == 16
+    assert rdna.small_m_max == cdna.small_m_max == 16
     assert rdna.max_in_features == 17408
     for name in ("gfx1200", "gfx1201", "gfx1250"):
         assert launch_config(name) == rdna
@@ -168,8 +165,8 @@ def _cpu_module(in_features: int = 256, out_features: int = 128) -> TorchLinear:
     [
         # The fused gate is read from the Triton kernel's launch table.
         pytest.param("gfx950", True, (16, 5120), marks=requires_triton),
-        pytest.param("gfx1201:sramecc+", True, (32, 17408), marks=requires_triton),
-        pytest.param("gfx1250", True, (32, 17408), marks=requires_triton),
+        pytest.param("gfx1201:sramecc+", True, (16, 17408), marks=requires_triton),
+        pytest.param("gfx1250", True, (16, 17408), marks=requires_triton),
         ("gfx942", False, (0, 0)),
         ("gfx1100", False, (0, 0)),
         ("gfx9999", False, (0, 0)),
@@ -182,6 +179,25 @@ def test_module_gate_dispatch_follows_arch(monkeypatch, arch_name, expect_fused,
 
     assert module._rocm_arch_is_fused(x_stub) is expect_fused
     assert module._rocm_gemm_gate(x_stub) == expect_gate
+
+
+@requires_triton
+@pytest.mark.parametrize(
+    "arch_name,shape,max_m",
+    [
+        ("gfx1201", (17408, 32), 16),
+        ("gfx1201:sramecc+", (4096, 11008), 32),
+        ("gfx1200", (4096, 11008), 16),
+        ("gfx1250", (4096, 11008), 16),
+    ],
+)
+def test_extended_gemm_gate_is_limited_to_measured_projections(
+    monkeypatch, arch_name, shape, max_m,
+):
+    device = _fake_rocm_device(monkeypatch, arch_name)
+    module = _cpu_module(*shape)
+    x_stub = type("X", (), {"device": device})()
+    assert module._rocm_gemm_gate(x_stub) == (max_m, 17408)
 
 
 def test_unregistered_arch_keeps_fused_path_disabled(monkeypatch):
@@ -333,7 +349,7 @@ def _make_module(in_features: int, out_features: int, dtype: torch.dtype,
     return module
 
 
-def _assert_gemm_case(dtype, shape, group_size, desc_act, bias, bits, m):
+def _assert_gemm_case(dtype, shape, group_size, desc_act, bias, bits, m, *, expected_fused=None):
     torch.manual_seed(811)
     in_features, out_features = shape
     module = _make_module(in_features, out_features, dtype, group_size, desc_act, bias, bits)
@@ -386,6 +402,8 @@ def _assert_gemm_case(dtype, shape, group_size, desc_act, bias, bits, m):
     # gfx1201 is gated off the fused GEMM (see ``gemm_fused_dtypes``), so that
     # case must match the split path instead.
     fused_dispatch = module._can_use_rocm_gemm(x)
+    if expected_fused is not None:
+        assert fused_dispatch is expected_fused
     bias = module.bias
     if fused_dispatch:
         expected_visible = (raw if bias is None else raw + bias.float()).to(dtype)
@@ -497,6 +515,15 @@ def test_gfx1201_gptq_gemm_matches_independent_torch_oracle(
 
 @requires_triton
 @pytest.mark.cuda
+@pytest.mark.parametrize("shape", [(4096, 11008), (5120, 12288), (11008, 4096)])
+@pytest.mark.parametrize("m", [17, 32])
+def test_extended_gfx1201_gemm_matches_independent_oracle(shape, m):
+    _require_gpu_arch("gfx1201")
+    _assert_gemm_case(torch.float16, shape, 128, False, False, 4, m, expected_fused=True)
+
+
+@requires_triton
+@pytest.mark.cuda
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("desc_act", [False, True])
 @pytest.mark.parametrize("bits", [2, 4, 8])
@@ -542,31 +569,29 @@ def test_gfx950_gptq_gemm_gate_band():
 @pytest.mark.cuda
 def test_gfx1201_gptq_gemm_gate_band():
     _require_gpu_arch("gfx1201")
-    _assert_gemm_gate_band()
+    _assert_gemm_gate_band((4096, 11008), max_m=32)
+    _assert_gemm_gate_band((17408, 32), max_m=16)
 
 
-def _assert_gemm_gate_band():
-    module = _make_module(2048, 1024, torch.float16, 128, False, False)
+def _assert_gemm_gate_band(shape=(2048, 1024), *, max_m=16):
+    k, n = shape
+    module = _make_module(k, n, torch.float16, 128, False, False)
 
     def x(m):
-        return torch.randn(m, 2048, device="cuda", dtype=torch.float16)
+        return torch.randn(m, k, device="cuda", dtype=torch.float16)
 
     # Single token belongs to the GEMV kernel, not the GEMM.
     assert not module._can_use_rocm_gemm(x(1))
     assert module._can_use_rocm_gemv(x(1))
-    arch_name = _device_arch()
-    expected_small_m_max = 32 if arch_name.startswith(("gfx120", "gfx125")) else 16
-    small_m_max = gate_limits(arch_name)[0]
-    assert small_m_max == expected_small_m_max
     for m in (2, 4, 8, 16, 17, 32):
-        expected = m <= small_m_max
+        expected = m <= max_m
         assert module._can_use_rocm_gemm(x(m)) is expected, (
             f"M={m} fused GEMM dispatch should be {expected}"
         )
         if expected:
             assert not module._can_use_rocm_gemv(x(m))
     # Above the small-M band the weight would be dequantized per BLOCK_M tile.
-    for m in (small_m_max + 1, 64, 512):
+    for m in (max_m + 1, 64, 512):
         assert not module._can_use_rocm_gemm(x(m))
 
     assert not module._can_use_rocm_gemm(x(4).requires_grad_(True))

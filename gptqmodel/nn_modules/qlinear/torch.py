@@ -79,6 +79,10 @@ except Exception:  # pragma: no cover - optional dependency
 
 
 
+# Only these gfx1201 GPTQ projections were qualified across M=17..32.
+_RDNA4_EXTENDED_GEMM_SHAPES = frozenset({(4096, 11008), (5120, 12288), (11008, 4096)})
+
+
 _UNSET = object()
 
 
@@ -1078,12 +1082,23 @@ class TorchLinear(PackableQuantLinear):
         """
         if _ROCM_GEMM_GATE_LIMITS is None:
             return _ROCM_GEMM_SMALL_M_MAX, _ROCM_GEMM_MAX_IN_FEATURES
-        return _ROCM_GEMM_GATE_LIMITS(_fused_arch_key(x.device))
+        arch = _fused_arch_key(x.device)
+        small_m_max, max_in_features = _ROCM_GEMM_GATE_LIMITS(arch)
+        if (
+            arch == "gfx1201"
+            and METHOD.GPTQ in self.SUPPORTS_METHODS
+            and self.bits == 4
+            and self.group_size == 128
+            and not self.desc_act
+            and (self.in_features, self.out_features) in _RDNA4_EXTENDED_GEMM_SHAPES
+        ):
+            small_m_max = 32
+        return small_m_max, max_in_features
 
     def _rocm_gemm_dtype_supported(self, x: torch.Tensor) -> bool:
         """Return whether the fused GEMM is a measured win for this activation dtype.
 
-        RDNA4's fused small-M GEMM is a uniform win in FP16 (1.11x-2.9x on
+        RDNA4's fused small-M GEMM is a measured win in FP16 (1.11x-2.53x on
         gfx1201) but not in BF16 (0.43x-1.42x, median 0.85x), so BF16 stays on
         the split path there.  CDNA keeps both dtypes (its historical values are
         unchanged).  Unregistered architectures have an empty set.
@@ -1117,6 +1132,9 @@ class TorchLinear(PackableQuantLinear):
             x.dtype,
             self.in_features,
             self.out_features,
+            self.bits,
+            self.group_size,
+            self.desc_act,
             IS_ROCM,
             _arch_cache_generation(),
             _fused_arch_key,
