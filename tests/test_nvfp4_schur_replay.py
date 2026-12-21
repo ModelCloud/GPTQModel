@@ -24,10 +24,14 @@ from gptqmodel.quantization.nvfp4 import (
     _initialize_scale_grid,
     _quantize_rtn,
     _solve_factor,
+    e2m1_codes,
     e4m3_positive_values,
+    encode_e4m3_codes,
     gptq_nvfp4_quantize,
     max_scale_per_block,
     nvfp4_global_scale,
+    pack_e2m1_codes,
+    project_e4m3_scale,
     round_e2m1,
     schur_replay_group,
 )
@@ -61,6 +65,24 @@ def _manual_commit(
 def _objective(quantized: torch.Tensor, weight: torch.Tensor, hessian: torch.Tensor) -> float:
     delta = quantized - weight
     return (torch.trace(delta @ hessian @ delta.T) / weight.shape[0]).item()
+
+
+def _rtn_full_projection_reference(weight: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Independent full-projection RTN oracle built from public primitives."""
+
+    source = weight.detach().float()
+    rows, columns = source.shape
+    blocks = source.reshape(rows, columns // NVFP4_BLOCK, NVFP4_BLOCK)
+    block_amax = blocks.abs().amax(-1)
+    global_scale = nvfp4_global_scale(block_amax.amax())
+    scales = project_e4m3_scale(block_amax / 6.0, global_scale)
+    units = round_e2m1(blocks / scales.unsqueeze(-1))
+    return {
+        "weight": (units * scales.unsqueeze(-1)).reshape_as(source),
+        "packed": pack_e2m1_codes(e2m1_codes(units.reshape_as(source))),
+        "scale_codes": encode_e4m3_codes(scales, global_scale),
+        "global_scale": global_scale,
+    }
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
@@ -162,7 +184,8 @@ def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
     rng = torch.Generator().manual_seed(8891)
-    weight = torch.randn((32, 64), generator=rng).bfloat16().to(device)
+    rows, columns = (600, 2048) if selector == "rtn" else (32, 64)
+    weight = torch.randn((rows, columns), generator=rng).bfloat16().to(device)
     weight[0].zero_()
     tokens = torch.randn((110, 64), generator=rng).to(device)
     tokens[:, 0] = 0
@@ -181,6 +204,13 @@ def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
         if event.key == "aten::mul" and event.input_shapes[:2] == [[126], []]
     )
     assert formations == 1
+    if selector == "rtn":
+        grid_searches = [
+            event.input_shapes[1]
+            for event in profile.events()
+            if event.name == "aten::searchsorted" and event.input_shapes[0] == [126]
+        ]
+        assert sorted(grid_searches) == [[88, 128], [512, 128]]
 
 
 def test_global_scale_and_zero_tensor():
@@ -644,6 +674,97 @@ def test_rtn_fallback_skips_hessian_allocation_and_factorization(device, monkeyp
     assert torch.equal(actual.scale_codes, baseline.scale_codes)
     assert torch.equal(actual.global_scale, baseline.global_scale)
     assert loss == pytest.approx(float(expected_error / expected_energy), rel=1e-12)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_rtn_tiled_outputs_match_full_projection_with_unequal_tile_maxima(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA or ROCm device")
+    generator = torch.Generator().manual_seed(10448)
+    rows, columns = 600, 4096
+    values = torch.randn((rows, columns), generator=generator)
+    row_scale = torch.linspace(0.25, 8.0, rows)
+    values = (values * row_scale[:, None]).to(torch.bfloat16).to(device)
+    values[0].zero_()
+    values[0, 0] = -0.0
+    values[300, 0] = 16.0
+
+    tile_peaks = [
+        values[start:start + 256].float().abs().amax().item()
+        for start in range(0, rows, 256)
+    ]
+    assert len(tile_peaks) == 3
+    assert len(set(tile_peaks)) == 3
+
+    reference = _rtn_full_projection_reference(values)
+    result = _quantize_rtn(values.float())
+
+    assert torch.equal(result.weight, reference["weight"])
+    assert torch.equal(result.packed, reference["packed"])
+    assert torch.equal(result.scale_codes, reference["scale_codes"])
+    assert torch.equal(result.global_scale, reference["global_scale"])
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float64))
+def test_rtn_fallback_payload_and_loss_match_full_projection_with_unequal_tile_maxima(device, dtype):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires a CUDA or ROCm device")
+    generator = torch.Generator().manual_seed(10449)
+    rows, columns = 1100, 2048
+    values = torch.randn((rows, columns), generator=generator)
+    row_scale = torch.linspace(0.5, 4.0, rows)
+    values = (values * row_scale[:, None]).to(device=device, dtype=dtype)
+    values[600, 0] = 16.0
+    layer = torch.nn.Linear(columns, rows, bias=False, dtype=dtype, device=device)
+    with torch.no_grad():
+        layer.weight.copy_(values)
+
+    tile_peaks = [
+        layer.weight[start:start + 512].float().abs().amax().item()
+        for start in range(0, rows, 512)
+    ]
+    assert len(tile_peaks) == 3
+    assert len(set(tile_peaks)) == 3
+
+    reference = _rtn_full_projection_reference(layer.weight)
+    task = NVFP4Task(layer, NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False))
+    result, _, loss = task.quantize()
+
+    torch.testing.assert_close(layer.weight, values, rtol=0, atol=0)
+    assert result.stats is None
+    assert result.weight.dtype == result.global_scale.dtype == torch.float32
+    assert torch.equal(result.weight, reference["weight"])
+    assert torch.equal(result.packed, reference["packed"])
+    assert torch.equal(result.scale_codes, reference["scale_codes"])
+    assert torch.equal(result.global_scale, reference["global_scale"])
+    error = (reference["weight"] - values).double().square().sum()
+    energy = values.double().square().sum()
+    assert loss == pytest.approx(float(error / energy), rel=1e-12, abs=1e-18)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm device required")
+def test_rtn_fallback_peak_allocation_is_row_bounded():
+    torch.manual_seed(17)
+    rows = columns = 4096
+    layer = torch.nn.Linear(columns, rows, bias=False, device="cuda", dtype=torch.bfloat16)
+    with torch.no_grad():
+        layer.weight[:, 0] = 0.125
+    task = NVFP4Task(layer, NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False))
+
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    result, _, _ = task.quantize()
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_allocated() - before
+
+    weight_bytes = layer.weight.numel() * layer.weight.element_size()
+    assert result.stats is None
+    assert peak < 4 * weight_bytes, (
+        f"RTN fallback peak {peak} bytes exceeds 4x the {weight_bytes}-byte source; "
+        "full-projection temporaries are retained"
+    )
 
 
 def test_finite_rounding_path_matches_the_public_rounding():
