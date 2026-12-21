@@ -37,7 +37,6 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from test_awq_scaling_groups import (
-    MODEL_MAP,
     _features,
     _foldable_groups,
     _observed_features,
@@ -46,8 +45,6 @@ from test_awq_scaling_groups import (
     _vocab_size,
     _worst_relative_change,
 )
-from torch import nn
-from transformers import AutoModelForCausalLM
 
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.quantization.awq.utils.module import get_op_name
@@ -203,47 +200,13 @@ def _feature_config(family, overrides):
 def _tiny_model_from_config(family, config):
     """``_tiny_model`` with an explicit (feature-enabled) config."""
 
-    qmodel_cls = MODEL_MAP[family]
-    torch.manual_seed(0)
-    if family in {
-        "agnes",
-        "exaone",
-        "gpt_pangu",
-        "grinmoe",
-        "hymba",
-        "instella",
-        "internlm2",
-        "internvl_chat",
-        "k2_horizon",
-    }:
-        hf_model = qmodel_cls.loader.from_config(config).eval()
-    else:
-        hf_model = AutoModelForCausalLM.from_config(config, trust_remote_code=True).eval()
-    try:
-        from gptqmodel.models.loader import _convert_model_with_defuser
-
-        _convert_model_with_defuser(qmodel_cls, hf_model, cleanup_original=False)
-    except Exception:  # noqa: BLE001 - defuser is optional for dense families
-        pass
-    qmodel = qmodel_cls.__new__(qmodel_cls)
-    nn.Module.__init__(qmodel)
-    qmodel.__dict__["model"] = hf_model
-    tree = qmodel_cls._resolve_effective_module_tree(hf_model, None)
-    qmodel.__dict__["effective_module_tree"] = tree
-    qmodel.__dict__["module_tree"] = tree
-    layer_paths = qmodel_cls.extract_layers_node()
-    if isinstance(layer_paths, str):
-        layer_paths = [layer_paths]
-    layers = hf_model.get_submodule(layer_paths[0])
-    return hf_model, qmodel, list(layers), tree
+    return _tiny_model(family, config)
 
 
 def _assert_feature_is_neutral(family, overrides, *, expect_plain=False):
     if family == "gemma3n":
         pytest.importorskip("timm", reason="Gemma 3n's vision tower needs timm")
-    hf_model, qmodel, layers, tree = _tiny_model(
-        family, _feature_config(family, overrides), local=True,
-    )
+    hf_model, qmodel, layers, tree = _tiny_model(family, _feature_config(family, overrides))
     plan = ModulePlan.from_tree(tree)
     ids = torch.randint(0, _vocab_size(hf_model.config), (1, 8))
     worst = 0.0
@@ -486,6 +449,7 @@ def test_attention_without_v_proj_never_folds_o_proj(family, overrides):
     )
     plan = ModulePlan.from_tree(tree)
     checked = 0
+    saw_nodes = False
     for layer in layers:
         attention = getattr(layer, "self_attn", None)
         if attention is None:
@@ -495,13 +459,15 @@ def test_attention_without_v_proj_never_folds_o_proj(family, overrides):
         ):
             checked += 1
             nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, plan), {})
+            saw_nodes = saw_nodes or bool(nodes)
             for node in nodes:
                 names = [get_op_name(layer, module) for module in node.get("layers") or []]
-                assert "self_attn.o_proj" not in names, (
+                assert "self_attn.out" not in names, (
                     f"{family}: `{get_op_name(layer, node['prev_op'])}` folded into "
-                    f"{names} even though `o_proj` does not read it"
+                    f"{names} even though `out` does not read it"
                 )
     assert checked, f"{family}: no KV-shared / k-eq-v attention layer was exercised"
+    assert saw_nodes, f"{family}: no AWQ scaling groups were built for the special attention layers"
 
 
 def test_gemma4_moe_experts_fold_on_their_own_norm():

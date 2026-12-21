@@ -43,7 +43,7 @@ def _falcon_h1_groups(layer, qmodel, tree):
 def test_parallel_branch_group_scores_only_the_replay_boundary():
     """The merged norm group searches `self_attn` and folds `mamba.in_proj`."""
 
-    _, qmodel, layers, tree = _tiny_model("falcon_h1", local=True)
+    _, qmodel, layers, tree = _tiny_model("falcon_h1")
     layer = layers[0]
     nodes = _falcon_h1_groups(layer, qmodel, tree)
 
