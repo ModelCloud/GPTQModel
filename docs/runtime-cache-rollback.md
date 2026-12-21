@@ -6,8 +6,9 @@ KV cache when a forward raises after mutating it.
 The short version: **ports declare the exact cache-layer kinds they can
 restore, and the runtime resolves a concrete package or already-loaded
 framework class to that kind by type identity.** The compatibility metaclass
-still accepts framework subclasses for generation and interoperability; rollback
-guards use the narrower exact-class contract.
+still accepts framework subclasses for generation and interoperability;
+rollback guards use the narrower exact-class contract for cache layers and
+keep each port's existing cache-container check.
 
 ## Before
 
@@ -50,22 +51,28 @@ counterpart to one kind, `cache_layers_restorable` applies a port's declared
 kind set to the lazy factory and every live layer, and `is_exact_cache_class`
 checks a cache container. Transformers remains optional because framework
 classes are resolved only from an already-imported `transformers.cache_utils`
-module.
+module. DeepSeek V2 requires an exact `DynamicCache` container; EXAONE keeps
+its `isinstance(cache, Cache)` container check and applies the exact-class
+contract to the lazy factory and live layers.
 
 ```mermaid
 flowchart TD
-    F["forward with caller cache"] --> K{"cache is exact package or<br/>loaded framework class?"}
-    K -->|"no"| REJ["TypeError for DeepSeek V2<br/>or pass through for EXAONE"]
-    K -->|"yes"| P["port declares<br/>_SUPPORTED_CACHE_LAYER_KINDS"]
-    P --> R["cache_layers_restorable<br/>factory and live layers"]
-    R --> Q{"cache_layer_kind matches<br/>declared kind set?"}
-    Q -->|"subclass, factory mismatch,<br/>offloading or disallowed kind"| FAIL["fail closed before first write<br/>DeepSeek V2 TypeError<br/>EXAONE ValueError"]
-    Q -->|"yes"| S["snapshot local to port<br/>dynamic references<br/>static touched window and counter"]
+    F["forward with caller cache"] --> D{"port"}
+    D -->|"DeepSeek V2"| DK{"is_exact_cache_class(cache, DynamicCache)?"}
+    DK -->|"no"| DREJ["TypeError"]
+    DK -->|"yes"| P["port declares<br/>_SUPPORTED_CACHE_LAYER_KINDS"]
+    D -->|"EXAONE"| EK{"isinstance(cache, Cache)?"}
+    EK -->|"no"| EPASS["pass through for non-Cache input"]
+    EK -->|"yes"| P
+    P --> O{"cache.offloading or<br/>not cache_layers_restorable(cache, kinds)?"}
+    O -->|"yes"| FAIL["fail closed before first write<br/>DeepSeek V2 TypeError<br/>EXAONE ValueError"]
+    O -->|"no"| S["snapshot local to port<br/>dynamic references<br/>static touched window and counter"]
     S --> RUN["run forward"]
     RUN -->|"exception"| RB["restore snapshot and retry"]
     RUN -->|"success"| OK["return cache"]
     style FAIL fill:#ffa39e,stroke:#a8071a
-    style REJ fill:#ffa39e,stroke:#a8071a
+    style DREJ fill:#ffa39e,stroke:#a8071a
+    style EPASS fill:#ffe7ba,stroke:#d46b08
     style RB fill:#e6f7ff
     style OK fill:#d9f7be,stroke:#237804
 ```
@@ -105,7 +112,7 @@ counter and retains references for dynamic layers.
 - `tests/test_deepseek_v2_local_port.py` and
   `tests/test_exaone_local_port.py`: package/framework prefill and decode,
   lazy, preallocated and populated caches, unsupported factory/layer/kind and
-  offloading rejection, failure injection with rollback, retry and static
-  storage-pointer preservation.
+  offloading rejection, failure injection with rollback, retry, and EXAONE
+  static storage-pointer preservation.
 - `tests/test_optional_transformers_import.py`: package-only lookup and both
   ports with Transformers absent.
