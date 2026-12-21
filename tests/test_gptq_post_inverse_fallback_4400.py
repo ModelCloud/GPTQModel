@@ -16,10 +16,13 @@ Issue #4463 item 2: QQQ must not keep the input Hessian alive through its
 inverse and block pass.
 """
 
+import weakref
+
 import pytest
 import torch
 
 from gptqmodel.quantization import gptq as gptq_mod
+from gptqmodel.quantization import qqq as qqq_mod
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.qqq import QQQ
@@ -413,23 +416,65 @@ def test_qqq_late_inverse_step_failure_finishes_on_cpu(monkeypatch):
         assert torch.equal(expected.cpu(), actual.cpu())
 
 
-def test_qqq_releases_input_hessian_before_inverse_and_block_pass():
+def test_qqq_releases_input_hessian_before_inverse_and_block_pass(monkeypatch):
     columns, rows = 2048, 64
     hessian_bytes = columns * columns * 4
     task = _dense_qqq_task("cuda", rows=rows, columns=columns, static_groups=False)
 
-    torch.cuda.synchronize()
-    torch.cuda.reset_peak_memory_stats()
-    baseline = torch.cuda.memory_allocated()
+    real_recover = qqq_mod.recover_damped_hessian_factor
+    recover_peaks = []
+    hessian_refs = []
+    alloc_after_recover = []
+    hessian_alive_at_block_pass = []
+    alloc_at_block_pass = []
+    block_pass_started = False
+
+    def measure_recover(*args, **kwargs):
+        hessian = args[0] if args else kwargs["H"]
+        hessian_refs.append(weakref.ref(hessian))
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        baseline = torch.cuda.memory_allocated()
+        factor, damp = real_recover(*args, **kwargs)
+        torch.cuda.synchronize()
+        recover_peaks.append(torch.cuda.max_memory_allocated() - baseline)
+        alloc_after_recover.append(torch.cuda.memory_allocated())
+        return factor, damp
+
+    monkeypatch.setattr(qqq_mod, "recover_damped_hessian_factor", measure_recover)
+
+    real_empty_like = torch.empty_like
+
+    def observe_block_pass(tensor, *args, **kwargs):
+        nonlocal block_pass_started
+        if (
+            not block_pass_started
+            and recover_peaks
+            and isinstance(tensor, torch.Tensor)
+            and tuple(tensor.shape) == (rows, columns)
+        ):
+            block_pass_started = True
+            hessian_alive_at_block_pass.append(hessian_refs[0]() is not None)
+            alloc_at_block_pass.append(torch.cuda.memory_allocated())
+        return real_empty_like(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "empty_like", observe_block_pass)
+
     task.quantize()
     torch.cuda.synchronize()
-    peak = torch.cuda.max_memory_allocated() - baseline
 
-    # The baseline already holds the Hessian. Releasing it as soon as its
-    # Cholesky factor exists keeps the inverse at ~3 Hessian-sized buffers on
-    # top of it (factor, identity, result); holding the input Hessian through
-    # the inverse and the block pass measured ~4.
-    assert peak < 3.5 * hessian_bytes, peak / hessian_bytes
+    # Measure the factorization on its own. The block pass can allocate a
+    # backend-specific GEMM workspace unrelated to the Hessian, so the full
+    # pass peak cannot isolate the Hessian lifetime. Holding the input
+    # Hessian through the inverse adds a full matrix buffer above this bound.
+    assert len(recover_peaks) == 1
+    assert recover_peaks[0] < 3.5 * hessian_bytes, recover_peaks[0] / hessian_bytes
+    # The input Hessian storage must be released before the block pass starts.
+    assert block_pass_started is True
+    assert hessian_alive_at_block_pass == [False]
+    # The block pass starts after the input Hessian is released, so the live
+    # allocation dropped by one Hessian buffer.
+    assert alloc_after_recover[0] - alloc_at_block_pass[0] > 0.9 * hessian_bytes
 
 
 def test_desc_act_hessian_gather_allocation_is_bounded(monkeypatch):
