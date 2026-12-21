@@ -12689,6 +12689,39 @@ def _apply_gguf_shape_fallback(
     )
 
 
+def resolved_module_config_for_clone(
+    resolved_cfg: ResolvedModuleConfig,
+    qcfg_clone: "BaseQuantizeConfig",
+) -> ResolvedModuleConfig:
+    """Return the effective per-module snapshot after clone normalization.
+
+    ``clone_weight_only_config_for_module`` can demote a GGUF row to
+    llama.cpp's block-32 fallback type. Reapplying the pre-fallback dynamic
+    rule during kernel construction would undo that demotion, so the
+    constructor snapshot must carry the clone's effective GGUF width and
+    subtype while retaining every other per-module override.
+    """
+
+    if not isinstance(qcfg_clone, GGUFConfig):
+        return resolved_cfg
+    if resolved_cfg.excluded or resolved_cfg.source_pattern is None:
+        return resolved_cfg
+
+    width, public_format, _ = _normalize_gguf_config(
+        qcfg_clone.bits,
+        qcfg_clone.format,
+    )
+    fields = dict(resolved_cfg.overrides)
+    fields["bits"] = width
+    fields[FORMAT_FIELD_CODE] = public_format
+    return ResolvedModuleConfig(
+        module_name=resolved_cfg.module_name,
+        source_pattern=resolved_cfg.source_pattern,
+        excluded=False,
+        _fields=tuple(fields.items()),
+    )
+
+
 clone_rtn_config_for_module = clone_weight_only_config_for_module
 
 

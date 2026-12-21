@@ -489,6 +489,8 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
         GGUFTorchLinear,
     )
     from ..quantization.config import (
+        FORMAT_FIELD_CHECKPOINT,
+        FORMAT_FIELD_CODE,
         _normalize_gguf_config,
         clone_weight_only_config_for_module,
     )
@@ -497,7 +499,10 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
     for name, module in model.named_modules():
         if not isinstance(module, GGUFTorchLinear):
             continue
-        resolved = clone_weight_only_config_for_module(quantize_config, name)
+        resolved_cfg = quantize_config.resolve_module_config(name)
+        resolved = clone_weight_only_config_for_module(
+            quantize_config, name, resolved_cfg=resolved_cfg
+        )
         if resolved is None:
             continue
         resolved_qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(
@@ -514,10 +519,19 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
         width, public_format, _ = _normalize_gguf_config(
             int(info["bits"]), actual_qtype.lower()
         )
-        overrides[name] = {"bits": width, "format": public_format}
+        override = dict(resolved_cfg.overrides)
+        override.pop(FORMAT_FIELD_CHECKPOINT, None)
+        override["bits"] = width
+        override[FORMAT_FIELD_CODE] = public_format
+        overrides[name] = override
     if not overrides:
         return
-    quantize_config.dynamic = {**overrides, **(quantize_config.dynamic or {})}
+    dynamic = dict(quantize_config.dynamic or {})
+    # An existing exact rule for the module would otherwise overwrite (or
+    # shadow) the recorded fallback type and reload the padded requested type.
+    for name in overrides:
+        dynamic.pop(name, None)
+    quantize_config.dynamic = {**overrides, **dynamic}
 
 
 def _awq_dense_base_modules(owner: Any, model: torch.nn.Module) -> List[str]:

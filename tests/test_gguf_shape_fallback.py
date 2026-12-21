@@ -260,3 +260,61 @@ def test_packaged_file_uses_the_fallback_type_per_module(tmp_path: Path):
     assert qtypes["blk.0.attn_q.weight"] == gguf.GGMLQuantizationType.Q5_0
     assert qtypes["blk.0.ffn_gate.weight"] == gguf.GGMLQuantizationType.Q5_0
     assert qtypes["blk.0.ffn_down.weight"] == gguf.GGMLQuantizationType.Q4_K
+
+
+def test_save_fallback_replaces_stale_exact_dynamic_entry():
+    from gptqmodel.models.writer import _record_gguf_block_fallbacks
+
+    config = GGUFConfig(
+        bits=4,
+        format="q_k_m",
+        shape_fallback=True,
+        dynamic={
+            NAME: {"bits": 4, "format": "q_k_m", "mse": 0.0},
+            r"+:^model\.layers\.0\.": {"bits": 4, "format": "q_k_m"},
+        },
+    )
+    module = _gguf_module(clone_weight_only_config_for_module(config, NAME, in_features=896))
+    owner = torch.nn.Module()
+    owner.model = torch.nn.Module()
+    owner.model.model = torch.nn.Module()
+    owner.model.model.layers = torch.nn.ModuleList([torch.nn.Module()])
+    owner.model.model.layers[0].self_attn = torch.nn.Module()
+    owner.model.model.layers[0].self_attn.q_proj = module
+
+    _record_gguf_block_fallbacks(owner, config)
+
+    assert config.dynamic[NAME] == {"bits": 5, "format": "q_0", "mse": 0.0}
+    assert r"+:^model\.layers\.0\." in config.dynamic
+
+
+def test_explicit_dynamic_rule_keeps_shape_fallback_through_save_and_reload(tmp_path: Path):
+    name = "model.layers.0.self_attn.q"
+    model = _tiny_model(
+        tmp_path,
+        GGUFConfig(
+            bits=4,
+            format="q_k_m",
+            shape_fallback=True,
+            dynamic={name: {"bits": 4, "format": "q_k_m"}},
+        ),
+    )
+    model.quantize(backend=BACKEND.TORCH)
+
+    q = model.model.get_submodule(name)
+    k = model.model.get_submodule(name[:-1] + "k")
+    assert q.gguf_tensor_qtype == "Q5_0"
+    assert q.padded_in_features == 896
+    assert q.qweight.shape == (896, 616)
+    assert k.gguf_tensor_qtype == "Q5_0"
+    assert k.padded_in_features == 896
+
+    save_dir = tmp_path / "quantized"
+    model.save(str(save_dir))
+    payload = json.loads((save_dir / "quantize_config.json").read_text())
+    assert payload["dynamic"][name] == {"bits": 5, "format": "q_0"}
+
+    loaded = GPTQModel.load(str(save_dir), device="cpu", backend=BACKEND.TORCH)
+    loaded_q = loaded.model.get_submodule(name)
+    assert loaded_q.gguf_tensor_qtype == "Q5_0"
+    assert loaded_q.padded_in_features == 896
