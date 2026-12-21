@@ -590,6 +590,14 @@ def test_unsupported_cache_fails_before_decoder_mutation(device, family, kind, k
         assert all(vars(layer)[key] is value for key, value in state.items())
 
 
+@pytest.mark.parametrize("family", ["package", "framework"])
+def test_cache_class_is_rejected_as_a_forward_argument(family):
+    hf_model = model()
+    cache_class = cache_family_classes(family)["dynamic"]
+    with pytest.raises(TypeError, match="DeepSeek V2.*cache"):
+        hf_model(torch.tensor([[1, 4]]), cache=cache_class, use_cache=True)
+
+
 def test_static_cache_compilation_is_not_advertised():
     hf_model = model()
     assert hf_model._can_compile_fullgraph is False

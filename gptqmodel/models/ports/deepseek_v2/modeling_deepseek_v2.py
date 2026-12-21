@@ -102,7 +102,7 @@ def _cache_transaction(cache, num_layers):
         yield
         return
     if (
-        not is_exact_cache_class(cache, DynamicCache)
+        not is_exact_cache_class(type(cache), DynamicCache)
         or cache.offloading
         or not cache_layers_restorable(cache, _SUPPORTED_CACHE_LAYER_KINDS)
     ):

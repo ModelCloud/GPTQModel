@@ -7,8 +7,8 @@ The short version: **ports declare the exact cache-layer kinds they can
 restore, and the runtime resolves a concrete package or already-loaded
 framework class to that kind by type identity.** The compatibility metaclass
 still accepts framework subclasses for generation and interoperability;
-rollback guards use the narrower exact-class contract for cache layers and
-keep each port's existing cache-container check.
+rollback guards use exact classes for containers, live layers, and lazy
+factories.
 
 ## Before
 
@@ -51,19 +51,22 @@ counterpart to one kind, `cache_layers_restorable` applies a port's declared
 kind set to the lazy factory and every live layer, and `is_exact_cache_class`
 checks a cache container. Transformers remains optional because framework
 classes are resolved only from an already-imported `transformers.cache_utils`
-module. DeepSeek V2 requires an exact `DynamicCache` container; EXAONE keeps
-its `isinstance(cache, Cache)` container check and applies the exact-class
-contract to the lazy factory and live layers.
+module. DeepSeek V2 requires an exact `DynamicCache` instance. EXAONE accepts
+exact `Cache`, `DynamicCache`, and `StaticCache` instances. Both accept
+`DynamicLayer` as a lazy factory. EXAONE also supports installed `StaticLayer`
+instances, which require a cache capacity at construction.
 
 ```mermaid
 flowchart TD
     F["forward with caller cache"] --> D{"port"}
-    D -->|"DeepSeek V2"| DK{"is_exact_cache_class(cache, DynamicCache)?"}
+    D -->|"DeepSeek V2"| DK{"is_exact_cache_class(type(cache), DynamicCache)?"}
     DK -->|"no"| DREJ["TypeError"]
     DK -->|"yes"| P["port declares<br/>_SUPPORTED_CACHE_LAYER_KINDS"]
     D -->|"EXAONE"| EK{"isinstance(cache, Cache)?"}
     EK -->|"no"| EPASS["pass through for non-Cache input"]
-    EK -->|"yes"| P
+    EK -->|"yes"| ET{"exact class in _SUPPORTED_CACHE_CLASSES?"}
+    ET -->|"no"| EREJ["ValueError"]
+    ET -->|"yes"| P
     P --> O{"cache.offloading or<br/>not cache_layers_restorable(cache, kinds)?"}
     O -->|"yes"| FAIL["fail closed before first write<br/>DeepSeek V2 TypeError<br/>EXAONE ValueError"]
     O -->|"no"| S["snapshot local to port<br/>dynamic references<br/>static touched window and counter"]
@@ -72,6 +75,7 @@ flowchart TD
     RUN -->|"success"| OK["return cache"]
     style FAIL fill:#ffa39e,stroke:#a8071a
     style DREJ fill:#ffa39e,stroke:#a8071a
+    style EREJ fill:#ffa39e,stroke:#a8071a
     style EPASS fill:#ffe7ba,stroke:#d46b08
     style RB fill:#e6f7ff
     style OK fill:#d9f7be,stroke:#237804
@@ -85,6 +89,8 @@ Each port keeps its own contract:
 | Package or framework `StaticLayer` in EXAONE | Accepted | `cache_layer_kind` returns `static`, which EXAONE declares |
 | `StaticLayer` in DeepSeek V2 | Rejected by local predicate | Rejected because DeepSeek V2 declares only `dynamic` |
 | Custom layer subclass or custom lazy factory | DeepSeek V2 rejected; EXAONE factory accepted | Both reject before mutation because exact type identity returns no kind |
+| Custom EXAONE cache container | Accepted when its live layers qualified | Rejected before mutation because its update method can change state outside the layer snapshots |
+| Static layer class as a lazy factory | EXAONE reached the layer constructor without the required capacity | Rejected during cache validation |
 | Offloaded cache | Rejected by each port | Rejected by each port before mutation |
 | Failure after decoder write or during output construction | Restored through port-local snapshot; EXAONE outer guard missed `cache=` | Restored through the same port-local snapshot for both `cache=` and `past_key_values` |
 
@@ -100,7 +106,9 @@ counter and retains references for dynamic layers.
   `transformers.cache_utils` module.
 - Declare the kinds a port can restore with its own
   `_SUPPORTED_CACHE_LAYER_KINDS` and call `cache_layers_restorable` before any
-  mutation. Keep the port's exception type and cache-prefix validation.
+  mutation. Use `lazy_kinds` to restrict factories to layers that the
+  container can construct without arguments. Keep the port's exception type
+  and cache-prefix validation.
 - Keep the snapshot implementation local to the port so dynamic and static
   layer semantics stay explicit.
 

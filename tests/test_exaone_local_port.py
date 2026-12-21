@@ -415,6 +415,7 @@ def test_invalid_4d_mask_retry_does_not_mutate_existing_cache(static, implementa
 @pytest.mark.parametrize("family", ["package", "framework"])
 @pytest.mark.parametrize("cache_kind,setup", [
     ("dynamic", "lazy"),
+    ("dynamic", "base"),
     ("dynamic", "preallocated"),
     ("dynamic", "populated"),
     ("static", "preallocated"),
@@ -428,6 +429,8 @@ def test_prefill_decode_accepts_exact_package_and_framework_caches(device, famil
     ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]], device=device)
     if cache_kind == "static":
         cache = classes["static"](config=model.config, max_cache_len=8)
+    elif setup == "base":
+        cache = classes["cache"](layer_class_to_replicate=classes["dynamic_layer"])
     else:
         cache = classes["dynamic"]() if setup == "lazy" else classes["dynamic"](config=model.config)
     layers = cache.layers
@@ -463,7 +466,10 @@ def test_prefill_decode_accepts_exact_package_and_framework_caches(device, famil
 
 
 @pytest.mark.parametrize("family", ["package", "framework"])
-@pytest.mark.parametrize("kind", ["factory_subclass", "factory_kind", "layer_subclass", "layer_kind", "offloaded"])
+@pytest.mark.parametrize("kind", [
+    "container_subclass", "factory_subclass", "factory_kind", "factory_instance", "static_factory",
+    "layer_subclass", "layer_kind", "layer_class", "offloaded",
+])
 @pytest.mark.parametrize("keyword", ["cache", "past_key_values"])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.no_grad()
@@ -475,27 +481,47 @@ def test_unsupported_cache_rejected_before_first_write(device, family, kind, key
     class UnknownLayer(classes["dynamic_layer"]):
         pass
 
-    if kind in ("factory_subclass", "factory_kind"):
-        cache = classes["dynamic"]()
-        cache.layers = []
-        cache.layer_class_to_replicate = UnknownLayer if kind == "factory_subclass" else classes["sliding_layer"]
-    elif kind == "offloaded":
-        cache = classes["dynamic"](config=model.config)
-        cache.offloading = True
+    updates = []
+
+    class CustomCache(classes["dynamic"]):
+        def update(self, key_states, value_states, layer_idx, *args, **kwargs):
+            updates.append(layer_idx)
+            return super().update(key_states, value_states, layer_idx, *args, **kwargs)
+
+    factories = {
+        "factory_subclass": UnknownLayer,
+        "factory_kind": classes["sliding_layer"],
+        "factory_instance": classes["dynamic_layer"](),
+        "static_factory": classes["static_layer"],
+    }
+    if kind in factories:
+        cache = classes["cache"](layer_class_to_replicate=factories[kind])
+    elif kind == "container_subclass":
+        cache = CustomCache(config=model.config)
     else:
         cache = classes["dynamic"](config=model.config)
-        cache.layers[0] = UnknownLayer() if kind == "layer_subclass" else classes["sliding_layer"](sliding_window=4)
+        if kind == "offloaded":
+            cache.offloading = True
+        else:
+            invalid_layers = {
+                "layer_subclass": UnknownLayer(),
+                "layer_kind": classes["sliding_layer"](sliding_window=4),
+                "layer_class": classes["dynamic_layer"],
+            }
+            cache.layers[0] = invalid_layers[kind]
     layers = cache.layers
     factory = cache.layer_class_to_replicate
-    states = [(layer, vars(layer).copy()) for layer in layers]
+    states = [(layer, dict(vars(layer))) for layer in layers]
     with pytest.raises(ValueError, match="EXAONE supports"):
         model(ids, **{keyword: cache}, use_cache=True)
+    assert not updates
     assert cache.layers is layers
     assert cache.layer_class_to_replicate is factory
     assert len(cache.layers) == len(states)
     for layer, (original, state) in zip(cache.layers, states):
         assert layer is original
-        assert layer.get_seq_length() == 0
+        if not isinstance(layer, type):
+            assert layer.get_seq_length() == 0
         assert vars(layer).keys() == state.keys()
         assert all(vars(layer)[key] is value for key, value in state.items())
 

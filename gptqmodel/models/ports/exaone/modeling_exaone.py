@@ -28,18 +28,22 @@ from ..runtime import (
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
+    StaticCache,
     StaticLayer,
     cache_layers_restorable,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
     deprecate_kwarg,
+    is_exact_cache_class,
     merge_with_config_defaults,
 )
 from .configuration_exaone import ExaoneConfig
 
 
+_SUPPORTED_CACHE_CLASSES = (Cache, DynamicCache, StaticCache)
 _SUPPORTED_CACHE_LAYER_KINDS = frozenset({"dynamic", "static"})
+_SUPPORTED_LAZY_CACHE_LAYER_KINDS = frozenset({"dynamic"})
 
 
 def _rollback_cache_on_error(forward):
@@ -54,9 +58,14 @@ def _rollback_cache_on_error(forward):
             inputs = kwargs.get("inputs_embeds", args[4] if len(args) > 4 else None)
         if not isinstance(cache, Cache) or inputs is None:
             return forward(self, *args, **kwargs)
+        # Only these containers use the cache update behavior covered by our snapshots.
+        if (
+            not any(is_exact_cache_class(type(cache), cls) for cls in _SUPPORTED_CACHE_CLASSES)
+            or cache.offloading
+            or not cache_layers_restorable(cache, _SUPPORTED_CACHE_LAYER_KINDS, lazy_kinds=_SUPPORTED_LAZY_CACHE_LAYER_KINDS)
+        ):
+            raise ValueError("EXAONE supports exact non-offloaded Cache, DynamicCache and StaticCache with supported layers")
         layers = list(cache.layers)
-        if cache.offloading or not cache_layers_restorable(cache, _SUPPORTED_CACHE_LAYER_KINDS):
-            raise ValueError("EXAONE supports non-offloaded DynamicCache and StaticCache layers only")
         snapshots = []
         for layer in layers:
             window = counter = None

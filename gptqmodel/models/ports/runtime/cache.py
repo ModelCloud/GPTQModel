@@ -1866,12 +1866,18 @@ def cache_layer_kind(layer_or_type) -> str | None:
     return _LAYER_KIND_BY_CLASS[package_cls]
 
 
-def cache_layers_restorable(cache, kinds) -> bool:
-    """Return whether a cache's lazy factory and live layers all use declared kinds."""
+def cache_layers_restorable(cache, kinds, *, lazy_kinds=None) -> bool:
+    """Check live layer instances and the class used to construct any lazy layers.
+
+    Pass ``lazy_kinds`` when some live layer kinds require constructor arguments.
+    """
     factory = cache.layer_class_to_replicate
-    return (factory is None or cache_layer_kind(factory) in kinds) and all(
-        cache_layer_kind(layer) in kinds for layer in cache.layers
-    )
+    if factory is not None:
+        if lazy_kinds is None:
+            lazy_kinds = kinds
+        if not isinstance(factory, type) or cache_layer_kind(factory) not in lazy_kinds:
+            return False
+    return all(cache_layer_kind(type(layer)) in kinds for layer in cache.layers)
 
 
 # Mappings from layer_type to layer cache class
