@@ -66,7 +66,8 @@ NVFP4_MAX_HALF_WINDOW = 32
 _DEFAULT_ITERATIONS = 3
 _DEFAULT_DAMP_PERCENT = 0.01
 _SCORE_FLOOR = 1e-30
-_RTN_ROW_CHUNK = 256
+_RTN_MIN_TILE_ROWS = 256
+_RTN_TARGET_TILE_ELEMENTS = 256 * 4096
 
 
 @dataclass(frozen=True)
@@ -900,6 +901,12 @@ def gptq_nvfp4_quantize(
 
 
 
+def _rtn_tile_rows(columns: int) -> int:
+    # Amortize per-tile operations on narrow projections while keeping the
+    # existing row granularity for projections at least 4096 columns wide.
+    return max(_RTN_MIN_TILE_ROWS, _RTN_TARGET_TILE_ELEMENTS // max(columns, 1))
+
+
 def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     """Max-scaled independent rounding for a projection without calibration.
 
@@ -909,8 +916,9 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     """
     rows, columns = weight.shape
     groups = columns // NVFP4_BLOCK
+    tile_rows = _rtn_tile_rows(columns)
     peak = weight.new_zeros((), dtype=torch.float32)
-    for source_rows in weight.split(_RTN_ROW_CHUNK):
+    for source_rows in weight.split(tile_rows):
         low, high = source_rows.aminmax()
         tile_peak = torch.maximum(-low, high).float()
         peak = torch.maximum(peak, tile_peak)
@@ -920,8 +928,8 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     out_weight = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
     packed = torch.empty((rows, columns // 2), dtype=torch.uint8, device=weight.device)
     scale_codes = torch.empty((rows, groups), dtype=torch.uint8, device=weight.device)
-    for start in range(0, rows, _RTN_ROW_CHUNK):
-        stop = min(start + _RTN_ROW_CHUNK, rows)
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
         tile = weight[start:stop].float()
         blocks = tile.reshape(stop - start, groups, NVFP4_BLOCK)
         block_amax = _block_absolute_max(blocks)
@@ -1135,9 +1143,10 @@ class NVFP4Task:
             result = _quantize_rtn(weight)
             error_sum = torch.zeros((), dtype=torch.float64, device=weight.device)
             energy_sum = torch.zeros((), dtype=torch.float64, device=weight.device)
+            tile_rows = _rtn_tile_rows(weight.shape[1])
             for source_rows, replay_rows in zip(
-                weight.split(_RTN_ROW_CHUNK),
-                result.weight.split(_RTN_ROW_CHUNK),
+                weight.split(tile_rows),
+                result.weight.split(tile_rows),
                 strict=True,
             ):
                 delta = (replay_rows - source_rows).double()

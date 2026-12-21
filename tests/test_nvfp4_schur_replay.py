@@ -184,8 +184,8 @@ def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
     rng = torch.Generator().manual_seed(8891)
-    rows = 600 if selector == "rtn" else 32
-    weight = torch.randn((rows, 64), generator=rng).bfloat16().to(device)
+    rows, columns = (600, 2048) if selector == "rtn" else (32, 64)
+    weight = torch.randn((rows, columns), generator=rng).bfloat16().to(device)
     weight[0].zero_()
     tokens = torch.randn((110, 64), generator=rng).to(device)
     tokens[:, 0] = 0
@@ -207,11 +207,10 @@ def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
     if selector == "rtn":
         grid_searches = [
             event.input_shapes[1]
-            for event in profile.key_averages(group_by_input_shape=True)
-            if event.key == "aten::searchsorted" and event.input_shapes[0] == [126]
+            for event in profile.events()
+            if event.name == "aten::searchsorted" and event.input_shapes[0] == [126]
         ]
-        assert grid_searches
-        assert all(shape[0] <= 256 for shape in grid_searches)
+        assert sorted(grid_searches) == [[88, 128], [512, 128]]
 
 
 def test_global_scale_and_zero_tensor():
@@ -682,7 +681,7 @@ def test_rtn_tiled_outputs_match_full_projection_with_unequal_tile_maxima(device
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires a CUDA or ROCm device")
     generator = torch.Generator().manual_seed(10448)
-    rows, columns = 600, 64
+    rows, columns = 600, 4096
     values = torch.randn((rows, columns), generator=generator)
     row_scale = torch.linspace(0.25, 8.0, rows)
     values = (values * row_scale[:, None]).to(torch.bfloat16).to(device)
@@ -712,18 +711,18 @@ def test_rtn_fallback_payload_and_loss_match_full_projection_with_unequal_tile_m
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires a CUDA or ROCm device")
     generator = torch.Generator().manual_seed(10449)
-    rows, columns = 600, 64
+    rows, columns = 1100, 2048
     values = torch.randn((rows, columns), generator=generator)
     row_scale = torch.linspace(0.5, 4.0, rows)
     values = (values * row_scale[:, None]).to(device=device, dtype=dtype)
-    values[300, 0] = 16.0
+    values[600, 0] = 16.0
     layer = torch.nn.Linear(columns, rows, bias=False, dtype=dtype, device=device)
     with torch.no_grad():
         layer.weight.copy_(values)
 
     tile_peaks = [
-        layer.weight[start:start + 256].float().abs().amax().item()
-        for start in range(0, rows, 256)
+        layer.weight[start:start + 512].float().abs().amax().item()
+        for start in range(0, rows, 512)
     ]
     assert len(tile_peaks) == 3
     assert len(set(tile_peaks)) == 3
