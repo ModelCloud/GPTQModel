@@ -3,9 +3,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
+
+
+_STARCODER2_DENSE_EXPORT_REPLACEMENTS = (
+    (".mlp.up.", ".mlp.c_fc."),
+    (".mlp.down.", ".mlp.c_proj."),
+)
 
 
 class Starcoder2QModel(BaseQModel):
@@ -18,6 +26,11 @@ class Starcoder2QModel(BaseQModel):
     fusable = FusableConfig("starcoder2").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     pre_lm_head_norm_module = "model.norm"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish StarCoder2 checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _STARCODER2_DENSE_EXPORT_REPLACEMENTS)
 
     module_tree = [
         "model",

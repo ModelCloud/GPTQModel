@@ -274,7 +274,7 @@ def test_vptq_dense_export_rejects_truncated_indices(packed_vptq_checkpoint, tmp
 def test_vptq_save_records_native_modules_under_checkpoint_keys(tmp_path, monkeypatch):
     model = _quantize(_source(tmp_path))
     expected, _ = _kernel_state(model)
-    name = "model.layers.0.self_attn.q_proj"
+    name = "model.layers.0.self_attn.q"
     portable = model.model.get_submodule(name)
 
     # Only the storage layout is exercised here. The native forward is not called.
@@ -299,9 +299,14 @@ def test_vptq_save_records_native_modules_under_checkpoint_keys(tmp_path, monkey
     checkpoint = tmp_path / "checkpoint"
     model.save_quantized(str(checkpoint))
     shapes = json.loads((checkpoint / "vptq_weight_shapes.json").read_text())
+    runtime_shapes = {
+        f"{module_name}.weight": module.dequantize(dtype=torch.float32).shape
+        for module_name, module in model.model.named_modules()
+        if isinstance(module, VPTQLinear)
+    }
     assert shapes == {
-        checkpoint_name(key).removesuffix(".weight"): list(weight.shape)
-        for key, weight in expected.items()
+        checkpoint_name(key).removesuffix(".weight"): list(shape)
+        for key, shape in runtime_shapes.items()
     }
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
@@ -309,6 +314,77 @@ def test_vptq_save_records_native_modules_under_checkpoint_keys(tmp_path, monkey
     for key, weight in expected.items():
         torch.testing.assert_close(state[checkpoint_name(key)], weight, rtol=0, atol=0)
 
+
+
+def _tiny_family_config(family):
+    config = AutoConfig.for_model(
+        family,
+        vocab_size=64,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=64,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+        ffn_dim=128,
+        rotary_dim=16,
+        num_local_experts=2,
+        num_experts_per_tok=1,
+        attention_types=[[["global"], 1]],
+        sliding_window=32,
+    )
+    config._attn_implementation = "eager"
+    return config
+
+
+def _assert_dense_reload_is_seed_independent(dense):
+    ids = torch.tensor([[1, 3, 5, 7]])
+    torch.manual_seed(123)
+    first, info = AutoModelForCausalLM.from_pretrained(dense, output_loading_info=True)
+    assert not info["missing_keys"], info["missing_keys"]
+    assert not info["unexpected_keys"], info["unexpected_keys"]
+    with torch.inference_mode():
+        first_logits = first(ids).logits.float()
+    torch.manual_seed(999)
+    second = AutoModelForCausalLM.from_pretrained(dense)
+    with torch.inference_mode():
+        second_logits = second(ids).logits.float()
+    assert torch.isfinite(first_logits).all()
+    torch.testing.assert_close(second_logits, first_logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize(
+    "family",
+    (
+        "gpt2",
+        "opt",
+        "gpt_neox",
+        "bloom",
+        "gptj",
+        "phi",
+        "starcoder2",
+        "falcon",
+        "gpt_neo",
+        "gpt_bigcode",
+        "codegen",
+    ),
+)
+def test_vptq_dense_export_publishes_loadable_hf_keys(tmp_path, family):
+    """Published HF keys load without random initialization across independent reloads."""
+    source = tmp_path / "source"
+    AutoModelForCausalLM.from_config(_tiny_family_config(family)).eval().half().save_pretrained(source)
+    save_tokenizer(source)
+    model = _quantize(source)
+
+    checkpoint = tmp_path / "checkpoint"
+    model.save_quantized(str(checkpoint))
+    dense = tmp_path / "dense"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+
+    _assert_dense_reload_is_seed_independent(dense)
 
 
 def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
@@ -328,7 +404,9 @@ def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     AutoModelForCausalLM.from_config(config).eval().half().save_pretrained(source)
     save_tokenizer(source)
     model = _quantize(source)
-    weights, _ = _kernel_state(model)
+    attention = model.model.transformer.h[0].self_attn
+    qkv_weight = attention.fused_qkv.dequantize(dtype=torch.float32).detach()
+    proj_weight = attention.out.dequantize(dtype=torch.float32).detach()
 
     checkpoint = tmp_path / "checkpoint"
     model.save_quantized(str(checkpoint))
@@ -340,8 +418,12 @@ def test_vptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
         dense = tmp_path / f"dense-{packed.name}"
         dequantize_model(packed, dense, target_dtype=torch.float32, device="cpu")
         state = _read_dense(dense)
-        for name in ("transformer.h.0.attn.c_attn.weight", "transformer.h.0.attn.c_proj.weight"):
-            torch.testing.assert_close(state[name], weights[name].t(), rtol=0, atol=0)
-        dense_model = AutoModelForCausalLM.from_pretrained(dense)
-        with torch.inference_mode():
-            assert torch.isfinite(dense_model(torch.tensor([[1, 3, 5, 7]])).logits).all()
+        assert "transformer.h.0.self_attn.qkv_proj.weight" not in state
+        assert "transformer.h.0.self_attn.o_proj.weight" not in state
+        torch.testing.assert_close(
+            state["transformer.h.0.attn.c_attn.weight"], qkv_weight.t(), rtol=0, atol=0
+        )
+        torch.testing.assert_close(
+            state["transformer.h.0.attn.c_proj.weight"], proj_weight.t(), rtol=0, atol=0
+        )
+        _assert_dense_reload_is_seed_independent(dense)

@@ -3,9 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
+
+
+_PHI_DENSE_EXPORT_REPLACEMENTS = (
+    (".self_attn.out.", ".self_attn.dense."),
+    (".mlp.up.", ".mlp.fc1."),
+    (".mlp.down.", ".mlp.fc2."),
+)
 
 
 class PhiQModel(BaseQModel):
@@ -19,6 +28,11 @@ class PhiQModel(BaseQModel):
     fusable = FusableConfig("phi").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     pre_lm_head_norm_module = "model.final_layernorm"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish Phi checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _PHI_DENSE_EXPORT_REPLACEMENTS)
 
     module_tree = [
         "model",

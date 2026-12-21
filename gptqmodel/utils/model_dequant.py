@@ -119,7 +119,7 @@ def write_json(path: Path, payload: dict) -> None:
 _RESUME_MANIFEST_VERSION = 1
 # Bump whenever dense export key mappings change so resume=True rebuilds
 # shards produced under an earlier vocabulary (#8125, #8135, #8137, #8148).
-_DENSE_EXPORT_KEY_VOCABULARY = "published_v2"
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v3"
 
 
 def _resume_identity(
@@ -3074,6 +3074,25 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
     return _export_key
 
 
+def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str], bool]:
+    """Return a predicate for published keys stored as Conv1D ``[in, out]`` matrices."""
+    if not (isinstance(config, dict) and config.get("model_type")):
+        return lambda _name: False
+    try:
+        from ..models.auto import MODEL_MAP_CASEFOLD
+
+        qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+    except Exception:
+        qmodel_cls = None
+    if qmodel_cls is None:
+        return lambda _name: False
+    raw_hook = inspect.getattr_static(qmodel_cls, "dense_export_transpose", None)
+    if not isinstance(raw_hook, (classmethod, staticmethod)):
+        return lambda _name: False
+    hook = getattr(qmodel_cls, "dense_export_transpose")
+    return lambda name: bool(hook(name))
+
+
 def _remap_export_tensors(
     tensors: Dict[str, torch.Tensor],
     export_key_fn: Callable[[str], str],
@@ -3087,6 +3106,24 @@ def _remap_export_tensors(
             )
         remapped[exported] = tensor
     return remapped
+
+
+def _transpose_export_tensors(
+    tensors: Dict[str, torch.Tensor],
+    transpose_fn: Callable[[str], bool],
+) -> Dict[str, torch.Tensor]:
+    """Transpose published Conv1D matrices decoded from canonical linear weights."""
+    transposed: Dict[str, torch.Tensor] = {}
+    for name, tensor in tensors.items():
+        if transpose_fn(name):
+            if tensor.ndim != 2:
+                raise ValueError(
+                    f"Expected a 2-D Conv1D weight for exported tensor '{name}', "
+                    f"got shape {tuple(tensor.shape)}"
+                )
+            tensor = tensor.t().contiguous()
+        transposed[name] = tensor
+    return transposed
 
 
 def dequantize_model(
@@ -3209,6 +3246,7 @@ def dequantize_model(
     )
 
     export_key_fn = _resolve_dense_export_key_fn(config)
+    export_transpose_fn = _resolve_dense_export_transpose_fn(config)
 
     # A resume continues only the export this directory already holds. The
     # manifest binds it to the source checkpoint, the shard layout and the
@@ -3399,6 +3437,11 @@ def dequantize_model(
 
             if tensors:
                 tensors = _remap_export_tensors(tensors, export_key_fn)
+                # VPTQ records the source Conv1D orientation in its sidecar and
+                # transposes while decoding, so only the other decoders need the
+                # published-layout transpose here.
+                if fmt != FORMAT.VPTQ.value:
+                    tensors = _transpose_export_tensors(tensors, export_transpose_fn)
                 save_file(tensors, str(output_file))
                 weight_map.update({str(name): filename for name in tensors})
                 total_size += sum(t.element_size() * t.numel() for t in tensors.values())

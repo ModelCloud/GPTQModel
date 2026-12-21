@@ -3,8 +3,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
+
+
+_CODEGEN_DENSE_EXPORT_REPLACEMENTS = (
+    (".token_embedding.", ".wte."),
+    (".input_layernorm.", ".ln_1."),
+    (".final_layernorm.", ".ln_f."),
+    (".self_attn.fused_qkv.", ".attn.qkv_proj."),
+    (".self_attn.qkv.", ".attn.qkv_proj."),
+    (".self_attn.qkv_proj.", ".attn.qkv_proj."),
+    (".self_attn.out.", ".attn.out_proj."),
+    (".self_attn.out_proj.", ".attn.out_proj."),
+    (".mlp.up.", ".mlp.fc_in."),
+    (".mlp.down.", ".mlp.fc_out."),
+)
 
 
 class CodeGenQModel(BaseQModel):
@@ -14,6 +30,11 @@ class CodeGenQModel(BaseQModel):
     )
 
     pre_lm_head_norm_module = "transformer.final_layernorm"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish CodeGen checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _CODEGEN_DENSE_EXPORT_REPLACEMENTS)
 
     @classmethod
     def checkpoint_key_for_save(cls, name: str) -> str:
