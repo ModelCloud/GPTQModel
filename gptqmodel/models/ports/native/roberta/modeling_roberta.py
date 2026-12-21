@@ -48,6 +48,13 @@ class RobertaEmbeddings(nn.Module):
         self.register_buffer("position_ids", positions, persistent=False)
         self.register_buffer("token_type_ids", torch.zeros_like(positions), persistent=False)
 
+    def rebuild_non_persistent_buffers(self):
+        positions = torch.arange(self.position_embeddings.num_embeddings).unsqueeze(0)
+        return {
+            "position_ids": positions,
+            "token_type_ids": torch.zeros_like(positions),
+        }
+
     def forward(self, input_ids=None, token_type_ids=None, position_ids=None, inputs_embeds=None, cache_length=0):
         if inputs_embeds is None:
             inputs_embeds = self.token_embedding(input_ids)

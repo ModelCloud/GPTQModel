@@ -73,6 +73,9 @@ class _ClippedAudioModule(nn.Module):
         self.clip_value = config.gradient_clipping
         self.register_buffer("gradient_clipping", torch.tensor(self.clip_value), persistent=False)
 
+    def rebuild_non_persistent_buffers(self):
+        return {"gradient_clipping": torch.tensor(self.clip_value)}
+
     def clip(self, x):
         return x.clamp(-self.gradient_clipping, self.gradient_clipping)
 
@@ -102,6 +105,9 @@ class Gemma3nAudioRelativePositionEmbedding(nn.Module):
         self.size = config.hidden_size
         self.pos_proj = nn.Linear(self.size, self.size, bias=False)
         self.register_buffer("inv_timescales", self.timescales(), persistent=False)
+
+    def rebuild_non_persistent_buffers(self):
+        return {"inv_timescales": self.timescales(device="cpu")}
 
     def timescales(self, device=None):
         half = self.size // 2
@@ -133,6 +139,13 @@ class Gemma3nAudioAttention(nn.Module):
         self.register_buffer("q_scale", torch.tensor(self.query_scale()), persistent=False)
         self.register_buffer("local_causal_valid_mask", self.window_mask(), persistent=False)
         self.register_buffer("softcap", torch.tensor(self.cap), persistent=False)
+
+    def rebuild_non_persistent_buffers(self):
+        return {
+            "q_scale": torch.tensor(self.query_scale()),
+            "local_causal_valid_mask": self.window_mask(device="cpu"),
+            "softcap": torch.tensor(self.cap),
+        }
 
     def query_scale(self):
         return self.head_dim**-0.5 / math.log(2)

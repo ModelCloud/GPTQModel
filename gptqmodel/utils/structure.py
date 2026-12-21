@@ -27,6 +27,8 @@ Notes:
 
 import copy
 import inspect
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Dict, Iterable, Optional, Set, Tuple
 
 import pcre
@@ -587,6 +589,550 @@ def _build_module_init_template(
             exc,
         )
         return None
+
+
+
+class NonPersistentBufferError(RuntimeError):
+    """A non-persistent buffer cannot be rebuilt safely from its owner."""
+
+    def __init__(self, owner_path: str, buffer_name: str, reason: str):
+        self.owner_path = owner_path
+        self.buffer_name = buffer_name
+        self.reason = reason
+        qualified = f"{owner_path}.{buffer_name}" if owner_path else buffer_name
+        owner_label = owner_path or "<root>"
+        super().__init__(
+            f"Unable to restore non-persistent buffer `{qualified}` "
+            f"owned by `{owner_label}`: {reason}"
+        )
+
+
+@dataclass(frozen=True)
+class NonPersistentBufferRequest:
+    """One non-persistent buffer that a loader must materialize."""
+
+    owner_path: str
+    owner_module: nn.Module
+    name: str
+    buffer: torch.Tensor
+
+
+_SCRATCH_BUFFER_OWNER = "scratch"
+
+
+def _is_meta_buffer(tensor: torch.Tensor) -> bool:
+    return bool(getattr(tensor, "is_meta", False)) or tensor.device.type == "meta"
+
+
+def _buffer_storage_key(tensor: torch.Tensor) -> int:
+    try:
+        return int(tensor.untyped_storage()._cdata)
+    except Exception:
+        return id(tensor)
+
+
+def _flat_storage_tensor(tensor: torch.Tensor) -> torch.Tensor:
+    """Return a 1-D view covering the tensor's complete underlying storage."""
+
+    storage = tensor.untyped_storage()
+    element_size = tensor.element_size()
+    length = storage.nbytes() // element_size
+    flat = torch.empty(0, dtype=tensor.dtype, device=tensor.device)
+    return flat.set_(storage, 0, (length,), (1,))
+
+
+def _declared_non_persistent_buffer_owner(owner_module: nn.Module, name: str) -> Any:
+    owners = getattr(owner_module, "NON_PERSISTENT_BUFFER_OWNERS", None)
+    if isinstance(owners, Mapping) and name in owners:
+        return owners[name]
+    owner_hook = getattr(owner_module, "non_persistent_buffer_owner", None)
+    if callable(owner_hook):
+        return owner_hook(name)
+    return None
+
+
+def _resolve_owned_non_persistent_buffer(
+    request: NonPersistentBufferRequest,
+    *,
+    target_model: Optional[nn.Module],
+    device: torch.device,
+    placeholder: Optional[torch.Tensor] = None,
+) -> Optional[torch.Tensor]:
+    owner = _declared_non_persistent_buffer_owner(request.owner_module, request.name)
+    if owner is None:
+        return None
+    target = request.buffer
+    if owner == _SCRATCH_BUFFER_OWNER:
+        if placeholder is not None:
+            placeholder.zero_()
+            return placeholder
+        return torch.zeros(tuple(target.shape), dtype=target.dtype, device=device)
+    initializer = owner
+    if isinstance(owner, str):
+        initializer = getattr(request.owner_module, owner, None)
+        if not callable(initializer) and target_model is not None:
+            initializer = getattr(target_model, owner, None)
+        if not callable(initializer):
+            raise NonPersistentBufferError(
+                request.owner_path,
+                request.name,
+                f"declared initializer `{owner}` was not found",
+            )
+    elif not callable(owner):
+        raise NonPersistentBufferError(
+            request.owner_path,
+            request.name,
+            f"invalid non-persistent buffer owner declaration: {owner!r}",
+        )
+    if placeholder is None:
+        placeholder = torch.empty(tuple(target.shape), dtype=target.dtype, device=device)
+    try:
+        result = initializer(placeholder)
+    except Exception as exc:
+        raise NonPersistentBufferError(
+            request.owner_path,
+            request.name,
+            f"initializer failed: {exc}",
+        ) from exc
+    if result is None:
+        result = placeholder
+    if not isinstance(result, torch.Tensor):
+        raise NonPersistentBufferError(
+            request.owner_path,
+            request.name,
+            "initializer did not return a tensor or fill the buffer",
+        )
+    return result
+
+
+def _resolve_owner_non_persistent_sources(
+    owner_module: nn.Module,
+    names: list[str],
+    *,
+    owner_path: str,
+    target_model: Optional[nn.Module],
+    fallback_config: Any,
+) -> tuple[dict[str, Any], str]:
+    rebuilder = getattr(owner_module, "rebuild_non_persistent_buffers", None)
+    if callable(rebuilder):
+        try:
+            values = rebuilder()
+        except Exception as exc:
+            raise NonPersistentBufferError(
+                owner_path,
+                names[0],
+                f"rebuild_non_persistent_buffers() failed: {exc}",
+            ) from exc
+        if values is None:
+            return {}, "rebuild_non_persistent_buffers() returned no buffers"
+        if not isinstance(values, Mapping):
+            raise NonPersistentBufferError(
+                owner_path,
+                names[0],
+                "rebuild_non_persistent_buffers() must return a mapping of buffer name to tensor",
+            )
+        return dict(values), "rebuild_non_persistent_buffers() did not return this buffer"
+
+    with torch.device("cpu"):
+        template = _build_module_init_template(
+            owner_module,
+            fallback_config=fallback_config,
+            target_model=target_model,
+        )
+    if template is None:
+        return {}, "no explicit rebuilder and constructor template could not be built"
+    return (
+        dict(template.named_buffers(recurse=False, remove_duplicate=False)),
+        "constructor template did not provide this buffer",
+    )
+
+
+def _validate_non_persistent_source(
+    source: Any,
+    target: torch.Tensor,
+    *,
+    owner_path: str,
+    name: str,
+    missing_reason: str,
+) -> torch.Tensor:
+    if source is None:
+        raise NonPersistentBufferError(owner_path, name, missing_reason)
+    if not isinstance(source, torch.Tensor):
+        raise NonPersistentBufferError(
+            owner_path, name, "rebuilt value is not a tensor"
+        )
+    if _is_meta_buffer(source):
+        raise NonPersistentBufferError(
+            owner_path, name, "rebuilt value is still on meta"
+        )
+    if tuple(source.shape) != tuple(target.shape):
+        raise NonPersistentBufferError(
+            owner_path,
+            name,
+            f"rebuilt shape {tuple(source.shape)} does not match target shape {tuple(target.shape)}",
+        )
+    return source
+
+
+def _required_storage_elements(
+    tensors: Sequence[torch.Tensor],
+    dtype: torch.dtype,
+) -> int:
+    required_bytes = 0
+    alignment = torch.empty((), dtype=dtype).element_size()
+    for tensor in tensors:
+        extent = tensor.storage_offset()
+        if tensor.numel() > 0:
+            extent += sum(
+                (size - 1) * stride
+                for size, stride in zip(tensor.shape, tensor.stride())
+            ) + 1
+        required_bytes = max(required_bytes, extent * tensor.element_size())
+        alignment = max(alignment, tensor.element_size())
+    required_bytes = (
+        (required_bytes + alignment - 1) // alignment
+    ) * alignment
+    base_element_size = torch.empty((), dtype=dtype).element_size()
+    return (required_bytes + base_element_size - 1) // base_element_size
+
+
+def _same_buffer_view(left: torch.Tensor, right: torch.Tensor) -> bool:
+    return (
+        left.dtype == right.dtype
+        and left.shape == right.shape
+        and left.stride() == right.stride()
+        and left.storage_offset() == right.storage_offset()
+    )
+
+
+def _prepare_alias_base(
+    source: torch.Tensor,
+    target: torch.Tensor,
+    group: Sequence[NonPersistentBufferRequest],
+    *,
+    resolved_device: torch.device,
+    owner_path: str,
+    name: str,
+) -> tuple[torch.Tensor, bool]:
+    """Build a shared base storage for one alias group.
+
+    Returns ``(base, allocated)``. When ``allocated`` is true, ``base`` is a
+    fresh storage with the source copied into the target's view, so sibling
+    sources may still need to populate their own regions.
+    """
+
+    required = _required_storage_elements(
+        [request.buffer for request in group], target.dtype
+    )
+    source_elements = (
+        source.untyped_storage().nbytes() // source.element_size()
+    )
+    if (
+        source_elements >= required
+        and _same_buffer_view(source, target)
+        and not (source.is_conj() or source.is_neg())
+    ):
+        # A factory can return a view of live checkpoint-owned storage.
+        return safe_move_to(_flat_storage_tensor(source.detach()), resolved_device, copy=True), False
+
+    base = torch.zeros(required, dtype=target.dtype, device=resolved_device)
+    view = _alias_view(base, target, owner_path=owner_path, name=name)
+    view.copy_(safe_move_to(source.detach(), resolved_device))
+    return base, True
+
+
+def _alias_view(
+    base: torch.Tensor,
+    target: torch.Tensor,
+    *,
+    owner_path: str,
+    name: str,
+) -> torch.Tensor:
+    if base.dtype != target.dtype:
+        try:
+            base = base.view(target.dtype)
+        except RuntimeError as exc:
+            raise NonPersistentBufferError(
+                owner_path, name, f"alias dtype view failed: {exc}"
+            ) from exc
+    if (
+        tuple(base.shape) == tuple(target.shape)
+        and base.stride() == target.stride()
+        and base.storage_offset() == target.storage_offset()
+    ):
+        return base
+    total_elements = base.untyped_storage().nbytes() // base.element_size()
+    required = target.storage_offset()
+    if target.numel() > 0:
+        required += sum(
+            (size - 1) * stride for size, stride in zip(target.shape, target.stride())
+        ) + 1
+    if required > total_elements:
+        raise NonPersistentBufferError(
+            owner_path,
+            name,
+            "alias view exceeds the resolved buffer storage",
+        )
+    return torch.as_strided(
+        base, tuple(target.shape), target.stride(), target.storage_offset()
+    )
+
+
+def resolve_non_persistent_buffers(
+    requests: Sequence[NonPersistentBufferRequest],
+    *,
+    target_model: Optional[nn.Module] = None,
+    fallback_config: Any = None,
+    device: Optional[torch.device] = None,
+) -> list[torch.Tensor]:
+    """Resolve non-persistent buffers once per alias group without publishing.
+
+    The caller registers the returned tensors only after every group succeeds,
+    so a failure leaves no partially restored alias group. Template construction
+    and owner factories run with the caller's RNG state restored.
+    """
+    if not requests:
+        return []
+
+    rng_state = (
+        torch.random.get_rng_state() if any(_is_meta_buffer(request.buffer) for request in requests) else None
+    )
+    try:
+        # Lazy materializers call this under `torch.inference_mode()`. Derived
+        # buffers are owned by the module, not by the load transaction, so build
+        # normal tensors that an initializer or scratch consumer can mutate later.
+        with torch.inference_mode(False), torch.no_grad(), torch.device("cpu"):
+            return _resolve_non_persistent_buffers(
+                requests,
+                target_model=target_model,
+                fallback_config=fallback_config,
+                device=device,
+            )
+    finally:
+        if rng_state is not None:
+            torch.random.set_rng_state(rng_state)
+
+
+def _resolve_non_persistent_buffers(
+    requests: Sequence[NonPersistentBufferRequest],
+    *,
+    target_model: Optional[nn.Module],
+    fallback_config: Any,
+    device: Optional[torch.device],
+) -> list[torch.Tensor]:
+    if not requests:
+        return []
+
+    groups: dict[int, list[int]] = {}
+    for index, request in enumerate(requests):
+        groups.setdefault(_buffer_storage_key(request.buffer), []).append(index)
+
+    group_has_materialized = {
+        key: any(not _is_meta_buffer(requests[i].buffer) for i in indices)
+        for key, indices in groups.items()
+    }
+
+    owner_names: dict[int, list[str]] = {}
+    owner_modules: dict[int, tuple[nn.Module, str]] = {}
+    for key, indices in groups.items():
+        if group_has_materialized[key]:
+            continue
+        for index in indices:
+            request = requests[index]
+            if (
+                _declared_non_persistent_buffer_owner(
+                    request.owner_module, request.name
+                )
+                is not None
+            ):
+                continue
+            owner_id = id(request.owner_module)
+            owner_modules.setdefault(
+                owner_id, (request.owner_module, request.owner_path)
+            )
+            names = owner_names.setdefault(owner_id, [])
+            if request.name not in names:
+                names.append(request.name)
+
+    owner_sources: dict[int, tuple[dict[str, Any], str]] = {}
+    for owner_id, names in owner_names.items():
+        owner_module, owner_path = owner_modules[owner_id]
+        owner_sources[owner_id] = _resolve_owner_non_persistent_sources(
+            owner_module,
+            names,
+            owner_path=owner_path,
+            target_model=target_model,
+            fallback_config=fallback_config,
+        )
+
+    resolved: list[Optional[torch.Tensor]] = [None] * len(requests)
+
+    for key, indices in groups.items():
+        group = [requests[i] for i in indices]
+        has_materialized = group_has_materialized[key]
+        if device is not None:
+            resolved_device = torch.device(device)
+        elif has_materialized:
+            resolved_device = next(
+                request.buffer.device
+                for request in group
+                if not _is_meta_buffer(request.buffer)
+            )
+        else:
+            resolved_device = torch.device("cpu")
+
+        if has_materialized:
+            if all(
+                not _is_meta_buffer(request.buffer)
+                and request.buffer.device == resolved_device
+                for request in group
+            ):
+                for index, request in zip(indices, group):
+                    resolved[index] = request.buffer
+                continue
+
+            materialized = next(
+                request
+                for request in group
+                if not _is_meta_buffer(request.buffer)
+            )
+            base = _flat_storage_tensor(materialized.buffer.detach())
+            if base.device != resolved_device:
+                # Move the complete shared storage once. Moving one alias view
+                # would truncate storage needed by its siblings.
+                base = safe_move_to(base, resolved_device)
+            for index, request in zip(indices, group):
+                if (
+                    not _is_meta_buffer(request.buffer)
+                    and request.buffer.device == base.device
+                ):
+                    resolved[index] = request.buffer
+                else:
+                    resolved[index] = _alias_view(
+                        base,
+                        request.buffer,
+                        owner_path=request.owner_path,
+                        name=request.name,
+                    )
+            continue
+
+        representative_position = next(
+            (
+                position
+                for position, request in enumerate(group)
+                if _declared_non_persistent_buffer_owner(request.owner_module, request.name) is not None
+            ),
+            None,
+        )
+        has_declared_owner = representative_position is not None
+        if representative_position is None:
+            # An alias may only be registered on the shell. Use a member for
+            # which the owner actually supplied a value.
+            representative_position = next(
+                (
+                    position
+                    for position, request in enumerate(group)
+                    if owner_sources[id(request.owner_module)][0].get(request.name) is not None
+                ),
+                0,
+            )
+
+        representative = group[representative_position]
+        rebuild_device = torch.device("cpu")
+        if has_declared_owner:
+            source = _resolve_owned_non_persistent_buffer(
+                representative,
+                target_model=target_model,
+                device=rebuild_device,
+            )
+            missing_reason = "initializer did not produce a value"
+        else:
+            sources, missing_reason = owner_sources[id(representative.owner_module)]
+            source = sources.get(representative.name)
+        source = _validate_non_persistent_source(
+            source,
+            representative.buffer,
+            owner_path=representative.owner_path,
+            name=representative.name,
+            missing_reason=missing_reason,
+        )
+        base, allocated_base = _prepare_alias_base(
+            source,
+            representative.buffer,
+            group,
+            resolved_device=rebuild_device,
+            owner_path=representative.owner_path,
+            name=representative.name,
+        )
+
+        for position, request in enumerate(group):
+            if position == representative_position:
+                continue
+            view = _alias_view(
+                base,
+                request.buffer,
+                owner_path=request.owner_path,
+                name=request.name,
+            )
+            owned = _resolve_owned_non_persistent_buffer(
+                request,
+                target_model=target_model,
+                device=rebuild_device,
+                placeholder=view,
+            )
+            if owned is not None:
+                _validate_non_persistent_source(
+                    owned,
+                    request.buffer,
+                    owner_path=request.owner_path,
+                    name=request.name,
+                    missing_reason="initializer did not produce a value",
+                )
+                if owned.untyped_storage()._cdata != view.untyped_storage()._cdata:
+                    raise NonPersistentBufferError(
+                        request.owner_path,
+                        request.name,
+                        "initializer replaced an aliased buffer instead of filling it",
+                    )
+                continue
+
+            sources, missing_reason = owner_sources[id(request.owner_module)]
+            alias_source = sources.get(request.name)
+            same_view = _same_buffer_view(request.buffer, representative.buffer)
+            if alias_source is None:
+                if allocated_base and not same_view:
+                    raise NonPersistentBufferError(request.owner_path, request.name, missing_reason)
+                continue
+            alias_source = _validate_non_persistent_source(
+                alias_source,
+                request.buffer,
+                owner_path=request.owner_path,
+                name=request.name,
+                missing_reason=missing_reason,
+            )
+            if has_declared_owner and (not allocated_base or same_view):
+                continue
+            if (
+                allocated_base
+                or _buffer_storage_key(alias_source) != _buffer_storage_key(source)
+                or not _same_buffer_view(alias_source, request.buffer)
+                or alias_source.is_conj()
+                or alias_source.is_neg()
+            ):
+                view.copy_(safe_move_to(alias_source.detach(), rebuild_device))
+
+        base = safe_move_to(base, resolved_device)
+        for index, request in zip(indices, group):
+            resolved[index] = _alias_view(
+                base,
+                request.buffer,
+                owner_path=request.owner_path,
+                name=request.name,
+            )
+
+    if any(tensor is None for tensor in resolved):
+        raise RuntimeError("Non-persistent buffer resolver left an unresolved slot")
+    return [tensor for tensor in resolved if tensor is not None]
 
 
 def restore_init_owned_rotary_buffers(model: nn.Module) -> int:

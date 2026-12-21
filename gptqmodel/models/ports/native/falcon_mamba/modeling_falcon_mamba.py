@@ -56,6 +56,9 @@ class FalconMambaWeightlessRMSNorm(nn.Module):
         self.register_buffer("weight", torch.ones(hidden_size), persistent=False)
         self.eps = eps
 
+    def rebuild_non_persistent_buffers(self):
+        return {"weight": torch.ones(tuple(self.weight.shape))}
+
     def forward(self, x):
         return rms_norm(x, self.eps)
 

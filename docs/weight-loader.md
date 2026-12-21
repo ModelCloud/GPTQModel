@@ -267,6 +267,12 @@ flowchart TD
 ```
 
 
+Non-persistent buffers are derived during module construction and have no
+checkpoint entry. The eager runtime, recursive lazy, and direct lazy loaders
+share one resolver that preserves aliases and fails with the owner path and
+buffer name when a buffer cannot be reconstructed. See
+[non-persistent buffer resolution](lazy-checkpoint-materialization.md#non-persistent-buffer-resolution).
+
 ### Hooks and offload store
 
 `AlignDevicesHook`, `CpuOffload`, `SequentialHook`, `add_hook_to_module`,
