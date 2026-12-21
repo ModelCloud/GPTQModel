@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pcre
 import pytest
 import torch
 
@@ -209,9 +210,9 @@ def test_default_save_records_the_fallback_override(tmp_path: Path):
     dynamic = payload["dynamic"]
     # The serializer stores the width-less public token, so the payload
     # round-trips through `from_quant_config` unchanged.
-    assert dynamic["model.layers.0.self_attn.q"] == {"bits": 5, "format": "q_0"}
-    assert dynamic["model.layers.0.mlp.gate"] == {"bits": 5, "format": "q_0"}
-    assert "model.layers.0.mlp.down" not in dynamic
+    assert dynamic[r"^model\.layers\.0\.self_attn\.q$"] == {"bits": 5, "format": "q_0"}
+    assert dynamic[r"^model\.layers\.0\.mlp\.gate$"] == {"bits": 5, "format": "q_0"}
+    assert r"^model\.layers\.0\.mlp\.down$" not in dynamic
     assert payload["shape_fallback"] is True
 
     reloaded_config = QuantizeConfig.from_pretrained(str(save_dir))
@@ -265,12 +266,13 @@ def test_packaged_file_uses_the_fallback_type_per_module(tmp_path: Path):
 def test_save_fallback_replaces_stale_exact_dynamic_entry():
     from gptqmodel.models.writer import _record_gguf_block_fallbacks
 
+    pattern = f"^{pcre.escape(NAME)}$"
     config = GGUFConfig(
         bits=4,
         format="q_k_m",
         shape_fallback=True,
         dynamic={
-            NAME: {"bits": 4, "format": "q_k_m", "mse": 0.0},
+            pattern: {"bits": 4, "format": "q_k_m", "mse": 0.0},
             r"+:^model\.layers\.0\.": {"bits": 4, "format": "q_k_m"},
         },
     )
@@ -284,8 +286,41 @@ def test_save_fallback_replaces_stale_exact_dynamic_entry():
 
     _record_gguf_block_fallbacks(owner, config)
 
-    assert config.dynamic[NAME] == {"bits": 5, "format": "q_0", "mse": 0.0}
+    assert config.dynamic[pattern] == {"bits": 5, "format": "q_0", "mse": 0.0}
     assert r"+:^model\.layers\.0\." in config.dynamic
+
+
+def test_saved_fallback_rule_does_not_shadow_prefix_neighbor(tmp_path: Path):
+    from gptqmodel.models.writer import _record_gguf_block_fallbacks
+
+    neighbor_name = f"{NAME}_extra"
+    config = GGUFConfig(
+        bits=4,
+        format="q_0",
+        dynamic={NAME: {"bits": 4, "format": "q_k_m", "mse": 0.0}},
+        offload_to_disk=False,
+    )
+    owner = torch.nn.Module()
+    owner.model = torch.nn.Module()
+    owner.model.model = torch.nn.Module()
+    owner.model.model.layers = torch.nn.ModuleList([torch.nn.Module()])
+    attention = owner.model.model.layers[0].self_attn = torch.nn.Module()
+    attention.q_proj = _gguf_module(
+        clone_weight_only_config_for_module(config, NAME, in_features=896)
+    )
+    attention.q_proj_extra = _gguf_module(
+        clone_weight_only_config_for_module(config, neighbor_name, in_features=1024),
+        in_features=1024,
+    )
+
+    _record_gguf_block_fallbacks(owner, config)
+    config.save_pretrained(str(tmp_path))
+    reloaded = QuantizeConfig.from_pretrained(str(tmp_path))
+
+    assert reloaded.dynamic[NAME] == {"bits": 4, "format": "q_k_m", "mse": 0.0}
+    assert clone_weight_only_config_for_module(reloaded, neighbor_name).runtime_bits.to_string() == "q4_k_m"
+    assert clone_weight_only_config_for_module(reloaded, NAME).runtime_bits.to_string() == "q5_0"
+    assert reloaded.dynamic_get(NAME, "mse") == 0.0
 
 
 def test_explicit_dynamic_rule_keeps_shape_fallback_through_save_and_reload(tmp_path: Path):
@@ -312,9 +347,11 @@ def test_explicit_dynamic_rule_keeps_shape_fallback_through_save_and_reload(tmp_
     save_dir = tmp_path / "quantized"
     model.save(str(save_dir))
     payload = json.loads((save_dir / "quantize_config.json").read_text())
-    assert payload["dynamic"][name] == {"bits": 5, "format": "q_0"}
+    assert payload["dynamic"][f"^{pcre.escape(name)}$"] == {"bits": 5, "format": "q_0"}
+    assert payload["dynamic"][name] == {"bits": 4, "format": "q_k_m"}
 
     loaded = GPTQModel.load(str(save_dir), device="cpu", backend=BACKEND.TORCH)
     loaded_q = loaded.model.get_submodule(name)
     assert loaded_q.gguf_tensor_qtype == "Q5_0"
     assert loaded_q.padded_in_features == 896
+    assert torch.equal(loaded_q.qweight, q.qweight)
