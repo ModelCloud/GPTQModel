@@ -274,8 +274,9 @@ def test_vptq_dense_export_rejects_truncated_indices(packed_vptq_checkpoint, tmp
 def test_vptq_save_records_native_modules_under_checkpoint_keys(tmp_path, monkeypatch):
     model = _quantize(_source(tmp_path))
     expected, _ = _kernel_state(model)
-    name = "model.layers.0.self_attn.q"
-    portable = model.model.get_submodule(name)
+    runtime_expected, _ = _kernel_state(model, published=False)
+    runtime_name = "model.layers.0.self_attn.q"
+    portable = model.model.get_submodule(runtime_name)
 
     # Only the storage layout is exercised here. The native forward is not called.
     monkeypatch.setattr(VPTQCudaLinear, "cached_validate_once", lambda: (True, None))
@@ -290,7 +291,8 @@ def test_vptq_save_records_native_modules_under_checkpoint_keys(tmp_path, monkey
         dtype=portable.centroids.weight.dtype,
     )
     native.load_state_dict(portable.state_dict())
-    model.model.set_submodule(name, native)
+    model.model.set_submodule(runtime_name, native)
+    assert isinstance(model.model.get_submodule(runtime_name), VPTQCudaLinear)
 
     def checkpoint_name(key):
         return key.replace("model.layers.", "checkpoint.layers.", 1)
@@ -299,15 +301,13 @@ def test_vptq_save_records_native_modules_under_checkpoint_keys(tmp_path, monkey
     checkpoint = tmp_path / "checkpoint"
     model.save_quantized(str(checkpoint))
     shapes = json.loads((checkpoint / "vptq_weight_shapes.json").read_text())
-    runtime_shapes = {
-        f"{module_name}.weight": module.dequantize(dtype=torch.float32).shape
-        for module_name, module in model.model.named_modules()
-        if isinstance(module, VPTQLinear)
-    }
     assert shapes == {
-        checkpoint_name(key).removesuffix(".weight"): list(shape)
-        for key, shape in runtime_shapes.items()
+        checkpoint_name(key).removesuffix(".weight"): list(weight.shape)
+        for key, weight in runtime_expected.items()
     }
+    saved = _read_dense(checkpoint)
+    saved_prefix = f"{checkpoint_name(runtime_name)}."
+    assert {f"{saved_prefix}indices", f"{saved_prefix}centroids.weight"} <= set(saved)
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
     state = _read_dense(dense)
