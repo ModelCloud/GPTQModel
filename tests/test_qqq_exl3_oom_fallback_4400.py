@@ -14,7 +14,9 @@ report a failed workspace/handle allocation as
 import pytest
 import torch
 
+from gptqmodel.exllamav3.modules.quant.exl3_lib import quantize as exl3_quantize
 from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import block_ldl
+from gptqmodel.quantization import gptq as gptq_mod
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.qqq import QQQ
 
@@ -70,17 +72,22 @@ def _qqq_task(device):
     return task
 
 
-def _fail_first_cuda_cholesky(monkeypatch, error):
-    real_cholesky = torch.linalg.cholesky
-    state = {"failed": False}
+def _fail_first_cuda_dispatch(monkeypatch, module, *, op, error):
+    """Fail the first CUDA ``op`` at the package dispatch boundary."""
 
-    def flaky(hessian, *args, **kwargs):
-        if hessian.device.type == "cuda" and not state["failed"]:
-            state["failed"] = True
-            raise error
-        return real_cholesky(hessian, *args, **kwargs)
+    real_dispatch = module.linalg_dispatch
+    state = {"failed": False, "calls": []}
 
-    monkeypatch.setattr(torch.linalg, "cholesky", flaky)
+    def flaky(name, *args, **kwargs):
+        if name == op:
+            tensor = args[0]
+            state["calls"].append(tensor.device.type)
+            if tensor.device.type == "cuda" and not state["failed"]:
+                state["failed"] = True
+                raise error
+        return real_dispatch(name, *args, **kwargs)
+
+    monkeypatch.setattr(module, "linalg_dispatch", flaky)
     return state
 
 
@@ -88,7 +95,9 @@ def test_qqq_solver_allocation_failure_retries_on_cpu(monkeypatch):
     reference = _qqq_task("cpu").quantize(blocksize=16)
 
     task = _qqq_task("cuda")
-    state = _fail_first_cuda_cholesky(monkeypatch, ALLOCATION_FAILURE)
+    state = _fail_first_cuda_dispatch(
+        monkeypatch, gptq_mod, op="cholesky_ex", error=ALLOCATION_FAILURE
+    )
     messages = []
     monkeypatch.setattr(
         "gptqmodel.quantization.qqq.log.warn",
@@ -100,6 +109,8 @@ def test_qqq_solver_allocation_failure_retries_on_cpu(monkeypatch):
     retried = task.quantize(blocksize=16)
 
     assert state["failed"] is True
+    assert state["calls"][0] == "cuda"
+    assert "cpu" in state["calls"]
     assert "falling back to CPU" in "\n".join(messages)
     # The retry finishes the whole module on the host and moves the packed
     # weight back to the module's device.
@@ -118,16 +129,17 @@ def test_qqq_numerical_failure_does_not_retry_on_cpu(monkeypatch):
     """
 
     task = _qqq_task("cuda")
-    real_cholesky_ex = torch.linalg.cholesky_ex
+    real_dispatch = gptq_mod.linalg_dispatch
     calls = {"cuda": 0}
 
-    def always_indefinite(hessian, *args, **kwargs):
-        if hessian.device.type == "cuda":
+    def always_indefinite(name, *args, **kwargs):
+        if name == "cholesky_ex" and args[0].device.type == "cuda":
             calls["cuda"] += 1
+            hessian = args[0]
             return torch.empty_like(hessian), torch.tensor(1, device=hessian.device)
-        return real_cholesky_ex(hessian, *args, **kwargs)
+        return real_dispatch(name, *args, **kwargs)
 
-    monkeypatch.setattr(torch.linalg, "cholesky_ex", always_indefinite)
+    monkeypatch.setattr(gptq_mod, "linalg_dispatch", always_indefinite)
     messages = []
     monkeypatch.setattr(
         "gptqmodel.quantization.qqq.log.warn",
@@ -153,7 +165,9 @@ def test_exl3_block_ldl_solver_allocation_failure_retries_on_cpu(monkeypatch):
 
     reference, _ = block_ldl(hessian.clone(), 16, False)
 
-    state = _fail_first_cuda_cholesky(monkeypatch, ALLOCATION_FAILURE)
+    state = _fail_first_cuda_dispatch(
+        monkeypatch, exl3_quantize, op="cholesky", error=ALLOCATION_FAILURE
+    )
     retried, _ = block_ldl(hessian.clone().cuda(), 16, False)
 
     assert state["failed"] is True

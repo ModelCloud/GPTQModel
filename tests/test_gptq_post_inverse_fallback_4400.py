@@ -19,6 +19,7 @@ inverse and block pass.
 import pytest
 import torch
 
+from gptqmodel.quantization import gptq as gptq_mod
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.quantization.qqq import QQQ
@@ -242,16 +243,45 @@ def test_block_retry_restarts_from_the_pre_pass_weight(monkeypatch, config, fail
 
 
 def _fail_first_cuda_cholesky_oom(monkeypatch):
-    real_cholesky = torch.linalg.cholesky
+    real_dispatch = gptq_mod.linalg_dispatch
     state = {"failed": False}
 
-    def flaky(hessian, *args, **kwargs):
-        if hessian.device.type == "cuda" and not state["failed"]:
+    def flaky(name, *args, **kwargs):
+        tensor = args[0] if args else None
+        device_type = (
+            tensor.device.type if isinstance(tensor, torch.Tensor) else None
+        )
+        if name == "cholesky_ex" and device_type == "cuda" and not state["failed"]:
             state["failed"] = True
             raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
-        return real_cholesky(hessian, *args, **kwargs)
+        return real_dispatch(name, *args, **kwargs)
 
-    monkeypatch.setattr(torch.linalg, "cholesky", flaky)
+    monkeypatch.setattr(gptq_mod, "linalg_dispatch", flaky)
+    return state
+
+
+def _fail_first_cuda_cholesky_inverse_oom(monkeypatch):
+    """Fail the inverse step after the CUDA Cholesky factor already exists."""
+
+    real_dispatch = gptq_mod.linalg_dispatch
+    state = {"failed": False, "calls": []}
+
+    def flaky(name, *args, **kwargs):
+        tensor = args[0] if args else None
+        device_type = (
+            tensor.device.type if isinstance(tensor, torch.Tensor) else None
+        )
+        state["calls"].append((name, device_type))
+        if (
+            name == "cholesky_inverse"
+            and device_type == "cuda"
+            and not state["failed"]
+        ):
+            state["failed"] = True
+            raise RuntimeError("cusolver error: CUSOLVER_STATUS_ALLOC_FAILED")
+        return real_dispatch(name, *args, **kwargs)
+
+    monkeypatch.setattr(gptq_mod, "linalg_dispatch", flaky)
     return state
 
 
@@ -358,16 +388,8 @@ def test_qqq_late_inverse_step_failure_finishes_on_cpu(monkeypatch):
     not need it.
     """
 
-    real_cholesky_inverse = torch.cholesky_inverse
-    state = {"failed": False}
-
-    def flaky(factor, *args, **kwargs):
-        if factor.device.type == "cuda" and not state["failed"]:
-            state["failed"] = True
-            raise RuntimeError("cusolver error: CUSOLVER_STATUS_ALLOC_FAILED")
-        return real_cholesky_inverse(factor, *args, **kwargs)
-
-    monkeypatch.setattr(torch, "cholesky_inverse", flaky)
+    reference = _dense_qqq_task("cpu").quantize(blocksize=DENSE_BLOCK)
+    state = _fail_first_cuda_cholesky_inverse_oom(monkeypatch)
     messages = []
     monkeypatch.setattr(
         "gptqmodel.quantization.qqq.log.warn",
@@ -379,9 +401,16 @@ def test_qqq_late_inverse_step_failure_finishes_on_cpu(monkeypatch):
     retried = _dense_qqq_task("cuda").quantize(blocksize=DENSE_BLOCK)
 
     assert state["failed"] is True
+    assert state["calls"][:2] == [
+        ("cholesky_ex", "cuda"),
+        ("cholesky_inverse", "cuda"),
+    ]
+    assert ("cholesky_ex", "cpu") in state["calls"]
+    assert ("cholesky_inverse", "cpu") in state["calls"]
     assert "falling back to CPU" in "\n".join(messages)
     assert retried[0].device.type == "cuda"
-    assert torch.isfinite(retried[0]).all()
+    for expected, actual in zip(reference[:4], retried[:4]):
+        assert torch.equal(expected.cpu(), actual.cpu())
 
 
 def test_qqq_releases_input_hessian_before_inverse_and_block_pass():

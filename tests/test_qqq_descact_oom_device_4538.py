@@ -19,6 +19,7 @@ Cholesky step and compare against a run that never leaves the host.
 import pytest
 import torch
 
+from gptqmodel.quantization import gptq as gptq_mod
 from gptqmodel.quantization.config import QQQConfig
 from gptqmodel.quantization.qqq import QQQ
 
@@ -32,7 +33,6 @@ ROWS, COLUMNS = 32, 64
 GROUP_SIZE = 16
 SAMPLES = 64
 BLOCKSIZE = 16
-REAL_CHOLESKY = torch.linalg.cholesky
 
 
 def _weight() -> torch.Tensor:
@@ -101,15 +101,19 @@ def _qqq_task(device, *, static_groups: bool, desc_act: bool = True) -> QQQ:
 
 
 def _fail_first_cuda_cholesky(monkeypatch) -> dict:
-    state = {"failed": False}
+    real_dispatch = gptq_mod.linalg_dispatch
+    state = {"failed": False, "calls": []}
 
-    def flaky(hessian, *args, **kwargs):
-        if hessian.device.type == "cuda" and not state["failed"]:
-            state["failed"] = True
-            raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
-        return REAL_CHOLESKY(hessian, *args, **kwargs)
+    def flaky(name, *args, **kwargs):
+        if name == "cholesky_ex":
+            tensor = args[0]
+            state["calls"].append(tensor.device.type)
+            if tensor.device.type == "cuda" and not state["failed"]:
+                state["failed"] = True
+                raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return real_dispatch(name, *args, **kwargs)
 
-    monkeypatch.setattr(torch.linalg, "cholesky", flaky)
+    monkeypatch.setattr(gptq_mod, "linalg_dispatch", flaky)
     return state
 
 
@@ -144,6 +148,8 @@ def test_qqq_desc_act_cpu_fallback_keeps_permutation_in_sync(
     result = task.quantize(blocksize=BLOCKSIZE)
 
     assert state["failed"] is True
+    assert state["calls"][0] == "cuda"
+    assert "cpu" in state["calls"]
     assert "falling back to CPU" in "\n".join(messages)
 
     expected_g_idx = _expected_g_idx(static_groups)
