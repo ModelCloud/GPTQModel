@@ -12,13 +12,19 @@ from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
 from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
 from ..runtime import DecisionConfig, DecisionMixin, ModelOutput, PreTrainedConfig, Question, can_return_tuple
+from ..runtime.checkpoint_io import CheckpointSidecar
 from .templates import bare_template, readout_template
+
+
+_JUDGE_HEAD = CheckpointSidecar(
+    "head.safetensors", (("proj.weight", "proj.weight"), ("proj.bias", "proj.bias"))
+)
+_READOUT_HEAD = CheckpointSidecar("readout.safetensors", (("weight", "proj.weight"),))
 
 
 class JevConfig(ModelingConfig):
     model_type = "jev"
     sub_configs = {"text_config": SubConfigSpec(AutoConfig, model_type="qwen3_5_text")}
-    extra_files = ("head.safetensors", "readout.safetensors")
     extra_config_files = ("judge_config.json", "calibration.json", "decision_config.json")
 
     def __init__(self, text_config=None, hidden_size=4096, num_verbalizers=24, softcap=None,
@@ -126,6 +132,14 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
             config = JevConfig(text_config=config, hidden_size=config.get_text_config().hidden_size)
         return super()._from_config(config, **kwargs)
 
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        # A combined checkpoint can also use the legacy D3 key.
+        if "weight" in state_dict:
+            state_dict = dict(state_dict)
+            state_dict.setdefault("proj.weight", state_dict.pop("weight"))
+        return state_dict
+
     @classmethod
     def checkpoint_config(cls, path, **kwargs):
         from ....utils.hf import get_config_selection_kwargs
@@ -143,10 +157,12 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
 
         selection = get_config_selection_kwargs(kwargs)
         payload, _ = PreTrainedConfig.get_config_dict(path, **selection)
+        sidecar = None
         if payload.get("model_type") != "jev":
             settings = _legacy_settings(path, selection)
             if settings is None:
                 raise ValueError("Missing decision-head settings")
+            sidecar = _JUDGE_HEAD if "judge_config" in settings else _READOUT_HEAD
             if not isinstance(config, JevConfig):
                 config = JevConfig(text_config=payload, **settings)
             if decision_config is None:
@@ -156,7 +172,9 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
                 config = JevConfig.from_dict(payload)
             if decision_config is None:
                 decision_config = DecisionConfig.from_pretrained(path, **selection)
-        return super().from_pretrained(path, *args, config=config, decision_config=decision_config, **kwargs)
+        return super().from_pretrained(
+            path, *args, config=config, decision_config=decision_config, _checkpoint_sidecar=sidecar, **kwargs
+        )
 
     @can_return_tuple
     def forward(self, input_ids, marks, num_options, question_type_ids, labels=None,

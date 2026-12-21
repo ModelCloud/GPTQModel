@@ -85,6 +85,10 @@ to define the comparison's BPW denominator and account for metadata.
   insertion orders, the real serialized sidecar through the public loader, and
   a valid legacy-only payload as the control. A precedence decision must not
   depend on JSON formatting.
+- For alternative weight sidecars, use the selected checkpoint metadata to
+  choose the file and its tensor paths. Test a directory with both filenames,
+  an absent required sidecar, and an unreadable stale sidecar next to a complete
+  primary checkpoint. Check primary tensor ownership after key mapping.
 - **Only on explicit user request** add a named writer option defaulting to
   `format="safetensors"`, never an environment switch. Cite the request,
   reject unknown formats without fallback, let readers detect the payload,
