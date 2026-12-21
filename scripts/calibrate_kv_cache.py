@@ -18,11 +18,13 @@ reports:
   on CUDA, because that number also contains activations and allocator
   workspace.
 
-The dense estimate is expected to match the measured dense logical payload
-exactly. Retained backing storage can exceed that payload while a cache keeps
-a view into a larger allocation. A policy row makes the gap visible:
-KVCacheEstimate currently only models the dense dtype and does not consume
-TurboQuantConfig / SealKVConfig.
+For full-attention layers the dense estimate is expected to match the measured
+dense logical payload. Sliding-window layers retain window - 1 cached tokens
+while KVCacheEstimate budgets the full window, so their logical payload can be
+one token per sliding layer below the estimate. Retained backing storage can
+exceed that payload while a cache keeps a view into a larger allocation. A
+policy row makes the gap visible: KVCacheEstimate currently only models the
+dense dtype and does not consume TurboQuantConfig / SealKVConfig.
 """
 
 from __future__ import annotations
@@ -276,7 +278,8 @@ def _measure_model(
                 logical, per_layer_logical = _dense_logical_bytes(result_cache)
             else:
                 actual, per_layer = _quant_bytes(result_cache)
-                # Quantized storage accounting already measures the packed payload.
+                # Quantized storage accounting reports the policy's retained
+                # payload, so mirror it instead of synthesizing a dense view.
                 logical, per_layer_logical = actual, per_layer
 
             dense_estimate = estimate.kv_bytes_for(tokens) if estimate is not None else None
