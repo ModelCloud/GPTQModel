@@ -23,8 +23,6 @@ from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
 from tokenizers.trainers import WordLevelTrainer
 from transformers import (
-    AutoConfig,
-    AutoModelForCausalLM,
     PretrainedConfig,
     PreTrainedModel,
     PreTrainedTokenizerFast,
@@ -171,10 +169,41 @@ class TinyParallelCalibrationModel(PreTrainedModel):
         return self.lm_head(text)
 
 
+class _FixtureModelLoader:
+    """Fixture-local loader for a synthetic type with no package-owned port."""
+
+    def __init__(self, config_class, model_class):
+        self._config_class = config_class
+        self._model_class = model_class
+
+    def load_config(self, model_id_or_path, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        return self._config_class.from_pretrained(model_id_or_path, **kwargs)
+
+    def from_config(self, config, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        return self._model_class._from_config(config, **kwargs)
+
+    def from_pretrained(self, model_id_or_path, **kwargs):
+        kwargs.pop("trust_remote_code", None)
+        kwargs.pop("code_revision", None)
+        if kwargs.get("config") is None:
+            kwargs["config"] = self.load_config(model_id_or_path, **kwargs)
+        kwargs.setdefault("use_kernels", False)
+        return self._model_class.from_pretrained(model_id_or_path, **kwargs)
+
+
+_FIXTURE_LOADER = _FixtureModelLoader(
+    TinyParallelCalibrationConfig, TinyParallelCalibrationModel
+)
+
+
 class ParallelCalibrationQModel(BaseQModel):
     """Unknown model type: the tree comes from ``module_tree="auto"``."""
 
-    loader = AutoModelForCausalLM
+    loader = _FIXTURE_LOADER
     layer_modules_strict = False
     module_tree = None
 
@@ -184,16 +213,29 @@ class ParallelCalibrationQModel(BaseQModel):
         return calibration_dataset
 
 
-AutoConfig.register(
-    TinyParallelCalibrationConfig.model_type,
-    TinyParallelCalibrationConfig,
-    exist_ok=True,
-)
-AutoModelForCausalLM.register(
-    TinyParallelCalibrationConfig,
-    TinyParallelCalibrationModel,
-    exist_ok=True,
-)
+def install_fixture_loader(monkeypatch):
+    """Route ``from_pretrained`` config selection through the fixture loader.
+
+    ``BaseQModel.from_pretrained`` resolves the config through
+    ``gptqmodel.models.loader.load_model_config``, which rejects model types
+    without a package-owned port. This synthetic test type has no production
+    port, so select its config through the fixture-local loader instead.
+    """
+
+    import gptqmodel.models.loader as loader_module
+
+    monkeypatch.setattr(
+        loader_module,
+        "load_model_config",
+        lambda model_id_or_path, **kwargs: _FIXTURE_LOADER.load_config(
+            model_id_or_path, **kwargs
+        ),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _use_fixture_loader(monkeypatch):
+    install_fixture_loader(monkeypatch)
 
 
 def _build_fixture(
