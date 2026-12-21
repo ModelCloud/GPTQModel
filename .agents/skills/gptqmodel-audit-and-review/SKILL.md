@@ -96,6 +96,10 @@ and link any corresponding repository issues.
   calibration targets, loop step name and saved keys. A default head can
   hide a consumer that substitutes the role name for the path.
 
+- For [KV cache rollback](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#kv-cache-rollback),
+  check which concrete cache and layer types the port accepts. Verify the
+  injected failure reaches the active runtime after a write and that retry
+  preserves the caller's cache identity.
 - For [tied heads](../gptqmodel-regression-test-design/SKILL.md#tied-embeddings-and-independent-heads),
   trace storage and the resolved snapshot through the split, rollback,
   looper and writer. Look for two distinct parameters sharing bytes.
@@ -153,13 +157,16 @@ and link any corresponding repository issues.
   slot independently. Iterating the rewritten class's declarations can make
   every assertion disappear with the declaration. For initializer changes,
   check which slots still need initialization after a partial load and which
-  already hold checkpoint values. See the
+  already hold checkpoint values. For non-persistent buffers, trace the
+  first read back to the constructor or initializer that supplies the
+  values when template reconstruction fails. See the
   [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
   - every launch's stream and graph-capture safety
   - [empty-input behavior](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
-    including missing gradients masked by an input that requires grad
+    including width rejection before decode, scratch growth with weight
+    size and missing gradients masked by an input that requires grad
   - `SUPPORTS_*` declarations that match the validator
   - guards on the value that is actually persisted after transforms
 

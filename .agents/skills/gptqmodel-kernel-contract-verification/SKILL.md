@@ -93,7 +93,8 @@ Fill every field. Write "n/a" instead of leaving a field out.
    group size, dtype and format the class declares. For MoE paths, also cover
    unequal per-expert row counts and empty experts. For [zero-row linear
    shortcuts](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches),
-   check width rejection, dense decode avoidance and supported gradients.
+   check width rejection before decode or launch, peak scratch as weight
+   size grows, and supported gradients.
    For [attached adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
    verify one update per forward across early returns and tile boundaries.
    For [quantized embeddings](../gptqmodel-regression-test-design/SKILL.md#quantized-embedding-lookups),

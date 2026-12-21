@@ -186,6 +186,9 @@ forward-path hits that discover model geometry or select a module.
      equations and AWQ group assertions in the runtime vocabulary. See
      [parity across a rename](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
      The oracle may import `transformers.models.*` **in tests only**.
+   - **Cache rollback.** For ports that restore caller state on failure,
+     [test the supported cache implementations](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#kv-cache-rollback)
+     through a failed update and retry on the same object.
    - **Module ownership.** When changing a base class, wrapper or registered
      name, check inherited properties and class defaults against the actual
      owner. Exercise token-ID lookup after a supported embedding replacement
@@ -198,7 +201,9 @@ forward-path hits that discover model geometry or select a module.
      fields. See the [released checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
    - **Checkpoint initialization.** When changing a port's initializer or
      its base class, reload both a saved non-default value and a missing key.
-     Check the port's initializer only owns the missing slot. See the
+     Check the port's initializer only owns the missing slot. When changing
+     constructor arguments, verify that a meta load reconstructs the values
+     of non-persistent buffers that depend on them. See the
      [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
    - **Half-precision loads and optional RoPE:** when replacing a backbone,
      check its protected checkpoint values on a half-precision load and retain
