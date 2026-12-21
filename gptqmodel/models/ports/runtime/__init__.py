@@ -49,6 +49,9 @@ from .cache import (
     StaticCache,
     StaticLayer,
     StaticSlidingWindowLayer,
+    cache_layer_kind,
+    cache_layers_restorable,
+    is_exact_cache_class,
 )
 from .chat_templates import _get_template_variables
 from .checkpoint import (
@@ -651,6 +654,7 @@ __all__ = [
     "is_torchvision_greater_or_equal",
     "is_torchvision_v2_available",
     "is_vision_available",
+    "is_exact_cache_class",
     "requires",
     "requires_backends",
     "config_format_version",
@@ -676,6 +680,8 @@ __all__ = [
     "BaseStreamer",
     "Cache",
     "CacheLayerMixin",
+    "cache_layer_kind",
+    "cache_layers_restorable",
     "ClassifierFreeGuidanceLogitsProcessor",
     "CompileConfig",
     "ConfidenceCriteria",

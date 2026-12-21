@@ -9,11 +9,44 @@ import math
 import pytest
 import torch
 from torch.nn import functional as F
-from transformers.cache_utils import DynamicCache, StaticCache
+from transformers.cache_utils import (
+    Cache as FrameworkCache,
+)
+from transformers.cache_utils import (
+    DynamicCache,
+    StaticCache,
+)
+from transformers.cache_utils import (
+    DynamicLayer as FrameworkDynamicLayer,
+)
+from transformers.cache_utils import (
+    DynamicSlidingWindowLayer as FrameworkDynamicSlidingWindowLayer,
+)
+from transformers.cache_utils import (
+    StaticLayer as FrameworkStaticLayer,
+)
 
 from gptqmodel.models.definitions.exaone import ExaOneQModel
 from gptqmodel.models.ports.exaone.configuration_exaone import ExaoneConfig
 from gptqmodel.models.ports.exaone.modeling_exaone import ExaoneForCausalLM
+from gptqmodel.models.ports.runtime import (
+    Cache as PackageCache,
+)
+from gptqmodel.models.ports.runtime import (
+    DynamicCache as PackageDynamicCache,
+)
+from gptqmodel.models.ports.runtime import (
+    DynamicLayer as PackageDynamicLayer,
+)
+from gptqmodel.models.ports.runtime import (
+    DynamicSlidingWindowLayer as PackageDynamicSlidingWindowLayer,
+)
+from gptqmodel.models.ports.runtime import (
+    StaticCache as PackageStaticCache,
+)
+from gptqmodel.models.ports.runtime import (
+    StaticLayer as PackageStaticLayer,
+)
 
 
 ROPE = {
@@ -40,6 +73,35 @@ def tiny_config(**kwargs):
 def tiny_model(**kwargs):
     torch.manual_seed(112)
     return ExaoneForCausalLM(tiny_config(**kwargs)).eval()
+
+
+def cache_family_classes(family):
+    if family == "package":
+        return {
+            "cache": PackageCache,
+            "dynamic": PackageDynamicCache,
+            "static": PackageStaticCache,
+            "dynamic_layer": PackageDynamicLayer,
+            "static_layer": PackageStaticLayer,
+            "sliding_layer": PackageDynamicSlidingWindowLayer,
+        }
+    return {
+        "cache": FrameworkCache,
+        "dynamic": DynamicCache,
+        "static": StaticCache,
+        "dynamic_layer": FrameworkDynamicLayer,
+        "static_layer": FrameworkStaticLayer,
+        "sliding_layer": FrameworkDynamicSlidingWindowLayer,
+    }
+
+
+_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
+    ),
+]
 
 
 def upstream_computation(weights, config, tokens, positions, padding=None, past=None):
@@ -350,18 +412,141 @@ def test_invalid_4d_mask_retry_does_not_mutate_existing_cache(static, implementa
     torch.testing.assert_close(actual.logits, model(ids, use_cache=False).logits[:, 2:], atol=2e-7, rtol=1e-5)
 
 
+@pytest.mark.parametrize("family", ["package", "framework"])
+@pytest.mark.parametrize("cache_kind,setup", [
+    ("dynamic", "lazy"),
+    ("dynamic", "base"),
+    ("dynamic", "preallocated"),
+    ("dynamic", "populated"),
+    ("static", "preallocated"),
+    ("static", "populated"),
+])
+@pytest.mark.parametrize("device", _DEVICES)
+@torch.no_grad()
+def test_prefill_decode_accepts_exact_package_and_framework_caches(device, family, cache_kind, setup):
+    model = tiny_model().to(device)
+    classes = cache_family_classes(family)
+    ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]], device=device)
+    if cache_kind == "static":
+        cache = classes["static"](config=model.config, max_cache_len=8)
+    elif setup == "base":
+        cache = classes["cache"](layer_class_to_replicate=classes["dynamic_layer"])
+    else:
+        cache = classes["dynamic"]() if setup == "lazy" else classes["dynamic"](config=model.config)
+    layers = cache.layers
+    prefix_length = 0
+    pointers = [None] * len(cache.layers)
+    if setup == "populated":
+        prefix_length = 2
+        model(ids[:, :prefix_length], cache=cache, use_cache=True)
+        pointers = [
+            (layer.keys.data_ptr(), layer.values.data_ptr()) if layer.is_initialized else None
+            for layer in cache.layers
+        ]
+    output = model(ids[:, prefix_length:], cache=cache, use_cache=True)
+    assert output.past_key_values is cache
+    assert cache.layers is layers
+    assert cache.get_seq_length() == ids.shape[1]
+    reference = model(ids, use_cache=False)
+    torch.testing.assert_close(output.logits, reference.logits[:, prefix_length:], atol=2e-7, rtol=1e-5)
+    reference_cache = (
+        classes["static"](config=model.config, max_cache_len=8)
+        if cache_kind == "static"
+        else classes["dynamic"](config=model.config)
+    )
+    full = model(ids, cache=reference_cache, use_cache=True)
+    for layer, expected in zip(cache.layers, full.past_key_values.layers, strict=True):
+        torch.testing.assert_close(layer.keys, expected.keys, atol=2e-7, rtol=1e-5)
+        torch.testing.assert_close(layer.values, expected.values, atol=2e-7, rtol=1e-5)
+    if cache_kind == "static" and setup == "populated":
+        assert [
+            (layer.keys.data_ptr(), layer.values.data_ptr()) if layer.is_initialized else None
+            for layer in cache.layers
+        ] == pointers
+
+
+@pytest.mark.parametrize("family", ["package", "framework"])
+@pytest.mark.parametrize("kind", [
+    "container_subclass", "factory_subclass", "factory_kind", "factory_instance", "static_factory",
+    "layer_subclass", "layer_kind", "layer_class", "offloaded",
+])
+@pytest.mark.parametrize("keyword", ["cache", "past_key_values"])
+@pytest.mark.parametrize("device", _DEVICES)
+@torch.no_grad()
+def test_unsupported_cache_rejected_before_first_write(device, family, kind, keyword):
+    model = tiny_model().to(device)
+    classes = cache_family_classes(family)
+    ids = torch.tensor([[1, 7, 9]], device=device)
+
+    class UnknownLayer(classes["dynamic_layer"]):
+        pass
+
+    updates = []
+
+    class CustomCache(classes["dynamic"]):
+        def update(self, key_states, value_states, layer_idx, *args, **kwargs):
+            updates.append(layer_idx)
+            return super().update(key_states, value_states, layer_idx, *args, **kwargs)
+
+    factories = {
+        "factory_subclass": UnknownLayer,
+        "factory_kind": classes["sliding_layer"],
+        "factory_instance": classes["dynamic_layer"](),
+        "static_factory": classes["static_layer"],
+    }
+    if kind in factories:
+        cache = classes["cache"](layer_class_to_replicate=factories[kind])
+    elif kind == "container_subclass":
+        cache = CustomCache(config=model.config)
+    else:
+        cache = classes["dynamic"](config=model.config)
+        if kind == "offloaded":
+            cache.offloading = True
+        else:
+            invalid_layers = {
+                "layer_subclass": UnknownLayer(),
+                "layer_kind": classes["sliding_layer"](sliding_window=4),
+                "layer_class": classes["dynamic_layer"],
+            }
+            cache.layers[0] = invalid_layers[kind]
+    layers = cache.layers
+    factory = cache.layer_class_to_replicate
+    states = [(layer, dict(vars(layer))) for layer in layers]
+    with pytest.raises(ValueError, match="EXAONE supports"):
+        model(ids, **{keyword: cache}, use_cache=True)
+    assert not updates
+    assert cache.layers is layers
+    assert cache.layer_class_to_replicate is factory
+    assert len(cache.layers) == len(states)
+    for layer, (original, state) in zip(cache.layers, states):
+        assert layer is original
+        if not isinstance(layer, type):
+            assert layer.get_seq_length() == 0
+        assert vars(layer).keys() == state.keys()
+        assert all(vars(layer)[key] is value for key, value in state.items())
+
+
+@pytest.mark.parametrize("family", ["package", "framework"])
 @pytest.mark.parametrize("static", [False, True])
 @pytest.mark.parametrize("failure_site", ["decoder", "norm", "head", "loss", "encoding"])
 @pytest.mark.parametrize("prefix_length", [0, 2])
+@pytest.mark.parametrize("device", _DEVICES)
 @torch.no_grad()
-def test_failure_after_cache_writes_rolls_back_and_retries(monkeypatch, static, failure_site, prefix_length):
-    model = tiny_model()
-    ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]])
-    cache = StaticCache(config=model.config, max_cache_len=8) if static else DynamicCache(config=model.config)
+def test_failure_after_cache_writes_rolls_back_and_retries(
+    monkeypatch, device, family, static, failure_site, prefix_length
+):
+    model = tiny_model().to(device)
+    classes = cache_family_classes(family)
+    ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]], device=device)
+    cache = classes["static"](config=model.config, max_cache_len=8) if static else classes["dynamic"](config=model.config)
     if prefix_length:
-        model(ids[:, :prefix_length], past_key_values=cache)
+        model(ids[:, :prefix_length], cache=cache)
+    layers = cache.layers
+    layer_states = [(layer, vars(layer).copy()) for layer in cache.layers]
     before = [(layer.keys.clone(), layer.values.clone()) if layer.is_initialized else None for layer in cache.layers]
     pointers = [(layer.keys.data_ptr(), layer.values.data_ptr()) if layer.is_initialized else None for layer in cache.layers]
+    counters = [layer.cumulative_length.clone() if static else None for layer in cache.layers]
+    counter_pointers = [layer.cumulative_length.data_ptr() if static else None for layer in cache.layers]
     fired = False
 
     def fail_after_write(*args, **kwargs):
@@ -385,13 +570,22 @@ def test_failure_after_cache_writes_rolls_back_and_retries(monkeypatch, static, 
             handles.append(target.register_forward_hook(fail_after_write))
         with pytest.raises(RuntimeError, match="injected after cache write"):
             try:
-                model(ids[:, prefix_length:], past_key_values=cache, labels=ids[:, prefix_length:], return_dict=False)
+                model(ids[:, prefix_length:], cache=cache, labels=ids[:, prefix_length:], return_dict=False)
             finally:
                 for handle in handles:
                     handle.remove()
     assert fired
-    for layer, previous, addresses in zip(cache.layers, before, pointers):
+    assert cache.layers is layers
+    for layer, (original, state), previous, addresses, counter, counter_pointer in zip(
+        cache.layers, layer_states, before, pointers, counters, counter_pointers, strict=True
+    ):
+        assert layer is original
+        assert vars(layer).keys() == state.keys()
+        assert all(vars(layer)[key] is value for key, value in state.items())
         assert layer.get_seq_length() == prefix_length
+        if static:
+            assert layer.cumulative_length.data_ptr() == counter_pointer
+            assert torch.equal(layer.cumulative_length, counter)
         if previous is None:
             assert not layer.is_initialized and layer.keys is None and layer.values is None
         else:
@@ -399,6 +593,33 @@ def test_failure_after_cache_writes_rolls_back_and_retries(monkeypatch, static, 
             assert torch.equal(layer.keys, keys) and torch.equal(layer.values, values)
             if static:
                 assert (layer.keys.data_ptr(), layer.values.data_ptr()) == addresses
-    actual = model(ids[:, prefix_length:], past_key_values=cache)
+    actual = model(ids[:, prefix_length:], cache=cache)
     assert actual.past_key_values is cache
     torch.testing.assert_close(actual.logits, model(ids, use_cache=False).logits[:, prefix_length:], atol=2e-7, rtol=1e-5)
+
+
+@pytest.mark.parametrize("family", ["package", "framework"])
+@pytest.mark.parametrize("static", [False, True])
+@pytest.mark.parametrize("device", _DEVICES)
+@torch.no_grad()
+def test_deprecated_past_key_values_keyword_still_guards_rollback(device, family, static):
+    model = tiny_model().to(device)
+    classes = cache_family_classes(family)
+    ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]], device=device)
+    cache = classes["static"](config=model.config, max_cache_len=8) if static else classes["dynamic"](config=model.config)
+    model(ids[:, :2], past_key_values=cache)
+    before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
+
+    def fail_after_write(*args, **kwargs):
+        assert cache.layers[0].get_seq_length() == 4
+        raise RuntimeError("injected after cache write")
+
+    handle = model.transformer.h[1].self_attn.attention.out.register_forward_hook(fail_after_write)
+    try:
+        with pytest.raises(RuntimeError, match="injected after cache write"):
+            model(ids[:, 2:], past_key_values=cache, return_dict=False)
+    finally:
+        handle.remove()
+    for layer, (keys, values) in zip(cache.layers, before, strict=True):
+        assert layer.get_seq_length() == 2
+        assert torch.equal(layer.keys, keys) and torch.equal(layer.values, values)

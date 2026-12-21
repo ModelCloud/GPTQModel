@@ -12,6 +12,7 @@ as the corresponding package class.
 
 from __future__ import annotations
 
+import sys
 from abc import ABC, ABCMeta, abstractmethod
 from collections import UserDict, defaultdict
 from collections.abc import Iterable
@@ -52,8 +53,6 @@ def _framework_counterpart(instance):
     instances, including model-specific subclasses, accepted there without
     importing Transformers eagerly.
     """
-    import sys
-
     instance_cls = type(instance)
     module = sys.modules.get(_FRAMEWORK_CACHE_MODULE)
     if module is None:
@@ -64,6 +63,25 @@ def _framework_counterpart(instance):
         if isinstance(counterpart, type) and counterpart.__module__ == _FRAMEWORK_CACHE_MODULE:
             return counterpart
     return instance_cls
+
+
+def _is_exact_framework_class(candidate: type, name: str) -> bool:
+    framework_module = sys.modules.get(_FRAMEWORK_CACHE_MODULE)
+    if framework_module is None:
+        return False
+    return vars(framework_module).get(name) is candidate
+
+
+def is_exact_cache_class(value, package_cls) -> bool:
+    """Return whether ``value`` is exactly ``package_cls`` or its loaded framework counterpart.
+
+    Rollback guards need exact type identity rather than the broader subclass
+    compatibility that ``_CacheCompatMeta`` provides for generation.
+    Transformers stays optional: framework classes are only matched when
+    ``transformers.cache_utils`` is already loaded.
+    """
+    candidate = value if isinstance(value, type) else type(value)
+    return candidate is package_cls or _is_exact_framework_class(candidate, package_cls.__name__)
 
 
 class _FrameworkCacheCompat:
@@ -1803,6 +1821,63 @@ class DummyLayer(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
     def get_max_length(self):
         # DummyLayer does not have a max length, so return -1
         return -1
+
+
+# Exact package-owned cache layer classes and the mutation kind a rollback
+# guard can rely on. Model-specific subclasses are intentionally absent: their
+# update semantics are not guaranteed to match a runtime class. Framework
+# counterparts are resolved lazily by name from an already-loaded
+# ``transformers.cache_utils`` module in ``cache_layer_kind``.
+_LAYER_KIND_BY_CLASS = {
+    DynamicLayer: "dynamic",
+    DynamicSlidingWindowLayer: "dynamic_sliding_window",
+    DynamicCompressedLayer: "dynamic_compressed",
+    DynamicSlidingWindowCompressedLayer: "dynamic_sliding_window_compressed",
+    StaticLayer: "static",
+    StaticSlidingWindowLayer: "static_sliding_window",
+    StaticCompressedLayer: "static_compressed",
+    StaticSlidingWindowCompressedLayer: "static_sliding_window_compressed",
+    QuantoQuantizedLayer: "quanto_quantized",
+    HQQQuantizedLayer: "hqq_quantized",
+    Fp8QuantizedLayer: "fp8_quantized",
+    LinearAttentionLayer: "linear_attention",
+    LinearAttentionAndFullAttentionLayer: "linear_attention_and_full_attention",
+    LinearAttentionAndSlidingWindowAttentionLayer: "linear_attention_and_sliding_window_attention",
+    LinearAttentionAndStaticFullAttentionLayer: "linear_attention_and_static_full_attention",
+    LinearAttentionAndStaticSlidingWindowAttentionLayer: "linear_attention_and_static_sliding_window_attention",
+    DummyLayer: "dummy",
+}
+_LAYER_CLASS_BY_NAME = {cls.__name__: cls for cls in _LAYER_KIND_BY_CLASS}
+
+
+def cache_layer_kind(layer_or_type) -> str | None:
+    """Return the exact rollback kind for a package or loaded framework cache layer.
+
+    Accepts a layer class (for a lazy cache factory) or a live layer instance.
+    Subclasses and unloaded framework classes are not qualified and return
+    ``None``.
+    """
+    candidate = layer_or_type if isinstance(layer_or_type, type) else type(layer_or_type)
+    package_cls = _LAYER_CLASS_BY_NAME.get(candidate.__name__)
+    if package_cls is None:
+        return None
+    if candidate is not package_cls and not _is_exact_framework_class(candidate, package_cls.__name__):
+        return None
+    return _LAYER_KIND_BY_CLASS[package_cls]
+
+
+def cache_layers_restorable(cache, kinds, *, lazy_kinds=None) -> bool:
+    """Check live layer instances and the class used to construct any lazy layers.
+
+    Pass ``lazy_kinds`` when some live layer kinds require constructor arguments.
+    """
+    factory = cache.layer_class_to_replicate
+    if factory is not None:
+        if lazy_kinds is None:
+            lazy_kinds = kinds
+        if not isinstance(factory, type) or cache_layer_kind(factory) not in lazy_kinds:
+            return False
+    return all(cache_layer_kind(type(layer)) in kinds for layer in cache.layers)
 
 
 # Mappings from layer_type to layer cache class
