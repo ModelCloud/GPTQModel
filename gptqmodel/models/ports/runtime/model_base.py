@@ -293,6 +293,11 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
                 f"{self.__class__.__name__} does not support flex_attention. "
                 'Use `attn_implementation="eager"` or `"sdpa"`.'
             )
+        if backend == "sdpa" and not self._supports_sdpa:
+            raise ValueError(
+                f"{self.__class__.__name__} does not support scaled_dot_product_attention (sdpa). "
+                'Use `attn_implementation="eager"`.'
+            )
 
         return attn_implementation
 
