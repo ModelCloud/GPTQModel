@@ -67,13 +67,6 @@ from ..adapter.remote import configure_explicit_remote_adapter, resolve_checkpoi
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ..nn_modules.qlinear import BaseQuantLinear, GPTQQuantLinear, checkpoint_qzeros_layout
-from ..nn_modules.qlinear.allspark import AllSparkLinear
-from ..nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
-from ..nn_modules.qlinear.exllamav2 import ExllamaV2Linear
-from ..nn_modules.qlinear.fitq import FITQLinear
-from ..nn_modules.qlinear.fp8 import TorchFP8Linear
-from ..nn_modules.qlinear.tetra_torch import TetraLinear
-from ..nn_modules.qlinear.vptq_torch import VPTQLinear
 from ..quantization import QuantizeConfig
 from ..quantization.config import (
     FORMAT,
@@ -4622,9 +4615,14 @@ def ModelLoader(cls):
                     qcfg.runtime_format = FORMAT.GPTQ_V2
 
         kernel_limits = _UNSHARDED_KERNELS.get(backend)
+        is_exllamav2_kernel = False
+        if kernel_limits is not None and backend == BACKEND.MARLIN and format_code != FORMAT.MARLIN:
+            from ..nn_modules.qlinear.exllamav2 import ExllamaV2Linear
+
+            is_exllamav2_kernel = preload_qlinear_kernel == ExllamaV2Linear
         if kernel_limits is not None and (
                 backend != BACKEND.MARLIN
-                or preload_qlinear_kernel == ExllamaV2Linear
+                or is_exllamav2_kernel
                 or format_code == FORMAT.MARLIN):
             kernel_name, half_only = kernel_limits
             if is_sharded:
@@ -4659,6 +4657,13 @@ def ModelLoader(cls):
             BACKEND.GPTQ_BITBLAS,
             BACKEND.AWQ_BITBLAS,
         ]:
+            from ..nn_modules.qlinear.allspark import AllSparkLinear
+            from ..nn_modules.qlinear.allspark_awq import AllSparkAwqLinear
+            from ..nn_modules.qlinear.fitq import FITQLinear
+            from ..nn_modules.qlinear.fp8 import TorchFP8Linear
+            from ..nn_modules.qlinear.tetra_torch import TetraLinear
+            from ..nn_modules.qlinear.vptq_torch import VPTQLinear
+
             keep_in_fp32_modules = []
             fp32_bf16_buffer_names = []
             packed_fp8_buffer_dtypes = {}

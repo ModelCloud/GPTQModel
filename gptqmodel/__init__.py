@@ -482,7 +482,6 @@ from .models import (
     get_best_device,
 )
 from .models.auto import ASCII_LOGO, TRANSFORMERS_VERSION
-from .nn_modules.qlinear.ftq import FTQGroupedLinear, FTQLinear
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     ADMMQConfig,
@@ -548,4 +547,26 @@ log.info(
         transformers_version=TRANSFORMERS_VERSION,
         torch_version=torch.__version__,
     ),
+)
+
+
+_LAZY_EXPORTS = ("FTQGroupedLinear", "FTQLinear")
+
+
+def __getattr__(name: str):
+    if name in _LAZY_EXPORTS:
+        from .nn_modules.qlinear import ftq
+
+        value = getattr(ftq, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
+
+
+__all__ = sorted(
+    {name for name in globals() if not name.startswith("_")} | set(_LAZY_EXPORTS)
 )

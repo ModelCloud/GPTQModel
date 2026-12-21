@@ -40,10 +40,6 @@ from ..nn_modules.qlinear._fused_train_state import (
     QZEROS_FORMAT_BUFFER,
     ensure_cpu_inference_layout,
 )
-from ..nn_modules.qlinear.fp4 import TorchFP4Linear
-from ..nn_modules.qlinear.fp8 import TorchFP8Linear
-from ..nn_modules.qlinear.lookahead import configure_default_lookahead
-from ..nn_modules.qlinear.torch import TorchLinear
 from ..quantization.awq.fold_rules import (
     DROP,
     RAISE,
@@ -5192,7 +5188,7 @@ class BaseQModel(nn.Module):
         self,
         # eora adapter generation needs config Lora(rank=1, path='lora.safetensors')
         adapter: Adapter,
-        quantized_modules: Dict[str, TorchLinear],
+        quantized_modules: Dict[str, BaseQuantLinear],
         calibration: CalibrationConfig,
         tokenizer: Optional[PreTrainedTokenizerBase] = None,
     ):
@@ -6005,6 +6001,9 @@ class BaseQModel(nn.Module):
     def _auto_configure_lookahead(self) -> None:
         if not isinstance(self.model, nn.Module):
             return
+
+        from ..nn_modules.qlinear.lookahead import configure_default_lookahead
+        from ..nn_modules.qlinear.torch import TorchLinear
 
         quant_modules = [module for module in self.model.modules() if isinstance(module, TorchLinear)]
         if not quant_modules:
@@ -7903,6 +7902,8 @@ class BaseQModel(nn.Module):
     ) -> Optional[nn.Module]:
         """Rebuild one linear submodule as a TorchFP8Linear forward wrapper."""
 
+        from ..nn_modules.qlinear.fp8 import TorchFP8Linear
+
         if not isinstance(target_submodule, nn.Linear):
             return None
         if any(name in self._decoder_declared_floatx_format() for name in ("mxfp8", "nvfp8")):
@@ -8012,6 +8013,8 @@ class BaseQModel(nn.Module):
         target_dtype: torch.dtype,
     ) -> Optional[nn.Module]:
         """Rebuild one linear submodule as a native NVFP4 forward wrapper."""
+
+        from ..nn_modules.qlinear.fp4 import TorchFP4Linear
 
         if not isinstance(target_submodule, nn.Linear):
             return None
