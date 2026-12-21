@@ -281,6 +281,11 @@ class DynamicSlidingWindowLayer(DynamicLayer):
         super().lazy_initialization(key_states, value_states)
         self._sliding_window_tensor = self._sliding_window_tensor.to(self.device)
 
+    @staticmethod
+    def _empty_states(states: torch.Tensor) -> torch.Tensor:
+        """Return an empty sequence tensor without aliasing a larger allocation."""
+        return states.new_empty((*states.shape[:-2], 0, states.shape[-1]))
+
     def update(
         self, key_states: torch.Tensor, value_states: torch.Tensor, *args, **kwargs
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -304,9 +309,14 @@ class DynamicSlidingWindowLayer(DynamicLayer):
         full_key_states = torch.cat([self.keys, key_states], dim=-2)
         full_value_states = torch.cat([self.values, value_states], dim=-2)
         # Only cache the last `self.sliding_window - 1` tokens (or all of them if lower than that)
+        retained = max(self.sliding_window - 1, 0)
         if not self.record_past:
-            self.keys = full_key_states[:, :, -self.sliding_window + 1 :, :]
-            self.values = full_value_states[:, :, -self.sliding_window + 1 :, :]
+            if retained == 0:
+                self.keys = self._empty_states(full_key_states)
+                self.values = self._empty_states(full_value_states)
+            else:
+                self.keys = full_key_states[:, :, -retained:, :]
+                self.values = full_value_states[:, :, -retained:, :]
             # Return the full states
             return full_key_states, full_value_states
         # If we record the past, we keep them all for now, and they'll be restricted to the window size in `crop`
@@ -317,7 +327,9 @@ class DynamicSlidingWindowLayer(DynamicLayer):
             # similar to the non-past case should be enough. However, in case several `forward` are run in a row without calling `crop`
             # in-between (as is the case in some assisted decoding method, where the assistant itself calls `generate` with a past-aware
             # Cache), we need to slice to only return the necesary states that are advertized to the mask by `get_mask_sizes`
-            num_visible = self.sliding_window - 1 + key_states.shape[-2]
+            num_visible = retained + key_states.shape[-2]
+            if num_visible == 0:
+                return full_key_states[:, :, :0, :], full_value_states[:, :, :0, :]
             return full_key_states[:, :, -num_visible:, :], full_value_states[:, :, -num_visible:, :]
 
     def get_mask_sizes(self, query_length: int) -> tuple[int, int]:
@@ -358,15 +370,24 @@ class DynamicSlidingWindowLayer(DynamicLayer):
                     "Once the sliding window size has been reached, `DynamicSlidingWindowLayer` can only be cropped by passing a "
                     "negative int, to specify how many tokens to remove"
                 )
+            retained = max(self.sliding_window - 1, 0)
             # In this case, simply restrict the size back to sliding window without cropping
             if tokens_to_remove == 0:
-                self.keys = self.keys[:, :, -self.sliding_window + 1 :, :]
-                self.values = self.values[:, :, -self.sliding_window + 1 :, :]
+                if retained == 0:
+                    self.keys = self._empty_states(self.keys)
+                    self.values = self._empty_states(self.values)
+                else:
+                    self.keys = self.keys[:, :, -retained:, :]
+                    self.values = self.values[:, :, -retained:, :]
             # In this case, we crop and restrict the size back to the sliding window if still larger
             else:
                 tokens_to_remove = abs(tokens_to_remove)
-                self.keys = self.keys[:, :, -self.sliding_window + 1 - tokens_to_remove : -tokens_to_remove, :]
-                self.values = self.values[:, :, -self.sliding_window + 1 - tokens_to_remove : -tokens_to_remove, :]
+                if retained == 0:
+                    self.keys = self._empty_states(self.keys)
+                    self.values = self._empty_states(self.values)
+                else:
+                    self.keys = self.keys[:, :, -retained - tokens_to_remove : -tokens_to_remove, :]
+                    self.values = self.values[:, :, -retained - tokens_to_remove : -tokens_to_remove, :]
                 self.cumulative_length = self.cumulative_length - tokens_to_remove
 
         # If we did not reach the sliding window, we can do the same as for a full attention layer
