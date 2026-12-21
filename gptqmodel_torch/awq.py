@@ -11,7 +11,12 @@ from functools import partial
 
 import torch
 
-from .decode_dtype import decode_dtype_for_extremes, scale_magnitude_extremes
+from .decode_dtype import (
+    decode_dtype_for_activation,
+    decode_dtype_for_extremes,
+    minimum_decode_dtype,
+    scale_magnitude_extremes,
+)
 from .nn import fixed_row_projection, linear_with_checkpoint_bias
 
 
@@ -353,16 +358,37 @@ def dequantize_gemm(qweight, qzeros, scales, bits, group_size, *, shifts=None, t
     return weight
 
 
-def awq_decode_dtype(scales, bits):
-    """Choose a range-safe decode without changing the checkpoint tensor."""
+def awq_decode_dtype(scales, bits, activation_dtype=None):
+    """Choose a range-safe decode without changing the checkpoint tensor.
+
+    When ``activation_dtype`` is supplied, the decode also preserves the
+    stored scale values for that activation: an activation wider than the
+    scales decodes at its own precision, and a half activation that cannot
+    hold every stored scale value exactly promotes to FP32. A range-only
+    caller that omits ``activation_dtype`` keeps the historical scale-dtype
+    choice.
+    """
+
+    if not isinstance(scales, torch.Tensor):
+        return (
+            activation_dtype
+            if activation_dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+            else torch.float32
+        )
     if scales.dtype == torch.float64:
         return torch.float64
+    if activation_dtype == torch.float64:
+        return torch.float64
+    if scales.numel() == 0 or scales.device.type == "meta":
+        return minimum_decode_dtype(scales.dtype, activation_dtype, lambda _dtype: True)
     if torch.compiler.is_compiling() or (
         scales.device.type == "cuda" and torch.cuda.is_current_stream_capturing()
     ):
         # A stateless projection may be captured without prepared metadata.
         # Use a conservative dtype without reading a device scalar.
         return torch.float32 if scales.dtype == torch.float16 else torch.float64
+    if activation_dtype is not None:
+        return decode_dtype_for_activation(scales, scales.dtype, bits, activation_dtype)
     return decode_dtype_for_extremes(scale_magnitude_extremes(scales), scales.dtype, bits)
 
 
@@ -391,7 +417,7 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
     ):
         return x.new_empty((*x.shape[:-1], columns))
     if decode_dtype is None:
-        decode_dtype = awq_decode_dtype(scales, bits)
+        decode_dtype = awq_decode_dtype(scales, bits, activation_dtype=x.dtype)
     if x.device.type == "mps" and decode_dtype == torch.float64:
         # MPS has no FP64 arithmetic. A checkpoint that exceeds even the
         # FP32 weight range needs a call-local CPU decode and projection.
@@ -405,6 +431,7 @@ def awq_linear(x, qweight, qzeros, scales, *, bits, group_size, bias=None, row_t
         x.device.type == "cuda" and torch.version.hip is None
         and x.dtype == weight.dtype and x.dtype in (torch.float16, torch.bfloat16)
         and not torch.is_autocast_enabled("cuda")
+        and (bias is None or bias.dtype != torch.float64)
     ):
         # CUDA can split the reduction and round each partial sum in the output dtype.
         # The FP32-output operators have no autograd formula, so keep the existing

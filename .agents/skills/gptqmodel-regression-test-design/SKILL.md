@@ -688,6 +688,21 @@ payload bound can send both boundary cases to the wide path. Use a separate
 in-range payload for the fast-path control, as in the
 [BF16 block-decode tests](../../../tests/test_fp8_block_bf16_range.py).
 
+#### Mixed scale and activation precision
+
+When a packed decoder's stored scale dtype can differ from the activation
+dtype, test every supported scale/activation pair and require the standalone
+and integrated paths to choose the same decode dtype. Include a scale value
+that round-trips through the activation dtype exactly and its nearest inexact
+neighbor; a range-only check accepts the lossy neighbor. When the activation is
+wider than the scales, require decoding at the activation precision. Compare
+both paths with an independent wide oracle and keep a separate range-overflow
+case for the FP32/FP64 fallback.
+
+Call the full forward on each runtime with a low bit that would disappear if
+the input were rounded before decode dtype selection. Use a fresh module per
+activation dtype as required by the [forward dtype contract](../../../contracts/kernel/forward-dtype.md).
+
 ## Make coverage executable and report it honestly
 
 The PR's validation table must name: invariant/trigger, test node, red evidence,

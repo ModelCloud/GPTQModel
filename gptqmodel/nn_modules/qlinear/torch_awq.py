@@ -140,6 +140,10 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         module._decode_range_key = None
         module._decode_range_fits = True
         module._decode_range_fits_by_dtype = {}
+        module._decode_exact_key = None
+        module._decode_exact_fits = True
+        module._decode_exact_fits_by_dtype = {}
+        module._decode_exact_fits_by_dtype_key = None
 
     def post_init(self):
         # `scales` and `bias` keep the precision they were loaded with. The
@@ -369,7 +373,11 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
             return out
 
         input_dtype = x.dtype
-        compute_dtype = input_dtype if input_dtype in (torch.float16, torch.bfloat16) else torch.float16
+        compute_dtype = (
+            input_dtype
+            if input_dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+            else torch.float16
+        )
         original_shape = x.shape[:-1] + (self.out_features,)
         device = x.device
         x_flat = x.reshape(-1, x.shape[-1])
@@ -394,17 +402,13 @@ class AwqTorchLinear(AwqDecodeRangeMixin, AWQuantLinear):
         # before the stored bias cancels it: an exact 1 comes back as 0. The
         # wide epilogue disables autocast for this call only and restores the
         # caller's context (#5753).
-        wide_autocast_bias = (
-            bias is not None
-            and x_flat.dtype in (torch.float16, torch.bfloat16)
-            and autocast_active(x_flat.device.type)
-        )
-        if weight.dtype == x_flat.dtype and not wide_autocast_bias:
+        half_compute = compute_dtype in (torch.float16, torch.bfloat16)
+        wide_autocast_bias = bias is not None and half_compute and autocast_active(device.type)
+        if half_compute and weight.dtype == compute_dtype and not wide_autocast_bias:
             output = matmul_fp32_reduce(x_flat, weight, bias=bias)
         else:
-            # Wide decode: promote the activation for this call, accumulate in
-            # FP32, add the stored bias there, and round once at the output.
-            # The reconstructed weight stays call-local.
+            # Reduce in FP32 or FP64 with the stored bias before rounding to
+            # the activation dtype. The reconstructed weight stays call-local.
             output = linear_wide_bias(x_flat, weight.t(), bias)
 
         if self.adapter:

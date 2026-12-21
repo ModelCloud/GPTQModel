@@ -149,6 +149,19 @@ The weight fits, but the first product overflows FP32 before cancellation.
 Include a unit-scale channel in the same output tile. Compare both channels
 exactly after rounding the FP64 result once to BF16.
 
+## Mixed scale and activation precision
+
+A decoder must not narrow stored scales into the activation dtype unless every
+stored scale value round-trips through that dtype exactly. A range check alone
+accepts a lossy cast, for example BF16 scales with FP16 activations or FP32
+scales with half activations. When the activation is wider than the stored
+scales, decode at the activation precision rather than the scale dtype.
+
+Test every supported scale/activation dtype pair with an exactly representable
+scale and its nearest inexact neighbor, and require the standalone and
+integrated entry points to select the same decode dtype and match an independent
+wide oracle. Keep the range-safe FP32/FP64 fallback as a separate case.
+
 ## Acceptance limits
 
 - **Quantization:** Packed codes, indices, and other discrete outputs must match
