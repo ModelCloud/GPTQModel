@@ -15,7 +15,7 @@ from ..looper.loop_processor import (
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
-from ..nn_modules.qlinear.torch import TorchLinear
+from ..nn_modules.qlinear import BaseQuantLinear
 from ..quantization.config import CalibrationConfig
 from ..utils.logger import setup_logger
 
@@ -31,7 +31,7 @@ class DequantizeProcessor(LoopProcessor):
 
     def __init__(
         self,
-        quantized_modules: Dict[str, TorchLinear],
+        quantized_modules: Dict[str, BaseQuantLinear],
         forward: Optional[ForwardConfig] = None,
         qcfg=None,
     ):

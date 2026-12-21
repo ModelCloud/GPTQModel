@@ -104,12 +104,61 @@ def test_ftq_linear_exports_resolve_lazily():
             assert gptqmodel.FTQLinear is FTQLinear
             assert gptqmodel.FTQGroupedLinear is FTQGroupedLinear
 
+            namespace = {}
+            exec("from gptqmodel import *", namespace)
+            assert namespace["FTQLinear"] is FTQLinear
+            assert namespace["FTQGroupedLinear"] is FTQGroupedLinear
+
             try:
                 gptqmodel._missing_export_probe
             except AttributeError:
                 pass
             else:
                 raise AssertionError("missing package attribute should raise AttributeError")
+            """
+        )
+    )
+
+
+def test_auto_torch_linear_export_is_discoverable_and_lazy():
+    _assert_ok(
+        _run(
+            """
+            import sys
+            from gptqmodel.models import auto
+
+            kernel = "gptqmodel.nn_modules.qlinear.torch"
+            assert kernel not in sys.modules
+            assert "TorchLinear" in dir(auto)
+            assert kernel not in sys.modules
+
+            namespace = {}
+            exec("from gptqmodel.models.auto import *", namespace)
+            from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+
+            assert namespace.get("TorchLinear") is TorchLinear
+            assert auto.TorchLinear is TorchLinear
+            assert namespace["GPTQModel"] is auto.GPTQModel
+            """
+        )
+    )
+
+
+def test_eora_type_hints_resolve_without_loading_torch_linear():
+    _assert_ok(
+        _run(
+            """
+            import sys
+            from typing import get_args, get_type_hints
+
+            from gptqmodel.models.base import BaseQModel
+            from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+
+            hints = get_type_hints(BaseQModel._eora_generate)
+            key_type, module_type = get_args(hints["quantized_modules"])
+            assert key_type is str
+            assert issubclass(module_type, BaseQuantLinear)
+            assert "gptqmodel.nn_modules.qlinear.torch" not in sys.modules
             """
         )
     )

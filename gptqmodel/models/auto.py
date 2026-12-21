@@ -50,7 +50,8 @@ if 'CUDA_VISIBLE_DEVICES' in os.environ and 'ROCR_VISIBLE_DEVICES' in os.environ
 
 import os.path  # noqa: E402
 from os.path import isdir, join  # noqa: E402
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union  # noqa: E402
+from typing import TYPE_CHECKING as _TYPE_CHECKING  # noqa: E402
+from typing import Any, Dict, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
 from .ports.runtime import PreTrainedConfig, PreTrainedTokenizerBase  # noqa: E402
@@ -388,8 +389,8 @@ from .definitions.xlstm import xLSTMQModel  # noqa: E402
 from .definitions.zaya import ZayaQModel  # noqa: E402
 
 
-if TYPE_CHECKING:
-    from ..nn_modules.qlinear.torch import TorchLinear
+if _TYPE_CHECKING:
+    from ..nn_modules.qlinear.torch import TorchLinear as TorchLinear
 
 
 def __getattr__(name: str):
@@ -399,6 +400,10 @@ def __getattr__(name: str):
         globals()[name] = TorchLinear
         return TorchLinear
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | {"TorchLinear"})
 
 
 MODEL_MAP = {
@@ -1747,3 +1752,6 @@ class GPTQModel:
                 tokenizer=tokenizer,
             )
             return
+
+
+__all__ = sorted({name for name in globals() if not name.startswith("_")} | {"TorchLinear"})

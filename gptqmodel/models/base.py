@@ -224,7 +224,6 @@ if TYPE_CHECKING:
     from ..looper.named_module import NamedModule
     from ..measure.config import MeasureConfig
     from ..measure.report import MeasurementReport
-    from ..nn_modules.qlinear.torch import TorchLinear
     from .fusion import FusionPlanner
 
 
@@ -5189,7 +5188,7 @@ class BaseQModel(nn.Module):
         self,
         # eora adapter generation needs config Lora(rank=1, path='lora.safetensors')
         adapter: Adapter,
-        quantized_modules: Dict[str, TorchLinear],
+        quantized_modules: Dict[str, BaseQuantLinear],
         calibration: CalibrationConfig,
         tokenizer: Optional[PreTrainedTokenizerBase] = None,
     ):
