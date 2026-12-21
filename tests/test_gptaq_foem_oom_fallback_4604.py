@@ -41,7 +41,6 @@ ALLOC_FAILURE = (
     "hipsolver error: HIPSOLVER_STATUS_ALLOC_FAILED, "
     "when calling `hipsolverDnSpotrf(...)`"
 )
-REAL_CHOLESKY = torch.linalg.cholesky
 REAL_TRIU = torch.Tensor.triu
 
 
@@ -115,15 +114,20 @@ def _task(
 
 
 def _fail_first_cuda_cholesky(monkeypatch) -> dict:
-    state = {"failed": False}
+    real_dispatch = gptq_mod.linalg_dispatch
+    state = {"failed": False, "cholesky_devices": []}
 
-    def flaky(hessian, *args, **kwargs):
-        if hessian.device.type == "cuda" and not state["failed"]:
-            state["failed"] = True
-            raise RuntimeError(ALLOC_FAILURE)
-        return REAL_CHOLESKY(hessian, *args, **kwargs)
+    def flaky(name, *args, **kwargs):
+        if name == "cholesky_ex":
+            tensor = args[0]
+            device_type = tensor.device.type
+            state["cholesky_devices"].append(device_type)
+            if device_type == "cuda" and not state["failed"]:
+                state["failed"] = True
+                raise RuntimeError(ALLOC_FAILURE)
+        return real_dispatch(name, *args, **kwargs)
 
-    monkeypatch.setattr(torch.linalg, "cholesky", flaky)
+    monkeypatch.setattr(gptq_mod, "linalg_dispatch", flaky)
     return state
 
 
@@ -182,6 +186,8 @@ def test_hessian_inverse_oom_retries_on_cpu(
     result = task.quantize(blocksize=BLOCKSIZE)
 
     assert state["failed"] is True
+    assert state["cholesky_devices"][0] == "cuda"
+    assert "cpu" in state["cholesky_devices"]
     assert "falling back to CPU" in "\n".join(messages)
     _assert_matches_host_reference(result, reference)
 
@@ -207,6 +213,8 @@ def test_ungrouped_desc_act_retry_keeps_host_numerics(
     result = task.quantize(blocksize=BLOCKSIZE)
 
     assert state["failed"] is True
+    assert state["cholesky_devices"][0] == "cuda"
+    assert "cpu" in state["cholesky_devices"]
     _assert_matches_host_reference(result, reference)
 
 
