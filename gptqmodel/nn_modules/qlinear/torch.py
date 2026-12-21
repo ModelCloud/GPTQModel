@@ -920,12 +920,18 @@ class TorchLinear(PackableQuantLinear):
         if self._can_use_rocm_gemv(x):
             from ..triton_utils.gptq_gemv import gptq_gemv
 
-            out_dtype = self._fused_bias_out_dtype(x)
+            kernel_bias = self._fused_kernel_bias(x)
+            out_dtype = (
+                None if kernel_bias is not None else self._fused_bias_out_dtype(x)
+            )
             out = gptq_gemv(
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
                 out_dtype=out_dtype, bits=self.bits, input_scale=input_scale,
+                bias=kernel_bias,
             )
-            out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
+            if kernel_bias is None:
+                out = self._apply_fused_bias(out, x, wide=out.dtype != x.dtype)
+            out = out.reshape(out_shape)
             if self.adapter:
                 out = self.adapter.apply(x=x, out=out)
             return out
@@ -933,14 +939,20 @@ class TorchLinear(PackableQuantLinear):
         if self._can_use_rocm_gemm(x):
             from ..triton_utils.gptq_gemm import gptq_gemm
 
-            out_dtype = self._fused_bias_out_dtype(x)
+            kernel_bias = self._fused_kernel_bias(x)
+            out_dtype = (
+                None if kernel_bias is not None else self._fused_bias_out_dtype(x)
+            )
             out = gptq_gemm(
                 x, self.qweight, self.scales, self.qzeros, self.g_idx,
                 out_dtype=out_dtype, bits=self.bits,
                 uniform_group=self._gptq_gemm_uniform_group_for_current_g_idx(),
                 input_scale=input_scale,
+                bias=kernel_bias,
             )
-            out = self._apply_fused_bias(out, x, wide=out_dtype is not None).reshape(out_shape)
+            if kernel_bias is None:
+                out = self._apply_fused_bias(out, x, wide=out.dtype != x.dtype)
+            out = out.reshape(out_shape)
             if self.adapter:
                 out = self.adapter.apply(x=x, out=out)
             return out
@@ -1066,6 +1078,22 @@ class TorchLinear(PackableQuantLinear):
         # ``out`` is FP32 for a wide epilogue; an FP16/BF16/FP32 bias widens
         # in-register instead of copying a full FP32 bias every forward.
         return (out + fp32_bias_operand(bias)).to(x.dtype)
+
+    def _fused_kernel_bias(self, x: torch.Tensor) -> Optional[torch.Tensor]:
+        """Return a 1-D floating bias the fused kernels can add in-register."""
+        bias = self.bias
+        if bias is None:
+            return None
+        if bias.device != x.device:
+            bias = bias.to(device=x.device)
+        if bias.dim() == 1 and bias.shape[0] == self.out_features and bias.dtype in (
+            torch.float16,
+            torch.bfloat16,
+            torch.float32,
+            torch.float64,
+        ):
+            return bias
+        return None
 
     def _can_use_rocm_gemv(self, x: torch.Tensor) -> bool:
         if not self._rocm_gemv_enabled:

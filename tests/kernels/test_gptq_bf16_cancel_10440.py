@@ -16,6 +16,7 @@ import torch
 
 pytest.importorskip("triton")
 
+import gptqmodel.nn_modules.triton_utils.gptq_gemm as gptq_gemm_module  # noqa: E402
 from gptqmodel.nn_modules.qlinear import _numeric_triton as numeric_triton  # noqa: E402
 from gptqmodel.nn_modules.qlinear import _numeric_triton_fallback as numeric_fallback  # noqa: E402
 from gptqmodel.nn_modules.qlinear._numerics import (  # noqa: E402
@@ -50,14 +51,14 @@ def _row(rows, positions=(0, 1, 511), dtype=torch.bfloat16, residual=0.25):
     return x
 
 
-def _source(out_features, mixed=False, bias=False):
+def _source(out_features, mixed=False, bias=False, weight_value=4.0):
     linear = torch.nn.Linear(N, out_features, bias=bias)
     with torch.no_grad():
         if mixed:
             linear.weight[: out_features // 2].fill_(4.0)
             linear.weight[out_features // 2 :].fill_(1.0)
         else:
-            linear.weight.fill_(4.0)
+            linear.weight.fill_(weight_value)
         if bias:
             linear.bias.zero_()
     return linear
@@ -78,6 +79,8 @@ def _gptq_module(
     zero=8.0,
     desc_act=False,
     mixed=False,
+    bias=None,
+    weight_value=4.0,
     out_features=N,
     g_idx_transform=None,
 ):
@@ -88,12 +91,20 @@ def _gptq_module(
         desc_act=desc_act,
         in_features=N,
         out_features=out_features,
-        bias=False,
+        bias=bias is not None,
         pack_dtype=torch.int32,
         compile=False,
         format=FORMAT.GPTQ_V2,
     )
-    linear = _source(out_features, mixed=mixed)
+    linear = _source(
+        out_features,
+        mixed=mixed,
+        bias=bias is not None,
+        weight_value=weight_value,
+    )
+    if bias is not None:
+        with torch.no_grad():
+            linear.bias.fill_(bias)
     scales = torch.full(
         (out_features, N // GROUP), scale, dtype=torch.float16
     )
@@ -389,6 +400,208 @@ def test_gptq_module_uses_fused_gemm_when_enabled(positions):
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
 
 
+@requires_gpu
+@pytest.mark.parametrize("rows", [1, 4])
+def test_gptq_fused_bias_repairs_cancelled_bf16_row(rows):
+    module, _ = _gptq_module(bias=-torch.finfo(torch.float32).max)
+    x = torch.zeros((rows, N), dtype=torch.bfloat16, device="cuda")
+    x[:, 0] = 2.0**126
+    x[:, 1] = -(2.0**126)
+    x[:, 2] = 2.0**126
+    x[:, 511] = 0.25
+    if rows == 1:
+        if not module._can_use_rocm_gemv(x):
+            pytest.skip("fused GPTQ GEMV is not enabled for this device")
+    elif not module._can_use_rocm_gemm(x):
+        pytest.skip("fused GPTQ GEMM is not enabled for this device")
+    with torch.inference_mode():
+        out = module(x)
+    # The exact result is 2**104 + 1; BF16 rounds it to 2**104.
+    expected = torch.full(
+        (rows, N), 2.0**104, device="cuda", dtype=torch.bfloat16
+    )
+    assert out.dtype == torch.bfloat16
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@requires_gpu
+@pytest.mark.parametrize("rows", [1, 4])
+def test_gptq_fused_bias_keeps_finite_output_bitwise(rows):
+    module, _ = _gptq_module(bias=0.5, mixed=True)
+    torch.manual_seed(10440)
+    x = torch.randn((rows, N), device="cuda", dtype=torch.bfloat16) * 0.5
+    if rows == 1:
+        if not module._can_use_rocm_gemv(x):
+            pytest.skip("fused GPTQ GEMV is not enabled for this device")
+        with torch.inference_mode():
+            out = module(x)
+            raw = gptq_gemv(
+                x,
+                module.qweight,
+                module.scales,
+                module.qzeros,
+                module.g_idx,
+                out_dtype=torch.float32,
+                bits=4,
+            )
+    else:
+        if not module._can_use_rocm_gemm(x):
+            pytest.skip("fused GPTQ GEMM is not enabled for this device")
+        with torch.inference_mode():
+            out = module(x)
+            raw = gptq_gemm(
+                x,
+                module.qweight,
+                module.scales,
+                module.qzeros,
+                module.g_idx,
+                out_dtype=torch.float32,
+                bits=4,
+                uniform_group=module._gptq_gemm_uniform_group_for_current_g_idx(),
+            )
+    expected = (raw + module.bias).to(torch.bfloat16)
+    assert torch.equal(out, expected)
+
+
+@requires_gpu
+@pytest.mark.parametrize("bias_dtype", [torch.float32, torch.float64])
+@pytest.mark.parametrize(
+    "rows,split_k",
+    [(1, 1), (4, 1), (4, 2)],
+    ids=["gemv", "gemm", "gemm-splitk"],
+)
+@pytest.mark.parametrize("out_dtype", [None, torch.float32], ids=["visible", "fp32"])
+@pytest.mark.parametrize(
+    "use_input_scale", [False, True], ids=["no-input-scale", "input-scale"]
+)
+def test_gptq_fused_kernel_bias_repairs_cancelled_dot(
+    bias_dtype, rows, split_k, out_dtype, use_input_scale
+):
+    module, source_weight = _gptq_module()
+    x = _row(rows, (0, 512, 511), residual=0.3)
+    input_scale = (
+        torch.full((N,), 1.00325, device="cuda", dtype=torch.float32)
+        if use_input_scale
+        else None
+    )
+    bias = torch.full((N,), -10.0, device="cuda", dtype=bias_dtype)
+    with torch.inference_mode():
+        if rows == 1:
+            out = gptq_gemv(
+                x,
+                module.qweight,
+                module.scales,
+                module.qzeros,
+                module.g_idx,
+                out_dtype=out_dtype,
+                bits=4,
+                input_scale=input_scale,
+                bias=bias,
+            )
+        else:
+            out = gptq_gemm(
+                x,
+                module.qweight,
+                module.scales,
+                module.qzeros,
+                module.g_idx,
+                out_dtype=out_dtype,
+                bits=4,
+                uniform_group=module._gptq_gemm_uniform_group_for_current_g_idx(),
+                split_k=split_k,
+                input_scale=input_scale,
+                bias=bias,
+            )
+    expected_dtype = torch.bfloat16 if out_dtype is None else out_dtype
+    weight = source_weight[:, 0].to(device="cuda", dtype=torch.float32)
+    if input_scale is not None:
+        weight = weight * input_scale[0]
+    # gptq_gemm narrows the folded weight to the activation dtype; gptq_gemv
+    # keeps an FP32 folded weight only when input_scale is present.
+    if rows > 1 or input_scale is None:
+        weight = weight.to(torch.bfloat16)
+    expected = (
+        weight.to(torch.float64) * x[0, 511].to(torch.float64)
+        + bias.to(torch.float64)
+    ).to(expected_dtype)
+    expected = expected.unsqueeze(0).expand(rows, -1)
+    assert out.dtype == expected_dtype
+    assert torch.isfinite(out).all()
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@requires_gpu
+@pytest.mark.parametrize("bias_dtype", [torch.float32, torch.float64])
+def test_gptq_fused_gemm_fp16_splitk_bias_preserves_reduction_order(bias_dtype):
+    module, _ = _gptq_module()
+    torch.manual_seed(10440)
+    x = torch.randn((4, N), device="cuda", dtype=torch.float16)
+    bias = torch.randn((N,), device="cuda", dtype=bias_dtype)
+    cfg = gptq_gemm_module.launch_config(x.device)
+    split_k = 8 if N % (cfg.block_k * 8) == 0 else 2
+    uniform_group = module._gptq_gemm_uniform_group_for_current_g_idx()
+    with torch.inference_mode():
+        raw = gptq_gemm(
+            x,
+            module.qweight,
+            module.scales,
+            module.qzeros,
+            module.g_idx,
+            out_dtype=torch.float32,
+            bits=4,
+            uniform_group=uniform_group,
+            split_k=split_k,
+        )
+        out = gptq_gemm(
+            x,
+            module.qweight,
+            module.scales,
+            module.qzeros,
+            module.g_idx,
+            bits=4,
+            uniform_group=uniform_group,
+            split_k=split_k,
+            bias=bias,
+        )
+    if bias.dtype == torch.float64:
+        expected = (raw.to(torch.float64) + bias).to(torch.float16)
+    else:
+        expected = (raw + bias.to(torch.float32)).to(torch.float16)
+    assert out.dtype == torch.float16
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@requires_gpu
+def test_gptq_fused_bias_repair_replays_inside_cuda_graph():
+    module, _ = _gptq_module(bias=-torch.finfo(torch.float32).max)
+    x = torch.zeros((1, N), dtype=torch.bfloat16, device="cuda")
+    x[:, 0] = 2.0**126
+    x[:, 1] = -(2.0**126)
+    x[:, 2] = 2.0**126
+    x[:, 511] = 0.25
+    if not module._can_use_rocm_gemv(x):
+        pytest.skip("fused GPTQ GEMV is not enabled for this device")
+    with torch.inference_mode():
+        module(x)
+    graph = torch.cuda.CUDAGraph()
+    with torch.inference_mode():
+        with torch.cuda.graph(graph):
+            captured = module(x)
+    graph.replay()
+    torch.cuda.synchronize()
+    expected = torch.full((1, N), 2.0**104, device="cuda", dtype=torch.bfloat16)
+    assert torch.isfinite(captured).all()
+    torch.testing.assert_close(captured, expected, rtol=0, atol=0)
+
+    x.copy_(torch.randn_like(x))
+    graph.replay()
+    torch.cuda.synchronize()
+    with torch.inference_mode():
+        eager = module(x)
+    assert torch.equal(captured, eager)
+
+
 # --------------------------------------------------------------------------- #
 # Dense CUDA reduction and the AWQ / 3-bit GPTQ fallbacks
 # --------------------------------------------------------------------------- #
@@ -597,6 +810,158 @@ def test_gptq_gemm_splitk_repair_preserves_fp32_output():
     assert raw.dtype == torch.float32
     assert torch.isfinite(raw).all()
     torch.testing.assert_close(raw, expected, rtol=0, atol=0)
+
+
+@requires_gpu
+def test_gptq_gemm_splitk_launcher_cache_distinguishes_operand_dtypes():
+    saved = dict(gptq_gemm_module._SPLITK_LAUNCHERS)
+    gptq_gemm_module._SPLITK_LAUNCHERS.clear()
+    try:
+        # Same scale value and packed codes, but the stored scale dtype differs.
+        module_fp16, source_weight = _gptq_module(scale=1.5, weight_value=6.0)
+        module_bf16, _ = _gptq_module(scale=1.5, weight_value=6.0)
+        module_bf16 = module_bf16.to(torch.bfloat16)
+        assert module_fp16.scales.dtype == torch.float16
+        assert module_bf16.scales.dtype == torch.bfloat16
+        x = _row(4, (0, 512, 511))
+        with torch.inference_mode():
+            out_fp16 = gptq_gemm(
+                x,
+                module_fp16.qweight,
+                module_fp16.scales,
+                module_fp16.qzeros,
+                module_fp16.g_idx,
+                bits=4,
+                uniform_group=module_fp16._gptq_gemm_uniform_group_for_current_g_idx(),
+                split_k=2,
+            )
+            out_bf16 = gptq_gemm(
+                x,
+                module_bf16.qweight,
+                module_bf16.scales,
+                module_bf16.qzeros,
+                module_bf16.g_idx,
+                bits=4,
+                uniform_group=module_bf16._gptq_gemm_uniform_group_for_current_g_idx(),
+                split_k=2,
+            )
+        expected = _expected_columns(source_weight, 4)
+        torch.testing.assert_close(out_fp16, expected, rtol=0, atol=0)
+        torch.testing.assert_close(out_bf16, expected, rtol=0, atol=0)
+
+        gptq_gemm_module._SPLITK_LAUNCHERS.clear()
+        module, source_weight = _gptq_module()
+        x = _row(4, (0, 512, 511), residual=0.3)
+        for input_scale_dtype, scale_value in (
+            (torch.float16, 1.0),
+            (torch.float32, 1.5),
+        ):
+            input_scale = torch.full(
+                (N,), scale_value, device="cuda", dtype=input_scale_dtype
+            )
+            with torch.inference_mode():
+                raw = gptq_gemm(
+                    x,
+                    module.qweight,
+                    module.scales,
+                    module.qzeros,
+                    module.g_idx,
+                    bits=4,
+                    uniform_group=module._gptq_gemm_uniform_group_for_current_g_idx(),
+                    split_k=2,
+                    input_scale=input_scale,
+                )
+            folded = (
+                source_weight[:, 0].to(device="cuda", dtype=torch.float32)
+                * input_scale[0].to(torch.float32)
+            ).to(torch.bfloat16)
+            residual = x[0, 511].to(torch.float64)
+            expected = (
+                (folded.to(torch.float64) * residual)
+                .to(torch.bfloat16)
+                .unsqueeze(0)
+                .expand(4, -1)
+                .contiguous()
+            )
+            torch.testing.assert_close(raw, expected, rtol=0, atol=0)
+    finally:
+        gptq_gemm_module._SPLITK_LAUNCHERS.clear()
+        gptq_gemm_module._SPLITK_LAUNCHERS.update(saved)
+
+
+@requires_gpu
+def test_gptq_gemm_splitk_launcher_cache_distinguishes_bias_dtype_and_alignment():
+    saved = dict(gptq_gemm_module._SPLITK_LAUNCHERS)
+    gptq_gemm_module._SPLITK_LAUNCHERS.clear()
+    try:
+        module, _ = _gptq_module()
+        x = _row(4, (0, 512, 511), residual=0.3)
+        uniform_group = module._gptq_gemm_uniform_group_for_current_g_idx()
+        bias_fp32 = torch.full(
+            (N,), -1.0, device="cuda", dtype=torch.float32
+        )
+        bias_fp64 = torch.full(
+            (N,), -2.0, device="cuda", dtype=torch.float64
+        )
+        misaligned_storage = torch.full(
+            (N + 1,), -1.0, device="cuda", dtype=torch.float32
+        )
+        misaligned_fp32 = misaligned_storage[1:]
+        assert bias_fp32.data_ptr() & 15 == 0
+        assert misaligned_fp32.data_ptr() & 15 != 0
+        with torch.inference_mode():
+            out_fp32 = gptq_gemm(
+                x,
+                module.qweight,
+                module.scales,
+                module.qzeros,
+                module.g_idx,
+                bits=4,
+                uniform_group=uniform_group,
+                split_k=2,
+                bias=bias_fp32,
+            )
+            out_fp64 = gptq_gemm(
+                x,
+                module.qweight,
+                module.scales,
+                module.qzeros,
+                module.g_idx,
+                bits=4,
+                uniform_group=uniform_group,
+                split_k=2,
+                bias=bias_fp64,
+            )
+            out_misaligned = gptq_gemm(
+                x,
+                module.qweight,
+                module.scales,
+                module.qzeros,
+                module.g_idx,
+                bits=4,
+                uniform_group=uniform_group,
+                split_k=2,
+                bias=misaligned_fp32,
+            )
+        residual = x[0, 511].to(torch.float64)
+        expected_fp32 = torch.full(
+            (4, N),
+            (4.0 * residual - 1.0).to(torch.bfloat16).item(),
+            device="cuda",
+            dtype=torch.bfloat16,
+        )
+        expected_fp64 = torch.full(
+            (4, N),
+            (4.0 * residual - 2.0).to(torch.bfloat16).item(),
+            device="cuda",
+            dtype=torch.bfloat16,
+        )
+        torch.testing.assert_close(out_fp32, expected_fp32, rtol=0, atol=0)
+        torch.testing.assert_close(out_fp64, expected_fp64, rtol=0, atol=0)
+        torch.testing.assert_close(out_misaligned, out_fp32, rtol=0, atol=0)
+    finally:
+        gptq_gemm_module._SPLITK_LAUNCHERS.clear()
+        gptq_gemm_module._SPLITK_LAUNCHERS.update(saved)
 
 
 @requires_gpu

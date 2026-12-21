@@ -44,7 +44,7 @@ flowchart TD
     H --> I{"decoded weight fits x.dtype"}
     I -- "yes" --> J["matmul_fp32_reduce<br/>one decode, one narrowing"]
     I -- "no" --> K["linear_wide_bias<br/>wide decode, wide reduction"]:::fallback
-    F --> L["_apply_fused_bias + adapter + reshape"]
+    F --> L["fused bias (fallback: _apply_fused_bias) + adapter + reshape"]
     G --> L
     J --> M["adapter + reshape"]
     K --> M

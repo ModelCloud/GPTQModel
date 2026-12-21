@@ -157,14 +157,17 @@ def block_k_for(in_features: int, arch=None) -> int:
     return min(cap, max(32, 1 << (in_features - 1).bit_length()))
 
 
-@triton_jit
+@triton_jit(do_not_specialize=["bias_stride"])
 def _gptq_gemv_kernel(
-    x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr, out_ptr,
+    x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr,
+    bias_ptr, out_ptr, bias_stride,
     in_features: tl.constexpr, out_features: tl.constexpr,
     num_groups: tl.constexpr, g_idx_stride: tl.constexpr,
     block_k: tl.constexpr, block_n: tl.constexpr,
     bits: tl.constexpr,
     has_input_scale: tl.constexpr,
+    has_bias: tl.constexpr,
+    bias_is_double: tl.constexpr,
 ):
     pack_factor: tl.constexpr = 32 // bits
     maxq: tl.constexpr = (1 << bits) - 1
@@ -218,6 +221,8 @@ def _gptq_gemv_kernel(
         accumulator += activations[:, None] * weights
 
     result = tl.sum(accumulator, axis=0)
+    if has_bias:
+        bias = tl.load(bias_ptr + cols * bias_stride, col_mask, other=0.0)
     if NEEDS_RETRY:
         nonfinite = ~(tl.abs(result) <= 3.4028234663852886e38) & col_mask
         if tl.sum(nonfinite.to(tl.int32), axis=0) > 0:
@@ -240,24 +245,69 @@ def _gptq_gemv_kernel(
                     weights = weights.to(x_ptr.dtype.element_ty).to(tl.float64)
                 acc, comp = neumaier_update(acc, comp, xv * weights)
             wide_result = acc + comp
-            final_result = tl.where(nonfinite, wide_result, result.to(tl.float64))
+            if has_bias:
+                wide_result = wide_result + bias.to(tl.float64)
+                if bias_is_double:
+                    finite_result = result.to(tl.float64) + bias
+                else:
+                    finite_result = result + bias.to(tl.float32)
+            else:
+                finite_result = result
+            final_result = tl.where(
+                nonfinite, wide_result, finite_result.to(tl.float64)
+            )
             tl.store(
                 out_ptr + row * out_features + cols,
                 final_result.to(out_ptr.dtype.element_ty),
                 col_mask,
             )
         else:
-            tl.store(out_ptr + row * out_features + cols, result, col_mask)
+            if has_bias:
+                if bias_is_double:
+                    stored_result = (result.to(tl.float64) + bias).to(
+                        out_ptr.dtype.element_ty
+                    )
+                else:
+                    stored_result = (result + bias.to(tl.float32)).to(
+                        out_ptr.dtype.element_ty
+                    )
+            else:
+                stored_result = result.to(out_ptr.dtype.element_ty)
+            tl.store(out_ptr + row * out_features + cols, stored_result, col_mask)
     else:
-        tl.store(out_ptr + row * out_features + cols, result, col_mask)
+        if has_bias:
+            if bias_is_double:
+                stored_result = (result.to(tl.float64) + bias).to(
+                    out_ptr.dtype.element_ty
+                )
+            else:
+                stored_result = (result + bias.to(tl.float32)).to(
+                    out_ptr.dtype.element_ty
+                )
+        else:
+            stored_result = result.to(out_ptr.dtype.element_ty)
+        tl.store(out_ptr + row * out_features + cols, stored_result, col_mask)
 
 
 def gptq_gemv(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
               qzeros: torch.Tensor, g_idx: torch.Tensor,
               out_dtype: torch.dtype = None, bits: int = 4, *,
-              input_scale: torch.Tensor | None = None) -> torch.Tensor:
+              input_scale: torch.Tensor | None = None,
+              bias: torch.Tensor | None = None) -> torch.Tensor:
     in_features = x.shape[1]
     out_features = qweight.shape[1]
+    if bias is not None:
+        if bias.dim() != 1 or bias.shape[0] != out_features:
+            raise ValueError("gptq_gemv bias must be 1-D and match out_features")
+        if bias.device != x.device:
+            raise ValueError("gptq_gemv bias must be on the same device as x")
+        if bias.dtype not in (
+            torch.float16,
+            torch.bfloat16,
+            torch.float32,
+            torch.float64,
+        ):
+            raise ValueError("gptq_gemv bias must be a floating-point tensor")
     # Flatten preserves a 1-D view and its element stride.
     g_idx = g_idx.flatten()
     g_idx_stride = g_idx.stride(0)
@@ -267,15 +317,20 @@ def gptq_gemv(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     # An unused scale pointer keeps one kernel signature; the constexpr below
     # removes the load entirely for ordinary GPTQ calls.
     input_scale_ptr = x if input_scale is None else input_scale
+    bias_ptr = x if bias is None else bias
+    bias_stride = 0 if bias is None else bias.stride(0)
     output = torch.empty(
         (x.shape[0], out_features), device=x.device, dtype=x.dtype if out_dtype is None else out_dtype,
     )
     with torch.cuda.device(x.device):
         _gptq_gemv_kernel[(triton.cdiv(out_features, block_n), x.shape[0])](
-            x, qweight, scales, qzeros, g_idx, input_scale_ptr, output,
+            x, qweight, scales, qzeros, g_idx, input_scale_ptr,
+            bias_ptr, output, bias_stride,
             in_features, out_features, scales.shape[0], g_idx_stride,
             block_k, block_n, bits,
             input_scale is not None,
+            bias is not None,
+            bias is not None and bias.dtype == torch.float64,
             num_warps=cfg.num_warps,
         )
     return output

@@ -122,6 +122,13 @@ entries keep the exact cast of their FP32 reduction; genuinely nonfinite inputs
 remain nonfinite. The repair decision stays on the device, so CUDA Graph
 capture/replay and compiled graphs do not synchronize.
 
+The fused GEMV and small-M GEMM kernels accept an optional 1-D bias. Finite dot
+entries add the bias in FP32 (or FP64 for an FP64 bias) before the single cast
+to the output dtype. When a fused dot entry is nonfinite, the kernel recomputes
+the dot and bias together in FP64 before the cast, so a bias that cancels an
+overflowing dot does not observe the intermediate nonfinite FP32 value. The
+split-K reduce kernel performs the same bias and repair epilogue.
+
 ```mermaid
 flowchart TD
     A["FP32 result or split-K partials"] --> B{"result finite?"}
@@ -134,7 +141,8 @@ flowchart TD
 | --- | --- | --- |
 | `gptq_gemv` (`M == 1`) | Stores the FP32 sum directly | Checks the FP32 result and retries nonfinite entries in FP64; FP16 without `input_scale` keeps the old path |
 | `gptq_gemm` (`split_k == 1`) | Casts the FP32 accumulator to the output dtype | Checks the accumulator and retries nonfinite entries in FP64; wide tiles read the blocked store layout back for a cheaper check; FP16 keeps the old path |
-| `gptq_gemm` (`split_k > 1`) | Sums FP32 partials with `output.sum(0)` and casts | Fuses the deterministic split sum, cast and repair into one launch; FP16 keeps the old path |
+| `gptq_gemm` (`split_k > 1`) | Sums FP32 partials with `output.sum(0)` and casts | Fuses the deterministic split sum, cast, bias and repair into one launch for non-FP16; FP16 keeps the Torch split reduction and adds an optional bias before the final cast |
+| Fused bias (GEMV / small-M GEMM) | Added the bias after the kernel to an FP32 output | Adds the bias in the kernel before the single output cast; nonfinite dot entries recompute dot and bias in FP64 |
 | Dense CUDA `matmul_fp32_reduce`, `linear_wide_bias`, `linear_fp32_reduce` | Casts the FP32 result to the activation dtype | Uses the `gptqmodel_numeric_repair` cast/repair op, with a Triton fallback; matching FP16 operands keep the plain cast |
 
 The dense epilogue is a lazily built torch op (`gptqmodel_ext/numeric_repair`).
@@ -147,7 +155,9 @@ implementation when the extension is not loaded yet, and calls the native op
 directly once its Meta kernel is registered. The Triton fallback and the
 split-K reduce kernel reuse compiled launchers through
 `gptqmodel.utils.triton_jit.launch_triton_cached`; profiler hooks and debug
-instrumentation fall back to Triton's normal runner.
+instrumentation fall back to Triton's normal runner. Launcher cache keys
+include every operand dtype and pointer alignment, so mixed FP16/BF16 scale or
+input-scale payloads never share a compiled launcher.
 
 The repair helpers in `triton_utils/gptq_decode.py` honor the existing `g_idx`
 element stride, negative group indices and out-of-range group masks.
@@ -156,11 +166,11 @@ element stride, negative group indices and out-of-range group masks.
 
 | Field | Contract |
 | --- | --- |
-| Operation | Fused GPTQ GEMV/small-M GEMM dequantize packed weights, fold optional `input_scale`, reduce with the existing activation operand cast, and repair nonfinite output entries in FP64. Dense helpers keep the product and bias in FP32 before the single output cast and repair nonfinite entries. |
+| Operation | Fused GPTQ GEMV/small-M GEMM dequantize packed weights, fold optional `input_scale`, reduce with the existing activation operand cast, add an optional 1-D bias before the single output cast, and repair nonfinite output entries in FP64. A nonfinite dot recomputes the dot and bias together in FP64. Dense helpers keep the product and bias in FP32 before the single output cast and repair nonfinite entries. |
 | Regimes | GEMV: `M == 1`. Small-M GEMM: the existing per-architecture `M` band (2..64). Dense: every row count reaching the CUDA wide-reduction epilogues. Supported bits/group sizes and `desc_act` follow the existing kernel gates; `input_scale` and `split_k` 1..8 keep their existing domains. |
 | Dispatch domain | Existing `TorchLinear` fused gates (`_can_use_rocm_gemv`, `_can_use_rocm_gemm`) and dense `_wants_fp32_reduce`/`linear_wide_bias` selection are unchanged. The repair is an internal device-side branch, not a new backend, and AUTO ranking is unchanged. |
-| Layouts | Packed `qweight`, `qzeros`, `scales` and `g_idx` keep their existing GPTQ layouts and strides, including a non-contiguous `g_idx` view. Dense repair reads `x`, `weight` and optional `bias` with explicit strides. No persistent tensor or cache is added. |
-| Numerics | Hot-path accumulation stays FP32. A nonfinite FP32 output triggers FP64 recomputation of only the affected entries using Neumaier compensation, followed by one cast to the public output dtype. Finite entries keep the exact cast of their FP32 reduction. For `split_k > 1`, the reduction is summed sequentially in split order instead of `output.sum(0)`; 2- and 4-way sums match `sum(0)` bitwise and 8-way sums differ only by FP32 reduction order. FP16 weights over FP16 activations cannot overflow FP32 and skip the check; GEMV with `input_scale` keeps the FP32 folded weight instead of narrowing it. |
+| Layouts | Packed `qweight`, `qzeros`, `scales` and `g_idx` keep their existing GPTQ layouts and strides, including a non-contiguous `g_idx` view. The fused GEMV/GEMM kernels read the optional 1-D bias with its element stride. Dense repair reads `x`, `weight` and optional `bias` with explicit strides. No persistent tensor or cache is added. |
+| Numerics | Hot-path accumulation stays FP32. A nonfinite FP32 output triggers FP64 recomputation of only the affected entries using Neumaier compensation, followed by one cast to the public output dtype. Finite entries keep the exact cast of their FP32 reduction. With a fused bias, finite dot entries keep the existing FP32 bias add (FP64 when the bias is FP64); nonfinite dot entries recompute dot and bias together in FP64. For non-FP16 `split_k > 1`, the reduction is summed sequentially in split order instead of `output.sum(0)`; 2- and 4-way sums match `sum(0)` bitwise and 8-way sums differ only by FP32 reduction order. FP16 split-K keeps the Torch reduction order and adds the bias in FP32/FP64 before the final cast. FP16 weights over FP16 activations cannot overflow FP32 and skip the check; GEMV with `input_scale` keeps the FP32 folded weight instead of narrowing it. |
 | Determinism | No atomics. Split-K partials are reduced deterministically in split order, and each repaired entry is computed from the same operands in a fixed `K` order. Repeated runs produce identical results. |
 | Arch coverage | Fused repair is enabled on the existing CUDA and ROCm kernel gates. The native dense epilogue runs on CUDA and ROCm; ROCm also keeps its existing HIP dense reduction path. Other architectures were not re-measured and follow the existing gates. |
 | Resources | No additional shared memory or global workspace. Repair accumulators are tile-local FP64 registers; measured compiled tiles use no more registers than the baseline and show no spills. |
@@ -171,10 +181,12 @@ element stride, negative group indices and out-of-range group masks.
 
 `tests/kernels/test_gptq_bf16_cancel_10440.py` covers same-chunk and
 across-chunk cancellation positions, `desc_act`, `split_k` 1/2, optional
-`input_scale`, output-width tails, strided `g_idx`, FP32 output, CUDA Graph
-replay, compiled dense epilogues, the Triton fallback launcher cache,
-non-contiguous dense operands, finite-output bitwise equality, and preservation
-of genuinely nonfinite inputs. The analytic fixture
+`input_scale`, fused bias cancellation and finite-output parity, bias dtype and
+alignment in the split-K launcher cache, output-width
+tails, strided `g_idx`, FP32 output, CUDA Graph replay, compiled dense
+epilogues, the Triton fallback and split-K launcher caches, non-contiguous
+dense operands, finite-output bitwise equality, and preservation of genuinely
+nonfinite inputs. The analytic fixture
 `weight * (2**126 - 2**126 + 0.25)` is independent of the kernel reduction
 order.
 

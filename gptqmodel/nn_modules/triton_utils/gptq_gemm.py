@@ -280,9 +280,10 @@ def split_k_for(m: int, in_features: int) -> int:
     return chosen
 
 
-@triton_jit
+@triton_jit(do_not_specialize=["bias_stride"])
 def _gptq_gemm_small_m_kernel(
-    x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr, out_ptr,
+    x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr,
+    bias_ptr, out_ptr, bias_stride,
     m,
     in_features: tl.constexpr, out_features: tl.constexpr,
     num_groups: tl.constexpr, g_idx_stride: tl.constexpr,
@@ -291,6 +292,8 @@ def _gptq_gemm_small_m_kernel(
     uniform_group: tl.constexpr,
     split_k: tl.constexpr,
     has_input_scale: tl.constexpr,
+    has_bias: tl.constexpr,
+    bias_is_double: tl.constexpr,
 ):
     pack_factor: tl.constexpr = 32 // bits
     maxq: tl.constexpr = (1 << bits) - 1
@@ -399,94 +402,141 @@ def _gptq_gemm_small_m_kernel(
             accumulator,
             m_mask[:, None] & n_mask[None, :],
         )
-    elif NEEDS_RETRY:
-        if block_m >= 32:
-            # Reducing the MMA layout across warps is expensive for wide tiles.
-            # Round-trip through the blocked store layout instead so the
-            # reduction stays cheap.
-            tile_mask = m_mask[:, None] & n_mask[None, :]
-            tile_ptr = out_ptr + rows_m[:, None] * out_features + cols[None, :]
-            tl.store(
-                tile_ptr, accumulator.to(out_ptr.dtype.element_ty), tile_mask
-            )
-            stored = tl.load(tile_ptr, tile_mask, other=0.0)
-            invalid = (
-                ~(tl.abs(stored.to(tl.float32)) <= 3.4028234663852886e38)
-                & tile_mask
-            )
-            needs_repair = tl.max(tl.max(invalid.to(tl.int32), axis=1), axis=0) > 0
+    else:
+        if has_bias:
+            bias = tl.load(bias_ptr + cols * bias_stride, n_mask, other=0.0)
+        if NEEDS_RETRY:
+            if has_bias:
+                # Do not round the partial sum before adding the bias.  The
+                # store/read-back shortcut below is only valid when the stored
+                # value is the FP32 accumulator itself.
+                invalid = (
+                    ~(tl.abs(accumulator) <= 3.4028234663852886e38)
+                    & m_mask[:, None]
+                    & n_mask[None, :]
+                )
+                if bias_is_double:
+                    finite = (accumulator.to(tl.float64) + bias[None, :]).to(
+                        out_ptr.dtype.element_ty
+                    )
+                else:
+                    finite = (accumulator + bias[None, :].to(tl.float32)).to(
+                        out_ptr.dtype.element_ty
+                    )
+                tl.store(
+                    out_ptr + rows_m[:, None] * out_features + cols[None, :],
+                    finite,
+                    m_mask[:, None] & n_mask[None, :],
+                )
+                needs_repair = (
+                    tl.max(tl.max(invalid.to(tl.int32), axis=0), axis=0) > 0
+                )
+            elif block_m >= 32:
+                # Reducing the MMA layout across warps is expensive for wide tiles.
+                # Round-trip through the blocked store layout instead so the
+                # reduction stays cheap.
+                tile_mask = m_mask[:, None] & n_mask[None, :]
+                tile_ptr = out_ptr + rows_m[:, None] * out_features + cols[None, :]
+                tl.store(
+                    tile_ptr, accumulator.to(out_ptr.dtype.element_ty), tile_mask
+                )
+                stored = tl.load(tile_ptr, tile_mask, other=0.0)
+                invalid = (
+                    ~(tl.abs(stored.to(tl.float32)) <= 3.4028234663852886e38)
+                    & tile_mask
+                )
+                needs_repair = tl.max(tl.max(invalid.to(tl.int32), axis=1), axis=0) > 0
+            else:
+                invalid = (
+                    ~(tl.abs(accumulator) <= 3.4028234663852886e38)
+                    & m_mask[:, None]
+                    & n_mask[None, :]
+                )
+                tl.store(
+                    out_ptr + rows_m[:, None] * out_features + cols[None, :],
+                    accumulator.to(out_ptr.dtype.element_ty),
+                    m_mask[:, None] & n_mask[None, :],
+                )
+                needs_repair = tl.max(tl.max(invalid.to(tl.int32), axis=0), axis=0) > 0
+            if needs_repair:
+                tl.debug_barrier()
+                # Scalar repair keeps the hot kernel's instruction footprint small.
+                for row_i in tl.range(0, block_m, loop_unroll_factor=1):
+                    row_m = tl.program_id(0) * block_m + row_i
+                    if row_m < m:
+                        for col_i in tl.range(0, block_n, loop_unroll_factor=1):
+                            col_m = tl.program_id(1) * block_n + col_i
+                            if col_m < out_features:
+                                stored_val = tl.load(
+                                    out_ptr + row_m * out_features + col_m,
+                                )
+                                if ~(tl.abs(stored_val.to(tl.float32)) <= 3.4028234663852886e38):
+                                    acc = tl.zeros((), tl.float64)
+                                    comp = tl.zeros((), tl.float64)
+                                    for k in tl.range(0, in_features, loop_unroll_factor=1):
+                                        xv = tl.load(
+                                            x_ptr + row_m * in_features + k,
+                                        ).to(tl.float64)
+                                        weights = decode_gptq_weight_row(
+                                            qweight_ptr, scales_ptr, qzeros_ptr,
+                                            g_idx_ptr, k, col_m, True,
+                                            in_features, out_features, num_groups,
+                                            g_idx_stride, bits,
+                                        )
+                                        if has_input_scale:
+                                            input_scale = tl.load(
+                                                input_scale_ptr + k
+                                            ).to(tl.float32)
+                                            weights = weights * input_scale
+                                        weights = weights.to(
+                                            x_ptr.dtype.element_ty
+                                        ).to(tl.float64)
+                                        acc, comp = neumaier_update(
+                                            acc, comp, xv * weights
+                                        )
+                                    wide = acc + comp
+                                    if has_bias:
+                                        bias_col = tl.load(
+                                            bias_ptr + col_m * bias_stride
+                                        )
+                                        wide = wide + bias_col.to(tl.float64)
+                                    tl.store(
+                                        out_ptr + row_m * out_features + col_m,
+                                        wide.to(out_ptr.dtype.element_ty),
+                                    )
         else:
-            invalid = (
-                ~(tl.abs(accumulator) <= 3.4028234663852886e38)
-                & m_mask[:, None]
-                & n_mask[None, :]
-            )
+            if has_bias:
+                if bias_is_double:
+                    result = (accumulator.to(tl.float64) + bias[None, :]).to(
+                        out_ptr.dtype.element_ty
+                    )
+                else:
+                    result = (accumulator + bias[None, :].to(tl.float32)).to(
+                        out_ptr.dtype.element_ty
+                    )
+            else:
+                result = accumulator.to(out_ptr.dtype.element_ty)
             tl.store(
                 out_ptr + rows_m[:, None] * out_features + cols[None, :],
-                accumulator.to(out_ptr.dtype.element_ty),
+                result,
                 m_mask[:, None] & n_mask[None, :],
             )
-            needs_repair = tl.max(tl.max(invalid.to(tl.int32), axis=0), axis=0) > 0
-        if needs_repair:
-            tl.debug_barrier()
-            # Scalar repair keeps the hot kernel's instruction footprint small.
-            for row_i in tl.range(0, block_m, loop_unroll_factor=1):
-                row_m = tl.program_id(0) * block_m + row_i
-                if row_m < m:
-                    for col_i in tl.range(0, block_n, loop_unroll_factor=1):
-                        col_m = tl.program_id(1) * block_n + col_i
-                        if col_m < out_features:
-                            stored_val = tl.load(
-                                out_ptr + row_m * out_features + col_m,
-                            )
-                            if ~(tl.abs(stored_val.to(tl.float32)) <= 3.4028234663852886e38):
-                                acc = tl.zeros((), tl.float64)
-                                comp = tl.zeros((), tl.float64)
-                                for k in tl.range(0, in_features, loop_unroll_factor=1):
-                                    xv = tl.load(
-                                        x_ptr + row_m * in_features + k,
-                                    ).to(tl.float64)
-                                    weights = decode_gptq_weight_row(
-                                        qweight_ptr, scales_ptr, qzeros_ptr,
-                                        g_idx_ptr, k, col_m, True,
-                                        in_features, out_features, num_groups,
-                                        g_idx_stride, bits,
-                                    )
-                                    if has_input_scale:
-                                        input_scale = tl.load(
-                                            input_scale_ptr + k
-                                        ).to(tl.float32)
-                                        weights = weights * input_scale
-                                    weights = weights.to(
-                                        x_ptr.dtype.element_ty
-                                    ).to(tl.float64)
-                                    acc, comp = neumaier_update(
-                                        acc, comp, xv * weights
-                                    )
-                                tl.store(
-                                    out_ptr + row_m * out_features + col_m,
-                                    (acc + comp).to(out_ptr.dtype.element_ty),
-                                )
-    else:
-        tl.store(
-            out_ptr + rows_m[:, None] * out_features + cols[None, :],
-            accumulator.to(out_ptr.dtype.element_ty),
-            m_mask[:, None] & n_mask[None, :],
-        )
 
 
 _SPLITK_LAUNCHERS: dict[tuple, tuple] = {}
 
 
-@triton_jit(do_not_specialize=["m"])
+@triton_jit(do_not_specialize=["m", "bias_stride"])
 def _gptq_splitk_reduce_repair_kernel(
     partials_ptr, out_ptr, x_ptr,
     qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr,
-    m,
+    bias_ptr, m, bias_stride,
     in_features: tl.constexpr, out_features: tl.constexpr,
     num_groups: tl.constexpr, g_idx_stride: tl.constexpr, bits: tl.constexpr,
     split_k: tl.constexpr,
     has_input_scale: tl.constexpr,
+    has_bias: tl.constexpr,
+    bias_is_double: tl.constexpr,
     BLOCK_N: tl.constexpr,
 ):
     """Sum split-K partials, cast once, and repair nonfinite entries in FP64.
@@ -510,8 +560,16 @@ def _gptq_splitk_reduce_repair_kernel(
             col_mask,
             other=0.0,
         )
+    if has_bias:
+        bias = tl.load(bias_ptr + cols * bias_stride, col_mask, other=0.0)
     nonfinite = ~(tl.abs(src) <= 3.4028234663852886e38) & col_mask
-    out = src.to(out_ptr.dtype.element_ty)
+    if has_bias:
+        if bias_is_double:
+            out = (src.to(tl.float64) + bias).to(out_ptr.dtype.element_ty)
+        else:
+            out = (src + bias.to(tl.float32)).to(out_ptr.dtype.element_ty)
+    else:
+        out = src.to(out_ptr.dtype.element_ty)
     if tl.sum(nonfinite.to(tl.int32), axis=0) > 0:
         acc = tl.zeros((BLOCK_N,), tl.float64)
         comp = tl.zeros((BLOCK_N,), tl.float64)
@@ -528,6 +586,8 @@ def _gptq_splitk_reduce_repair_kernel(
             weights = weights.to(x_ptr.dtype.element_ty).to(tl.float64)
             acc, comp = neumaier_update(acc, comp, xv * weights)
         wide = acc + comp
+        if has_bias:
+            wide = wide + bias.to(tl.float64)
         out = tl.where(nonfinite, wide.to(out_ptr.dtype.element_ty), out)
     tl.store(out_ptr + row * out_features + cols, out, col_mask)
 
@@ -537,19 +597,34 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
               out_dtype: torch.dtype = None, bits: int = 4, *,
               uniform_group: bool = False,
               split_k: int = None,
-              input_scale: torch.Tensor | None = None) -> torch.Tensor:
+              input_scale: torch.Tensor | None = None,
+              bias: torch.Tensor | None = None) -> torch.Tensor:
     """Fused GPTQ small-M GEMM.
 
     ``uniform_group`` says the checkpoint's ``g_idx`` is the identity mapping;
     the kernel then loads one scale/zero row per K-tile instead of gathering
     per row.  ``split_k=None`` selects the deterministic split factor from
     :func:`split_k_for`; pass ``1`` to force the single-pass path (which is
-    bitwise identical to the pre-rewrite kernel).
+    bitwise identical to the pre-rewrite kernel).  An optional 1-D ``bias`` is
+    added before the single output cast; nonfinite dot entries recompute the
+    dot and bias together in FP64.
     """
 
     cfg = launch_config(x.device)
     m, in_features = x.shape
     out_features = qweight.shape[1]
+    if bias is not None:
+        if bias.dim() != 1 or bias.shape[0] != out_features:
+            raise ValueError("gptq_gemm bias must be 1-D and match out_features")
+        if bias.device != x.device:
+            raise ValueError("gptq_gemm bias must be on the same device as x")
+        if bias.dtype not in (
+            torch.float16,
+            torch.bfloat16,
+            torch.float32,
+            torch.float64,
+        ):
+            raise ValueError("gptq_gemm bias must be a floating-point tensor")
     # Flatten preserves a 1-D view and its element stride.
     g_idx = g_idx.flatten()
     g_idx_stride = g_idx.stride(0)
@@ -564,6 +639,8 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     group_size = in_features // scales.shape[0]
     uniform_group = bool(uniform_group) and group_size >= cfg.block_k
     input_scale_ptr = x if input_scale is None else input_scale
+    bias_ptr = x if bias is None else bias
+    bias_stride = 0 if bias is None else bias.stride(0)
 
     if split_k > 1:
         if in_features % (cfg.block_k * split_k) != 0:
@@ -584,15 +661,30 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     )
     with torch.cuda.device(x.device):
         _gptq_gemm_small_m_kernel[grid](
-            x, qweight, scales, qzeros, g_idx, input_scale_ptr, output,
+            x, qweight, scales, qzeros, g_idx, input_scale_ptr,
+            bias_ptr, output, bias_stride,
             m, in_features, out_features, scales.shape[0], g_idx_stride,
             block_m, block_n, cfg.block_k, bits,
             uniform_group, split_k,
             input_scale is not None,
+            bias is not None,
+            bias is not None and bias.dtype == torch.float64,
             num_warps=cfg.num_warps, num_stages=cfg.num_stages,
         )
     if split_k > 1:
-        if x.dtype != torch.float16:
+        if x.dtype == torch.float16:
+            # FP16 operands cannot overflow FP32, so keep the existing Torch
+            # split reduction order.  Adding the bias here preserves the
+            # pre-fused-kernel result for 8-way split sums as well.
+            total = output.sum(0)
+            if bias is None:
+                return total.to(output_dtype)
+            if bias.dtype == torch.float64:
+                total = total.to(torch.float64) + bias
+            else:
+                total = total + bias.to(torch.float32)
+            return total.to(output_dtype)
+        else:
             # The FP32 split partials and their FP32 sum can overflow even
             # when the exact total cancels back into range. Fuse the split
             # reduction, single cast and device-side repair into one launch.
@@ -603,19 +695,32 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
             args = (
                 output, repaired, x,
                 qweight, scales, qzeros, g_idx, input_scale_ptr,
-                m, in_features, out_features, scales.shape[0],
+                bias_ptr, m, bias_stride,
+                in_features, out_features, scales.shape[0],
                 g_idx_stride, bits, split_k,
-                input_scale is not None, block_n,
+                input_scale is not None,
+                bias is not None,
+                bias is not None and bias.dtype == torch.float64,
+                block_n,
             )
             key = (
                 x.get_device(),
                 x.dtype,
                 output_dtype,
+                qweight.dtype,
+                scales.dtype,
+                qzeros.dtype,
+                g_idx.dtype,
+                input_scale_ptr.dtype,
+                bias_ptr.dtype,
                 bits,
                 scales.shape[0],
                 g_idx_stride,
+                bias_stride,
                 split_k,
                 input_scale is not None,
+                bias is not None,
+                bias is not None and bias.dtype == torch.float64,
                 in_features,
                 out_features,
                 block_n,
@@ -627,6 +732,7 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
                 qzeros.data_ptr() & 15,
                 g_idx.data_ptr() & 15,
                 input_scale_ptr.data_ptr() & 15,
+                bias_ptr.data_ptr() & 15,
             )
             launch_triton_cached(
                 _gptq_splitk_reduce_repair_kernel,
@@ -638,5 +744,4 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
                 device_index=x.get_device(),
             )
             return repaired
-        return output.sum(0).to(output_dtype)
     return output
