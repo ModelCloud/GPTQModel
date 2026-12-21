@@ -13,6 +13,7 @@ import json
 import logging
 import operator
 import shutil
+import tempfile
 from collections import defaultdict
 from contextlib import ExitStack
 from functools import reduce
@@ -103,6 +104,8 @@ if TYPE_CHECKING:
     from compressed_tensors.compressors.base import BaseCompressor
     from compressed_tensors.quantization.quant_scheme import QuantizationScheme
 
+    from gptqmodel_torch.checkpoint_keys import DenseExportFusion
+
 
 def load_json(path: Path) -> dict:
     if not path.exists():
@@ -118,8 +121,8 @@ def write_json(path: Path, payload: dict) -> None:
 
 _RESUME_MANIFEST_VERSION = 1
 # Bump when published keys or tensor layouts change so resume=True rebuilds
-# shards from older exports (#8125, #8135, #8137, #8148).
-_DENSE_EXPORT_KEY_VOCABULARY = "published_v4"
+# shards from older exports (#8125, #8135, #8137, #8148, #10430, #10477).
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v5"
 
 
 def _resume_identity(
@@ -3117,6 +3120,213 @@ def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str]
     return lambda name: bool(hook(name))
 
 
+def _collect_source_file_keys(
+    model_path: Path, files: Sequence[str], export_key_fn: Callable[[str], str]
+) -> Dict[str, set[str]]:
+    """Read safetensors headers once so dense export can plan fused tensors."""
+    file_keys: Dict[str, set[str]] = {}
+    for filename in files:
+        with safe_open(model_path / filename, framework="pt", device="cpu") as reader:
+            file_keys[filename] = {export_key_fn(name) for name in reader.keys()}
+    return file_keys
+
+
+def _resolve_dense_export_fusion_hook(
+    config: Dict[str, Any],
+) -> Callable[[Dict[str, Any], Iterable[str]], Sequence[DenseExportFusion]] | None:
+    """Return the model's fusion planner when it opts in to dense export fusion."""
+    if not (isinstance(config, dict) and config.get("model_type")):
+        return None
+    try:
+        from ..models.auto import MODEL_MAP_CASEFOLD
+
+        qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+    except Exception:
+        qmodel_cls = None
+    if qmodel_cls is None:
+        return None
+    raw_hook = inspect.getattr_static(qmodel_cls, "dense_export_fusions", None)
+    if not isinstance(raw_hook, (classmethod, staticmethod)):
+        return None
+    return getattr(qmodel_cls, "dense_export_fusions")
+
+
+def _resolve_dense_export_fusions(
+    hook: Callable[[Dict[str, Any], Iterable[str]], Sequence[DenseExportFusion]],
+    config: Dict[str, Any],
+    source_keys: Iterable[str],
+) -> tuple[DenseExportFusion, ...]:
+    """Return validated fusion plans for the normalized source keys."""
+    fusions = tuple(hook(config, source_keys))
+    seen_targets = set()
+    seen_members = set()
+    for fusion in fusions:
+        if fusion.target in seen_targets:
+            raise ValueError(f"Duplicate dense export fusion target '{fusion.target}'")
+        seen_targets.add(fusion.target)
+        if not fusion.source_groups or any(not group for group in fusion.source_groups):
+            raise ValueError(f"Dense export fusion '{fusion.target}' has an empty source group")
+        for member in fusion.source_keys:
+            if member in seen_members:
+                raise ValueError(f"Tensor '{member}' is used by more than one dense export fusion")
+            seen_members.add(member)
+    return fusions
+
+
+def _fusion_source_files(
+    file_keys: Dict[str, set[str]],
+    fusions: Sequence[DenseExportFusion],
+) -> set[str]:
+    """Return source shards whose fragments must be re-read on resume."""
+    from gptqmodel_torch.checkpoint_keys import split_projection_source_key
+
+    member_keys = {key for fusion in fusions for key in fusion.source_keys}
+    if not member_keys:
+        return set()
+    result = set()
+    for filename, keys in file_keys.items():
+        for key in keys:
+            split = split_projection_source_key(key)
+            if split is None:
+                continue
+            module, projection, _ = split
+            if f"{module}.{projection}.weight" in member_keys:
+                result.add(filename)
+                break
+    return result
+
+
+def _fuse_export_tensors(
+    fusion: DenseExportFusion,
+    tensors: Sequence[torch.Tensor],
+    target_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Concatenate and optionally stack source tensors in the target schema order."""
+    if len(tensors) != len(fusion.source_keys):
+        raise ValueError(
+            f"Dense export fusion '{fusion.target}' expected {len(fusion.source_keys)} "
+            f"source tensors, got {len(tensors)}"
+        )
+    normalized = [finalize_for_save(tensor, target_dtype) for tensor in tensors]
+    cursor = 0
+    fused_groups = []
+    for source_group in fusion.source_groups:
+        group = normalized[cursor : cursor + len(source_group)]
+        cursor += len(source_group)
+        first = group[0]
+        for tensor in group[1:]:
+            if tensor.dtype != first.dtype or tuple(tensor.shape) != tuple(first.shape):
+                raise ValueError(
+                    f"Dense export fusion '{fusion.target}' cannot concatenate tensors with "
+                    f"different dtypes or shapes"
+                )
+        fused_groups.append(group[0] if len(group) == 1 else torch.cat(group, dim=fusion.concat_dim))
+
+    if fusion.stack_dim is None:
+        if len(fused_groups) != 1:
+            raise ValueError(f"Dense export fusion '{fusion.target}' requires exactly one source group")
+        result = fused_groups[0]
+    else:
+        first = fused_groups[0]
+        for tensor in fused_groups[1:]:
+            if tensor.dtype != first.dtype or tuple(tensor.shape) != tuple(first.shape):
+                raise ValueError(
+                    f"Dense export fusion '{fusion.target}' cannot stack tensors with "
+                    f"different dtypes or shapes"
+                )
+        result = torch.stack(fused_groups, dim=fusion.stack_dim)
+    return finalize_for_save(result, target_dtype)
+
+
+class _DenseExportFusionCollector:
+    """Collect split export tensors across shards and emit each fused target once."""
+
+    def __init__(
+        self,
+        fusions: Sequence[DenseExportFusion],
+        *,
+        export_key_fn: Callable[[str], str],
+        output_path: Path,
+        target_dtype: torch.dtype,
+    ) -> None:
+        from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_leaf
+
+        self._fusions = tuple(fusions)
+        self._target_dtype = target_dtype
+        self._export_key_fn = export_key_fn
+        self._canonicalize = canonicalize_checkpoint_leaf
+        self._member_to_group: Dict[str, int] = {}
+        for index, fusion in enumerate(self._fusions):
+            for member in fusion.source_keys:
+                self._member_to_group[member] = index
+        self._seen_members: set[str] = set()
+        self._fragments: Dict[int, list[Path]] = {}
+        self._temp_dir = Path(tempfile.mkdtemp(prefix=".gptqmodel-dense-export-fusion-", dir=output_path.parent))
+        self._spool_index = 0
+
+    def process_shard(self, tensors: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+        """Remove fusion source tensors from this shard and return tensors to write."""
+        current: Dict[int, Dict[str, torch.Tensor]] = {}
+        regular: Dict[str, torch.Tensor] = {}
+        regular_canonical = set()
+        for name, tensor in tensors.items():
+            canonical = self._canonicalize(self._export_key_fn(name))
+            group_index = self._member_to_group.get(canonical)
+            if group_index is None:
+                if canonical in regular_canonical:
+                    raise ValueError(
+                        f"Conflicting exported tensor name '{canonical}' while fusing dense export"
+                    )
+                regular_canonical.add(canonical)
+                regular[name] = tensor
+                continue
+            group_tensors = current.setdefault(group_index, {})
+            if canonical in self._seen_members:
+                raise ValueError(
+                    f"Conflicting source tensors for dense export fusion member '{canonical}'"
+                )
+            self._seen_members.add(canonical)
+            group_tensors[canonical] = tensor
+
+        for group_index, group_tensors in current.items():
+            fusion = self._fusions[group_index]
+            members = fusion.source_keys
+            if not self._seen_members.issuperset(members):
+                spool_path = self._temp_dir / f"fragments-{self._spool_index:06d}.safetensors"
+                self._spool_index += 1
+                save_file(
+                    {name: tensor.cpu().contiguous() for name, tensor in group_tensors.items()},
+                    str(spool_path),
+                )
+                self._fragments.setdefault(group_index, []).append(spool_path)
+                continue
+            if fusion.target in regular_canonical:
+                raise ValueError(f"Conflicting exported tensor name '{fusion.target}'")
+            for spool_path in self._fragments.pop(group_index, ()):
+                with safe_open(spool_path, framework="pt", device="cpu") as reader:
+                    group_tensors.update((name, reader.get_tensor(name)) for name in reader.keys())
+                spool_path.unlink()
+            regular[fusion.target] = _fuse_export_tensors(
+                fusion, [group_tensors[member] for member in members], self._target_dtype
+            )
+            group_tensors.clear()
+            regular_canonical.add(fusion.target)
+
+        return regular
+
+    def finish(self) -> None:
+        pending = []
+        for fusion in self._fusions:
+            missing = sorted(set(fusion.source_keys) - self._seen_members)
+            if missing:
+                pending.append(f"{fusion.target}: {missing}")
+        if pending:
+            raise ValueError("Incomplete dense export fusion: " + "; ".join(pending))
+
+    def close(self) -> None:
+        shutil.rmtree(self._temp_dir, ignore_errors=True)
+
+
 def _remap_export_tensors(
     tensors: Dict[str, torch.Tensor],
     export_key_fn: Callable[[str], str],
@@ -3192,6 +3402,15 @@ def dequantize_model(
     files, index = list_safetensor_files(model_path)
     if not files:
         raise RuntimeError("No safetensor files to convert")
+    export_key_fn = _resolve_dense_export_key_fn(config)
+    fusion_hook = _resolve_dense_export_fusion_hook(config)
+    source_file_keys = {}
+    export_fusions = ()
+    if fusion_hook is not None:
+        source_file_keys = _collect_source_file_keys(model_path, files, export_key_fn)
+        export_fusions = _resolve_dense_export_fusions(
+            fusion_hook, config, set().union(*source_file_keys.values())
+        )
 
     device_str = normalize_device(device)
     if device_str is not None:
@@ -3251,8 +3470,6 @@ def dequantize_model(
         else None
     )
 
-    export_key_fn = _resolve_dense_export_key_fn(config)
-
     # Only decoded linear weights need to be laid out for the published module.
     # VPTQ already applies the layout declared in its shape sidecar.
     export_transpose_fn = _resolve_dense_export_transpose_fn(config)
@@ -3284,14 +3501,26 @@ def dequantize_model(
     resume_shards = (
         _reusable_resume_shards(output_path, resume_identity) if resume else set()
     )
+    if export_fusions:
+        # Fused targets depend on fragments from every contributing shard, so
+        # rebuild those shards instead of reusing a partial output.
+        resume_shards.difference_update(_fusion_source_files(source_file_keys, export_fusions))
     # A rebuild must not leave the previous layout's shards behind: the new
     # index names only the new files, but `from_pretrained` prefers a bare
     # `model.safetensors` over an index, so a stale single-file export would
     # win over the new sharded one (#5502).
     previous_resume_files = _previous_resume_files(output_path) if resume else set()
     completed_shards: list = []
+    fusion_collector: Optional[_DenseExportFusionCollector] = None
 
     try:
+        if export_fusions:
+            fusion_collector = _DenseExportFusionCollector(
+                export_fusions,
+                export_key_fn=export_key_fn,
+                output_path=output_path,
+                target_dtype=target_dtype,
+            )
         for idx, filename in enumerate(files):
             path = model_path / filename
             output_file = output_path / filename
@@ -3460,6 +3689,8 @@ def dequantize_model(
             else:
                 raise ValueError(f"Unsupported format {fmt}")
 
+            if fusion_collector is not None:
+                tensors = fusion_collector.process_shard(tensors)
             if tensors:
                 tensors = _remap_export_tensors(tensors, export_key_fn)
                 save_file(tensors, str(output_file))
@@ -3471,7 +3702,11 @@ def dequantize_model(
                 # Auxiliary-only shards disappear once dense weights are emitted elsewhere.
                 LOG.debug("Skipping empty output shard '%s' after dequantization", filename)
             pb.subtitle(filename).next().draw()
+        if fusion_collector is not None:
+            fusion_collector.finish()
     finally:
+        if fusion_collector is not None:
+            fusion_collector.close()
         if tensor_lookup is not None:
             tensor_lookup.close()
         pb.close()

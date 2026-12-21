@@ -19,6 +19,17 @@ class Phi3QModel(BaseQModel):
 
     pre_lm_head_norm_module = "model.norm"
 
+    @classmethod
+    def dense_export_fusions(cls, config, source_keys):
+        """Fuse Phi-3's defused MLP gate/up projections for Transformers dense export."""
+        del config
+        from gptqmodel_torch.checkpoint_keys import dense_export_gate_up_fusions
+
+        return dense_export_gate_up_fusions(
+            source_keys,
+            parent_filter=lambda parent: parent == "mlp" or parent.endswith(".mlp"),
+        )
+
     module_tree = [
         "model",
         "layers",
