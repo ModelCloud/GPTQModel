@@ -1,4 +1,8 @@
-"""Fused GPTQ GEMM for small-batch (M in 2..16) forward passes.
+"""Fused GPTQ GEMM for small-batch forward passes.
+
+The ROCm small-M band covers M in 2..16. On gfx1201, TorchLinear extends it
+through M=32 for selected FP16 GPTQ projections. See
+``docs/rocm-rdna4.md`` for the dispatch limits.
 
 ``TorchLinear`` normally dequantizes the whole weight matrix and then calls
 ``torch.matmul``. That materializes an ``in_features x out_features``
@@ -28,7 +32,7 @@ forward, M=2..16):
     K=3584 N=18944 : 1.26x-1.28x
 
 End to end on Qwen2.5-0.5B-Instruct (4-bit, M=2..16) the forward is 1.51x-1.54x
-faster; M=1 and M>``SMALL_M_MAX`` are unchanged.
+faster; M=1 and M above each architecture's gate are unchanged.
 
 ``BLOCK_N=16`` is deliberately small: it maximizes the grid size so the
 memory-bound dequant side saturates the device (wider ``BLOCK_N`` starves
@@ -55,6 +59,10 @@ K=N=4096 (71us vs 87us) and 1.17x at K=N=6144. ``tl.dot`` lowers to
 ``v_wmma_f32_16x16x16_f16`` on gfx1201 (read from the kernel's ``amdgcn``
 assembly), so the win is real matrix-core throughput, not an FMA fallback.
 ``num_warps=8`` measured 1.4x-1.9x slower.
+
+M=17..32 fit in one 32-row block row. The serial K loop can still
+underutilize the device on narrow projections, so TorchLinear only extends
+the gate for measured shapes.
 
 The activation dtype is a separate gate, applied by ``TorchLinear`` (see
 ``gptqmodel.utils.arch.gemm_fused_dtypes``): the RDNA4 fused small-M GEMM is a
