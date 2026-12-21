@@ -19,6 +19,7 @@ from gptqmodel.quantization.nvfp4 import (
     e4m3_positive_values,
     encode_e4m3_codes,
     gptq_nvfp4_quantize,
+    max_scale_per_block,
     nvfp4_global_scale,
     pack_e2m1_codes,
     project_e4m3_scale,
@@ -249,8 +250,43 @@ def test_e4m3_encode_zero_scale_keeps_the_smallest_positive_code():
 def test_e4m3_encode_keeps_finite_saturation():
     """Finite values at and above the maximum still saturate to code 126."""
 
-    codes = encode_e4m3_codes(torch.tensor([448.0, 1e9]), torch.tensor(1.0))
-    assert codes.tolist() == [126, 126]
+    codes = encode_e4m3_codes(torch.tensor([448.0, 1024.0, 1e9, 1e10, 1e20, 1e38]), torch.tensor(1.0))
+    assert codes.tolist() == [126, 126, 126, 126, 126, 126]
+
+
+@pytest.mark.parametrize("global_scale_val", [0.25, 1.0, 4.0])
+def test_e4m3_projection_saturates_monotonically_for_large_finite_inputs(global_scale_val):
+    """Finite scales beyond the E4M3 grid ceiling must saturate at max grid, not drop to 416 (#10449)."""
+
+    global_scale = torch.tensor(global_scale_val)
+    max_grid = 448.0 * global_scale_val
+    scales = torch.tensor([max_grid, max_grid * 2.5, 1e10, 1e20, 1e38])
+
+    projected = project_e4m3_scale(scales, global_scale)
+    assert projected.tolist() == [max_grid] * scales.numel()
+
+    codes = encode_e4m3_codes(scales, global_scale)
+    assert codes.tolist() == [126] * scales.numel()
+
+    # max_scale_per_block divides amax by E2M1_MAX (6.0) before projecting.
+    block_scales = torch.tensor([max_grid, max_grid * 2.5, 1e10])
+    weights = (block_scales * 6.0)[:, None].expand(-1, NVFP4_BLOCK)
+    projected_blocks = max_scale_per_block(weights, global_scale)
+    assert projected_blocks.squeeze(-1).tolist() == [max_grid] * block_scales.numel()
+
+
+def test_e4m3_projection_retains_lower_index_tie_breaking_at_true_midpoints():
+    """True midpoints between adjacent E4M3 grid entries still select the lower entry."""
+
+    grid = e4m3_positive_values()
+    global_scale = torch.tensor(1.0)
+    midpoints = (grid[:-1] + grid[1:]) * 0.5
+
+    projected = project_e4m3_scale(midpoints, global_scale)
+    torch.testing.assert_close(projected, grid[:-1], rtol=0.0, atol=0.0)
+
+    codes = encode_e4m3_codes(midpoints, global_scale)
+    assert codes.tolist() == list(range(1, grid.numel()))
 
 
 @pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])

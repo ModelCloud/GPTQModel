@@ -397,8 +397,10 @@ def dequantize_nvfp4(
 def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
     """Nearest index in ``grid`` for every element of ``values``."""
 
-    upper = torch.searchsorted(grid, values.contiguous()).clamp(0, grid.numel() - 1)
-    lower = (upper - 1).clamp(0, grid.numel() - 1)
+    max_index = grid.numel() - 1
+    index = torch.searchsorted(grid, values.contiguous())
+    upper = index.clamp(0, max_index)
+    lower = (index - 1).clamp(0, max_index)
     lower_distance = (values - grid[lower]).abs()
     upper_distance = (grid[upper] - values).abs()
     # Deterministic: ties select the lower (smaller) scale.
