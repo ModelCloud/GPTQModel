@@ -9,7 +9,12 @@ import torch
 import transformers.cache_utils as framework
 from transformers import PreTrainedConfig
 
-from gptqmodel.models.ports.runtime import cache
+from gptqmodel.models.ports.runtime import (
+    cache,
+    cache_layer_kind,
+    cache_layers_restorable,
+    is_exact_cache_class,
+)
 from gptqmodel.models.ports.runtime.masking import create_sliding_window_causal_mask
 
 
@@ -24,6 +29,27 @@ _DEVICES = [
 
 def _expected_tail(tensor: torch.Tensor, count: int) -> torch.Tensor:
     return tensor[..., -count:, :] if count > 0 else tensor[..., :0, :]
+
+
+_EXPECTED_LAYER_KINDS = {
+    "DynamicLayer": "dynamic",
+    "DynamicSlidingWindowLayer": "dynamic_sliding_window",
+    "DynamicCompressedLayer": "dynamic_compressed",
+    "DynamicSlidingWindowCompressedLayer": "dynamic_sliding_window_compressed",
+    "StaticLayer": "static",
+    "StaticSlidingWindowLayer": "static_sliding_window",
+    "StaticCompressedLayer": "static_compressed",
+    "StaticSlidingWindowCompressedLayer": "static_sliding_window_compressed",
+    "QuantoQuantizedLayer": "quanto_quantized",
+    "HQQQuantizedLayer": "hqq_quantized",
+    "Fp8QuantizedLayer": "fp8_quantized",
+    "LinearAttentionLayer": "linear_attention",
+    "LinearAttentionAndFullAttentionLayer": "linear_attention_and_full_attention",
+    "LinearAttentionAndSlidingWindowAttentionLayer": "linear_attention_and_sliding_window_attention",
+    "LinearAttentionAndStaticFullAttentionLayer": "linear_attention_and_static_full_attention",
+    "LinearAttentionAndStaticSlidingWindowAttentionLayer": "linear_attention_and_static_sliding_window_attention",
+    "DummyLayer": "dummy",
+}
 
 
 def test_package_cache_classes_are_owned_and_accept_framework_instances():
@@ -275,3 +301,72 @@ def test_sliding_window_compressed_layer_retains_zero_tokens(device):
     layer.crop(-1)
     assert layer.keys.shape[-2] == 0
     assert layer.get_seq_length() == 6
+
+
+def test_cache_layer_kind_matches_exact_package_and_framework_classes():
+    for name, kind in _EXPECTED_LAYER_KINDS.items():
+        package_cls = getattr(cache, name)
+        framework_cls = getattr(framework, name)
+        assert cache_layer_kind(package_cls) == kind, name
+        assert cache_layer_kind(framework_cls) == kind, name
+
+
+def test_cache_layer_kind_accepts_instances_and_rejects_subclasses():
+    assert cache_layer_kind(cache.DynamicLayer()) == "dynamic"
+    assert cache_layer_kind(framework.DynamicLayer()) == "dynamic"
+    assert cache_layer_kind(cache.StaticLayer(max_cache_len=4)) == "static"
+    assert cache_layer_kind(framework.StaticLayer(max_cache_len=4)) == "static"
+
+    class PackageDynamicSubclass(cache.DynamicLayer):
+        pass
+
+    class FrameworkDynamicSubclass(framework.DynamicLayer):
+        pass
+
+    spoof = type("DynamicLayer", (), {"__module__": "transformers.cache_utils"})
+    assert cache_layer_kind(PackageDynamicSubclass) is None
+    assert cache_layer_kind(PackageDynamicSubclass()) is None
+    assert cache_layer_kind(FrameworkDynamicSubclass) is None
+    assert cache_layer_kind(FrameworkDynamicSubclass()) is None
+    assert cache_layer_kind(spoof) is None
+    assert cache_layer_kind(object) is None
+
+
+def test_is_exact_cache_class_matches_only_package_and_framework_classes():
+    class PackageDynamicCacheSubclass(cache.DynamicCache):
+        pass
+
+    class FrameworkDynamicCacheSubclass(framework.DynamicCache):
+        pass
+
+    for cache_cls in (cache.DynamicCache, framework.DynamicCache):
+        assert is_exact_cache_class(cache_cls, cache.DynamicCache)
+        assert is_exact_cache_class(cache_cls(), cache.DynamicCache)
+    for cache_cls in (cache.StaticCache, framework.StaticCache):
+        assert is_exact_cache_class(cache_cls, cache.StaticCache)
+    assert not is_exact_cache_class(PackageDynamicCacheSubclass, cache.DynamicCache)
+    assert not is_exact_cache_class(PackageDynamicCacheSubclass(), cache.DynamicCache)
+    assert not is_exact_cache_class(FrameworkDynamicCacheSubclass, cache.DynamicCache)
+    assert not is_exact_cache_class(FrameworkDynamicCacheSubclass(), cache.DynamicCache)
+
+
+def test_cache_layers_restorable_checks_factory_and_live_layers():
+    dynamic = cache.DynamicCache()
+    assert cache_layers_restorable(dynamic, frozenset({"dynamic"}))
+    assert not cache_layers_restorable(dynamic, frozenset({"static"}))
+
+    class CustomDynamicLayer(cache.DynamicLayer):
+        pass
+
+    custom_factory = cache.DynamicCache()
+    custom_factory.layer_class_to_replicate = CustomDynamicLayer
+    assert not cache_layers_restorable(custom_factory, frozenset({"dynamic"}))
+
+    sliding = cache.DynamicCache()
+    sliding.layer_class_to_replicate = cache.DynamicSlidingWindowLayer
+    assert not cache_layers_restorable(sliding, frozenset({"dynamic"}))
+
+    framework_dynamic = framework.DynamicCache()
+    assert cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))
+    framework_dynamic.layer_class_to_replicate = framework.DynamicSlidingWindowLayer
+    assert not cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))

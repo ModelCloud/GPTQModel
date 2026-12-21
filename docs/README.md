@@ -168,6 +168,7 @@ pages below document specific features, compatibility boundaries, and implementa
 - [QQQ per-group scale staging](qqq-group-scale-staging.md)
 - [Rotation Hadamard device dispatch](rotation-device-dispatch.md)
 - [Rotation model support and opt-in gate](rotation-model-support.md)
+- [Runtime KV cache rollback](runtime-cache-rollback.md)
 - [Runtime prompt input normalization](runtime-prompt-input-normalization.md)
 - [Tenstorrent GPTQ execution](tenstorrent.md)
 - [Torch Fused INT4 transformations](torch_fused_int4_transformations.md)

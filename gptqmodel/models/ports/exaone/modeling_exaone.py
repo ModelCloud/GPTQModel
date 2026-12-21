@@ -26,10 +26,10 @@ from ..runtime import (
     Cache,
     CausalLMOutputWithPast,
     DynamicCache,
-    DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
     StaticLayer,
+    cache_layers_restorable,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
@@ -39,23 +39,23 @@ from ..runtime import (
 from .configuration_exaone import ExaoneConfig
 
 
+_SUPPORTED_CACHE_LAYER_KINDS = frozenset({"dynamic", "static"})
+
+
 def _rollback_cache_on_error(forward):
     @wraps(forward)
     def wrapped(self, *args, **kwargs):
-        cache = kwargs.get("past_key_values", args[3] if len(args) > 3 else None)
+        if "cache" in kwargs:
+            cache = kwargs["cache"]
+        else:
+            cache = kwargs.get("past_key_values", args[3] if len(args) > 3 else None)
         inputs = kwargs.get("input_ids", args[0] if args else None)
         if inputs is None:
             inputs = kwargs.get("inputs_embeds", args[4] if len(args) > 4 else None)
         if not isinstance(cache, Cache) or inputs is None:
             return forward(self, *args, **kwargs)
         layers = list(cache.layers)
-        # The cache compatibility metaclass accepts framework layers by class
-        # name; reject subclasses whose in-place rollback this helper cannot restore.
-        if getattr(cache, "offloading", False) or any(
-            not isinstance(layer, (DynamicLayer, StaticLayer))
-            or type(layer).__name__ not in ("DynamicLayer", "StaticLayer")
-            for layer in layers
-        ):
+        if cache.offloading or not cache_layers_restorable(cache, _SUPPORTED_CACHE_LAYER_KINDS):
             raise ValueError("EXAONE supports non-offloaded DynamicCache and StaticCache layers only")
         snapshots = []
         for layer in layers:

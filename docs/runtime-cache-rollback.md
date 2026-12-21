@@ -1,0 +1,111 @@
+# Runtime KV cache rollback
+
+How a modeling port decides whether it can snapshot and restore a caller-owned
+KV cache when a forward raises after mutating it.
+
+The short version: **ports declare the exact cache-layer kinds they can
+restore, and the runtime resolves a concrete package or already-loaded
+framework class to that kind by type identity.** The compatibility metaclass
+still accepts framework subclasses for generation and interoperability; rollback
+guards use the narrower exact-class contract.
+
+## Before
+
+DeepSeek V2 and EXAONE each carried local class-name predicates. The guards
+were written separately, so a new framework class, a lazy layer factory, or a
+different cache keyword could bypass or duplicate the check.
+
+```mermaid
+flowchart TD
+    F["forward with caller cache"] --> D{"port"}
+    D -->|"DeepSeek V2"| DC["_is_dynamic_cache<br/>name/module check<br/>base 6d710de9d:81"]
+    D -->|"EXAONE"| EC["_rollback_cache_on_error<br/>isinstance plus class-name check<br/>base 6d710de9d:42"]
+    DC --> DL["_is_dynamic_layer<br/>name/module check<br/>base 6d710de9d:90"]
+    DL --> DV{"cache, factory and live layers<br/>all match local predicate?"}
+    EC --> EV{"live layers only match<br/>DynamicLayer or StaticLayer?"}
+    DV -->|"no"| DE["TypeError"]
+    DV -->|"yes"| RUN["run forward and snapshot"]
+    EV -->|"no"| EE["ValueError"]
+    EV -->|"yes"| EIGN["lazy factory unchecked<br/>cache keyword missed by outer wrapper"]
+    EIGN --> RUN
+    RUN -->|"exception"| RB["restore port-local snapshot"]
+    RUN -->|"success"| OK["return cache"]
+    style DE fill:#ffa39e,stroke:#a8071a
+    style EE fill:#ffa39e,stroke:#a8071a
+    style EIGN fill:#ffe7ba,stroke:#d46b08
+```
+
+The before table records the replaced mechanism:
+
+| Port | Before | Failure mode |
+| --- | --- | --- |
+| DeepSeek V2 | `_is_dynamic_cache` and `_is_dynamic_layer` at `gptqmodel/models/ports/deepseek_v2/modeling_deepseek_v2.py:81` and `:90` on base `6d710de9d` | Duplicates runtime compatibility rules; future class changes need another port audit |
+| EXAONE | `_rollback_cache_on_error` at `gptqmodel/models/ports/exaone/modeling_exaone.py:42` on base `6d710de9d`, checking live layers by class name | Lazy `layer_class_to_replicate` is unchecked; canonical `cache=` keyword skips the outer guard |
+
+## After
+
+`gptqmodel/models/ports/runtime/cache.py` owns the exact-class lookup:
+`cache_layer_kind` maps a package class and its already-loaded framework
+counterpart to one kind, `cache_layers_restorable` applies a port's declared
+kind set to the lazy factory and every live layer, and `is_exact_cache_class`
+checks a cache container. Transformers remains optional because framework
+classes are resolved only from an already-imported `transformers.cache_utils`
+module.
+
+```mermaid
+flowchart TD
+    F["forward with caller cache"] --> K{"cache is exact package or<br/>loaded framework class?"}
+    K -->|"no"| REJ["TypeError for DeepSeek V2<br/>or pass through for EXAONE"]
+    K -->|"yes"| P["port declares<br/>_SUPPORTED_CACHE_LAYER_KINDS"]
+    P --> R["cache_layers_restorable<br/>factory and live layers"]
+    R --> Q{"cache_layer_kind matches<br/>declared kind set?"}
+    Q -->|"subclass, factory mismatch,<br/>offloading or disallowed kind"| FAIL["fail closed before first write<br/>DeepSeek V2 TypeError<br/>EXAONE ValueError"]
+    Q -->|"yes"| S["snapshot local to port<br/>dynamic references<br/>static touched window and counter"]
+    S --> RUN["run forward"]
+    RUN -->|"exception"| RB["restore snapshot and retry"]
+    RUN -->|"success"| OK["return cache"]
+    style FAIL fill:#ffa39e,stroke:#a8071a
+    style REJ fill:#ffa39e,stroke:#a8071a
+    style RB fill:#e6f7ff
+    style OK fill:#d9f7be,stroke:#237804
+```
+
+Each port keeps its own contract:
+
+| Situation | Before | After |
+| --- | --- | --- |
+| Package or framework `DynamicLayer` in DeepSeek V2 | Accepted through local name/module predicates | `cache_layer_kind` returns `dynamic`, which DeepSeek V2 declares |
+| Package or framework `StaticLayer` in EXAONE | Accepted | `cache_layer_kind` returns `static`, which EXAONE declares |
+| `StaticLayer` in DeepSeek V2 | Rejected by local predicate | Rejected because DeepSeek V2 declares only `dynamic` |
+| Custom layer subclass or custom lazy factory | DeepSeek V2 rejected; EXAONE factory accepted | Both reject before mutation because exact type identity returns no kind |
+| Offloaded cache | Rejected by each port | Rejected by each port before mutation |
+| Failure after decoder write or during output construction | Restored through port-local snapshot; EXAONE outer guard missed `cache=` | Restored through the same port-local snapshot for both `cache=` and `past_key_values` |
+
+Snapshot strategy remains port-local: DeepSeek V2 retains dynamic-layer
+references and metadata, while EXAONE copies only the touched static window and
+counter and retains references for dynamic layers.
+
+## Extension points
+
+- Add a new runtime cache-layer class to `_LAYER_KIND_BY_CLASS` in
+  `gptqmodel/models/ports/runtime/cache.py`. Framework counterparts resolve
+  automatically by the same class name from an already-loaded
+  `transformers.cache_utils` module.
+- Declare the kinds a port can restore with its own
+  `_SUPPORTED_CACHE_LAYER_KINDS` and call `cache_layers_restorable` before any
+  mutation. Keep the port's exception type and cache-prefix validation.
+- Keep the snapshot implementation local to the port so dynamic and static
+  layer semantics stay explicit.
+
+## Tests
+
+- `tests/test_runtime_cache.py`: exact package/framework kind lookup,
+  subclass and spoof rejection, cache-class identity, factory and live-layer
+  checks.
+- `tests/test_deepseek_v2_local_port.py` and
+  `tests/test_exaone_local_port.py`: package/framework prefill and decode,
+  lazy, preallocated and populated caches, unsupported factory/layer/kind and
+  offloading rejection, failure injection with rollback, retry and static
+  storage-pointer preservation.
+- `tests/test_optional_transformers_import.py`: package-only lookup and both
+  ports with Transformers absent.
