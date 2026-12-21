@@ -11,6 +11,11 @@ extra write + read of that buffer costs more than the matmul itself. This
 kernel dequantizes the low-bit weights *inside* the GEMM, so the packed weights
 are read once and no dequantized weight buffer is ever written.
 
+When an FP32 reduction overflows before cancelling back into range, the
+affected output entries are recomputed in FP64 with Neumaier compensation;
+finite entries keep the original FP32 cast. See
+``docs/triton-dispatch.md#bf16-cancellation-overflow-repair``.
+
 The single-token (M == 1) case is handled by :mod:`gptq_gemm`'s sibling
 ``gptq_gemv``; this module covers the small-M band used by speculative decoding
 and small-batch serving, where the whole batch fits in one ``BLOCK_M`` tile and
@@ -107,11 +112,13 @@ import triton
 import triton.language as tl
 
 from gptqmodel.utils.triton_jit import jit as triton_jit
+from gptqmodel.utils.triton_jit import launch_triton_cached
 
 from ...utils import arch as _arch
 from ...utils.arch import (
     gate_limits as _arch_gate_limits,
 )
+from .gptq_decode import decode_gptq_weight_row, neumaier_update
 from .gptq_indexing import g_idx_offsets
 
 
@@ -287,6 +294,9 @@ def _gptq_gemm_small_m_kernel(
 ):
     pack_factor: tl.constexpr = 32 // bits
     maxq: tl.constexpr = (1 << bits) - 1
+    # FP16 weights are rounded to the activation dtype and cannot overflow
+    # FP32; BF16 dots can and are repaired in FP64 when nonfinite.
+    NEEDS_RETRY: tl.constexpr = x_ptr.dtype.element_ty != tl.float16
     group_size: tl.constexpr = in_features // num_groups
     k_per_split: tl.constexpr = in_features // split_k
     num_chunks: tl.constexpr = (k_per_split + block_k - 1) // block_k
@@ -379,7 +389,8 @@ def _gptq_gemm_small_m_kernel(
 
     if split_k > 1:
         # Deterministic split-K: each program owns one K slice and writes an
-        # fp32 partial.  The caller reduces ``partials.sum(0)``; no atomics.
+        # fp32 partial.  The caller reduces the partials (in one fused launch
+        # for non-FP16 activations) and repairs nonfinite outputs; no atomics.
         tl.store(
             out_ptr
             + split * m * out_features
@@ -388,12 +399,137 @@ def _gptq_gemm_small_m_kernel(
             accumulator,
             m_mask[:, None] & n_mask[None, :],
         )
+    elif NEEDS_RETRY:
+        if block_m >= 32:
+            # Reducing the MMA layout across warps is expensive for wide tiles.
+            # Round-trip through the blocked store layout instead so the
+            # reduction stays cheap.
+            tile_mask = m_mask[:, None] & n_mask[None, :]
+            tile_ptr = out_ptr + rows_m[:, None] * out_features + cols[None, :]
+            tl.store(
+                tile_ptr, accumulator.to(out_ptr.dtype.element_ty), tile_mask
+            )
+            stored = tl.load(tile_ptr, tile_mask, other=0.0)
+            invalid = (
+                ~(tl.abs(stored.to(tl.float32)) <= 3.4028234663852886e38)
+                & tile_mask
+            )
+            needs_repair = tl.max(tl.max(invalid.to(tl.int32), axis=1), axis=0) > 0
+        else:
+            invalid = (
+                ~(tl.abs(accumulator) <= 3.4028234663852886e38)
+                & m_mask[:, None]
+                & n_mask[None, :]
+            )
+            tl.store(
+                out_ptr + rows_m[:, None] * out_features + cols[None, :],
+                accumulator.to(out_ptr.dtype.element_ty),
+                m_mask[:, None] & n_mask[None, :],
+            )
+            needs_repair = tl.max(tl.max(invalid.to(tl.int32), axis=0), axis=0) > 0
+        if needs_repair:
+            tl.debug_barrier()
+            # Scalar repair keeps the hot kernel's instruction footprint small.
+            for row_i in tl.range(0, block_m, loop_unroll_factor=1):
+                row_m = tl.program_id(0) * block_m + row_i
+                if row_m < m:
+                    for col_i in tl.range(0, block_n, loop_unroll_factor=1):
+                        col_m = tl.program_id(1) * block_n + col_i
+                        if col_m < out_features:
+                            stored_val = tl.load(
+                                out_ptr + row_m * out_features + col_m,
+                            )
+                            if ~(tl.abs(stored_val.to(tl.float32)) <= 3.4028234663852886e38):
+                                acc = tl.zeros((), tl.float64)
+                                comp = tl.zeros((), tl.float64)
+                                for k in tl.range(0, in_features, loop_unroll_factor=1):
+                                    xv = tl.load(
+                                        x_ptr + row_m * in_features + k,
+                                    ).to(tl.float64)
+                                    weights = decode_gptq_weight_row(
+                                        qweight_ptr, scales_ptr, qzeros_ptr,
+                                        g_idx_ptr, k, col_m, True,
+                                        in_features, out_features, num_groups,
+                                        g_idx_stride, bits,
+                                    )
+                                    if has_input_scale:
+                                        input_scale = tl.load(
+                                            input_scale_ptr + k
+                                        ).to(tl.float32)
+                                        weights = weights * input_scale
+                                    weights = weights.to(
+                                        x_ptr.dtype.element_ty
+                                    ).to(tl.float64)
+                                    acc, comp = neumaier_update(
+                                        acc, comp, xv * weights
+                                    )
+                                tl.store(
+                                    out_ptr + row_m * out_features + col_m,
+                                    (acc + comp).to(out_ptr.dtype.element_ty),
+                                )
     else:
         tl.store(
             out_ptr + rows_m[:, None] * out_features + cols[None, :],
             accumulator.to(out_ptr.dtype.element_ty),
             m_mask[:, None] & n_mask[None, :],
         )
+
+
+_SPLITK_LAUNCHERS: dict[tuple, tuple] = {}
+
+
+@triton_jit(do_not_specialize=["m"])
+def _gptq_splitk_reduce_repair_kernel(
+    partials_ptr, out_ptr, x_ptr,
+    qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr,
+    m,
+    in_features: tl.constexpr, out_features: tl.constexpr,
+    num_groups: tl.constexpr, g_idx_stride: tl.constexpr, bits: tl.constexpr,
+    split_k: tl.constexpr,
+    has_input_scale: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+):
+    """Sum split-K partials, cast once, and repair nonfinite entries in FP64.
+
+    The FP32 partials and their sum can overflow even when the exact total
+    cancels back into range.  Summing in the deterministic split order avoids
+    a separate FP32 reduction buffer and keeps the hot path to one launch.
+    """
+
+    row = tl.program_id(0)
+    cols = tl.program_id(1) * BLOCK_N + tl.arange(0, BLOCK_N)
+    col_mask = cols < out_features
+    src = tl.load(
+        partials_ptr + row * out_features + cols,
+        col_mask,
+        other=0.0,
+    )
+    for split in tl.static_range(1, split_k):
+        src += tl.load(
+            partials_ptr + (split * m + row) * out_features + cols,
+            col_mask,
+            other=0.0,
+        )
+    nonfinite = ~(tl.abs(src) <= 3.4028234663852886e38) & col_mask
+    out = src.to(out_ptr.dtype.element_ty)
+    if tl.sum(nonfinite.to(tl.int32), axis=0) > 0:
+        acc = tl.zeros((BLOCK_N,), tl.float64)
+        comp = tl.zeros((BLOCK_N,), tl.float64)
+        for k in range(in_features):
+            xv = tl.load(x_ptr + row * in_features + k).to(tl.float64)
+            weights = decode_gptq_weight_row(
+                qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr,
+                k, cols, col_mask,
+                in_features, out_features, num_groups, g_idx_stride, bits,
+            )
+            if has_input_scale:
+                input_scale = tl.load(input_scale_ptr + k).to(tl.float32)
+                weights = weights * input_scale
+            weights = weights.to(x_ptr.dtype.element_ty).to(tl.float64)
+            acc, comp = neumaier_update(acc, comp, xv * weights)
+        wide = acc + comp
+        out = tl.where(nonfinite, wide.to(out_ptr.dtype.element_ty), out)
+    tl.store(out_ptr + row * out_features + cols, out, col_mask)
 
 
 def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
@@ -456,5 +592,51 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
             num_warps=cfg.num_warps, num_stages=cfg.num_stages,
         )
     if split_k > 1:
+        if x.dtype != torch.float16:
+            # The FP32 split partials and their FP32 sum can overflow even
+            # when the exact total cancels back into range. Fuse the split
+            # reduction, single cast and device-side repair into one launch.
+            repaired = torch.empty(
+                (m, out_features), device=x.device, dtype=output_dtype,
+            )
+            block_n = 64
+            args = (
+                output, repaired, x,
+                qweight, scales, qzeros, g_idx, input_scale_ptr,
+                m, in_features, out_features, scales.shape[0],
+                g_idx_stride, bits, split_k,
+                input_scale is not None, block_n,
+            )
+            key = (
+                x.get_device(),
+                x.dtype,
+                output_dtype,
+                bits,
+                scales.shape[0],
+                g_idx_stride,
+                split_k,
+                input_scale is not None,
+                in_features,
+                out_features,
+                block_n,
+                output.data_ptr() & 15,
+                repaired.data_ptr() & 15,
+                x.data_ptr() & 15,
+                qweight.data_ptr() & 15,
+                scales.data_ptr() & 15,
+                qzeros.data_ptr() & 15,
+                g_idx.data_ptr() & 15,
+                input_scale_ptr.data_ptr() & 15,
+            )
+            launch_triton_cached(
+                _gptq_splitk_reduce_repair_kernel,
+                _SPLITK_LAUNCHERS,
+                key,
+                (m, triton.cdiv(out_features, block_n)),
+                args,
+                num_warps=4,
+                device_index=x.get_device(),
+            )
+            return repaired
         return output.sum(0).to(output_dtype)
     return output

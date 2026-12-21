@@ -7,6 +7,11 @@ is dominated by that dequantize + GEMM pair. This kernel dequantizes the
 low-bit weights inside the matrix-vector product, so the packed weights are
 read once and no dequantized weight buffer is ever written.
 
+When an FP32 reduction overflows before cancelling back into range, the
+affected output entries are recomputed in FP64 with Neumaier compensation;
+finite entries keep the original FP32 cast. See
+``docs/triton-dispatch.md#bf16-cancellation-overflow-repair``.
+
 Supports 2/4/8-bit GPTQ weights packed into ``int32`` words (the 10-1-10-1-10
 3-bit layout is not handled here and falls back).
 
@@ -79,6 +84,7 @@ import triton.language as tl
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.arch import arch_class, normalize_arch, tuning_family
+from .gptq_decode import decode_gptq_weight_row, neumaier_update
 from .gptq_indexing import g_idx_offsets
 
 
@@ -162,29 +168,40 @@ def _gptq_gemv_kernel(
 ):
     pack_factor: tl.constexpr = 32 // bits
     maxq: tl.constexpr = (1 << bits) - 1
+    # FP16 weights are rounded to the activation dtype and cannot overflow
+    # FP32. BF16 activations (and SINQ's FP32 folded weight) can, so those
+    # paths check the result and retry only nonfinite outputs in FP64.
+    NEEDS_RETRY: tl.constexpr = (x_ptr.dtype.element_ty != tl.float16) or has_input_scale
     row = tl.program_id(1)
     cols = tl.program_id(0) * block_n + tl.arange(0, block_n)
+    col_mask = cols < out_features
     offsets = tl.arange(0, block_k)
     accumulator = tl.full((block_k, block_n), 0, tl.float32)
 
     for chunk in range(tl.cdiv(in_features, block_k)):
         rows = chunk * block_k + offsets
         row_mask = rows < in_features
-        mask = row_mask[:, None] & (cols[None, :] < out_features)
-        activations = tl.load(x_ptr + row * in_features + rows, row_mask, other=0).to(tl.float32)
+        mask = row_mask[:, None] & col_mask[None, :]
+        activations = tl.load(
+            x_ptr + row * in_features + rows, row_mask, other=0,
+        ).to(tl.float32)
         group_offsets = g_idx_offsets(rows, in_features, g_idx_stride)
         groups = tl.load(g_idx_ptr + group_offsets, row_mask, other=0)
         groups = tl.where(groups < 0, groups + num_groups, groups)
         mask = mask & (groups[:, None] >= 0) & (groups[:, None] < num_groups)
         weight_words = tl.load(
-            qweight_ptr + (rows[:, None] // pack_factor) * out_features + cols[None, :], mask, other=0,
+            qweight_ptr + (rows[:, None] // pack_factor) * out_features + cols[None, :],
+            mask, other=0,
         )
         zero_words = tl.load(
-            qzeros_ptr + groups[:, None] * (out_features // pack_factor) + cols[None, :] // pack_factor,
+            qzeros_ptr
+            + groups[:, None] * (out_features // pack_factor)
+            + cols[None, :] // pack_factor,
             mask, other=0,
         )
         scales = tl.load(
-            scales_ptr + groups[:, None] * out_features + cols[None, :], mask, other=0,
+            scales_ptr + groups[:, None] * out_features + cols[None, :],
+            mask, other=0,
         ).to(tl.float32)
         codes = (weight_words >> ((rows[:, None] % pack_factor) * bits)) & maxq
         zeros = (zero_words >> ((cols[None, :] % pack_factor) * bits)) & maxq
@@ -201,7 +218,38 @@ def _gptq_gemv_kernel(
         accumulator += activations[:, None] * weights
 
     result = tl.sum(accumulator, axis=0)
-    tl.store(out_ptr + row * out_features + cols, result, cols < out_features)
+    if NEEDS_RETRY:
+        nonfinite = ~(tl.abs(result) <= 3.4028234663852886e38) & col_mask
+        if tl.sum(nonfinite.to(tl.int32), axis=0) > 0:
+            # Recompute in FP64 with Neumaier compensation so a small term
+            # survives even when it falls between two cancelling huge terms.
+            # Finite FP32 outputs stay bitwise unchanged.
+            acc = tl.zeros((block_n,), tl.float64)
+            comp = tl.zeros((block_n,), tl.float64)
+            for k in range(in_features):
+                xv = tl.load(x_ptr + row * in_features + k).to(tl.float64)
+                weights = decode_gptq_weight_row(
+                    qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr,
+                    k, cols, col_mask,
+                    in_features, out_features, num_groups, g_idx_stride, bits,
+                )
+                if has_input_scale:
+                    input_scale = tl.load(input_scale_ptr + k).to(tl.float32)
+                    weights = (weights * input_scale).to(tl.float64)
+                else:
+                    weights = weights.to(x_ptr.dtype.element_ty).to(tl.float64)
+                acc, comp = neumaier_update(acc, comp, xv * weights)
+            wide_result = acc + comp
+            final_result = tl.where(nonfinite, wide_result, result.to(tl.float64))
+            tl.store(
+                out_ptr + row * out_features + cols,
+                final_result.to(out_ptr.dtype.element_ty),
+                col_mask,
+            )
+        else:
+            tl.store(out_ptr + row * out_features + cols, result, col_mask)
+    else:
+        tl.store(out_ptr + row * out_features + cols, result, col_mask)
 
 
 def gptq_gemv(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,

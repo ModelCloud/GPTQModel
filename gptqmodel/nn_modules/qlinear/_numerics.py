@@ -1,5 +1,12 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+"""Wide reduction and epilogue helpers for dense linear paths.
+
+Finite BF16 dots can exceed FP32 and cancel back into range. The CUDA
+wide-reduction paths keep the product and bias in FP32, then cast once and
+recompute only nonfinite entries in FP64. See
+``docs/triton-dispatch.md#bf16-cancellation-overflow-repair``.
+"""
 
 import contextlib
 
@@ -353,6 +360,46 @@ def _reshape_reduced_owned(
     return out
 
 
+_CAST_REPAIR_LINEAR_OUTPUT = None
+
+
+def _cast_repair_linear_output(
+    src: torch.Tensor,
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    bias: torch.Tensor | None,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Cast a wide linear result, repairing FP32-overflowed entries.
+
+    ``src`` is the 2-D ``[rows, out_features]`` result (with any bias already
+    added), ``x`` is ``[rows, in_features]`` and ``weight`` is
+    ``[in_features, out_features]``.  A finite BF16 dot can overflow FP32 and
+    cancel back into range; only nonfinite entries are recomputed in FP64, so
+    every finite result keeps the exact cast of its FP32 value.  FP16 weights
+    over FP16 activations cannot overflow FP32 and keep the plain cast.
+    """
+
+    if src.dtype == out_dtype:
+        return src
+    needs_repair = (
+        x.device.type == "cuda"
+        and src.dtype == torch.float32
+        and out_dtype in (torch.float16, torch.bfloat16)
+        and (out_dtype == torch.bfloat16 or weight.dtype != out_dtype)
+        and not _needs_wide_autograd(x, weight, bias)
+        and (bias is None or bias.dim() == 1 or bias.shape == src.shape)
+    )
+    if needs_repair:
+        global _CAST_REPAIR_LINEAR_OUTPUT
+        if _CAST_REPAIR_LINEAR_OUTPUT is None:
+            from ._numeric_triton import cast_repair_linear_output as _impl
+
+            _CAST_REPAIR_LINEAR_OUTPUT = _impl
+        return _CAST_REPAIR_LINEAR_OUTPUT(src, x, weight, bias, out_dtype)
+    return src.to(out_dtype)
+
+
 def matmul_fp32_reduce(
     x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None = None
 ) -> torch.Tensor:
@@ -421,14 +468,31 @@ def matmul_fp32_reduce(
                     weight,
                     out_dtype=torch.float32,
                 )
+            output = _cast_repair_linear_output(
+                output, flat_x, weight, flat_bias, x.dtype
+            )
         elif bias is not None:
             # A bias that broadcasts beyond the flattened output shape cannot
             # be expressed by the 2D `addmm` input; add it after reshaping.
             output = torch.mm(flat_x, weight, out_dtype=torch.float32).reshape(shape)
-            return (output + bias).to(x.dtype)
+            output = output + fp32_bias_operand(bias)
+            if output.dtype == torch.float32:
+                flat_bias = bias.expand(shape).reshape(-1, weight.shape[-1])
+                output = _cast_repair_linear_output(
+                    output.reshape(-1, weight.shape[-1]),
+                    flat_x,
+                    weight,
+                    flat_bias,
+                    x.dtype,
+                )
+            else:
+                output = output.to(x.dtype)
         else:
             output = torch.mm(flat_x, weight, out_dtype=torch.float32)
-        return _reshape_reduced(output.to(x.dtype), shape)
+            output = _cast_repair_linear_output(
+                output, flat_x, weight, None, x.dtype
+            )
+        return _reshape_reduced(output, shape)
     if _can_fuse_cpu_hip_bias(x, weight, bias):
         # Keep the GEMM and bias in one epilogue. Disable autocast so it cannot
         # narrow an operand to a different dtype before the reduction.
@@ -510,13 +574,33 @@ def linear_wide_bias(
         if bias_addend is not None:
             if reshape_bias:
                 output = output.reshape(shape) + bias_addend
+                flat_bias = bias_addend.expand(shape).reshape(-1, weight.shape[0])
+                output = _cast_repair_linear_output(
+                    output.reshape(-1, weight.shape[0]),
+                    flat_x,
+                    weight_t,
+                    flat_bias,
+                    x.dtype,
+                ).reshape(shape)
             else:
-                output = output + bias_addend
+                flat_bias = (
+                    bias_addend
+                    if bias_addend.dim() == 1
+                    else bias_addend.reshape(-1, weight.shape[0])
+                )
+                output = output + flat_bias
+                output = _cast_repair_linear_output(
+                    output, flat_x, weight_t, flat_bias, x.dtype
+                )
+        else:
+            output = _cast_repair_linear_output(
+                output, flat_x, weight_t, None, x.dtype
+            )
         # A wide bias can reach this epilogue from inside a custom
         # ``autograd.Function`` (the Triton decoder and the GGUF fallback both
         # call ``matmul_fp32_reduce``), where a returned reshape view cannot be
         # modified in place afterwards (#4974).
-        return _reshape_reduced_owned(output.to(x.dtype), x, bias, shape)
+        return _reshape_reduced_owned(output, x, bias, shape)
 
     if not autocast_active(x.device.type):
         return reduce()
@@ -666,12 +750,27 @@ def linear_fp32_reduce(x, weight, bias=None):
             # The Function returns the 2-D product; reshape outside it so the
             # output is never a view of a custom Function (#4974).
             return _reshape_reduced(_CudaWideMatmul.apply(x, weight.t(), bias), shape)
-        output = torch.mm(x.reshape(-1, x.shape[-1]), weight.t(), out_dtype=torch.float32)
+        flat_x = x.reshape(-1, x.shape[-1])
+        weight_t = weight.t()
+        output = torch.mm(flat_x, weight_t, out_dtype=torch.float32)
         if bias is not None:
             # A bias with more than one dimension broadcasts against the
             # original output shape, not the flattened 2-D product.
-            output = output.reshape(shape) + fp32_bias_operand(bias)
-        return _reshape_reduced(output.to(x.dtype), shape)
+            if bias.dim() == 1 or bias.shape == shape:
+                flat_bias = (
+                    bias if bias.dim() == 1 else bias.reshape(-1, weight.shape[0])
+                )
+                output = output + fp32_bias_operand(flat_bias)
+            else:
+                output = output.reshape(shape) + fp32_bias_operand(bias)
+                flat_bias = bias.expand(shape).reshape(-1, weight.shape[0])
+                output = output.reshape(-1, weight.shape[0])
+        else:
+            flat_bias = None
+        output = _cast_repair_linear_output(
+            output, flat_x, weight_t, flat_bias, x.dtype
+        )
+        return _reshape_reduced(output, shape)
     if _fuse_bias_epilogue(x, weight, bias):
         # CPU/HIP may round or overflow the product before a separate bias
         # addition; keep both in a single epilogue.
