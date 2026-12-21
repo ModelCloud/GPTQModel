@@ -5,7 +5,6 @@ import copy
 import csv
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -92,14 +91,12 @@ class _DummyGenerationConfig(_DummyConfig):
     pass
 
 
-class _DummyModel:
+class _DummyModel(torch.nn.Module):
     def __init__(self, tracker):
+        super().__init__()
         self.config = _DummyConfig()
         self.generation_config = _DummyGenerationConfig()
         self._tracker = tracker
-
-    def named_modules(self):
-        return iter(())
 
     def save_pretrained(self, *_args, **_kwargs):
         self._tracker["config_snapshot"] = dict(self.config.__dict__)
@@ -122,7 +119,7 @@ def _build_dummy_model_writer():
     instance.trust_remote_code = False
     instance.tokenizer = None
     instance.processor = None
-    instance.checkpoint_source = SimpleNamespace()
+    instance.checkpoint_source = None
     instance.lm_head = "lm_head"
     return instance
 
@@ -134,8 +131,8 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
 
     monkeypatch.setattr("gptqmodel.models.writer.get_model_files_size", lambda _: 1)
 
-    def stop_after_checks(model, _save_dir, _source_model_dir, **_kwargs):
-        tracker["config_snapshot"] = dict(model.config.__dict__)
+    def stop_after_checks(model, _save_dir, _source_model_dir, *, export_config, **_kwargs):
+        tracker["config_snapshot"] = dict(export_config.__dict__)
         tracker["generation_snapshot"] = dict(model.generation_config.__dict__)
         raise RuntimeError("stop after checks")
 
@@ -157,6 +154,8 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
 
     assert writer.model.config.attn_implementation == "flash_attention_2"
     assert writer.model.config._attn_implementation == "flash_attention_2"
+    assert writer.model.generation_config.attn_implementation == "flash_attention_2"
+    assert writer.model.generation_config._attn_implementation == "flash_attention_2"
 
 
 def test_save_quantized_uses_live_generation_config_for_shell(tmp_path, monkeypatch):
@@ -217,9 +216,12 @@ def test_save_quantized_writes_unambiguous_csv_and_no_exl3_ledger(tmp_path, monk
     ]
     monkeypatch.setattr("gptqmodel.models.writer.get_model_files_size", lambda _: 1)
 
-    def stop_after_checks(model, _save_dir, _source_model_dir, **_kwargs):
-        tracker["config_snapshot"] = dict(model.config.__dict__)
-        tracker["generation_snapshot"] = dict(model.generation_config.__dict__)
+    staged = {}
+
+    def stop_after_checks(model, stage_dir, _source_model_dir, **_kwargs):
+        staged["names"] = sorted(path.name for path in Path(stage_dir).iterdir())
+        with (Path(stage_dir) / "quant_log.csv").open(newline="") as handle:
+            staged["rows"] = list(csv.DictReader(handle))
         raise RuntimeError("stop after checks")
 
     monkeypatch.setattr(
@@ -231,10 +233,8 @@ def test_save_quantized_writes_unambiguous_csv_and_no_exl3_ledger(tmp_path, monk
         writer.save_quantized(save_dir=str(tmp_path))
 
     # The removed EXL3 error ledger and its manifest are no longer written.
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["quant_log.csv"]
-    with (tmp_path / "quant_log.csv").open(newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    assert rows == [
+    assert staged["names"] == ["quant_log.csv"]
+    assert staged["rows"] == [
         {
             PROCESS_LOG_LAYER: "0",
             PROCESS_LOG_MODULE: "gate_proj",
