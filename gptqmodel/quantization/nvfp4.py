@@ -66,6 +66,7 @@ NVFP4_MAX_HALF_WINDOW = 32
 _DEFAULT_ITERATIONS = 3
 _DEFAULT_DAMP_PERCENT = 0.01
 _SCORE_FLOOR = 1e-30
+_RTN_ROW_CHUNK = 256
 
 
 @dataclass(frozen=True)
@@ -897,19 +898,44 @@ def gptq_nvfp4_quantize(
 
 
 def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
-    """Max-scaled independent rounding for a projection without calibration."""
-    blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
-    block_amax = _block_absolute_max(blocks)
+    """Max-scaled independent rounding for a projection without calibration.
+
+    The global peak and E4M3 scale grid are computed once over the whole
+    projection, then rows are encoded in bounded tiles into preallocated
+    outputs so transient memory does not scale with the projection size.
+    """
+    rows, columns = weight.shape
+    groups = columns // NVFP4_BLOCK
+    work_dtype = torch.promote_types(weight.dtype, torch.float32)
+    block_amax = torch.empty((rows, groups), dtype=work_dtype, device=weight.device)
+    for start in range(0, rows, _RTN_ROW_CHUNK):
+        stop = min(start + _RTN_ROW_CHUNK, rows)
+        tile = weight[start:stop].to(work_dtype)
+        blocks = tile.reshape(stop - start, groups, NVFP4_BLOCK)
+        block_amax[start:stop].copy_(_block_absolute_max(blocks))
+        del blocks, tile
     global_scale, grid, scales, peak = _initialize_scale_grid(block_amax)
-    units = _e2m1_values_finite(blocks / scales.unsqueeze(-1))
+    del block_amax
+    _validate_peak(float(peak))
+    scale_codes = _scale_codes_on_grid(scales, grid)
+    out_weight = torch.empty((rows, columns), dtype=work_dtype, device=weight.device)
+    packed = torch.empty((rows, columns // 2), dtype=torch.uint8, device=weight.device)
+    for start in range(0, rows, _RTN_ROW_CHUNK):
+        stop = min(start + _RTN_ROW_CHUNK, rows)
+        tile = weight[start:stop].to(work_dtype)
+        blocks = tile.reshape(stop - start, groups, NVFP4_BLOCK)
+        tile_scales = scales[start:stop]
+        units = _e2m1_values_finite(blocks / tile_scales.unsqueeze(-1))
+        out_weight[start:stop].copy_((units * tile_scales.unsqueeze(-1)).reshape_as(tile))
+        packed[start:stop].copy_(pack_e2m1_codes(e2m1_codes(units.reshape_as(tile))))
+        del blocks, tile, tile_scales, units
     result = NVFP4QuantResult(
-        weight=(units * scales.unsqueeze(-1)).reshape_as(weight),
-        packed=pack_e2m1_codes(e2m1_codes(units.reshape_as(weight))),
-        scale_codes=_scale_codes_on_grid(scales, grid),
+        weight=out_weight,
+        packed=packed,
+        scale_codes=scale_codes,
         global_scale=global_scale.detach(),
         stats=None,
     )
-    _validate_peak(float(peak))
     return result
 
 
@@ -1094,11 +1120,25 @@ class NVFP4Task:
                 strategy.value,
                 self.nsamples,
             )
-            # RTN's scale search runs in FP32; the GPTQ solve above keeps the
-            # live source dtype and promotes once inside the solver.
-            result = _quantize_rtn(weight.float())
-            error = float((result.weight - weight).double().square().sum().item())
-            energy = float(weight.double().square().sum().item())
+            # RTN promotes each row tile to FP32; keep the live source and
+            # reduce the reconstruction error and energy per tile as well.
+            result = _quantize_rtn(weight)
+            error_sum = torch.zeros((), dtype=torch.float64, device=weight.device)
+            energy_sum = torch.zeros((), dtype=torch.float64, device=weight.device)
+            for source_rows, replay_rows in zip(
+                weight.split(_RTN_ROW_CHUNK),
+                result.weight.split(_RTN_ROW_CHUNK),
+                strict=True,
+            ):
+                delta = (replay_rows - source_rows).double()
+                delta.square_()
+                error_sum += delta.sum()
+                source = source_rows.double()
+                source.square_()
+                energy_sum += source.sum()
+                del delta, source
+            error = float(error_sum.item())
+            energy = float(energy_sum.item())
         else:
             hessian = self.materialize_hessian(self.dev)
             if not bool(torch.isfinite(hessian).all()) or not bool(hessian.diagonal().abs().sum() != 0):
