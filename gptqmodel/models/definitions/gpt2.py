@@ -13,6 +13,10 @@ _GPT2_DENSE_EXPORT_REPLACEMENTS = (
     (".token_embedding.", ".wte."),
     (".self_attn.fused_qkv.", ".attn.c_attn."),
     (".self_attn.out.", ".attn.c_proj."),
+    (".cross_attn.", ".crossattention."),
+    (".crossattention.fused_qkv.", ".crossattention.c_attn."),
+    (".crossattention.q.", ".crossattention.q_attn."),
+    (".crossattention.out.", ".crossattention.c_proj."),
     (".input_layernorm.", ".ln_1."),
     (".post_attention_layernorm.", ".ln_2."),
     (".mlp.up.", ".mlp.c_fc."),
@@ -41,6 +45,9 @@ class GPT2QModel(BaseQModel):
             (
                 ".attn.c_attn.weight",
                 ".attn.c_proj.weight",
+                ".crossattention.c_attn.weight",
+                ".crossattention.q_attn.weight",
+                ".crossattention.c_proj.weight",
                 ".mlp.c_fc.weight",
                 ".mlp.c_proj.weight",
             )
