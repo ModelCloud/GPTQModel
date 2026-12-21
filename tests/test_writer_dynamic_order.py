@@ -107,7 +107,11 @@ def test_repeated_module_replacement_save_drops_prior_layout(
     writer: LlamaQModel, tmp_path: Path, indexed: bool
 ) -> None:
     source = Path(writer.model_local_path)
-    shard_name = "model.safetensors"
+    # The loader prefers a root single file over an index, so the indexed case
+    # must use a sharded name and remove the fixture's `model.safetensors`.
+    shard_name = "model-00001-of-00001.safetensors" if indexed else "model.safetensors"
+    if indexed:
+        (source / "model.safetensors").unlink(missing_ok=True)
     save_file(
         {"proj.weight": torch.ones(2, 2), "norm.weight": writer.model.norm.weight.detach()},
         source / shard_name,
@@ -128,6 +132,18 @@ def test_repeated_module_replacement_save_drops_prior_layout(
     writer.model.proj = first
     output = tmp_path / "saved"
     writer.save_quantized_embeddings(str(output))
+
+    # Prove the first save actually wrote the stale layout that the second
+    # save must drop from both the shard and the index.
+    with safe_open(output / shard_name, framework="pt", device="cpu") as handler:
+        assert set(handler.keys()) == {"proj.qweight", "proj.old_scale", "norm.weight"}
+    if index_name:
+        first_index = json.loads((output / index_name).read_text())
+        assert first_index["weight_map"] == {
+            "proj.qweight": shard_name,
+            "proj.old_scale": shard_name,
+            "norm.weight": shard_name,
+        }
 
     second = torch.nn.Module()
     second.register_buffer("qweight", torch.tensor([3, 4], dtype=torch.int32))
