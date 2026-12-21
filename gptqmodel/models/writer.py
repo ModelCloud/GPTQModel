@@ -472,9 +472,9 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
     A GGUF K-quant/IQ row whose input width does not divide the type's block
     is packed with llama.cpp's block-32 fallback type. The saved config must
     state that type per module: a reload that only saw the requested type
-    would re-create the padded row the fallback exists to avoid. Entries are
-    prepended so an exact module name wins over an earlier regex rule,
-    matching the first-match ``dynamic`` contract.
+    would re-create the padded row the fallback exists to avoid. Prepend
+    anchored rules so each fallback wins for its own module, while the
+    original rules still apply to other modules.
     """
 
     if getattr(quantize_config, "method", None) != METHOD.GGUF:
@@ -489,6 +489,8 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
         GGUFTorchLinear,
     )
     from ..quantization.config import (
+        FORMAT_FIELD_CHECKPOINT,
+        FORMAT_FIELD_CODE,
         _normalize_gguf_config,
         clone_weight_only_config_for_module,
     )
@@ -497,7 +499,10 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
     for name, module in model.named_modules():
         if not isinstance(module, GGUFTorchLinear):
             continue
-        resolved = clone_weight_only_config_for_module(quantize_config, name)
+        resolved_cfg = quantize_config.resolve_module_config(name)
+        resolved = clone_weight_only_config_for_module(
+            quantize_config, name, resolved_cfg=resolved_cfg
+        )
         if resolved is None:
             continue
         resolved_qtype = _GGUF_BITS_ALIAS_TO_TENSOR_QTYPE.get(
@@ -514,10 +519,21 @@ def _record_gguf_block_fallbacks(owner: Any, quantize_config: Any) -> None:
         width, public_format, _ = _normalize_gguf_config(
             int(info["bits"]), actual_qtype.lower()
         )
-        overrides[name] = {"bits": width, "format": public_format}
+        override = dict(resolved_cfg.overrides)
+        override.pop(FORMAT_FIELD_CHECKPOINT, None)
+        override["bits"] = width
+        override[FORMAT_FIELD_CODE] = public_format
+        overrides[f"^{pcre.escape(name)}$"] = override
     if not overrides:
         return
-    quantize_config.dynamic = {**overrides, **(quantize_config.dynamic or {})}
+    quantize_config.dynamic = {
+        **overrides,
+        **{
+            pattern: rule
+            for pattern, rule in (quantize_config.dynamic or {}).items()
+            if pattern not in overrides
+        },
+    }
 
 
 def _awq_dense_base_modules(owner: Any, model: torch.nn.Module) -> List[str]:
