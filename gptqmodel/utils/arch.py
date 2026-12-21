@@ -54,9 +54,12 @@ _CDNA4_GATE = (16, 5120)
 # dequantize+matmul for every M in 2..16 across K in {896, 2048, 4096, 5120,
 # 6144, 7168, 8192, 11008, 12288, 13824, 14336, 17408} (1.33x-3.06x).  CDNA's
 # 5120 bound comes from a K-loop regression that does not reproduce on wave32,
-# so RDNA4 keeps the full measured range while reusing the conservative
-# ``small_m_max`` (M>16 was not uniformly a win).
-_RDNA4_GATE = (16, 17408)
+# so RDNA4 keeps the full measured range.  The M band extends to 32 because the
+# (32, 32) tile still executes one block row at M=17..32: measured FP16 module
+# replay at M=17/32 beat the split path by 1.5x-2.9x across the tested
+# projections (2.6x at K=4096 N=11008), while M=512 reversed to ~0.3x on wide
+# shapes.
+_RDNA4_GATE = (32, 17408)
 # Ada (RTX 4090, SM 8.9) shape gate for the fused small-M GEMM.  The packed-load
 # rewrite (BLOCK_K=128, BLOCK_N=32/64) removed the serial K-loop and grid-width
 # losses that the old (16, 16, 256) tile hit above K/N=2048, so the gate now
@@ -312,7 +315,7 @@ def gate_limits(device_or_arch=None) -> tuple[int, int]:
     """Return ``(small_m_max, max_in_features)`` for the fused GPTQ kernels.
 
     ``cdna4`` keeps the measured gfx950 values (16, 5120).  ``rdna4`` uses the
-    crossover measured on gfx1201 (16, 17408) -- see ``_RDNA4_GATE``.
+    crossover measured on gfx1201 (32, 17408) -- see ``_RDNA4_GATE``.
     Unregistered architectures return ``(0, 0)``, which disables the shape gate.
     """
 

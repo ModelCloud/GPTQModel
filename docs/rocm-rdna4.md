@@ -46,7 +46,7 @@ table instead of a single module-level constant set.
 
 | Backend | gfx1200 | gfx1201 | gfx1250 | Notes |
 |---|---|---|---|---|
-| GPTQ Torch (fused GEMV / small-M GEMM / dequant) | ✅ (family table) | ✅ measured | ✅ (family table) | Per-arch launch table: RDNA4 GEMV `block_n=16/num_warps=4`, GEMM `(32, 32)/num_warps=4`, gate `(16, 17408)`; `tl.dot` lowers to `v_wmma_f32_16x16x16_f16`; **fused small-M GEMM is FP16-only** (BF16 goes through dequantize + matmul), GEMV keeps both dtypes |
+| GPTQ Torch (fused GEMV / small-M GEMM / dequant) | ✅ (family table) | ✅ measured | ✅ (family table) | Per-arch launch table: RDNA4 GEMV `block_n=16/num_warps=4`, GEMM `(32, 32)/num_warps=4`, gate `(32, 17408)`; `tl.dot` lowers to `v_wmma_f32_16x16x16_f16`; **fused small-M GEMM is FP16-only** (BF16 goes through dequantize + matmul), GEMV keeps both dtypes |
 | GPTQ Triton dequant (`triton_utils/dequant.py`) | ✅ (family table) | ✅ measured | ✅ (family table) | Per-arch launch table: RDNA4 `x_block=2048/num_warps=4/num_stages=1` (74.5 us geomean vs the CDNA tile's 81.7 us on gfx1201). Output is bit-identical to the CDNA tile; the tile only changes the launch shape |
 | AWQ Triton GEMM (`FORMAT.GEMM` → `AwqGEMMTritonLinear`) | ✅ | ✅ measured (per-device plan table) | ✅ (family table) | portable Triton; capability-based dispatch removed for ROCm. A HIP host reports a seven-field `device_identity` (the HIP arch is appended, `capability` is `None`), and the scheduler now has an exact-match RDNA4 rule set instead of always falling back to the generic tile. Measured 1.67x-10.01x faster than that generic policy at the 4090 rule shapes (`(M,N,K,G)` in the M<=128 band), FP16 only. See *AWQ GEMM scheduler on RDNA4* below |
 | AWQ `FORMAT.GEMV` / `GEMV_FAST` / `LLM_AWQ` | ❌ native / ✅ `FORMAT.GEMV` via `AWQ_GEMV_TRITON`, `GEMV_FAST`/`LLM_AWQ` via portable Torch | ❌ native / ✅ same split measured | ❌ native / ✅ same split (family table) | The native CUDA extension (`gemv_forward`/`gemmv2_forward`/`gemv_fast_forward_decode`) is still CUDA-only and hipcc rejects it (`cuda_fp16.h`, CUDA inline asm, 64-bit-only warp mask); the native classes keep `SUPPORTS_DEVICES=[DEVICE.CUDA]`. **`FORMAT.GEMV`**: `BACKEND.AWQ_GEMV_TRITON` runs the same packed layout with a portable Triton kernel (`quantization/awq/modules/triton/gemv.py`, FP32 accumulation, weights staying packed, output dtype == input dtype). AUTO quantize resolves it (`awq_gemv_pack_backend`), while the generic AUTO load order keeps its `SUPPORTS_FORMATS` priority `0`, so reload a GEMV checkpoint with `BACKEND.AWQ_GEMV_TRITON`; measured 6.6-30.7x faster than the split dequantize+matmul path, at parity (0.81-1.38x) with the `FORMAT.GEMM` Triton GEMM at M==1. **`FORMAT.GEMV_FAST`/`FORMAT.LLM_AWQ`** have no Triton kernel: `AwqGEMVFastTorchLinear`/`LLMAwqTorchLinear` read the identical interleaved INT16 layout in portable Torch, dequantizing a bounded FP32 tile per forward and retaining only the packed storage. AUTO quantize resolves them through `awq_gemv_fast_pack_backend` -> `BACKEND.AWQ_TORCH` (#5109), and an AUTO load resolves the same reader through `PORTABLE_FALLBACK`, so quantize -> save -> reload completes on ROCm. A CPU-only host resolves `FORMAT.GEMV` to `BACKEND.AWQ_TORCH` (`AwqGEMVTorchLinear`) and the other two to their Torch readers as well |
@@ -419,7 +419,8 @@ rejected the shipped epilogue; it was a stale test rule, not a kernel regression
 ### Activation dtype gate for the fused small-M GEMM (gfx1201)
 
 `scripts/benchmark_rdna4_inference.py` (4-bit, group_size 128, median speedup of
-fused module forward vs `dequantize + matmul`, M=2..16). The BF16 column is the
+fused module forward vs `dequantize + matmul`; the dtype comparison below was
+measured at M=2..16). The BF16 column is the
 **pre-gate** measurement, i.e. what the fused kernel did when it was still
 dispatched; it is the evidence for adding the gate, not the post-gate result
 (post-gate BF16 small-M dispatch count is 0 and speedup is ~1.00x):
@@ -464,8 +465,10 @@ explicit `dequantize_weight() + matmul`), the gate still holds for BF16:
 | 8192 | 2048 | 0.98-1.07x | 0.77-0.79x |
 
 BF16 is never the larger win and loses outright at 2048x2048 and 8192x2048, so
-`{float16}` stays the RDNA4 `gemm_fused_dtypes()` value. The programme-covered
-shapes are unchanged: `(16, 17408)` gate, `(32, 32, 256, 4, 2)` tile, `(512,
+`{float16}` stays the RDNA4 `gemm_fused_dtypes()` value. The FP16 M-band was
+extended to M=2..32 based on M=17/32 module replay measurements; the BF16 dtype
+gate above was measured at M=2..16 and remains unchanged. The programme-covered
+shapes are now `(32, 17408)` gate, `(32, 32, 256, 4, 2)` tile, `(512,
 block_n=16, 4)` GEMV.
 
 Note for `(K=8192, N=2048)`: FP16 fused is ~1.0x, i.e. the bottom edge of the

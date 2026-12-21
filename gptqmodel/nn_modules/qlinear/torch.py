@@ -1083,7 +1083,7 @@ class TorchLinear(PackableQuantLinear):
     def _rocm_gemm_dtype_supported(self, x: torch.Tensor) -> bool:
         """Return whether the fused GEMM is a measured win for this activation dtype.
 
-        RDNA4's fused small-M GEMM is a uniform win in FP16 (1.11x-2.53x on
+        RDNA4's fused small-M GEMM is a uniform win in FP16 (1.11x-2.9x on
         gfx1201) but not in BF16 (0.43x-1.42x, median 0.85x), so BF16 stays on
         the split path there.  CDNA keeps both dtypes (its historical values are
         unchanged).  Unregistered architectures have an empty set.
