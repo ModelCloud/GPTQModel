@@ -184,7 +184,8 @@ def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA")
     rng = torch.Generator().manual_seed(8891)
-    weight = torch.randn((32, 64), generator=rng).bfloat16().to(device)
+    rows = 600 if selector == "rtn" else 32
+    weight = torch.randn((rows, 64), generator=rng).bfloat16().to(device)
     weight[0].zero_()
     tokens = torch.randn((110, 64), generator=rng).to(device)
     tokens[:, 0] = 0
@@ -203,6 +204,14 @@ def test_nvfp4_constructs_one_effective_scale_grid(device, selector):
         if event.key == "aten::mul" and event.input_shapes[:2] == [[126], []]
     )
     assert formations == 1
+    if selector == "rtn":
+        grid_searches = [
+            event.input_shapes[1]
+            for event in profile.key_averages(group_by_input_shape=True)
+            if event.key == "aten::searchsorted" and event.input_shapes[0] == [126]
+        ]
+        assert grid_searches
+        assert all(shape[0] <= 256 for shape in grid_searches)
 
 
 def test_global_scale_and_zero_tensor():
@@ -678,6 +687,7 @@ def test_rtn_tiled_outputs_match_full_projection_with_unequal_tile_maxima(device
     row_scale = torch.linspace(0.25, 8.0, rows)
     values = (values * row_scale[:, None]).to(torch.bfloat16).to(device)
     values[0].zero_()
+    values[0, 0] = -0.0
     values[300, 0] = 16.0
 
     tile_peaks = [
@@ -697,16 +707,17 @@ def test_rtn_tiled_outputs_match_full_projection_with_unequal_tile_maxima(device
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
-def test_rtn_fallback_payload_and_loss_match_full_projection_with_unequal_tile_maxima(device):
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float64))
+def test_rtn_fallback_payload_and_loss_match_full_projection_with_unequal_tile_maxima(device, dtype):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires a CUDA or ROCm device")
     generator = torch.Generator().manual_seed(10449)
     rows, columns = 600, 64
     values = torch.randn((rows, columns), generator=generator)
     row_scale = torch.linspace(0.5, 4.0, rows)
-    values = (values * row_scale[:, None]).to(torch.bfloat16).to(device)
+    values = (values * row_scale[:, None]).to(device=device, dtype=dtype)
     values[300, 0] = 16.0
-    layer = torch.nn.Linear(columns, rows, bias=False, dtype=torch.bfloat16, device=device)
+    layer = torch.nn.Linear(columns, rows, bias=False, dtype=dtype, device=device)
     with torch.no_grad():
         layer.weight.copy_(values)
 
@@ -721,13 +732,15 @@ def test_rtn_fallback_payload_and_loss_match_full_projection_with_unequal_tile_m
     task = NVFP4Task(layer, NVFP4Config(fallback={"threshold": 1}, offload_to_disk=False))
     result, _, loss = task.quantize()
 
+    torch.testing.assert_close(layer.weight, values, rtol=0, atol=0)
     assert result.stats is None
+    assert result.weight.dtype == result.global_scale.dtype == torch.float32
     assert torch.equal(result.weight, reference["weight"])
     assert torch.equal(result.packed, reference["packed"])
     assert torch.equal(result.scale_codes, reference["scale_codes"])
     assert torch.equal(result.global_scale, reference["global_scale"])
-    error = (reference["weight"] - layer.weight).double().square().sum()
-    energy = layer.weight.double().square().sum()
+    error = (reference["weight"] - values).double().square().sum()
+    energy = values.double().square().sum()
     assert loss == pytest.approx(float(error / energy), rel=1e-12, abs=1e-18)
 
 

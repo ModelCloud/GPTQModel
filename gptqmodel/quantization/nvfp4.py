@@ -330,12 +330,15 @@ def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.
     return _scale_codes_on_grid(scale, grid)
 
 
+def _e2m1_codes_from_index(values: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
+    sign = torch.signbit(values).to(torch.uint8) << 3
+    return index.to(torch.uint8) | sign
+
+
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
     """E2M1 encoding of ``values`` already divided by their block scale."""
 
-    index = _e2m1_index(values)
-    sign = torch.signbit(values).to(torch.uint8) << 3
-    return (index.to(torch.uint8) | sign).to(torch.uint8)
+    return _e2m1_codes_from_index(values, _e2m1_index(values))
 
 
 def pack_e2m1_codes(codes: torch.Tensor) -> torch.Tensor:
@@ -906,37 +909,44 @@ def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
     """
     rows, columns = weight.shape
     groups = columns // NVFP4_BLOCK
-    work_dtype = torch.promote_types(weight.dtype, torch.float32)
-    block_amax = torch.empty((rows, groups), dtype=work_dtype, device=weight.device)
-    for start in range(0, rows, _RTN_ROW_CHUNK):
-        stop = min(start + _RTN_ROW_CHUNK, rows)
-        tile = weight[start:stop].to(work_dtype)
-        blocks = tile.reshape(stop - start, groups, NVFP4_BLOCK)
-        block_amax[start:stop].copy_(_block_absolute_max(blocks))
-        del blocks, tile
-    global_scale, grid, scales, peak = _initialize_scale_grid(block_amax)
-    del block_amax
-    _validate_peak(float(peak))
-    scale_codes = _scale_codes_on_grid(scales, grid)
-    out_weight = torch.empty((rows, columns), dtype=work_dtype, device=weight.device)
+    peak = weight.new_zeros((), dtype=torch.float32)
+    for source_rows in weight.split(_RTN_ROW_CHUNK):
+        low, high = source_rows.aminmax()
+        tile_peak = torch.maximum(-low, high).float()
+        peak = torch.maximum(peak, tile_peak)
+    global_scale = nvfp4_global_scale(peak)
+    grid = e4m3_positive_values(device=weight.device) * global_scale
+    levels = _e2m1_levels(weight.device, torch.float32)
+    out_weight = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
     packed = torch.empty((rows, columns // 2), dtype=torch.uint8, device=weight.device)
+    scale_codes = torch.empty((rows, groups), dtype=torch.uint8, device=weight.device)
     for start in range(0, rows, _RTN_ROW_CHUNK):
         stop = min(start + _RTN_ROW_CHUNK, rows)
-        tile = weight[start:stop].to(work_dtype)
+        tile = weight[start:stop].float()
         blocks = tile.reshape(stop - start, groups, NVFP4_BLOCK)
-        tile_scales = scales[start:stop]
-        units = _e2m1_values_finite(blocks / tile_scales.unsqueeze(-1))
-        out_weight[start:stop].copy_((units * tile_scales.unsqueeze(-1)).reshape_as(tile))
-        packed[start:stop].copy_(pack_e2m1_codes(e2m1_codes(units.reshape_as(tile))))
-        del blocks, tile, tile_scales, units
-    result = NVFP4QuantResult(
+        block_amax = _block_absolute_max(blocks)
+        scale_indices = _nearest_grid_index(block_amax / E2M1_MAX, grid)
+        scales = grid[scale_indices].unsqueeze(-1)
+        scale_codes[start:stop].copy_(scale_indices + 1)
+        del block_amax, scale_indices
+        normalized = blocks / scales
+        del blocks, tile
+        indices = _e2m1_index_finite(normalized)
+        units = levels[indices]
+        units.copysign_(normalized)
+        codes = _e2m1_codes_from_index(normalized, indices)
+        del normalized, indices
+        units.mul_(scales)
+        out_weight[start:stop].copy_(units.reshape(stop - start, columns))
+        packed[start:stop].copy_(pack_e2m1_codes(codes.reshape(stop - start, columns)))
+        del scales, units, codes
+    return NVFP4QuantResult(
         weight=out_weight,
         packed=packed,
         scale_codes=scale_codes,
         global_scale=global_scale.detach(),
         stats=None,
     )
-    return result
 
 
 class NVFP4Task:
@@ -1133,7 +1143,8 @@ class NVFP4Task:
                 delta = (replay_rows - source_rows).double()
                 delta.square_()
                 error_sum += delta.sum()
-                source = source_rows.double()
+                # The source can already be FP64, so widening alone may alias it.
+                source = source_rows.to(dtype=torch.float64, copy=True)
                 source.square_()
                 energy_sum += source.sum()
                 del delta, source
