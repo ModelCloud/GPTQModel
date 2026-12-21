@@ -8252,30 +8252,15 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
             format_auto_inferred = True
 
         field_names = _known_quantize_config_field_names()
-        # `quant_method` is a deprecated alias for the canonical `method`
-        # field. When both are present the canonical value wins: an RTN
-        # checkpoint exported as AWQ writes `method: gptq` with
-        # `quant_method: awq`, and the alias must not switch the quantizer.
-        canonical_method_present = any(
-            isinstance(key, str) and key.lower() == METHOD_FIELD_CODE
+        # Resolve every legacy alias against the canonical keys present in the
+        # payload before iterating. JSON object order is not part of the
+        # checkpoint contract: an alias must never overwrite a canonical field
+        # that is also present, regardless of which member appears last.
+        canonical_keys_present = {
+            key.lower()
             for key in quantize_cfg
-        )
-        # `zero_point` is AutoAWQ's negated spelling of `sym`. GPT-QModel
-        # checkpoints also write the canonical `sym` (symmetric AWQ still
-        # stores midpoint zero points), so an explicit `sym` is authoritative
-        # regardless of key order. `config.json` is serialized with
-        # `sort_keys=True`, which puts `sym` before `zero_point` (#6168).
-        explicit_sym = any(
-            isinstance(key, str) and key.lower() == SYMMETRIC_FIELD_CODE
-            for key in quantize_cfg
-        )
-        # AutoAWQ's legacy `version` key aliases the canonical `format`.
-        # Resolve this before iteration so a stale alias cannot overwrite the
-        # canonical format based on JSON member order.
-        canonical_format_present = any(
-            isinstance(key, str) and key.lower() == FORMAT_FIELD_CODE
-            for key in quantize_cfg
-        )
+            if isinstance(key, str)
+        }
 
         normalized = {
             METHOD_FIELD_CODE: METHOD.GPTQ,
@@ -8288,7 +8273,6 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
 
         for key, val in quantize_cfg.items():
             key = key.lower()
-            source_key = key
 
             if key == FORMAT_FIELD_COMPAT_MARLIN:
                 # Accept the `false` value that AutoGPTQ and hugging-quants
@@ -8332,18 +8316,18 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
                 continue
 
             if key in QUANT_CONFIG_ARG_SYNONYMS and QUANT_CONFIG_ARG_SYNONYMS[key] in field_names:
-                if source_key == "version" and canonical_format_present:
+                canonical_key = QUANT_CONFIG_ARG_SYNONYMS[key]
+                if canonical_key in canonical_keys_present:
                     continue
-                key = QUANT_CONFIG_ARG_SYNONYMS[key]
+                key = canonical_key
             elif key in QUANT_CONFIG_ARG_SYNONYMS_NEGATED and QUANT_CONFIG_ARG_SYNONYMS_NEGATED[key] in field_names:
-                key = QUANT_CONFIG_ARG_SYNONYMS_NEGATED[key]
-                if key == SYMMETRIC_FIELD_CODE and explicit_sym:
+                canonical_key = QUANT_CONFIG_ARG_SYNONYMS_NEGATED[key]
+                if canonical_key in canonical_keys_present:
                     continue
+                key = canonical_key
                 val = not bool(val)
 
             if key == METHOD_FIELD_CODE:
-                if source_key == QUANT_METHOD_FIELD and canonical_method_present:
-                    continue
                 if isinstance(val, str) and val.lower() == FORMAT.MARLIN:
                     normalized[FORMAT_FIELD_CODE] = FORMAT.MARLIN
                 elif isinstance(val, str) and val.lower() == FORMAT.BITBLAS:
