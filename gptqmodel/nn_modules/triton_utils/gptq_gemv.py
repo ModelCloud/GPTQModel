@@ -79,6 +79,7 @@ import triton.language as tl
 from gptqmodel.utils.triton_jit import jit as triton_jit
 
 from ...utils.arch import arch_class, normalize_arch, tuning_family
+from .gptq_indexing import g_idx_offsets
 
 
 class GemvLaunch(NamedTuple):
@@ -171,7 +172,8 @@ def _gptq_gemv_kernel(
         row_mask = rows < in_features
         mask = row_mask[:, None] & (cols[None, :] < out_features)
         activations = tl.load(x_ptr + row * in_features + rows, row_mask, other=0).to(tl.float32)
-        groups = tl.load(g_idx_ptr + rows * g_idx_stride, row_mask, other=0)
+        group_offsets = g_idx_offsets(rows, in_features, g_idx_stride)
+        groups = tl.load(g_idx_ptr + group_offsets, row_mask, other=0)
         groups = tl.where(groups < 0, groups + num_groups, groups)
         mask = mask & (groups[:, None] >= 0) & (groups[:, None] < num_groups)
         weight_words = tl.load(
@@ -208,10 +210,8 @@ def gptq_gemv(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
               input_scale: torch.Tensor | None = None) -> torch.Tensor:
     in_features = x.shape[1]
     out_features = qweight.shape[1]
-    # ``g_idx`` is logically 1-D but may be a non-contiguous view (for example
-    # a strided slice of a checkpoint buffer). Pass its element stride instead
-    # of reading it as contiguous storage.
-    g_idx = g_idx.reshape(-1)
+    # Flatten preserves a 1-D view and its element stride.
+    g_idx = g_idx.flatten()
     g_idx_stride = g_idx.stride(0)
     cfg = launch_config(x.device)
     block_k = block_k_for(in_features, x.device)

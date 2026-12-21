@@ -14,11 +14,13 @@ import pytest
 import torch
 
 
-pytest.importorskip("triton")
+triton = pytest.importorskip("triton")
+tl = pytest.importorskip("triton.language")
 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.triton_utils.gptq_gemm import gptq_gemm
 from gptqmodel.nn_modules.triton_utils.gptq_gemv import gptq_gemv
+from gptqmodel.nn_modules.triton_utils.gptq_indexing import g_idx_offsets
 from gptqmodel.quantization import FORMAT
 
 
@@ -129,6 +131,22 @@ def fused_device():
     if not (module._can_use_rocm_gemv(x1) and module._can_use_rocm_gemm(x4)):
         pytest.skip("fused GPTQ GEMV/GEMM is not enabled on this device")
     return torch.device("cuda")
+
+
+@triton.jit
+def _store_group_offsets(out_ptr, in_features: tl.constexpr, stride: tl.constexpr):
+    rows = tl.arange(0, in_features)
+    tl.store(out_ptr + rows, g_idx_offsets(rows, in_features, stride))
+
+
+@pytest.mark.parametrize("stride", [0, 1, (2**31 - 1) // 31, (2**31 - 1) // 31 + 1])
+def test_g_idx_offsets_preserve_int64_values(fused_device, stride):
+    # Test the address arithmetic without allocating the strided backing storage.
+    in_features = 32
+    actual = torch.empty(in_features, device=fused_device, dtype=torch.int64)
+    _store_group_offsets[(1,)](actual, in_features, stride)
+    expected = torch.arange(in_features, device=fused_device, dtype=torch.int64) * stride
+    assert torch.equal(actual, expected)
 
 
 @pytest.mark.parametrize("bits", BITS)
@@ -242,3 +260,30 @@ def test_warm_dispatch_cache_serves_strided_g_idx_correctly(fused_device):
 
     assert torch.all(out1 == 0.5)
     assert torch.all(out4 == 0.5)
+
+
+@pytest.mark.parametrize("rows", [1, 4])
+def test_fused_gptq_graph_replays_strided_g_idx(fused_device, rows):
+    module = _make_module(4, g_idx_transform=lambda g: _strided_g_idx(g, 2, 1))
+    x = torch.zeros(rows, N, device=fused_device, dtype=torch.float16)
+    x[:, 7] = 1
+
+    with torch.inference_mode():
+        can_fuse = module._can_use_rocm_gemv if rows == 1 else module._can_use_rocm_gemm
+        assert can_fuse(x)
+        expected = module(x)
+        assert torch.all(expected == 0.5)
+        torch.cuda.synchronize()
+
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            captured = module(x)
+        graph.replay()
+        assert torch.equal(captured, expected)
+
+        x.zero_()
+        x[:, 1] = 1
+        graph.replay()
+        expected = module(x)
+        assert torch.all(expected == 0.125)
+        assert torch.equal(captured, expected)

@@ -104,6 +104,7 @@ from ...utils import arch as _arch
 from ...utils.arch import (
     gate_limits as _arch_gate_limits,
 )
+from .gptq_indexing import g_idx_offsets
 
 
 class GemmLaunch(NamedTuple):
@@ -334,7 +335,8 @@ def _gptq_gemm_small_m_kernel(
         else:
             # Act-order (or a group narrower than BLOCK_K): keep the per-row
             # g_idx gather.
-            groups = tl.load(g_idx_ptr + rows * g_idx_stride, row_mask, other=0)
+            group_offsets = g_idx_offsets(rows, in_features, g_idx_stride)
+            groups = tl.load(g_idx_ptr + group_offsets, row_mask, other=0)
             groups = tl.where(groups < 0, groups + num_groups, groups)
             group_mask = row_mask & (groups >= 0) & (groups < num_groups)
             weight_mask = group_mask[:, None] & n_mask[None, :]
@@ -404,10 +406,8 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     cfg = launch_config(x.device)
     m, in_features = x.shape
     out_features = qweight.shape[1]
-    # ``g_idx`` is logically 1-D but may be a non-contiguous view (for example
-    # a strided slice of a checkpoint buffer). Pass its element stride instead
-    # of reading it as contiguous storage.
-    g_idx = g_idx.reshape(-1)
+    # Flatten preserves a 1-D view and its element stride.
+    g_idx = g_idx.flatten()
     g_idx_stride = g_idx.stride(0)
     block_m, block_n = tile_for_m(cfg, m)
     output_dtype = x.dtype if out_dtype is None else out_dtype
