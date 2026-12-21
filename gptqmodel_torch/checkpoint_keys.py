@@ -541,3 +541,16 @@ def default_checkpoint_leaf(name, model=None):
     if model is not None and not is_canonical_checkpoint_leaf_module(name, model):
         return name
     return _replace_leaf(parts, leaf_index, target)
+
+
+def apply_checkpoint_key_replacements(name, replacements):
+    """Map one canonical runtime key to a family's published checkpoint spellings.
+
+    ``replacements`` is an ordered sequence of ``(runtime, published)`` path
+    fragments. Published fragments do not match the runtime side, so applying
+    the mapping to an already-published key leaves it unchanged.
+    """
+    for runtime, published in replacements:
+        if runtime in name:
+            name = name.replace(runtime, published)
+    return name

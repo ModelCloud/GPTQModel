@@ -3,9 +3,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # Contact: qubitium@modelcloud.ai, x.com/qubitium
 
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
+
+
+_GPTJ_DENSE_EXPORT_REPLACEMENTS = (
+    (".token_embedding.", ".wte."),
+    (".input_layernorm.", ".ln_1."),
+    (".self_attn.q.", ".attn.q_proj."),
+    (".self_attn.k.", ".attn.k_proj."),
+    (".self_attn.v.", ".attn.v_proj."),
+    (".self_attn.out.", ".attn.out_proj."),
+    (".mlp.up.", ".mlp.fc_in."),
+    (".mlp.down.", ".mlp.fc_out."),
+    (".final_layernorm.", ".ln_f."),
+)
 
 
 class GptJQModel(BaseQModel):
@@ -19,6 +34,11 @@ class GptJQModel(BaseQModel):
     fusable = FusableConfig("gptj").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     pre_lm_head_norm_module = "transformer.final_layernorm"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish GPT-J checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _GPTJ_DENSE_EXPORT_REPLACEMENTS)
 
     module_tree = [
         "transformer",

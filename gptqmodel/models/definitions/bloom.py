@@ -7,8 +7,21 @@ import inspect
 
 import torch
 
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
+
+
+_BLOOM_DENSE_EXPORT_REPLACEMENTS = (
+    ("transformer.token_embedding_layernorm.", "transformer.word_embeddings_layernorm."),
+    ("transformer.token_embedding.", "transformer.word_embeddings."),
+    (".self_attn.fused_qkv.", ".self_attention.query_key_value."),
+    (".self_attn.out.", ".self_attention.dense."),
+    (".mlp.up.", ".mlp.dense_h_to_4h."),
+    (".mlp.down.", ".mlp.dense_4h_to_h."),
+    (".final_layernorm.", ".ln_f."),
+)
 
 
 def _uses_ordered_partial_sums(config):
@@ -22,6 +35,11 @@ class BloomQModel(BaseQModel):
     )
 
     pre_lm_head_norm_module = "transformer.final_layernorm"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish BLOOM checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _BLOOM_DENSE_EXPORT_REPLACEMENTS)
 
     module_tree = [
         "transformer",

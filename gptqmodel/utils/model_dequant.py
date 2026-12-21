@@ -117,9 +117,9 @@ def write_json(path: Path, payload: dict) -> None:
 
 
 _RESUME_MANIFEST_VERSION = 1
-# Bump whenever dense export key mappings change so resume=True rebuilds
-# shards produced under an earlier vocabulary (#8125, #8135, #8137, #8148).
-_DENSE_EXPORT_KEY_VOCABULARY = "published_v2"
+# Bump when published keys or tensor layouts change so resume=True rebuilds
+# shards from older exports (#8125, #8135, #8137, #8148).
+_DENSE_EXPORT_KEY_VOCABULARY = "published_v4"
 
 
 def _resume_identity(
@@ -278,6 +278,20 @@ def finalize_for_save(tensor: torch.Tensor, target_dtype: torch.dtype) -> torch.
     # rejects it because Tensor.is_contiguous() is false without a memory-format
     # argument.
     return tensor.to("cpu").contiguous()
+
+
+def _finalize_decoded_weight(
+    name: str,
+    weight: torch.Tensor,
+    target_dtype: torch.dtype,
+    transpose_weight: Callable[[str], bool] | None,
+) -> torch.Tensor:
+    """Convert a decoded linear weight to the layout required by its published key."""
+    if transpose_weight is not None and transpose_weight(name):
+        if weight.ndim != 2:
+            raise ValueError(f"Expected a 2-D Conv1D weight for '{name}', got shape {tuple(weight.shape)}")
+        weight = weight.t()
+    return finalize_for_save(weight, target_dtype)
 
 
 def _is_deepseek_v4_routed_expert_weight_key(
@@ -1323,6 +1337,7 @@ def convert_fp8_shard(
     tensor_lookup: Optional[_ShardTensorLookup] = None,
     ignored_layers: Iterable[str] = (),
     source_config: Optional[dict] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     from .mimo import is_mimo_mixed_source
 
@@ -1491,7 +1506,7 @@ def convert_fp8_shard(
                 target_dtype=target_dtype,
                 scale_semantics=scale_semantics,
             )
-            tensors[key] = finalize_for_save(deq, target_dtype)
+            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
         elif key.endswith("_scale_inv"):
             LOG.debug("Dropping auxiliary FP8 tensor '%s' after dequantization", key)
             continue
@@ -1562,6 +1577,7 @@ def convert_nvfp4_shard(
     tensor_lookup: Optional[_ShardTensorLookup] = None,
     ignored_layers: Iterable[str] = (),
     raw_e4m3_scales: bool = False,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     tensors: Dict[str, torch.Tensor] = {}
     reader_keys = set(reader.keys())
@@ -1653,7 +1669,7 @@ def convert_nvfp4_shard(
                 axis=None,
                 target_dtype=decode_dtype,
             )
-            tensors[key] = finalize_for_save(deq, target_dtype)
+            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
         elif key.endswith((".weight_scale", ".weight_scale_2")):
             LOG.debug("Dropping auxiliary NVFP4 tensor '%s' after dequantization", key)
             continue
@@ -1668,6 +1684,7 @@ def convert_mx_shard(
     *,
     tensor_lookup: Optional[_ShardTensorLookup] = None,
     ignored_layers: Iterable[str] = (),
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     """Decode OCP MXFP4/MXFP8 weight tensors with E8M0 block-32 scales.
 
@@ -1748,7 +1765,9 @@ def convert_mx_shard(
             else:
                 packed = flat_weight.view(torch.uint8) if tensor.dtype != torch.uint8 else flat_weight
                 dense = dequantize_f4_e2m1(packed, scale=scale, axis=None, target_dtype=torch.float32)
-            tensors[key] = finalize_for_save(dense.reshape(*tensor.shape[:-1], logical_cols), target_dtype)
+            tensors[key] = _finalize_decoded_weight(
+                key, dense.reshape(*tensor.shape[:-1], logical_cols), target_dtype, transpose_weight
+            )
         elif key.endswith((".weight_scale", ".weight_scale_inv", ".weight_scale_2", ".scale")):
             if key.endswith(".scale"):
                 weight_key = key[:-len(".scale")] + ".weight"
@@ -1771,6 +1790,7 @@ def convert_bitsandbytes_shard(
     *,
     quant_cfg: dict,
     ignored_layers: Iterable[str] = (),
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     tensors: Dict[str, torch.Tensor] = {}
     keys = list(reader.keys())
@@ -1819,7 +1839,7 @@ def convert_bitsandbytes_shard(
 
             quant_state = bnb.functional.QuantState.from_dict(payload, device=tensor.device)
             deq = bnb.functional.dequantize_4bit(tensor, quant_state=quant_state)
-            tensors[key] = finalize_for_save(deq, target_dtype)
+            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
             LOG.debug("Dequantized bitsandbytes 4-bit module '%s' to dtype %s", prefix, target_dtype)
             continue
 
@@ -1830,7 +1850,7 @@ def convert_bitsandbytes_shard(
                 tensor,
                 reader.get_tensor(prefix + ".weight_scb"),
             )
-            tensors[key] = finalize_for_save(deq, target_dtype)
+            tensors[key] = _finalize_decoded_weight(key, deq, target_dtype, transpose_weight)
             LOG.debug("Dequantized bitsandbytes 8-bit module '%s' to dtype %s", prefix, target_dtype)
             continue
 
@@ -2044,6 +2064,7 @@ def convert_awq_file(
     config: Optional[dict] = None,
     ignored_layers: Iterable[str] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
@@ -2111,10 +2132,8 @@ def convert_awq_file(
         else:
             weight = _dequantize_awq_gemm(qweight, buf["qzeros"], scales, bits)
 
-        tensors[prefix + ".weight"] = finalize_for_save(
-            weight.to(target_dtype).contiguous(),
-            target_dtype,
-        )
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
         LOG.debug(
             "Dequantized AWQ module '%s' (%s layout, bits=%s) to dtype %s",
             prefix,
@@ -2261,6 +2280,7 @@ def convert_qqq_file(
     *,
     ignored_layers: Iterable[str] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     """Decode a QQQ shard to dense ``[out, in]`` weights.
 
@@ -2341,7 +2361,8 @@ def convert_qqq_file(
             module.s_group.copy_(s_group)
         plane, channel = module._dequantize_weight_for_torch()
         weight = (plane * channel.reshape(1, -1)).t().contiguous()
-        tensors[prefix + ".weight"] = finalize_for_save(weight.to(target_dtype), target_dtype)
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
         if "bias" in buf:
             tensors[prefix + ".bias"] = finalize_for_save(buf["bias"].to(target_dtype), target_dtype)
 
@@ -2372,6 +2393,7 @@ def convert_macaq_file(
     *,
     ignored_layers: Iterable[str] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     """Restore each packed projection to its original activation frame."""
 
@@ -2463,7 +2485,8 @@ def convert_macaq_file(
             )
             restored = restore_weight_frame(decoded, bh, pre_scale, dtype=torch.float64)
             weight[row_slice].copy_(restored)
-        tensors[prefix + ".weight"] = weight
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
 
     return tensors
 
@@ -2476,6 +2499,7 @@ def convert_paro_file(
     *,
     ignored_layers: Iterable[str] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     """Decode a Paro shard to dense ``[out, in]`` weights.
 
@@ -2581,9 +2605,8 @@ def convert_paro_file(
                 f"Paro module {prefix} decoded {tuple(effective.shape)}; expected "
                 f"{(in_features, out_features)}."
             )
-        tensors[prefix + ".weight"] = finalize_for_save(
-            effective.t().contiguous().to(target_dtype), target_dtype
-        )
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, effective.t(), target_dtype, transpose_weight)
 
     return tensors
 
@@ -2596,6 +2619,7 @@ def convert_nf12_file(
     *,
     ignored_layers: Iterable[str] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     """Decode an NF12 shard with the codec's exact dense decoder."""
 
@@ -2660,9 +2684,8 @@ def convert_nf12_file(
                 f"NF12 module {prefix} decoded {tuple(weight.shape)}; expected "
                 f"{(out_features, in_features)}."
             )
-        tensors[prefix + ".weight"] = finalize_for_save(
-            weight.contiguous().to(target_dtype), target_dtype
-        )
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
         if "bias" in buf:
             tensors[prefix + ".bias"] = finalize_for_save(
                 buf["bias"].to(target_dtype), target_dtype
@@ -2682,6 +2705,7 @@ def convert_gptq_file(
     preserved_prefixes: tuple[str, ...] = (),
     tensor_lookup: Optional["_ShardTensorLookup"] = None,
     sinq: bool = False,
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     def _sinq_codebook_name() -> str:
         from ..quantization.sinq import normalize_sinq_codebook
@@ -2803,10 +2827,8 @@ def convert_gptq_file(
                     weight[:, start:stop].mul_(
                         column_scale[row_tile].to(decode_dtype).unsqueeze(1)
                     )
-        tensors[prefix + ".weight"] = finalize_for_save(
-            weight.to(target_dtype).t().contiguous(),
-            target_dtype,
-        )
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight.t(), target_dtype, transpose_weight)
         LOG.debug(
             "Dequantized GPTQ module '%s' with %d-bit groups to dtype %s",
             prefix,
@@ -2827,6 +2849,7 @@ def convert_compressed_pack_file(
     module_to_scheme: Dict[str, "QuantizationScheme"],
     compressor: "BaseCompressor",
     ignored_layers: Iterable[str] = (),
+    transpose_weight: Callable[[str], bool] | None = None,
 ) -> Dict[str, torch.Tensor]:
     tensors: Dict[str, torch.Tensor] = {}
     module_buffers: Dict[str, Dict[str, torch.Tensor]] = defaultdict(dict)
@@ -2888,7 +2911,8 @@ def convert_compressed_pack_file(
             compressed_data=buf,
             quantization_args=scheme.weights,
         )
-        tensors[prefix + ".weight"] = finalize_for_save(weight, target_dtype)
+        name = f"{prefix}.weight"
+        tensors[name] = _finalize_decoded_weight(name, weight, target_dtype, transpose_weight)
 
     return tensors
 
@@ -3074,6 +3098,25 @@ def _resolve_dense_export_key_fn(config: Dict[str, Any]) -> Callable[[str], str]
     return _export_key
 
 
+def _resolve_dense_export_transpose_fn(config: Dict[str, Any]) -> Callable[[str], bool] | None:
+    """Return a predicate for published keys stored as Conv1D ``[in, out]`` matrices."""
+    if not (isinstance(config, dict) and config.get("model_type")):
+        return None
+    try:
+        from ..models.auto import MODEL_MAP_CASEFOLD
+
+        qmodel_cls = MODEL_MAP_CASEFOLD.get(str(config["model_type"]).lower())
+    except Exception:
+        qmodel_cls = None
+    if qmodel_cls is None:
+        return None
+    raw_hook = inspect.getattr_static(qmodel_cls, "dense_export_transpose", None)
+    if not isinstance(raw_hook, (classmethod, staticmethod)):
+        return None
+    hook = getattr(qmodel_cls, "dense_export_transpose")
+    return lambda name: bool(hook(name))
+
+
 def _remap_export_tensors(
     tensors: Dict[str, torch.Tensor],
     export_key_fn: Callable[[str], str],
@@ -3210,6 +3253,15 @@ def dequantize_model(
 
     export_key_fn = _resolve_dense_export_key_fn(config)
 
+    # Only decoded linear weights need to be laid out for the published module.
+    # VPTQ already applies the layout declared in its shape sidecar.
+    export_transpose_fn = _resolve_dense_export_transpose_fn(config)
+
+    def transpose_published_weight(name: str) -> bool:
+        return export_transpose_fn is not None and export_transpose_fn(export_key_fn(name))
+
+    transpose_weight = transpose_published_weight if export_transpose_fn is not None else None
+
     # A resume continues only the export this directory already holds. The
     # manifest binds it to the source checkpoint, the shard layout and the
     # target dtype; without one, an output file whose name matches a source
@@ -3287,6 +3339,7 @@ def dequantize_model(
                         scale_semantics=fp8_scale_semantics,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
+                        transpose_weight=transpose_weight,
                         source_config=config,
                     )
             elif fmt == "bitsandbytes":
@@ -3296,6 +3349,7 @@ def dequantize_model(
                         target_dtype,
                         quant_cfg=quant_cfg,
                         ignored_layers=ignored_layers,
+                        transpose_weight=transpose_weight,
                     )
             elif fmt == "nvfp4":
                 with safe_open(path, framework="pt", device=open_device) as reader:
@@ -3304,6 +3358,7 @@ def dequantize_model(
                         target_dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
+                        transpose_weight=transpose_weight,
                         raw_e4m3_scales=raw_e4m3_scales,
                     )
             elif fmt in {"mxfp4", "mxfp8", "mixed-mx"}:
@@ -3313,6 +3368,7 @@ def dequantize_model(
                         target_dtype,
                         tensor_lookup=tensor_lookup,
                         ignored_layers=ignored_layers,
+                        transpose_weight=transpose_weight,
                     )
             elif fmt == "vptq":
                 tensors = convert_vptq_file(
@@ -3331,6 +3387,7 @@ def dequantize_model(
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
                     tensor_lookup=tensor_lookup,
                 )
             elif fmt == METHOD.MACAQ.value:
@@ -3340,6 +3397,7 @@ def dequantize_model(
                     macaq_config,
                     open_device,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
                     tensor_lookup=tensor_lookup,
                 )
             elif fmt == "nf12":
@@ -3349,6 +3407,7 @@ def dequantize_model(
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
                     tensor_lookup=tensor_lookup,
                 )
             elif fmt == "paro":
@@ -3358,6 +3417,7 @@ def dequantize_model(
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
                     tensor_lookup=tensor_lookup,
                 )
             elif fmt == "awq":
@@ -3367,6 +3427,7 @@ def dequantize_model(
                     open_device,
                     config=quant_cfg,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
                     tensor_lookup=tensor_lookup,
                 )
             elif fmt in {"gptq", "sinq"}:
@@ -3376,6 +3437,7 @@ def dequantize_model(
                     quant_cfg,
                     open_device,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
                     tensor_lookup=tensor_lookup,
                     sinq=fmt == "sinq",
                     preserved_prefixes=("model.mtp.",) if (
@@ -3393,6 +3455,7 @@ def dequantize_model(
                     module_to_scheme=compressed_module_to_scheme,
                     compressor=compressed_compressor,
                     ignored_layers=ignored_layers,
+                    transpose_weight=transpose_weight,
                 )
             else:
                 raise ValueError(f"Unsupported format {fmt}")

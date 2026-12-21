@@ -15,10 +15,11 @@ from pathlib import Path
 import pytest
 import torch
 from safetensors.torch import save_file
-from transformers import AutoModelForCausalLM
+from transformers import AutoConfig, AutoModelForCausalLM
 
 from gptqmodel.utils.model_dequant import (
     _resolve_dense_export_key_fn,
+    _resolve_dense_export_transpose_fn,
     copy_aux_files,
     dequantize_model,
     detect_format,
@@ -192,6 +193,119 @@ def test_dequantize_model_quantized_embeddings_and_dynamic_bits(tmp_path, bits, 
             torch.testing.assert_close(
                 reader.get_tensor(key).to(torch.float64), oracle, rtol=1e-2, atol=2e-2
             )
+
+
+def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
+    """GPT-2 GPTQ weights export as published Conv1D [in, out] matrices."""
+    from test_llama_local_port import save_tokenizer
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
+
+    source = tmp_path / "gpt2"
+    config = AutoConfig.for_model(
+        "gpt2",
+        vocab_size=64,
+        n_positions=64,
+        n_embd=64,
+        n_layer=1,
+        n_head=4,
+        n_inner=128,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    AutoModelForCausalLM.from_config(config).eval().half().save_pretrained(source)
+    save_tokenizer(source)
+    quantize_config = QuantizeConfig(
+        bits=4, group_size=32, desc_act=False, sym=True, offload_to_disk=False
+    )
+    model = GPTQModel.load(
+        str(source),
+        quantize_config=quantize_config,
+        dtype=torch.float16,
+        backend=BACKEND.TORCH,
+        device="cpu",
+    )
+    calibration = [
+        {"input_ids": [1, 3, 5, 7, 9, 11, 13, 15], "attention_mask": [1] * 8}
+    ] * 4
+    model.quantize(CalibrationConfig(dataset=calibration, batch_size=2, min_length=1))
+
+    packed = tmp_path / "packed"
+    model.save_quantized(str(packed))
+    dense = tmp_path / "dense"
+    dequantize_model(packed, dense, target_dtype=torch.float32, device="cpu")
+
+    loaded, info = AutoModelForCausalLM.from_pretrained(
+        str(dense), dtype=torch.float32, output_loading_info=True
+    )
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    with torch.inference_mode():
+        assert torch.isfinite(loaded(torch.tensor([[1, 3, 5, 7]])).logits).all()
+
+
+
+@pytest.mark.parametrize("family,quant_format", (("gpt2", "gptq"), ("gpt2", "fp8"), ("gpt_bigcode", "gptq")))
+def test_dense_export_preserves_dense_neighbors_and_cross_attention(tmp_path, family, quant_format):
+    config_kwargs = {"multi_query": False} if family == "gpt_bigcode" else {}
+    config = AutoConfig.for_model(
+        family,
+        vocab_size=64,
+        n_positions=64,
+        n_embd=32,
+        n_layer=1,
+        n_head=4,
+        n_inner=64,
+        add_cross_attention=True,
+        bos_token_id=1,
+        eos_token_id=2,
+        **config_kwargs,
+    )
+    stock = AutoModelForCausalLM.from_config(config)
+    source = tmp_path / "packed"
+    config.save_pretrained(source)
+    config_path = source / "config.json"
+    config_dict = json.loads(config_path.read_text())
+    block = "transformer.h.0"
+    packed_key = f"{block}.attn.c_attn.weight"
+    packed_module = f"{block}.self_attn.fused_qkv"
+    expected = stock.state_dict()
+    if quant_format == "gptq":
+        config_dict["quantization_config"] = {
+            "quant_method": "gptq",
+            "format": "gptq_v2",
+            "bits": 4,
+            "group_size": 32,
+        }
+        packed_tensors, logical_weight = _packed_module(packed_module, 4, 32, 96, 32, seed=11)
+    else:
+        config_dict["quantization_config"] = {"quant_method": "fp8", "weight_block_size": [96, 32]}
+        codes = (torch.arange(96 * 32).reshape(96, 32) % 13 - 6).to(torch.float8_e4m3fn)
+        packed_tensors = {
+            f"{packed_module}.weight": codes,
+            f"{packed_module}.weight_scale": torch.tensor([[0.25]]),
+        }
+        logical_weight = codes.float() * 0.25
+    config_path.write_text(json.dumps(config_dict))
+    expected[packed_key] = (logical_weight.T if family == "gpt2" else logical_weight).float()
+    cross_attention = {
+        f"{block}.crossattention.c_attn": f"{block}.crossattention.fused_qkv",
+        f"{block}.crossattention.q_attn": f"{block}.crossattention.q",
+        f"{block}.crossattention.c_proj": f"{block}.crossattention.out",
+    }
+    for name, tensor in stock.state_dict().items():
+        if name != packed_key:
+            module, field = name.rsplit(".", 1)
+            packed_tensors[f"{cross_attention.get(module, module)}.{field}"] = tensor.clone()
+    save_file(packed_tensors, source / "model.safetensors")
+
+    dense = tmp_path / "dense"
+    dequantize_model(source, dense, target_dtype=torch.float32, device="cpu")
+    loaded, info = AutoModelForCausalLM.from_pretrained(dense, output_loading_info=True)
+    assert not info["missing_keys"], info["missing_keys"]
+    assert not info["unexpected_keys"], info["unexpected_keys"]
+    torch.testing.assert_close(loaded.state_dict(), expected, rtol=0, atol=0)
 
 
 def test_dequantize_model_accepts_legacy_quantize_config_only(tmp_path):
@@ -422,6 +536,55 @@ def test_resolve_dense_export_key_fn_uses_family_hooks():
     assert modernbert_fn("model.layers.0.mlp.down.weight") == "model.layers.0.mlp.Wo.weight"
 
 
+def test_resolve_dense_export_key_fn_uses_published_decoder_layouts():
+    """Legacy decoder families export their published embedding, norm, attention and MLP keys."""
+    cases = {
+        "gpt2": ("transformer.h.0.self_attn.fused_qkv.weight", "transformer.h.0.attn.c_attn.weight"),
+        "opt": ("model.decoder.layers.0.up.weight", "model.decoder.layers.0.fc1.weight"),
+        "gpt_neox": (
+            "gpt_neox.layers.0.self_attn.fused_qkv.weight",
+            "gpt_neox.layers.0.attention.query_key_value.weight",
+        ),
+        "bloom": ("transformer.h.0.self_attn.out.weight", "transformer.h.0.self_attention.dense.weight"),
+        "gptj": ("transformer.h.0.self_attn.q.weight", "transformer.h.0.attn.q_proj.weight"),
+        "phi": ("model.layers.0.mlp.up.weight", "model.layers.0.mlp.fc1.weight"),
+        "starcoder2": ("model.layers.0.mlp.down.weight", "model.layers.0.mlp.c_proj.weight"),
+        "falcon": (
+            "transformer.h.0.self_attn.fused_qkv.weight",
+            "transformer.h.0.self_attention.query_key_value.weight",
+        ),
+        "gpt_neo": (
+            "transformer.h.0.self_attn.attention.q.weight",
+            "transformer.h.0.attn.attention.q_proj.weight",
+        ),
+        "gpt_bigcode": ("transformer.h.0.mlp.down.weight", "transformer.h.0.mlp.c_proj.weight"),
+        "codegen": ("transformer.h.0.self_attn.fused_qkv.weight", "transformer.h.0.attn.qkv_proj.weight"),
+    }
+    for model_type, (runtime, published) in cases.items():
+        export_key = _resolve_dense_export_key_fn({"model_type": model_type})
+        assert export_key(runtime) == published, model_type
+        # Published names stay stable when a source checkpoint already uses them.
+        assert export_key(published) == published, model_type
+
+
+def test_resolve_dense_export_transpose_fn_marks_gpt2_conv1d_weights():
+    """GPT-2's published Conv1D matrices are transposed from canonical linear weights."""
+    transpose = _resolve_dense_export_transpose_fn({"model_type": "gpt2"})
+    assert transpose is not None
+    for key in (
+        "transformer.h.0.attn.c_attn.weight",
+        "transformer.h.0.attn.c_proj.weight",
+        "transformer.h.0.mlp.c_fc.weight",
+        "transformer.h.0.mlp.c_proj.weight",
+    ):
+        assert transpose(key), key
+    assert not transpose("transformer.h.0.attn.c_attn.bias")
+    assert not transpose("transformer.h.0.mlp.c_fc.bias")
+    assert not transpose("transformer.wte.weight")
+    assert not transpose("lm_head.weight")
+    assert _resolve_dense_export_transpose_fn({"model_type": "llama"}) is None
+
+
 def test_resolve_dense_export_key_fn_publishes_moe_routers_as_gate():
     """A canonical ``mlp.router`` is published under the released ``mlp.gate`` name."""
     for model_type in ("qwen3_moe", "mixtral", "k2_horizon", "llama"):
@@ -468,6 +631,12 @@ def test_resume_rebuilds_when_the_export_key_vocabulary_changes(tmp_path):
     old_published = {**identity, "export_key_vocabulary": "published"}
     _write_resume_manifest(out, old_published, ["model.safetensors"])
     assert _reusable_resume_shards(out, identity) == set()
+
+    # Previous family mappings and Conv1D layout rules must invalidate resumes.
+    for vocabulary in ("published_v2", "published_v3"):
+        older_identity = {**identity, "export_key_vocabulary": vocabulary}
+        _write_resume_manifest(out, older_identity, ["model.safetensors"])
+        assert _reusable_resume_shards(out, identity) == set()
 
 
 def test_resolve_dense_export_key_fn_preserves_native_router_families():
