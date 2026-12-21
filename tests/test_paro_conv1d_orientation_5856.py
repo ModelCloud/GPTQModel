@@ -28,11 +28,12 @@ from gptqmodel.utils.importer import get_auto_backend_kernel_mapping
 
 IN_FEATURES = 32
 OUT_FEATURES = 96
-LAYER_NAME = "transformer.h.0.attn.c_attn"
+UPSTREAM_LAYER_NAME = "transformer.h.0.attn.c_attn"
+NATIVE_LAYER_NAME = "transformer.h.0.self_attn.fused_qkv"
 
 
 def _named(module: torch.nn.Module) -> NamedModule:
-    return NamedModule(module, name="c_attn", full_name=LAYER_NAME, layer_index=0)
+    return NamedModule(module, name="fused_qkv", full_name=NATIVE_LAYER_NAME, layer_index=0)
 
 
 def _conv1d():
@@ -87,7 +88,7 @@ def test_paro_quantizes_a_gpt2_conv1d_projection():
         )
         config._attn_implementation = "eager"
         model = GPT2LMHeadModel(config).to(dtype).eval()
-        source = model.get_submodule(LAYER_NAME)
+        source = model.get_submodule(UPSTREAM_LAYER_NAME)
         with torch.no_grad():
             source.weight.zero_()
             # Two weights on the far corners: any transposed optimizer or
@@ -126,7 +127,7 @@ def test_paro_quantizes_a_gpt2_conv1d_projection():
             min_length=1,
         )
         quantized.quantize(calibration, backend=BACKEND.PARO)
-        layer = quantized.model.get_submodule(LAYER_NAME)
+        layer = quantized.model.get_submodule(NATIVE_LAYER_NAME)
 
         # One INT32 word holds eight INT4 codes along the output axis.
         assert tuple(layer.qweight.shape) == (IN_FEATURES, OUT_FEATURES // 8)
