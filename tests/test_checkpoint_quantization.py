@@ -92,6 +92,13 @@ def run_guarded_driver(command, *, tmp_path, mode, timeout, visible_devices=None
     }
     if visible_devices is not None:
         env["CUDA_VISIBLE_DEVICES"] = visible_devices
+    command = list(command)
+    # Keep the driver directory (tests/) off sys.path: executing the driver by
+    # filename would otherwise let tests/kernels shadow the installed kernels
+    # package that Transformers imports. The repository root stays importable
+    # through PYTHONPATH above.
+    if command and command[0] == sys.executable and command[1:2] != ["-P"]:
+        command = [command[0], "-P", *command[1:]]
     # Files preserve diagnostics on timeout and avoid inherited pipe writers
     # keeping communicate() alive after a hostile kill of the driver.
     with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
