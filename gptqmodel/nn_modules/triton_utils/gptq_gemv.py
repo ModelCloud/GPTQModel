@@ -154,7 +154,8 @@ def block_k_for(in_features: int, arch=None) -> int:
 def _gptq_gemv_kernel(
     x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr, out_ptr,
     in_features: tl.constexpr, out_features: tl.constexpr,
-    num_groups: tl.constexpr, block_k: tl.constexpr, block_n: tl.constexpr,
+    num_groups: tl.constexpr, g_idx_stride: tl.constexpr,
+    block_k: tl.constexpr, block_n: tl.constexpr,
     bits: tl.constexpr,
     has_input_scale: tl.constexpr,
 ):
@@ -170,7 +171,7 @@ def _gptq_gemv_kernel(
         row_mask = rows < in_features
         mask = row_mask[:, None] & (cols[None, :] < out_features)
         activations = tl.load(x_ptr + row * in_features + rows, row_mask, other=0).to(tl.float32)
-        groups = tl.load(g_idx_ptr + rows, row_mask, other=0)
+        groups = tl.load(g_idx_ptr + rows * g_idx_stride, row_mask, other=0)
         groups = tl.where(groups < 0, groups + num_groups, groups)
         mask = mask & (groups[:, None] >= 0) & (groups[:, None] < num_groups)
         weight_words = tl.load(
@@ -207,6 +208,11 @@ def gptq_gemv(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
               input_scale: torch.Tensor | None = None) -> torch.Tensor:
     in_features = x.shape[1]
     out_features = qweight.shape[1]
+    # ``g_idx`` is logically 1-D but may be a non-contiguous view (for example
+    # a strided slice of a checkpoint buffer). Pass its element stride instead
+    # of reading it as contiguous storage.
+    g_idx = g_idx.reshape(-1)
+    g_idx_stride = g_idx.stride(0)
     cfg = launch_config(x.device)
     block_k = block_k_for(in_features, x.device)
     block_n = cfg.block_n
@@ -219,7 +225,8 @@ def gptq_gemv(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     with torch.cuda.device(x.device):
         _gptq_gemv_kernel[(triton.cdiv(out_features, block_n), x.shape[0])](
             x, qweight, scales, qzeros, g_idx, input_scale_ptr, output,
-            in_features, out_features, scales.shape[0], block_k, block_n, bits,
+            in_features, out_features, scales.shape[0], g_idx_stride,
+            block_k, block_n, bits,
             input_scale is not None,
             num_warps=cfg.num_warps,
         )
