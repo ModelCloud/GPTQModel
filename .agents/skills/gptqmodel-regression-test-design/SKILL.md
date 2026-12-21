@@ -372,6 +372,12 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   the write still accepts stored state produced under autocast. Keep the
   public input dtype fixed and change the autocast scope between prefill and
   decode. Compare the next output and cached state with the original path.
+- For cache-wide operations such as `crop`, `reset` and `reorder_cache`,
+  include an untouched layer after construction and after `reset()`. An
+  override can dereference `keys` or `values` that stay `None` until the first
+  `update`, even when the base layer returns early. Assert the untouched
+  layer's length and storage stay empty, and keep an initialized control that
+  still mutates the cached state.
 - For changed configuration, test [inherited options](references/configuration-and-replay.md#inherited-quantizer-options)
   globally and per layer. Give the override and default different observable
   effects and follow resolution into dispatch. For calibration replay, preserve
