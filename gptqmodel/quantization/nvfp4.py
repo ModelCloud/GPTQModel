@@ -311,17 +311,18 @@ def _finite_e4m3_scale_inputs(
         raise ValueError(f"NVFP4 E4M3 {operation} requires a finite global scale")
     if not bool((global_scale > 0).all()):
         raise ValueError(f"NVFP4 E4M3 {operation} requires a positive global scale")
-    return scale, global_scale
+    # A subnormal global scale can round the first grid entries to zero.
+    # Adjacent E4M3 values differ by at most a factor of two, so the first
+    # nonzero entry is then the smallest FP32 subnormal. Start the search
+    # there for zero requests to keep the selected block scale positive.
+    return scale.clamp_min(2.0**-149), global_scale
 
 
 def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
-    """Map effective scales onto the E4M3 code grid (1..126).
+    """Map effective scales to the nearest E4M3 code with a positive scale.
 
-    ``scale`` must already be a member of the grid times ``global_scale``;
-    callers that start from a continuous estimate use
-    :func:`project_e4m3_scale` first.  Non-finite scales have no nearest code
-    and are rejected; scales must be non-negative and ``global_scale`` must be
-    positive.
+    Scales must be finite and non-negative, and ``global_scale`` must be
+    finite and positive. Zero maps to the smallest positive effective scale.
     """
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "encoding")
@@ -397,8 +398,10 @@ def dequantize_nvfp4(
 def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
     """Nearest index in ``grid`` for every element of ``values``."""
 
-    upper = torch.searchsorted(grid, values.contiguous()).clamp(0, grid.numel() - 1)
-    lower = (upper - 1).clamp(0, grid.numel() - 1)
+    max_index = grid.numel() - 1
+    index = torch.searchsorted(grid, values.contiguous())
+    upper = index.clamp(0, max_index)
+    lower = (index - 1).clamp(0, max_index)
     lower_distance = (values - grid[lower]).abs()
     upper_distance = (grid[upper] - values).abs()
     # Deterministic: ties select the lower (smaller) scale.
@@ -412,8 +415,8 @@ def _scale_codes_on_grid(scales: torch.Tensor, grid: torch.Tensor) -> torch.Tens
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Project effective scales onto the exportable E4M3 grid.
 
-    Non-finite scales have no nearest grid value and are rejected; scales must
-    be non-negative and ``global_scale`` must be positive.
+    Scales must be finite and non-negative, and ``global_scale`` must be
+    finite and positive. Zero maps to the smallest positive effective scale.
     """
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "projection")
