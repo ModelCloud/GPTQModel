@@ -352,6 +352,33 @@ def test_awq_cpu_kernels_emit_checkpoint_layout_after_transform(case):
     torch.testing.assert_close(_run(fresh, x), reference, atol=2e-3, rtol=2e-3)
 
 
+def _awq_marlin_source(*, seed: int = 0, group_size: int = GROUP_SIZE, exact_scales: bool = True):
+    """An AWQ checkpoint-layout module for the Marlin repack fixtures."""
+
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+
+    linear, scales, zeros, g_idx = _inputs(seed=seed, group_size=group_size)
+    if exact_scales:
+        # AWQ keeps checkpoint scales in FP32. Marlin installs its runtime
+        # layout only when the activation-dtype cast is lossless, so make the
+        # fixture exact to exercise the repacked path.
+        scales = scales.to(torch.float16).to(torch.float32)
+    module = AwqTorchLinear(
+        bits=BITS,
+        group_size=group_size,
+        sym=False,
+        desc_act=False,
+        in_features=IN_FEATURES,
+        out_features=OUT_FEATURES,
+        pack_dtype=torch.int32,
+        backend=BACKEND.AWQ_TORCH,
+        bias=False,
+        register_buffers=True,
+    )
+    module.pack(linear=linear, scales=scales, zeros=zeros, g_idx=g_idx)
+    return _materialize(module)
+
+
 def _no_inverse_cases():
     """Kernels whose runtime layout has no inverse back to checkpoint words.
 
@@ -360,8 +387,6 @@ def _no_inverse_cases():
     """
 
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-
     def _gptq_source(
         group_size: int,
         *,
@@ -390,29 +415,12 @@ def _no_inverse_cases():
         module._checkpoint_format_on_disk = checkpoint_format
         return _materialize(module)
 
-    def _awq_source(group_size: int):
-        linear, scales, zeros, g_idx = _inputs(group_size=group_size)
-        module = AwqTorchLinear(
-            bits=BITS,
-            group_size=group_size,
-            sym=False,
-            desc_act=False,
-            in_features=IN_FEATURES,
-            out_features=OUT_FEATURES,
-            pack_dtype=torch.int32,
-            backend=BACKEND.AWQ_TORCH,
-            bias=False,
-            register_buffers=True,
-        )
-        module.pack(linear=linear, scales=scales, zeros=zeros, g_idx=g_idx)
-        return _materialize(module)
-
     def _repack(source, backend):
         return lambda: hf_repack_layer(source(), backend, device="cuda:0")
 
     return [
         ("marlin", _repack(lambda: _gptq_source(128), BACKEND.MARLIN)),
-        ("awq_marlin", _repack(lambda: _awq_source(128), BACKEND.MARLIN)),
+        ("awq_marlin", _repack(lambda: _awq_marlin_source(group_size=128), BACKEND.MARLIN)),
         # Machete and Swordfish prepack ``qweight`` and rewrite ``qzeros`` into
         # float offsets in ``post_init``; they must refuse a checkpoint write
         # exactly like Marlin (issue #4171 item 3). Both declare only the v1
@@ -462,6 +470,13 @@ def test_no_inverse_kernel_state_dict_contract(case):
     except (ImportError, NotImplementedError, ValueError) as error:  # pragma: no cover - runtime gate
         pytest.skip(f"{name} runtime unavailable: {error}")
     assert isinstance(module, BaseQuantLinear)
+    # The contract covers kernels that actually installed their runtime
+    # layout. A fixture that silently stayed in checkpoint layout would pass
+    # the marker checks without exercising the refusal path.
+    assert module._is_runtime_layout(), (
+        f"{name}: kernel did not install its runtime layout, so this case "
+        "cannot observe the no-inverse contract"
+    )
 
     # Read-only collection (the PEFT path) must succeed.
     state = module.state_dict()
@@ -496,6 +511,75 @@ def test_no_inverse_kernel_state_dict_contract(case):
     with checkpoint_serialization():
         with pytest.raises(RuntimeError, match="cannot be reconstructed"):
             module.state_dict()
+
+
+@pytest.mark.cuda
+def test_awq_marlin_lossy_scale_cast_preserves_checkpoint_layout():
+    """AWQ Marlin keeps checkpoint tensors when FP32 scales cannot narrow exactly.
+
+    ``AwqMarlinLinear.post_init`` only repacks when the activation-dtype cast
+    of the checkpoint scales is lossless. Random FP32 scales are not exactly
+    representable in FP16, so the module stays in checkpoint layout: its state
+    dict must emit the logical checkpoint code (2) instead of the runtime-only
+    marker (0), and a checkpoint write must remain allowed.
+    """
+
+    from gptqmodel.nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+    from gptqmodel.utils.checkpoint_state import checkpoint_serialization
+
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required")
+    if torch.version.hip is not None:
+        pytest.skip("the Marlin kernels are CUDA-only")
+
+    source = _awq_marlin_source(seed=0, group_size=128, exact_scales=False)
+    source_scales = source.scales.clone()
+    assert not torch.equal(source_scales, source_scales.to(torch.float16).to(torch.float32))
+
+    try:
+        module = hf_repack_layer(source, BACKEND.MARLIN, device="cuda:0")
+    except (ImportError, NotImplementedError, ValueError) as error:  # pragma: no cover - runtime gate
+        pytest.skip(f"awq_marlin runtime unavailable: {error}")
+    assert isinstance(module, AwqMarlinLinear)
+    assert getattr(module, "_marlin_scale_fallback", False)
+    assert not getattr(module, "_marlin_repacked", False)
+    assert not module._is_runtime_layout()
+    assert torch.equal(module.qweight.cpu(), source.qweight)
+    assert torch.equal(module.qzeros.cpu(), source.qzeros)
+    assert module.scales.dtype == torch.float32
+    assert torch.equal(module.scales.cpu(), source_scales)
+
+    # Read-only collection keeps the logical checkpoint code and the original
+    # scales instead of claiming a runtime layout.
+    state = module.state_dict()
+    assert state[QZEROS_FORMAT_BUFFER].item() == 2
+    assert state["scales"].dtype == torch.float32
+    assert torch.equal(state["scales"].cpu(), source_scales)
+
+    # The preserved checkpoint layout is exportable: a checkpoint write must
+    # succeed and omit the in-process layout marker.
+    with checkpoint_serialization():
+        checkpoint = module.state_dict()
+    assert QZEROS_FORMAT_BUFFER not in checkpoint
+    assert set(checkpoint) == set(state) - {QZEROS_FORMAT_BUFFER}
+    for key, value in checkpoint.items():
+        assert torch.equal(value, state[key]), f"checkpoint write changed `{key}`"
+
+    # The checkpoint is loadable: a fresh module with different packed tensors
+    # reproduces the original output after loading it.
+    x = torch.randn(3, IN_FEATURES, dtype=torch.float16, device="cuda:0")
+    with torch.no_grad():
+        reference = module(x)
+    fresh = hf_repack_layer(
+        _awq_marlin_source(seed=1, group_size=128, exact_scales=False),
+        BACKEND.MARLIN,
+        device="cuda:0",
+    )
+    result = fresh.load_state_dict(checkpoint)
+    assert not result.missing_keys, f"fresh reload missing {result.missing_keys}"
+    assert not result.unexpected_keys, f"fresh reload unexpected {result.unexpected_keys}"
+    with torch.no_grad():
+        torch.testing.assert_close(fresh(x), reference, atol=0, rtol=0)
 
 
 def test_any_runtime_layout_flag_refuses_checkpoint_write():
