@@ -385,11 +385,13 @@ def test_resave_v1_to_v2_converts_qzeros(tmp_path):
     target = tmp_path / "v2"
     model.save(str(target))
 
+    # The fixture is a released checkpoint (q_proj); GPT-QModel exports the
+    # canonical runtime spelling (q).
     source_qzeros = load_file(str(source / "model.safetensors"))[
         "model.layers.0.self_attn.q_proj.qzeros"
     ]
     saved_qzeros = load_file(str(target / "model.safetensors"))[
-        "model.layers.0.self_attn.q_proj.qzeros"
+        "model.layers.0.self_attn.q.qzeros"
     ]
     # v1 stores (zero_point - 1); v2 stores the logical zero point.
     assert not torch.equal(source_qzeros, saved_qzeros)
@@ -420,10 +422,11 @@ def test_save_pretrained_emits_checkpoint_qzeros(tmp_path):
     _save_tokenizer(str(target))
 
     saved_qzeros = load_file(str(target / "model.safetensors"))[
-        "model.layers.0.self_attn.q_proj.qzeros"
+        "model.layers.0.self_attn.q.qzeros"
     ]
     # The in-memory kernel converted v1 -> v2; the serialized checkpoint must
-    # still carry the v1 words named by `checkpoint_format: gptq`.
+    # still carry the v1 words named by `checkpoint_format: gptq`. The fixture
+    # uses the released q_proj key while the export uses the canonical q key.
     assert torch.equal(saved_qzeros, state["model.layers.0.self_attn.q_proj.qzeros"])
 
     reloaded = _load(str(target))
@@ -611,15 +614,15 @@ def test_legacy_floor_width_qzeros_loads_and_pads(tmp_path):
     legacy = _load(str(legacy_dir))
     current = _load(str(current_dir))
 
-    gate = legacy.model.model.layers[0].mlp.gate_proj
-    # gate_proj out_features=48: 4 legacy words -> 6 current words.
+    gate = legacy.model.model.layers[0].mlp.gate
+    # gate (released gate_proj) out_features=48: 4 legacy words -> 6 current words.
     assert tuple(gate.qzeros.shape) == (1, 6)
     assert torch.equal(
         gate.qzeros,
         torch.full((1, 6), -2004318072, dtype=torch.int32),
     )
     # The checkpoint layout stays v1 (zero_point - 1) and current width.
-    saved = legacy.model.state_dict()["model.layers.0.mlp.gate_proj.qzeros"]
+    saved = legacy.model.state_dict()["model.layers.0.mlp.gate.qzeros"]
     assert tuple(saved.shape) == (1, 6)
     assert torch.equal(saved, torch.full((1, 6), 0x77777777, dtype=torch.int32))
 
@@ -854,19 +857,22 @@ def test_load_state_dict_round_trip_preserves_v1_model(tmp_path, backend, device
     model = _load(str(source), backend=backend, device=device)
     reference = _logits(model.model)
 
-    qzeros_key = "model.layers.0.self_attn.q_proj.qzeros"
+    source_qzeros_key = "model.layers.0.self_attn.q_proj.qzeros"
+    runtime_qzeros_key = "model.layers.0.self_attn.q.qzeros"
     round_trip = model.model.state_dict()
-    assert torch.equal(round_trip[qzeros_key].cpu(), state[qzeros_key])
+    assert torch.equal(round_trip[runtime_qzeros_key].cpu(), state[source_qzeros_key])
 
     result = model.model.load_state_dict(round_trip)
     assert not result.missing_keys and not result.unexpected_keys
 
-    module = model.model.model.layers[0].self_attn.q_proj
+    module = model.model.model.layers[0].self_attn.q
     assert module.qzero_format() == 2
     assert _relative_error(reference, _logits(model.model)) < 1e-6
     # The live buffer holds v2 words; the next state_dict must still emit the
     # same checkpoint v1 words as the original file.
-    assert torch.equal(model.model.state_dict()[qzeros_key].cpu(), state[qzeros_key])
+    assert torch.equal(
+        model.model.state_dict()[runtime_qzeros_key].cpu(), state[source_qzeros_key]
+    )
 
 
 def test_partial_load_state_dict_keeps_runtime_qzeros_layout(tmp_path):
@@ -882,8 +888,9 @@ def test_partial_load_state_dict_keeps_runtime_qzeros_layout(tmp_path):
     model = _load(str(source))
     reference = _logits(model.model)
 
-    qzeros_key = "model.layers.0.self_attn.q_proj.qzeros"
-    module = model.model.model.layers[0].self_attn.q_proj
+    source_qzeros_key = "model.layers.0.self_attn.q_proj.qzeros"
+    runtime_qzeros_key = "model.layers.0.self_attn.q.qzeros"
+    module = model.model.model.layers[0].self_attn.q
     live_words = module.qzeros.clone()
     assert module.qzero_format() == 2
 
@@ -893,12 +900,14 @@ def test_partial_load_state_dict_keeps_runtime_qzeros_layout(tmp_path):
     assert torch.equal(module.qzeros, live_words)
     assert _relative_error(reference, _logits(model.model)) < 1e-6
     # The next checkpoint write must still emit the original v1 words.
-    assert torch.equal(model.model.state_dict()[qzeros_key], state[qzeros_key])
+    assert torch.equal(
+        model.model.state_dict()[runtime_qzeros_key], state[source_qzeros_key]
+    )
 
     target = tmp_path / "hf"
     model.model.save_pretrained(str(target))
-    saved_qzeros = load_file(str(target / "model.safetensors"))[qzeros_key]
-    assert torch.equal(saved_qzeros, state[qzeros_key])
+    saved_qzeros = load_file(str(target / "model.safetensors"))[runtime_qzeros_key]
+    assert torch.equal(saved_qzeros, state[source_qzeros_key])
 
 
 def test_optimized_torch_linear_model_pickles(tmp_path):
@@ -907,7 +916,7 @@ def test_optimized_torch_linear_model_pickles(tmp_path):
     source = tmp_path / "v1"
     _build_gptq_v1_checkpoint(str(source))
     model = _load(str(source))
-    module = model.model.model.layers[0].self_attn.q_proj
+    module = model.model.model.layers[0].self_attn.q
     assert module.optimized
     if "dequantize_weight" not in module.__dict__:
         pytest.skip("torch.compile is disabled for this TorchLinear")
@@ -916,7 +925,7 @@ def test_optimized_torch_linear_model_pickles(tmp_path):
     torch.save(model.model, str(target))
     restored = torch.load(str(target), weights_only=False)
 
-    assert "dequantize_weight" not in restored.model.layers[0].self_attn.q_proj.__dict__
+    assert "dequantize_weight" not in restored.model.layers[0].self_attn.q.__dict__
     assert _relative_error(_logits(model.model), _logits(restored)) < 1e-6
 
 
@@ -1109,7 +1118,7 @@ def test_state_dict_copy_between_v1_and_v2_models(tmp_path, source_kind, target_
     reference = _logits(target.model)
 
     state = source.model.state_dict()
-    assert state._metadata["model.layers.0.self_attn.q_proj"]["qzeros_format"] in (1, 2)
+    assert state._metadata["model.layers.0.self_attn.q"]["qzeros_format"] in (1, 2)
 
     result = target.model.load_state_dict(state)
     assert not result.missing_keys and not result.unexpected_keys
@@ -1118,11 +1127,11 @@ def test_state_dict_copy_between_v1_and_v2_models(tmp_path, source_kind, target_
     # on the output regardless of the two on-disk qzero conventions.
     assert _relative_error(reference, _logits(target.model)) < 1e-6
 
-    module = target.model.model.layers[0].self_attn.q_proj
+    module = target.model.model.layers[0].self_attn.q
     assert module.qzero_format() == 2
     # The live words must match the source module's logical zero points, not
     # the raw words that were on disk in either checkpoint.
-    source_module = source.model.model.layers[0].self_attn.q_proj
+    source_module = source.model.model.layers[0].self_attn.q
     assert torch.equal(module.qzeros, source_module.qzeros)
 
 
