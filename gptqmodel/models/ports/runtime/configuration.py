@@ -482,10 +482,6 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
     base_model_pp_plan: ClassVar[dict[str, Sequence[list[str]]] | None] = None
     base_model_ep_plan: ClassVar[dict[str, Sequence[list[str]]] | None] = None
     _auto_class: ClassVar[str | None] = None
-    # Optional sidecar weight files shipped beside the primary checkpoint.
-    # Package-owned class metadata only; their tensors fill keys the primary
-    # checkpoint omits.
-    extra_files: ClassVar[tuple[str, ...]] = ()
     extra_config_files: ClassVar[tuple[str, ...]] = ()  # json configs
 
     # Attributes set internally when saving and used to infer model

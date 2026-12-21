@@ -108,44 +108,42 @@ flowchart TD
 
 Published JEV checkpoints can keep the decision head in `head.safetensors`
 (`proj.weight`/`proj.bias`) or `readout.safetensors` (`weight`) beside the
-backbone `model.safetensors`. `PreTrainedConfig.extra_files` declares those
-sidecars on the package-owned config class. The port loader resolves them in
-`checkpoint_io.from_pretrained` (`_resolve_extra_files`) and merges their
-tensors in `load_pretrained_model`: the primary checkpoint's keys are
-normalized first, and a sidecar only fills keys the primary checkpoint omits.
-`JevForDecision._normalize_checkpoint_state_dict` maps the released
-`readout.safetensors` `weight` key to `proj.weight`; a missing `proj.bias`
-keeps the loader's zero initialization. Only the class attribute is read, so
-a checkpoint `config.json` cannot select sidecar files. The meta-shell path
+backbone `model.safetensors`. `JevForDecision.from_pretrained` selects the
+package-defined sidecar for the legacy decision settings. The port loader
+checks the primary checkpoint's paths after key mapping, then opens the
+selected sidecar only if it needs one of its declared tensors. A readout
+sidecar supplies `proj.weight`, and an absent `proj.bias` initializes to zero.
+The loader raises if a required sidecar file or tensor is missing.
+The meta-shell path
 (`GPTQModel.load(..., quantize_config=..., offload_to_disk=True)`) still loads
 the sidecar in `JevQModel.after_model_load` when `proj.weight` is meta.
 
 ```mermaid
 flowchart TD
-    A["JevForDecision.from_pretrained / LocalModelLoader.from_pretrained"] --> B["checkpoint_io.from_pretrained"]
+    A["JevForDecision.from_pretrained"] --> D["Select sidecar from legacy decision settings"]
+    D --> B["checkpoint_io.from_pretrained"]
     B --> C["_resolve_checkpoint_files reads primary weights"]
-    B --> D["_resolve_extra_files reads class-owned config.extra_files"]
-    C --> E["Read primary state dict and normalize keys"]
-    D --> F["Read sidecar state dict and normalize keys"]
-    E --> G{"Primary key present?"}
-    F --> G
-    G -- yes --> H["Keep primary tensor"]
-    G -- no --> I["Fill from sidecar tensor"]
-    H --> J["convert_and_load_state_dict_in_model"]
-    I --> J
+    C --> E["Read and normalize primary state dict"]
+    E --> G{"Sidecar tensor missing after key mapping?"}
+    G -- no --> J["convert_and_load_state_dict_in_model"]
+    G -- yes --> I["_fill_checkpoint_sidecar reads selected file"]
+    I -- found --> J
+    I -- required file or tensor absent --> F["Raise a checkpoint load error"]
     J --> K["initialize_weights fills a missing proj.bias with zeros"]
     L["Meta shell from build_shell_model"] --> M["JevQModel.after_model_load"]
     M --> N{"proj.weight.is_meta?"}
     N -- yes --> O["Read legacy sidecar into proj"]
     N -- no --> P["Keep materialized weights"]
+    classDef failure fill:#fdd,stroke:#b22,color:#222
+    class F failure
 ```
 
 | Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Direct `JevForDecision.from_pretrained` / `LocalModelLoader.from_pretrained` with a legacy sidecar | `extra_files` was declared but never read; `proj` stayed randomly initialized | `_resolve_extra_files` and `load_pretrained_model` (`checkpoint_io.py:269`, `checkpoint_io.py:832`) fill missing `proj` keys from the sidecar |
-| Materialized `GPTQModel.load` with a legacy sidecar | `after_model_load` read the sidecar only when `proj.weight.is_meta` (`definitions/jev.py:57`), so the materialized head stayed random | The port loader restores the head before `after_model_load`; the meta-shell quantize path still uses `after_model_load` |
-| Primary checkpoint already stores the head and a stale sidecar exists | Materialized loads ignored the sidecar | Primary keys are normalized first and win; the sidecar fills only absent keys (`checkpoint_io.py:830`) |
-| Checkpoint `config.json` contains `extra_files` | n/a | Ignored; only `type(config).extra_files` (`configuration.py:488`) is read |
+| Direct `JevForDecision.from_pretrained` or `LocalModelLoader.from_pretrained` with a legacy sidecar | The port loader left `proj` randomly initialized | `_fill_checkpoint_sidecar` restores missing `proj` tensors from the selected file |
+| Materialized `GPTQModel.load` with a legacy sidecar | `JevQModel.after_model_load` read the file only when `proj.weight.is_meta` | The port loader restores the materialized head before `after_model_load` |
+| Both legacy filenames are present | The first eager implementation merged the sidecar dictionaries | The legacy decision settings select one filename and its tensor paths |
+| Primary checkpoint provides the head | The first eager implementation opened stale sidecars before checking keys | The resolved primary paths satisfy the load without opening a sidecar |
 
 ### Inherited image-generation constructors
 
