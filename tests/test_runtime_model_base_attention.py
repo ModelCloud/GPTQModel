@@ -8,6 +8,7 @@ import torch
 from gptqmodel.models.ports.instella import InstellaConfig, InstellaForCausalLM
 from gptqmodel.models.ports.native.gemma3.configuration_gemma3 import Gemma3Config
 from gptqmodel.models.ports.native.gemma3.modeling_gemma3 import Gemma3ForConditionalGeneration
+from gptqmodel.models.ports.pangu_alpha import GPTPanguConfig, GPTPanguForCausalLM
 
 
 def _config(**kwargs):
@@ -18,6 +19,18 @@ def _config(**kwargs):
         num_hidden_layers=1,
         num_attention_heads=2,
         num_key_value_heads=2,
+        **kwargs,
+    )
+
+
+def _pangu_config(**kwargs):
+    return GPTPanguConfig(
+        vocab_size=32,
+        hidden_size=16,
+        intermediate_size=32,
+        num_layers=1,
+        num_heads=2,
+        max_position_embeddings=16,
         **kwargs,
     )
 
@@ -39,6 +52,23 @@ def test_unsupported_attention_implementations_are_rejected(implementation, matc
 def test_unknown_attention_backend_is_rejected(implementation):
     with pytest.raises(ValueError, match="Unknown attention implementation"):
         InstellaForCausalLM(_config(attn_implementation=implementation))
+
+
+@pytest.mark.parametrize("implementation", ["sdpa", "paged|sdpa"])
+def test_unsupported_sdpa_is_rejected_at_construction(implementation):
+    assert not GPTPanguForCausalLM._supports_sdpa
+    with pytest.raises(ValueError, match="does not support scaled_dot_product_attention"):
+        GPTPanguForCausalLM._from_config(_pangu_config(), attn_implementation=implementation)
+
+
+def test_set_attn_implementation_rejects_unsupported_sdpa_without_mutating():
+    model = GPTPanguForCausalLM(_pangu_config())
+    assert model.config._attn_implementation == "eager"
+
+    with pytest.raises(ValueError, match="does not support scaled_dot_product_attention"):
+        model.set_attn_implementation("sdpa")
+
+    assert model.config._attn_implementation == "eager"
 
 
 @pytest.mark.parametrize("parent_implementation", [None, "sdpa"])
