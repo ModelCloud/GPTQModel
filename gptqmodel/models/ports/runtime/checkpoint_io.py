@@ -75,6 +75,7 @@ class LoadStateDictConfig:
     weights_only: bool = True
     weight_mapping: list | None = None
     disable_mmap: bool | None = None
+    extra_checkpoint_files: tuple[str, ...] = ()
 
     @property
     def is_quantized(self) -> bool:
@@ -263,6 +264,35 @@ def _resolve_checkpoint_files(
         f"{pretrained_model_name_or_path} does not appear to have a file named "
         f"{', '.join(single_names)} or a shard index."
     )
+
+
+def _resolve_extra_files(
+    pretrained_model_name_or_path,
+    extra_files: tuple[str, ...],
+    *,
+    subfolder: str = "",
+    download_kwargs: dict | None = None,
+) -> tuple[str, ...]:
+    """Resolve optional checkpoint sidecar weight files declared by the config."""
+
+    if not extra_files or pretrained_model_name_or_path is None:
+        return ()
+    path = os.fspath(pretrained_model_name_or_path)
+    if os.path.isdir(path):
+        base = os.path.join(path, subfolder) if subfolder else path
+        return tuple(
+            candidate
+            for name in extra_files
+            if os.path.isfile(candidate := os.path.join(base, name))
+        )
+    if os.path.isfile(path):
+        return ()
+    resolved = []
+    for name in extra_files:
+        found = _cached_file(pretrained_model_name_or_path, name, download_kwargs)
+        if found is not None:
+            resolved.append(found)
+    return tuple(resolved)
 
 
 def _state_dict_dtype(state_dict) -> torch.dtype:
@@ -762,11 +792,31 @@ def _load_parameter_into_model(model, param_name: str, tensor: torch.Tensor) -> 
     setattr(parent, attr, tensor)
 
 
+def _read_checkpoint_state_dict(files, weights_only: bool) -> dict:
+    state_dict = {}
+    for file in files:
+        if str(file).endswith(".safetensors"):
+            from ....weight_loader import safe_open
+
+            with safe_open(file, framework="pt", device="cpu") as handle:
+                for key in handle.keys():
+                    state_dict[key] = handle.get_slice(key)
+        else:
+            loaded = torch.load(file, map_location="cpu", weights_only=weights_only)
+            if isinstance(loaded, dict):
+                state_dict.update(loaded)
+    return state_dict
+
+
 def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
     """Load a checkpoint's tensors into ``model`` through the conversion engine."""
 
+    extra_files = getattr(load_config, "extra_checkpoint_files", ())
     extra_converters = _split_expert_weight_converters(
-        model, state_dict, checkpoint_files, getattr(load_config, "weight_mapping", None)
+        model,
+        state_dict,
+        [*(checkpoint_files or ()), *extra_files],
+        getattr(load_config, "weight_mapping", None),
     )
     if extra_converters:
         load_config = replace(
@@ -777,24 +827,22 @@ def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expe
     if state_dict is None:
         if checkpoint_files is None:
             raise ValueError("Neither a state dict nor checkpoint files were found.")
-        if str(checkpoint_files[0]).endswith(".safetensors"):
-            from ....weight_loader import safe_open
-
-            state_dict = {}
-            for file in checkpoint_files:
-                with safe_open(file, framework="pt", device="cpu") as handle:
-                    for key in handle.keys():
-                        state_dict[key] = handle.get_slice(key)
-        else:
-            state_dict = {}
-            for file in checkpoint_files:
-                loaded = torch.load(file, map_location="cpu", weights_only=load_config.weights_only)
-                if isinstance(loaded, dict):
-                    state_dict.update(loaded)
+        state_dict = _read_checkpoint_state_dict(checkpoint_files, load_config.weights_only)
+        state_dict = model._normalize_checkpoint_state_dict(state_dict)
+        if extra_files:
+            extra_state_dict = model._normalize_checkpoint_state_dict(
+                _read_checkpoint_state_dict(extra_files, load_config.weights_only)
+            )
+            # Sidecar files only fill keys the primary checkpoint omits; a saved
+            # checkpoint's own head weights must win over a stale sidecar.
+            for key, value in extra_state_dict.items():
+                state_dict.setdefault(key, value)
+    else:
+        state_dict = model._normalize_checkpoint_state_dict(state_dict)
 
     loading_info, disk_offload_index = convert_and_load_state_dict_in_model(
         model=model,
-        state_dict=model._normalize_checkpoint_state_dict(state_dict),
+        state_dict=state_dict,
         load_config=load_config,
         disk_offload_index=None,
         ordered_converters=extra_converters,
@@ -1093,6 +1141,12 @@ def from_pretrained(
         subfolder=subfolder,
         download_kwargs=download_kwargs,
     )
+    extra_checkpoint_files = _resolve_extra_files(
+        pretrained_model_name_or_path,
+        getattr(type(config), "extra_files", ()),
+        subfolder=subfolder,
+        download_kwargs=download_kwargs,
+    )
 
     hf_quantizer = None
     if gguf_file is not None:
@@ -1140,6 +1194,7 @@ def from_pretrained(
         weight_mapping=weight_conversions,
         use_safetensors=use_safetensors,
         disable_mmap=disable_mmap,
+        extra_checkpoint_files=extra_checkpoint_files,
     )
     loading_info, _disk_offload_index = cls._load_pretrained_model(
         model, state_dict, checkpoint_files, load_config

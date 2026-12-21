@@ -126,6 +126,14 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
             config = JevConfig(text_config=config, hidden_size=config.get_text_config().hidden_size)
         return super()._from_config(config, **kwargs)
 
+    @staticmethod
+    def _normalize_checkpoint_state_dict(state_dict):
+        # Legacy D3 readout.safetensors stores the decision head as ``weight``.
+        if "proj.weight" not in state_dict and "weight" in state_dict:
+            state_dict = dict(state_dict)
+            state_dict["proj.weight"] = state_dict.pop("weight")
+        return state_dict
+
     @classmethod
     def checkpoint_config(cls, path, **kwargs):
         from ....utils.hf import get_config_selection_kwargs

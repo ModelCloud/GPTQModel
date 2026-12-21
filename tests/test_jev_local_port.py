@@ -124,3 +124,43 @@ def test_public_loads_decision_head_without_checkpoint_code(tmp_path):
     assert isinstance(loaded, JevQModel)
     assert isinstance(loaded.model, JevForDecision)
     torch.testing.assert_close(loaded.model.proj.weight, original.proj.weight)
+
+
+def test_legacy_readout_sidecar_direct_loader(tmp_path):
+    original = JevForDecision(JevConfig(**config())).eval()
+    original.model.save_pretrained(tmp_path)
+    save_file({f"model.{key}": value.contiguous() for key, value in original.model.state_dict().items()},
+              str(tmp_path / "model.safetensors"))
+    save_file({"weight": original.proj.weight.detach()}, str(tmp_path / "readout.safetensors"))
+    (tmp_path / "decision_config.json").write_text(json.dumps({
+        "codes": [str(i) for i in range(24)], "attention_mode": "causal", "temperature": 1.25,
+    }))
+    restored = JevQModel.loader.from_pretrained(tmp_path)
+    torch.testing.assert_close(restored.proj.weight, original.proj.weight)
+    torch.testing.assert_close(restored.proj.bias, torch.zeros_like(original.proj.bias))
+    assert restored.decision_config.temperature["choice"] == 1.25
+
+
+def test_main_checkpoint_head_wins_over_stale_sidecar(tmp_path):
+    original = JevForDecision(JevConfig(**config())).eval()
+    original.save_pretrained(tmp_path)
+    stale = JevForDecision(JevConfig(**config())).eval()
+    with torch.no_grad():
+        stale.proj.weight.add_(1.0)
+    save_file({f"proj.{key}": value for key, value in stale.proj.state_dict().items()},
+              tmp_path / "head.safetensors")
+    restored = JevQModel.loader.from_pretrained(tmp_path)
+    torch.testing.assert_close(restored.proj.weight, original.proj.weight)
+    torch.testing.assert_close(restored.proj.bias, original.proj.bias)
+
+
+def test_checkpoint_payload_cannot_declare_sidecar_files(tmp_path):
+    original = JevForDecision(JevConfig(**config())).eval()
+    original.save_pretrained(tmp_path)
+    payload = json.loads((tmp_path / "config.json").read_text())
+    payload["extra_files"] = ["intruder.safetensors"]
+    (tmp_path / "config.json").write_text(json.dumps(payload))
+    (tmp_path / "intruder.safetensors").write_bytes(b"not a safetensors file")
+    restored = JevQModel.loader.from_pretrained(tmp_path)
+    torch.testing.assert_close(restored.proj.weight, original.proj.weight)
+    torch.testing.assert_close(restored.proj.bias, original.proj.bias)
