@@ -27,6 +27,13 @@ class CodeGenRotaryEmbedding(nn.Module):
             "embed_positions", create_sinusoidal_positions(self.max_positions, self.pos_embd_dim), persistent=False
         )
 
+    def rebuild_non_persistent_buffers(self):
+        return {
+            "embed_positions": create_sinusoidal_positions(
+                self.max_positions, self.pos_embd_dim
+            ),
+        }
+
     def forward(self, x, position_ids):
         return self.embed_positions[position_ids].chunk(2, dim=-1)
 

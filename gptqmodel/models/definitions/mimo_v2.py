@@ -168,8 +168,8 @@ class MimoV2QModel(BaseQModel):
         rotary_emb_cls = type(model.rotary_emb)
         assert "MiMoV2RotaryEmbedding" in rotary_emb_cls.__name__
         config = model.rotary_emb.config
-        # MiMoV2RotaryEmbedding cannot be correctly reconstructed via `_build_nonpersistent_buffer_template()`.
-        # Since it takes three arguments, `_build_nonpersistent_buffer_template()` is unable to infer the `is_swa` parameter.
+        # MiMoV2RotaryEmbedding cannot be correctly reconstructed via the shared non-persistent buffer resolver.
+        # Since it takes three arguments, the template builder cannot infer the `is_swa` parameter.
         # Therefore, MiMoV2RotaryEmbedding is manually reconstructed here.
         model.rotary_emb = rotary_emb_cls(config=config, is_swa=False, device=CPU)
         model.swa_rotary_emb = rotary_emb_cls(config=config, is_swa=True, device=CPU)

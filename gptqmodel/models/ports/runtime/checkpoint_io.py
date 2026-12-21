@@ -825,74 +825,54 @@ def _is_non_persistent_buffer(model, name: str) -> bool:
 
 
 def _materialize_non_persistent_buffers(model) -> None:
-    """Move meta non-persistent buffers to CPU with their constructor values.
+    """Move meta non-persistent buffers to CPU with their owner's values.
 
     The model is built on ``meta``, so buffers computed in ``__init__`` (for
-    example CLIP ``position_ids``) have no storage. Filling them with
-    ``torch.empty_like`` leaves arbitrary data that ``_init_weights`` does not
-    repair. Rebuild the owning module on CPU and copy the constructor-computed
-    buffer instead. Buffers that are already materialized are left untouched.
+    example CLIP ``position_ids``) have no storage. Rebuild the owning module
+    through the shared resolver, which prefers an explicit owner factory and
+    falls back to the existing constructor template. Already materialized
+    buffers are preserved. A buffer that cannot be resolved fails with its
+    owner path and buffer name instead of leaving arbitrary memory behind.
     """
 
-    from ....utils.structure import _build_module_init_template
+    from ....utils.structure import (
+        NonPersistentBufferRequest,
+        resolve_non_persistent_buffers,
+    )
 
     fallback_config = getattr(model, "config", None)
-    materialized = {}
-    # Template construction must not perturb the RNG stream consumed later by
-    # `initialize_weights()` for genuinely missing persistent tensors.
-    rng_state = torch.random.get_rng_state()
-    try:
-        for module in model.modules():
-            non_persistent = getattr(module, "_non_persistent_buffers_set", None)
-            if not non_persistent:
+    requests = []
+    targets = []
+    for module_path, module in model.named_modules():
+        non_persistent = getattr(module, "_non_persistent_buffers_set", None)
+        if not non_persistent:
+            continue
+        for name, buffer in module._buffers.items():
+            if name not in non_persistent:
                 continue
-            buffers = module._buffers
-            pending = [
-                name
-                for name in non_persistent
-                if isinstance(buffers.get(name), torch.Tensor) and buffers[name].is_meta
-            ]
-            if not pending:
+            if not isinstance(buffer, torch.Tensor) or not buffer.is_meta:
                 continue
+            requests.append(
+                NonPersistentBufferRequest(
+                    owner_path=module_path,
+                    owner_module=module,
+                    name=name,
+                    buffer=buffer,
+                )
+            )
+            targets.append((module, name))
 
-            template = None
-            template_buffers = {}
-            values = {}
-            # Resolve constructor-computed values before registering any buffer
-            # so shared aliases cannot fall back to uninitialized memory when
-            # the template exposes the value under another registered name.
-            for name in pending:
-                buffer = buffers[name]
-                key = id(buffer)
-                if key in materialized or key in values:
-                    continue
-                if template is None:
-                    with torch.device("cpu"):
-                        template = _build_module_init_template(
-                            module,
-                            fallback_config=fallback_config,
-                            target_model=model,
-                        )
-                    if template is not None:
-                        template_buffers = dict(
-                            template.named_buffers(recurse=False, remove_duplicate=False)
-                        )
-                source = template_buffers.get(name)
-                if source is not None and not source.is_meta and source.shape == buffer.shape:
-                    values[key] = source.detach().to(device="cpu", dtype=buffer.dtype)
+    if not requests:
+        return
 
-            for name in pending:
-                buffer = buffers[name]
-                key = id(buffer)
-                value = materialized.get(key)
-                if value is None:
-                    value = values.get(key)
-                if value is None:
-                    value = torch.empty_like(buffer, device="cpu")
-                materialized[key] = value
-                module.register_buffer(name, value, persistent=False)
-    finally:
-        torch.random.set_rng_state(rng_state)
+    values = resolve_non_persistent_buffers(
+        requests,
+        target_model=model,
+        fallback_config=fallback_config,
+        device=torch.device("cpu"),
+    )
+    for (module, name), value in zip(targets, values):
+        module.register_buffer(name, value, persistent=False)
 
 
 def _move_missing_keys_from_meta_to_device(model, missing_keys) -> None:

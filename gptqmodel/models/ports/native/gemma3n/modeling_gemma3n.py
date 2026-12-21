@@ -282,6 +282,13 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         self.gradient_checkpointing = False
         self.post_init()
 
+    def rebuild_non_persistent_buffers(self):
+        size = self.hidden_size
+        return {
+            "per_layer_projection_scale": torch.tensor(size**-0.5),
+            "per_layer_input_scale": torch.tensor(2**-0.5),
+        }
+
     def get_per_layer_inputs(self, input_ids):
         valid = (input_ids >= 0) & (input_ids < self.config.ple.vocab)
         tokens = torch.where(valid, input_ids, 0)

@@ -75,6 +75,9 @@ class Gemma4AudioRelPositionalEncoding(nn.Module):
         self.right = window.context_right
         self.register_buffer("inv_timescales", self.timescales(), persistent=False)
 
+    def rebuild_non_persistent_buffers(self):
+        return {"inv_timescales": self.timescales(device="cpu")}
+
     def timescales(self, device=None):
         half = self.hidden_size // 2
         return (torch.arange(half, device=device) * (-math.log(10000) / max(1, half - 1))).exp().view(1, 1, -1)
@@ -103,6 +106,9 @@ class Gemma4AudioAttention(nn.Module):
         for name in ("q", "k", "v", "post"):
             setattr(self, name, Gemma4ClippableLinear(config, size, size))
         self.relative_k_proj = nn.Linear(size, size, bias=False)
+
+    def rebuild_non_persistent_buffers(self):
+        return {"softcap": torch.tensor(self.cap, device="cpu")}
 
     def windows(self, x):
         padded = F.pad(x, (0, 0, 0, 0, self.left, self.right + self.chunk - 1))
@@ -238,6 +244,10 @@ class Gemma4VisionRotaryEmbedding(nn.Module):
         self.config = config
         self.register_buffer("inv_freq", self.frequencies(), persistent=False)
         self.register_buffer("original_inv_freq", self.inv_freq.clone(), persistent=False)
+
+    def rebuild_non_persistent_buffers(self):
+        freq = self.frequencies(torch.device("cpu"))
+        return {"inv_freq": freq, "original_inv_freq": freq.clone()}
 
     def frequencies(self, device=None):
         half = self.config.head_dim // 2

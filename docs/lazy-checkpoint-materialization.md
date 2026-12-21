@@ -62,14 +62,62 @@ flowchart TD
     D --> E
 ```
 
+## Non-persistent buffer resolution
+
+Non-persistent buffers are derived during module construction and have no
+checkpoint entry. Eager loading (`_materialize_non_persistent_buffers`),
+recursive lazy materialization (`_copy_checkpoint_tensors_into_submodule`),
+and direct-meta materialization (`materialize_direct_meta_tensors`) all call
+`gptqmodel.utils.structure.resolve_non_persistent_buffers`. The resolver groups
+requests by storage, rebuilds each alias group once, validates every shape, and
+publishes nothing when any group fails.
+
+| Situation | Before | After |
+| --- | --- | --- |
+| Missing constructor template | Eager registered `empty_like` with uninitialized values; lazy left the buffer meta | `NonPersistentBufferError` naming the owner path and buffer |
+| Shared aliases | Buffers resolved independently, so aliases could lose shared storage | One shared base storage per group, including sliced views and device moves |
+| Already materialized sentinel | Lazy preserved it; eager only skipped non-meta buffers | Preserved on the requested device |
+| Checkpoint-owned persistent sibling | Could share storage with a derived buffer | Checkpoint value stays on separate storage |
+| Explicit owner | No extension point | `rebuild_non_persistent_buffers()`, `NON_PERSISTENT_BUFFER_OWNERS`, or `non_persistent_buffer_owner(name)` |
+| Shape mismatch | Eager fell back to `empty_like`; lazy skipped the slot | Atomic failure before any alias group is published |
+| RNG stream | Eager restored it; lazy template construction consumed it | Resolver restores the caller's RNG state on every path |
+
+```mermaid
+flowchart TD
+    A["Eager, recursive lazy, or direct lazy loader"] --> B["Collect non-persistent buffers in scope"]
+    B --> C["resolve_non_persistent_buffers groups by storage"]
+    C --> D{"Group already materialized?"}
+    D -- Yes --> E["Preserve value; move complete storage if requested"]
+    D -- No --> F{"Declared owner or scratch?"}
+    F -- Yes --> G["Run initializer on the shared view"]
+    F -- No --> H{"rebuild_non_persistent_buffers()?"}
+    H -- Yes --> I["Use owner factory mapping"]
+    H -- No --> J["Build constructor template"]
+    I --> K["Validate shape, dtype, and device"]
+    J --> K
+    G --> K
+    E --> K
+    K --> L["Publish all resolved buffers as persistent=False"]
+    K -. "missing or mismatched value" .-> X["NonPersistentBufferError with owner path and buffer name"]
+    classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
+    class X failure;
+```
+
+`resolve_non_persistent_buffers` also handles aliases whose first registered
+buffer is a sliced view: the resolver keeps the complete backing storage when
+moving or casting, then creates each target view with its original shape,
+stride, and offset. Checkpoint-owned persistent siblings are never folded into
+the derived alias group.
+
 ## Direct-meta materialization
 
 `GPTQModel.shell_direct_meta_materialize()` asks `CheckpointSource` to fill a module's
 direct meta tensors from its checkpoint. Constructor-owned nonpersistent
-buffers, such as rotary frequencies, have no checkpoint entry and must be
-restored separately. An explicit `device` controls their destination. When the
-caller leaves `device=None`, a materialized direct parameter establishes the
-module's device; an existing direct buffer is the next choice, followed by CPU.
+buffers, such as rotary frequencies, have no checkpoint entry and are restored
+by the shared resolver. An explicit `device` controls their destination. When
+the caller leaves `device=None`, a materialized direct parameter establishes
+the module's device; an existing direct buffer is the next choice, followed by
+CPU.
 
 ```mermaid
 flowchart TD
@@ -84,40 +132,22 @@ flowchart TD
     G -- No --> I{"Materialized direct buffer?"}
     I -- Yes --> J["Use buffer device"]
     I -- No --> K["Use CPU"]
-    F --> L["Select meta or misplaced nonpersistent buffers"]
+    F --> L["_restore_nonpersistent_buffers"]
     H --> L
     J --> L
     K --> L
-    L --> M["_restore_missing_nonpersistent_buffers"]
-    M --> N{"Buffer is meta?"}
-    N -- Yes --> O{"Constructor template available?"}
-    O -- No --> Y["Buffer remains meta"]
-    O -- Yes --> P["Register restored buffer on selected device"]
-    N -- No --> P
+    L --> M["resolve_non_persistent_buffers"]
+    M --> N["Register restored buffers on selected device"]
+    M -. "unresolved or shape mismatch" .-> Y["NonPersistentBufferError; buffers stay meta"]
     classDef failure fill:#ffe8e8,stroke:#b30000,color:#111;
     class X,Y failure;
 ```
 
-The earlier default-device branch at `gptqmodel/weight_loader/source.py:1179-1189`
-looked only at direct buffers and chose CPU when they were all meta. The
-current branch at `gptqmodel/weight_loader/source.py:1179-1200` checks materialized
-direct parameters first. The restored-buffer selection and call remain at
-`gptqmodel/weight_loader/source.py:1201-1214`.
-
-| `device=None` module state | Earlier restored-buffer device | Current device |
-| --- | --- | --- |
-| CUDA parameter, meta nonpersistent buffer | CPU | CUDA parameter's device |
-| CUDA parameter, CPU nonpersistent buffer | CPU buffer left in place | CUDA parameter's device |
-| No direct parameter, materialized direct buffer | Buffer's device | Buffer's device |
-| No materialized direct tensor | CPU | CPU |
-
 An explicit device remains authoritative for restored nonpersistent buffers.
-If a meta buffer cannot be reconstructed from its module constructor, the
-restoration helper leaves it meta; callers must handle that module's custom
-initialization requirements.
-
-See [PR #3617](https://github.com/ModelCloud/GPTQModel/pull/3617) for the
-CUDA reproducer and change rationale.
+If a required buffer cannot be reconstructed, the load fails with its owner path
+and buffer name before the module is returned. See
+[PR #3617](https://github.com/ModelCloud/GPTQModel/pull/3617) for the CUDA
+reproducer and earlier device-selection rationale.
 
 ## Definition-declared checkpoint aliases and zero-padded rows
 

@@ -37,7 +37,7 @@ from torch import nn
 from ..utils.logger import setup_logger
 from ..utils.model import get_module_name, get_module_parent
 from ..utils.p2p import safe_move_to
-from ..utils.structure import _build_module_init_template
+from ..utils.structure import NonPersistentBufferRequest, resolve_non_persistent_buffers
 from ..utils.tied_weights import retie_tied_weights, snapshot_tied_weights_keys, tensors_equal_in_chunks
 from ..utils.torch import as_torch_device
 from .plan import (
@@ -714,16 +714,13 @@ class CheckpointSource:
                 buffer_cache={},
                 device=device,
             )
-            direct_buffers = dict(target_submodule.named_buffers(recurse=False))
-            nonpersistent = getattr(
-                target_submodule,
-                "_non_persistent_buffers_set",
-                set(),
+            direct_buffers = dict(
+                target_submodule.named_buffers(recurse=False, remove_duplicate=False)
             )
             # Non-persistent buffers are absent from the checkpoint, so the
-            # recursive path rebuilds them from a constructor template whenever
-            # they are meta or not on the requested device. Match that here
-            # instead of only rebuilding meta tensors.
+            # recursive path rebuilds them whenever they are meta or not on the
+            # requested device. Match that here instead of only rebuilding meta
+            # tensors.
             restore_device = device
             if restore_device is None:
                 # A materialized direct parameter anchors this module's
@@ -746,20 +743,13 @@ class CheckpointSource:
                         None,
                     )
                 restore_device = resolved if resolved is not None else torch.device("cpu")
-            missing_nonpersistent_buffers = [
-                (name, name)
-                for name, buffer in direct_buffers.items()
-                if name in nonpersistent
-                and (_is_meta_tensor(buffer) or buffer.device != restore_device)
-            ]
-            if missing_nonpersistent_buffers:
-                self._restore_missing_nonpersistent_buffers(
-                    target_model=target_model,
-                    target_submodule=target_submodule,
-                    t_bufs=direct_buffers,
-                    missing_nonpersistent_buffers=missing_nonpersistent_buffers,
-                    device=restore_device,
-                )
+            self._restore_nonpersistent_buffers(
+                target_model=target_model,
+                target_submodule=target_submodule,
+                module_path=path,
+                buffers=direct_buffers,
+                device=restore_device,
+            )
             return target_submodule
 
     def _materialization_device_for_tensor(
@@ -1007,7 +997,6 @@ class CheckpointSource:
             # Fall back to a full model scan when the caller has not supplied a
             # targeted ancestor+descendant map.
             modules_by_name = dict(target_model.named_modules())
-        missing_nonpersistent_buffers: list[tuple[str, str]] = []
 
         grouped_names: Dict[str, list[tuple[str, str, str, Optional[int], Optional[int], Optional[int]]]] = {}
         concat_entries: list[tuple[str, str, list[str], int | _LazyCheckpointAssembly]] = []
@@ -1056,12 +1045,8 @@ class CheckpointSource:
                 t_parent, leaf = get_module_parent(target_submodule, rel_name)
                 non_persistent = leaf in getattr(t_parent, "_non_persistent_buffers_set", set())
                 if non_persistent:
-                    if (
-                        getattr(target_buffer, "is_meta", False)
-                        or target_buffer.device.type == "meta"
-                        or target_buffer.device != device
-                    ):
-                        missing_nonpersistent_buffers.append((rel_name, leaf))
+                    # Restored after checkpoint tensors load, together with
+                    # every alias in the same non-persistent storage group.
                     continue
                 if getattr(target_buffer, "is_meta", False) or target_buffer.device.type == "meta":
                     if leaf in getattr(t_parent, "_buffers", {}):
@@ -1235,72 +1220,70 @@ class CheckpointSource:
             if progress is not None:
                 progress.close()
 
-        self._restore_missing_nonpersistent_buffers(
+        all_buffers = dict(
+            target_submodule.named_buffers(recurse=recurse, remove_duplicate=False)
+        )
+        self._restore_nonpersistent_buffers(
             target_model=target_model,
             target_submodule=target_submodule,
-            t_bufs=t_bufs,
-            missing_nonpersistent_buffers=missing_nonpersistent_buffers,
+            module_path=module_path,
+            buffers=all_buffers,
             device=device,
         )
         return loaded_entries
 
-    def _build_nonpersistent_buffer_template(
-        self,
-        *,
-        owner_module: nn.Module,
-        target_model: nn.Module,
-    ) -> Optional[nn.Module]:
-        """Construct a CPU template module for init-only buffers missing from checkpoint shards."""
-
-        return _build_module_init_template(
-            owner_module,
-            fallback_config=self.config,
-            target_model=target_model,
-        )
-
-    def _restore_missing_nonpersistent_buffers(
+    def _restore_nonpersistent_buffers(
         self,
         *,
         target_model: nn.Module,
         target_submodule: nn.Module,
-        t_bufs: Dict[str, torch.Tensor],
-        missing_nonpersistent_buffers: list[tuple[str, str]],
+        module_path: Optional[str],
+        buffers: Dict[str, torch.Tensor],
         device: torch.device,
     ) -> None:
-        """Restore constructor-owned buffers that are intentionally absent from checkpoints."""
+        """Restore non-persistent buffers that checkpoints intentionally omit."""
 
-        owner_templates: Dict[str, Optional[nn.Module]] = {}
-        for rel_name, leaf in missing_nonpersistent_buffers:
-            parent_rel_path, _, _ = rel_name.rpartition(".")
-            owner_module = target_submodule if not parent_rel_path else dict(target_submodule.named_modules()).get(parent_rel_path)
+        modules_by_rel = dict(target_submodule.named_modules())
+        requests = []
+        registrations = []
+        for rel_name, buffer in buffers.items():
+            if not isinstance(buffer, torch.Tensor):
+                continue
+            parent_rel_path, _, leaf = rel_name.rpartition(".")
+            owner_module = (
+                target_submodule
+                if not parent_rel_path
+                else modules_by_rel.get(parent_rel_path)
+            )
             if owner_module is None:
                 continue
+            if leaf not in getattr(owner_module, "_non_persistent_buffers_set", ()):
+                continue
+            owner_path = ".".join(
+                part for part in (module_path, parent_rel_path) if part
+            )
+            requests.append(
+                NonPersistentBufferRequest(
+                    owner_path=owner_path,
+                    owner_module=owner_module,
+                    name=leaf,
+                    buffer=buffer,
+                )
+            )
+            registrations.append((owner_module, leaf, rel_name))
 
-            current_buffer = t_bufs.get(rel_name)
-            if (
-                current_buffer is not None
-                and not getattr(current_buffer, "is_meta", False)
-                and current_buffer.device.type != "meta"
-            ):
-                source_buffer = current_buffer.detach()
-            else:
-                if parent_rel_path not in owner_templates:
-                    owner_templates[parent_rel_path] = self._build_nonpersistent_buffer_template(
-                        owner_module=owner_module,
-                        target_model=target_model,
-                    )
-                template = owner_templates[parent_rel_path]
-                if template is None:
-                    continue
-                source_buffer = dict(template.named_buffers(recurse=False)).get(leaf)
-                if source_buffer is None:
-                    continue
-                source_buffer = source_buffer.detach()
+        if not requests:
+            return
 
-            target_dtype = source_buffer.dtype if current_buffer is None else current_buffer.dtype
-            materialized = safe_move_to(source_buffer, device, dtype=target_dtype)
-            owner_module.register_buffer(leaf, materialized, persistent=False)
-            t_bufs[rel_name] = materialized
+        values = resolve_non_persistent_buffers(
+            requests,
+            target_model=target_model,
+            fallback_config=self.config,
+            device=device,
+        )
+        for (owner_module, leaf, rel_name), value in zip(registrations, values):
+            owner_module.register_buffer(leaf, value, persistent=False)
+            buffers[rel_name] = value
 
     def _materialize_direct_meta_tensors(
         self,

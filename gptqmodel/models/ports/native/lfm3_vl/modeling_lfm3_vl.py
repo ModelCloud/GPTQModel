@@ -45,6 +45,10 @@ class AxialRotaryEmbedding(nn.Module):
         self.register_buffer("inv_freq", freq, persistent=False)
         self.register_buffer("original_inv_freq", freq.clone(), persistent=False)
 
+    def rebuild_non_persistent_buffers(self):
+        freq = self.frequencies(torch.device("cpu"))
+        return {"inv_freq": freq, "original_inv_freq": freq.clone()}
+
     def frequencies(self, device=None):
         return (self.theta ** (torch.arange(0, self.width, 2, device=device).float() / self.width)).reciprocal()
 

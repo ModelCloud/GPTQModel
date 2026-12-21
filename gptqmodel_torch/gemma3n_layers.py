@@ -34,6 +34,9 @@ class Gemma3nTextMLP(nn.Module):
         self.down = linear(self.intermediate_size, self.hidden_size, bias=False)
         self.act_fn = ACT2FN[config.hidden_activation]
 
+    def rebuild_non_persistent_buffers(self):
+        return {"std_multiplier": self.quantile(device="cpu")}
+
     def quantile(self, device=None):
         return torch.special.ndtri(torch.tensor(self.activation_sparsity, device=device, dtype=torch.float32))
 
@@ -56,6 +59,11 @@ class Gemma3nTextAltUp(nn.Module):
         self.modality_router = nn.Linear(config.hidden_size, count, bias=False)
         self.router_norm = Gemma3nRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.register_buffer("router_input_scale", torch.tensor(1 / config.hidden_size), persistent=False)
+
+    def rebuild_non_persistent_buffers(self):
+        return {
+            "router_input_scale": torch.tensor(1 / self.config.hidden_size),
+        }
 
     def compute_router_modalities(self, x):
         return self.modality_router(self.router_norm(x) * self.router_input_scale).tanh()
