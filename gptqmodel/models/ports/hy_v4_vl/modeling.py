@@ -182,6 +182,10 @@ class _RoutedExperts(DeepseekV32Experts):
         super().__init__(config)
         self.limit = config.swiglu_limit
 
+    def _apply_gate(self, gate_up):
+        gate, up = gate_up.chunk(2, dim=-1)
+        return F.silu(gate.clamp(max=self.limit)) * up.clamp(-self.limit, self.limit)
+
     def _forward_routed(self, x, indices, weights):
         out = torch.zeros_like(x)
         for expert_index in indices.unique().tolist():
@@ -189,11 +193,12 @@ class _RoutedExperts(DeepseekV32Experts):
             selected = x.index_select(0, tokens)
             expert = self._modules.get(str(expert_index))
             if expert is None:
-                gate, up = F.linear(selected, self.gate_up_proj[expert_index]).chunk(2, -1)
+                product = self._apply_gate(F.linear(selected, self.gate_up_proj[expert_index]))
+                values = F.linear(product, self.down[expert_index])
             else:
                 gate, up = expert.gate(selected), expert.up(selected)
-            product = F.silu(gate.clamp_max(self.limit)) * up.clamp(-self.limit, self.limit)
-            values = F.linear(product, self.down[expert_index]) if expert is None else expert.down(product)
+                product = F.silu(gate.clamp(max=self.limit)) * up.clamp(-self.limit, self.limit)
+                values = expert.down(product)
             out.index_add_(0, tokens, (values * weights[tokens, slots, None]).to(out.dtype))
         return out
 

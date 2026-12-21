@@ -79,6 +79,11 @@ class Qwen4ExpPreTrainedModel(HybridPreTrainedModel):
 class Qwen4ExpVisionModel(Qwen3_5VisionModel, Qwen4ExpPreTrainedModel):
     config_class = Qwen4ExpVisionConfig
 
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        # Qwen4-Exp's Transformers module contains the experts interface decorator.
+        return True
+
 
 __all__ = [
     "Qwen4ExpConfig",

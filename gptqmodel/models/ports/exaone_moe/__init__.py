@@ -86,6 +86,8 @@ class ExaoneMoeForCausalLM(Qwen3MoeForCausalLM):
     config_class = ExaoneMoeConfig
     _no_split_modules = ExaoneMoeModel._no_split_modules
     _can_record_outputs = ExaoneMoeModel._can_record_outputs
+    # Experts come from DeepseekV3Experts, decorated in modeling_deepseek_v3.
+    _can_set_experts_implementation_cached_value = True
 
     def __init__(self, config):
         Qwen3MoePreTrainedModel.__init__(self, config)

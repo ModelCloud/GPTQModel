@@ -122,6 +122,9 @@ def get_relative_distance(
 class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
+    # The routed-expert container is decorated in experts.py; match the
+    # Transformers module-level experts-interface heuristic.
+    _can_set_experts_implementation_cached_value = True
     _no_split_modules = [
         "Inkling2LoopSlidingDecoderLayer",
         "Inkling2LoopFullDecoderLayer",

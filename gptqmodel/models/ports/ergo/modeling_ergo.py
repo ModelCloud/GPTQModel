@@ -6,6 +6,7 @@ from dataclasses import replace
 import torch
 from torch import nn
 
+from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNorm
 
 from ....quantization.dtype import decode_e8m0_scale
@@ -27,6 +28,7 @@ from ..runtime import (
     create_causal_mask,
     create_sliding_window_causal_mask,
     merge_with_config_defaults,
+    use_experts_implementation,
 )
 from .checkpoint import weight_mapping
 from .configuration_ergo import ErgoConfig
@@ -106,9 +108,11 @@ class ErgoExpertNorm(nn.Module):
         return (v * torch.rsqrt(v.square().mean(-1, keepdim=True) + self.eps) * self.weight[expert_id]).to(x.dtype)
 
 
+@use_experts_implementation(has_gate=False, is_transposed=True, has_post_expert_norm=True)
 class ErgoExperts(nn.Module):
     def __init__(self, c):
         super().__init__()
+        self.num_experts = c.experts
         self.packed = c.expert_format == "mxfp4"
         for name, inputs, outputs in (("up", c.hidden_size, c.moe_intermediate_size),
                                       ("down", c.moe_intermediate_size, c.hidden_size)):
@@ -119,7 +123,21 @@ class ErgoExperts(nn.Module):
                 self.register_buffer(name + "_scale", torch.zeros(c.experts, outputs, inputs // 32, dtype=torch.uint8))
             else:
                 self.register_parameter(name, nn.Parameter(torch.empty(c.experts, inputs, outputs)))
+        self.act_fn = ACT2FN["relu2"]
         self.post_expert_norm = ErgoExpertNorm(c)
+        if self.packed:
+            self.forward = self._forward_routed
+
+    @property
+    def up_proj(self):
+        return self.up
+
+    @property
+    def down_proj(self):
+        return self.down
+
+    def _apply_post_expert_norm(self, proj_out, expert_ids):
+        return self.post_expert_norm(proj_out, expert_ids)
 
     def _matrix(self, name, expert, dtype):
         weight = getattr(self, name)[expert]
@@ -134,16 +152,19 @@ class ErgoExperts(nn.Module):
         scales = decode_e8m0_scale(getattr(self, name + "_scale")[expert])
         return (values * scales.unsqueeze(-1)).flatten(1).T.to(dtype)
 
-    def forward(self, x, selected, weights):
+    def _forward_routed(self, x, selected, weights):
         result = torch.zeros_like(x, dtype=torch.float32)
         for i in selected.unique().tolist():
             rows, slots = torch.where(selected == i)
             up = self._matrix("up", i, x.dtype)
-            inner = (x[rows].to(up.dtype) @ up).relu().square()
+            inner = self.act_fn(x[rows].to(up.dtype) @ up)
             down = self._matrix("down", i, inner.dtype)
             feature = self.post_expert_norm(inner @ down, i)
             result.index_add_(0, rows, feature * weights[rows, slots, None])
         return result.to(x.dtype)
+
+    def forward(self, x, selected, weights):
+        return self._forward_routed(x, selected, weights)
 
 
 class ErgoTopkRouter(nn.Module):

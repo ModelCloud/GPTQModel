@@ -391,11 +391,15 @@ class AXK1ForCausalLM(_Head):
     config_class = AXK1Config
     decoder = AXK1Model
     forward = DeepseekV3ForCausalLM.forward
+    # The routed experts are decorated in the native DeepSeek V3 module.
+    _can_set_experts_implementation_cached_value = True
 
 
 class YoutuModel(DeepseekV3Model):
     config_class = YoutuConfig
     forward = LlamaModel.forward
+    # Dense family: do not inherit DeepseekV3Model's experts capability.
+    _can_set_experts_implementation_cached_value = False
 
     def _init_weights(self, module):
         super()._init_weights(module)
@@ -418,3 +422,4 @@ class Kolibri1ForCausalLM(_Head):
     config_class = Kolibri1Config
     decoder = Kolibri1Model
     forward = Kolibri1_1ForCausalLM.forward
+    _can_set_experts_implementation_cached_value = True

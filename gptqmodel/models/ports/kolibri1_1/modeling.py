@@ -202,6 +202,8 @@ class KolibriPreTrainedModel(NativePreTrainedModel):
     _supports_sdpa = True
     _keep_in_fp32_modules_strict = ["e_score_correction_bias"]
     _no_split_modules = ["Layer"]
+    # Experts come from DeepseekV3Experts, decorated in modeling_deepseek_v3.
+    _can_set_experts_implementation_cached_value = True
     _can_record_outputs = {
         "hidden_states": Layer,
         "attentions": OutputRecorder(Attention, index=1),

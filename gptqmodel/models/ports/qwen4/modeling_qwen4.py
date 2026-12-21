@@ -217,6 +217,12 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
     layer_class = Qwen4DecoderLayer
     _no_split_modules = ["Qwen4DecoderLayer"]
     _can_compile_fullgraph = False
+
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        # Dense Qwen4 has no experts interface; Qwen4-MoE subclasses opt back in.
+        return False
+
     _can_record_outputs = {
         "attentions": Qwen4IndexedAttention,
         "hidden_states": Qwen4DecoderLayer,
@@ -279,6 +285,10 @@ class Qwen4TextModel(Qwen4ExpPreTrainedModel):
 
 class Qwen4VisionModel(Qwen4ExpVisionModel):
     config_class = Qwen4VisionConfig
+
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return False
 
 
 @dataclass
@@ -402,6 +412,10 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
 class Qwen4ForCausalLM(Qwen4Head, GenerationMixin):
     config_class = Qwen4TextConfig
     model_class = Qwen4TextModel
+
+    @classmethod
+    def _can_set_experts_implementation(cls):
+        return False
 
 
 class Qwen4ForConditionalGeneration(Qwen4Head, Qwen3_5ForConditionalGeneration):
