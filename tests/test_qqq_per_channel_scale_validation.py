@@ -10,6 +10,7 @@ import torch
 from torch import nn
 
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 pytestmark = [pytest.mark.cpu]
@@ -38,7 +39,19 @@ def _module(cls=QQQTorchLinear, *, register_buffers: bool = False):
     )
 
 
-@pytest.mark.parametrize("module_cls", [QQQLinear, QQQTorchLinear])
+@pytest.mark.parametrize(
+    "module_cls",
+    [
+        pytest.param(
+            QQQLinear,
+            marks=pytest.mark.skipif(
+                not requires_nvidia_cuda(),
+                reason="QQQLinear requires NVIDIA CUDA (ROCm rejects it)",
+            ),
+        ),
+        QQQTorchLinear,
+    ],
+)
 @pytest.mark.parametrize(
     "bad_scale",
     [float("nan"), float("inf"), float("-inf"), -1.0, -1e-6],
