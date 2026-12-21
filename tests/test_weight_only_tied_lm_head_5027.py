@@ -133,7 +133,7 @@ def test_rtn_lm_head_on_a_tied_model_is_refused_before_any_layer(tmp_path, offlo
     qcfg.offload_to_disk = offload_to_disk
     model = GPTQModel.load(str(tmp_path), qcfg, dtype=torch.float16)
 
-    first_proj = model.model.model.layers[0].self_attn.q_proj
+    first_proj = model.model.model.layers[0].self_attn.q
     assert isinstance(first_proj, nn.Linear)
 
     with pytest.raises(NotImplementedError, match="tied weights is not supported"):
@@ -142,4 +142,4 @@ def test_rtn_lm_head_on_a_tied_model_is_refused_before_any_layer(tmp_path, offlo
         )
 
     # The refusal happens before quantization, so no layer was replaced.
-    assert isinstance(model.model.model.layers[0].self_attn.q_proj, nn.Linear)
+    assert isinstance(model.model.model.layers[0].self_attn.q, nn.Linear)
