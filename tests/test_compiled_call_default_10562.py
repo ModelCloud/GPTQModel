@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+"""``get_compiled_call`` resolves a default config and caches by config."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
+from gptqmodel.models.ports.runtime import CompileConfig
+from gptqmodel.models.ports.runtime.model_base import PreTrainedModel
+
+
+pytestmark = [pytest.mark.cpu]
+
+
+def _model() -> LlamaForCausalLM:
+    return LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size=16,
+            hidden_size=8,
+            intermediate_size=16,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            max_position_embeddings=16,
+        )
+    )
+
+
+def test_get_compiled_call_resolves_default_and_caches_by_config(monkeypatch):
+    model = _model()
+    calls = []
+    sentinels = []
+
+    def fake_compile(fn, **kwargs):
+        calls.append((fn, kwargs))
+        sentinel = object()
+        sentinels.append(sentinel)
+        return sentinel
+
+    monkeypatch.setattr(torch, "compile", fake_compile)
+
+    assert model.generation_config.compile_config is None
+
+    compiled = model.get_compiled_call(None)
+    assert compiled is sentinels[0]
+    assert len(calls) == 1
+    assert calls[0][0].__self__ is model
+    assert calls[0][1] == CompileConfig().to_dict()
+    assert model._last_compile_config == CompileConfig()
+
+    assert model.get_compiled_call(None) is compiled
+    assert model.get_compiled_call(CompileConfig()) is compiled
+    assert len(calls) == 1
+
+    tuned = CompileConfig(mode="max-autotune", dynamic=True)
+    other = model.get_compiled_call(tuned)
+    assert other is sentinels[1]
+    assert calls[1][1] == tuned.to_dict()
+    assert model._last_compile_config == tuned
+    assert model.get_compiled_call(tuned) is other
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("device_type", ["cuda", "xpu", "mps", "cpu"])
+def test_default_compile_config_uses_standard_defaults(device_type):
+    config = PreTrainedModel._default_compile_config(
+        SimpleNamespace(device=SimpleNamespace(type=device_type))
+    )
+    assert config == CompileConfig()
+
+
+@pytest.mark.parametrize("device_type", ["tpu", "neuron"])
+def test_default_compile_config_routes_special_accelerators(device_type):
+    config = PreTrainedModel._default_compile_config(
+        SimpleNamespace(device=SimpleNamespace(type=device_type))
+    )
+    assert config == CompileConfig(
+        backend=device_type,
+        dynamic=False,
+        mode="default",
+    )
+
+
+def test_get_compiled_call_keeps_llama4_eager(monkeypatch):
+    model = _model()
+    model.config.model_type = "llama4_text"
+
+    def fail_compile(*args, **kwargs):
+        raise AssertionError("llama4 must stay on the eager callable")
+
+    monkeypatch.setattr(torch, "compile", fail_compile)
+
+    assert model.get_compiled_call(None) == model.__call__

@@ -396,6 +396,10 @@ loader dtype cast can round them:
 | `fitq_sign_in`, `fitq_sign_out` | `[ceil(K/32)]`, `[ceil(N/32)]` int32 | Sign bits (§5.5) |
 | `fitq_meta` | `[4]` int32 | Code index, `rot_in`, `rot_out`, fp32 bits of `unit` |
 
+`rot_in` must be a power of two dividing `K` and at most `4096`; `rot_out`
+must be a power of two dividing `N` and at most `128`. Metadata outside those
+bounds is rejected before the first forward.
+
 The buffers carry every field a `.fitq` `packed` record needs; a `.fitq`
 container writer is not part of this change.
 

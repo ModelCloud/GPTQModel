@@ -9,7 +9,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import FITQConfig, QuantizeConfig
-from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
+from gptqmodel.nn_modules.qlinear.fitq import FITQCpuLinear, FITQCudaLinear, FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
 from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
@@ -794,6 +794,65 @@ def test_fitq_checkpoint_metadata_checked_at_post_init(field, value):
         layer.post_init()
 
 
+UNSUPPORTED_FITQ_ROTATIONS = (
+    (8192, 16, 1, 8192),
+    (16, 256, 2, 256),
+)
+
+
+@pytest.mark.parametrize("layer_cls", (FITQLinear, FITQCpuLinear, FITQCudaLinear))
+@pytest.mark.parametrize(
+    "in_features,out_features,field,value",
+    UNSUPPORTED_FITQ_ROTATIONS,
+)
+def test_fitq_checkpoint_rejects_unsupported_rotation_blocks(
+    layer_cls, in_features, out_features, field, value
+):
+    source = layer_cls(bits=3, in_features=in_features, out_features=out_features)
+    state = {key: tensor.clone() for key, tensor in source.state_dict().items()}
+    state["fitq_meta"][field] = value
+
+    restored = layer_cls(bits=3, in_features=in_features, out_features=out_features)
+    restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="rotation"):
+        restored.post_init()
+
+
+@pytest.mark.parametrize(
+    "in_features,out_features,field,value",
+    UNSUPPORTED_FITQ_ROTATIONS,
+)
+def test_fitq_first_forward_rejects_unsupported_rotation_blocks(
+    in_features, out_features, field, value
+):
+    layer = FITQLinear(bits=3, in_features=in_features, out_features=out_features)
+    layer.fitq_meta[field] = value
+    with pytest.raises(ValueError, match="rotation"):
+        layer(torch.zeros(1, in_features))
+
+
+@pytest.mark.parametrize(
+    "in_features,out_features,rot_in,rot_out",
+    [
+        (16, 16, 1, 1),
+        (8192, 16, 4096, 1),
+        (16, 256, 1, 128),
+        (32, 32, 16, 16),
+        # Smaller power-of-two blocks remain valid for the portable path.
+        (128, 64, 4, 2),
+    ],
+)
+def test_fitq_checkpoint_accepts_supported_rotation_blocks(
+    in_features, out_features, rot_in, rot_out
+):
+    layer = FITQLinear(bits=3, in_features=in_features, out_features=out_features)
+    layer.fitq_meta[1] = rot_in
+    layer.fitq_meta[2] = rot_out
+    layer.post_init()
+    assert (layer.rot_in, layer.rot_out) == (rot_in, rot_out)
+    assert torch.count_nonzero(layer(torch.zeros(1, in_features))) == 0
+
+
 @pytest.mark.parametrize(
     "name,bad",
     [
@@ -916,3 +975,52 @@ def test_ldlq_scratch_stays_bounded():
         f"FITQ encoder peak scratch {(peak - base) / 2**20:.1f} MiB exceeds "
         f"3x the {matrix_bytes / 2**20:.1f} MiB decoded matrix"
     )
+
+
+def _sample_fitq_result():
+    torch.manual_seed(10532)
+    linear = torch.nn.Linear(16, 16, bias=True)
+    x = torch.randn(32, 16)
+    quantizer = FITQ(linear, FITQConfig(bits=3, keep=16), bits=3)
+    quantizer.add_batch(x)
+    result, _, _ = quantizer.quantize()
+    return result
+
+
+@pytest.mark.parametrize("register_buffers", [True, False], ids=["eager", "deferred"])
+@pytest.mark.parametrize("bad_value", [1.0 + 2.0**-30, 1e300, 1e-300])
+def test_fitq_pack_rejects_inexact_fp64_bias(bad_value, register_buffers):
+    result = _sample_fitq_result()
+    module = FITQLinear(bits=3, in_features=16, out_features=16, bias=True, register_buffers=register_buffers)
+    before = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+
+    source = torch.nn.Linear(16, 16, dtype=torch.float64)
+    with torch.no_grad():
+        source.bias.fill_(bad_value)
+    with pytest.raises(ValueError, match="cannot be stored exactly as float32"):
+        module.pack(source, fitq_result=result)
+
+    after = module.state_dict()
+    assert after.keys() == before.keys()
+    for name, tensor in before.items():
+        torch.testing.assert_close(after[name], tensor, rtol=0, atol=0)
+
+    exact = 1.0 + 2.0**-23
+    with torch.no_grad():
+        source.bias.fill_(exact)
+    module.pack(source, fitq_result=result)
+    torch.testing.assert_close(module.bias, torch.full((16,), exact, dtype=torch.float32), rtol=0, atol=0)
+    assert torch.equal(module.fitq_streams, result.streams)
+
+
+@pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_fitq_pack_accepts_exact_bias(bias_dtype):
+    result = _sample_fitq_result()
+    exact = torch.linspace(-2.0, 1.75, 16, dtype=bias_dtype)
+    module = FITQLinear(bits=3, in_features=16, out_features=16, bias=True)
+    source = type("BiasHolder", (), {"bias": exact})()
+
+    module.pack(source, fitq_result=result)
+
+    assert module.bias.dtype == torch.float32
+    assert torch.equal(module.bias.to(torch.float64), exact.to(torch.float64))

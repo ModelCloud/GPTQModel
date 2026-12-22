@@ -11,7 +11,15 @@ from torch.nn import functional as F
 
 from gptqmodel import FTQGroupedLinear, FTQLinear
 from gptqmodel.nn_modules.qlinear.ftq import _ROT_IN, _ROT_OUT, FTQModelLinear
-from gptqmodel.quantization.ftq import _builtin_lut, _decode_tiles, _emission_table, _encode_tiles, _search_closed_path
+from gptqmodel.quantization.ftq import (
+    _builtin_lut,
+    _canonical_fine_delta,
+    _decode_tiles,
+    _emission_table,
+    _encode_tiles,
+    _rate_layout,
+    _search_closed_path,
+)
 from gptqmodel.weight_loader import safe_open
 
 
@@ -213,6 +221,96 @@ def test_ftq_safetensors_zero_fine_delta_uses_canonical_default(tmp_path):
     torch.testing.assert_close(reloaded.dequantize_weight(), expected, rtol=1e-3, atol=1e-3)
     x = torch.ones(2, 16, dtype=torch.float16)
     torch.testing.assert_close(reloaded(x), layer(x), rtol=0, atol=0)
+
+
+def test_ftq_safetensors_preserves_legacy_fine_delta(tmp_path):
+    rate = 33
+    legacy_delta = 0.25
+    layer = _zero_delta_layer(rate, fine_delta=legacy_delta)
+    path = tmp_path / "legacy.safetensors"
+    layer.save_safetensors(path, "projection.weight")
+
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight")
+    assert reloaded._fine_delta == pytest.approx(legacy_delta)
+    torch.testing.assert_close(reloaded.dequantize_weight(), layer.dequantize_weight(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("rate", [32, 48, 64])
+def test_ftq_from_linear_encodes_with_canonical_fine_step(tmp_path, rate):
+    generator = torch.Generator().manual_seed(3)
+    source = nn.Linear(64, 64, bias=False)
+    with torch.no_grad():
+        source.weight.copy_(torch.randn(source.weight.shape, generator=generator))
+
+    layer = FTQLinear.from_linear(source, bits=rate / 8, backend="torch")
+    canonical = _canonical_fine_delta(*_rate_layout(rate))
+    assert layer._fine_delta == pytest.approx(canonical)
+
+    tiles = (source.weight.detach() / layer.scales[:, None]).reshape(4, 16, 4, 16).transpose(1, 2).reshape(-1, 16, 16)
+    legacy_delta = 1 / (1 << _rate_layout(rate)[1])
+    legacy_payload = _encode_tiles(tiles, rate, legacy_delta, layer.lut).flatten()
+    legacy = FTQLinear(
+        shape=(64, 64),
+        rate_q3=rate,
+        payload=legacy_payload,
+        scales=layer.scales,
+        lut_kind=2,
+        fine_delta=legacy_delta,
+        backend="torch",
+    )
+    x = torch.randn(32, 64, generator=generator)
+    reference = x @ source.weight.detach().T
+    canonical_error = (layer(x) - reference).norm() / reference.norm()
+    legacy_error = (legacy(x) - reference).norm() / reference.norm()
+    assert canonical_error < legacy_error
+
+    path = tmp_path / "canonical.safetensors"
+    layer.save_safetensors(path, "projection.weight")
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight", backend="torch")
+    assert reloaded._fine_delta == pytest.approx(canonical)
+    torch.testing.assert_close(reloaded(x), layer(x), rtol=0, atol=0)
+
+
+def test_ftq_model_linear_uses_canonical_and_legacy_fine_steps():
+    generator = torch.Generator().manual_seed(3)
+    source = nn.Linear(64, 64, bias=False)
+    with torch.no_grad():
+        source.weight.copy_(torch.randn(source.weight.shape, generator=generator))
+
+    canonical = FTQModelLinear(8, 64, 64, bias=False, register_buffers=False)
+    legacy = FTQModelLinear(8, 64, 64, bias=False, register_buffers=False, fine_delta_mode="legacy")
+    with pytest.raises(ValueError, match="fine_delta_mode"):
+        FTQModelLinear(8, 64, 64, bias=False, register_buffers=False, fine_delta_mode="unknown")
+    assert canonical._fine_delta == pytest.approx(_canonical_fine_delta(*_rate_layout(64)))
+    assert legacy._fine_delta == pytest.approx(1 / 64)
+
+    canonical.pack_original(source)
+    legacy.pack_original(source)
+    reference = source.weight.detach()
+    canonical_error = (canonical.effective_weight() - reference).square().mean()
+    legacy_error = (legacy.effective_weight() - reference).square().mean()
+    assert canonical_error < legacy_error
+
+
+def test_ftq_config_roundtrip_and_legacy_fine_delta_mode(tmp_path):
+    from gptqmodel.quantization.config import FTQConfig, QuantizeConfig
+
+    config = FTQConfig(bits=4)
+    assert config.fine_delta_mode == "canonical"
+    with pytest.raises(ValueError, match="fine_delta_mode"):
+        FTQConfig(bits=4, fine_delta_mode="unknown")
+    config.save_pretrained(tmp_path)
+    reloaded = QuantizeConfig.from_pretrained(tmp_path)
+    assert isinstance(reloaded, FTQConfig)
+    assert reloaded.fine_delta_mode == "canonical"
+
+    payload_path = tmp_path / "quantize_config.json"
+    payload = json.loads(payload_path.read_text())
+    del payload["fine_delta_mode"]
+    payload_path.write_text(json.dumps(payload))
+    legacy = QuantizeConfig.from_pretrained(tmp_path)
+    assert isinstance(legacy, FTQConfig)
+    assert legacy.fine_delta_mode == "legacy"
 
 
 @pytest.mark.parametrize("rate", [9, 24, 35, 46, 53, 63, 64])
@@ -438,6 +536,35 @@ def test_ftq_variable_rate_load_rejects_weight_replacement_after_forward(assign)
     torch.testing.assert_close(target(x), expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("assign", [False, True])
+@pytest.mark.parametrize(
+    ("scale_dtype", "error"),
+    [
+        pytest.param(torch.int32, "FTQ scales must be finite and nonnegative", id="nan"),
+        pytest.param(torch.int64, "dtype torch.int32", id="wrong-dtype"),
+    ],
+)
+def test_ftq_model_linear_load_rejects_invalid_scales(assign, scale_dtype, error):
+    source = FTQModelLinear(4, 65, 35, bias=False, register_buffers=False)
+    source.pack_original(nn.Linear(65, 35, bias=False))
+    state = source.state_dict()
+    invalid_scales = state["ftq_scales"].clone()
+    invalid_scales.view(torch.float32)[0] = float("nan")
+    invalid_state = {**state, "ftq_scales": invalid_scales.to(scale_dtype)}
+
+    target = FTQModelLinear(4, 65, 35, bias=False, register_buffers=True)
+    before = {name: tensor.clone() for name, tensor in target.state_dict().items()}
+    with pytest.raises(RuntimeError) as exc:
+        target.load_state_dict(invalid_state, assign=assign)
+    assert "ftq_scales" in str(exc.value)
+    assert error in str(exc.value)
+    for name, tensor in target.state_dict().items():
+        torch.testing.assert_close(tensor, before[name], rtol=0, atol=0)
+
+    target.load_state_dict(state, assign=assign)
+    torch.testing.assert_close(target.ftq_scales, source.ftq_scales, rtol=0, atol=0)
+
+
 def _build_ftq_grouped_banks(device, *, rotated, gated):
     banks = []
     for _ in range(2 if gated else 1):
@@ -492,6 +619,49 @@ def test_ftq_encode_batches_tiles(monkeypatch):
     assert scales.shape == (512,)
     assert kind == 0
     assert delta == 0.0
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+@pytest.mark.parametrize("bits", [2.0, 2.5, 3.0])
+def test_ftq_from_linear_preserves_tiny_nonzero_rows(device, bits, monkeypatch, tmp_path):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+
+    # Put the positive and negative rows in separate scale chunks.
+    monkeypatch.setattr(linear_ftq, "_ENCODE_CHUNK_BYTES", 2 * 16 * 12)
+    tiny = torch.tensor(2.0**-149, dtype=torch.float32, device=device)
+    source = nn.Linear(16, 4, bias=False, device=device, dtype=torch.float32)
+    with torch.no_grad():
+        source.weight.zero_()
+        source.weight[1, 0] = tiny
+        source.weight[2, 0] = -tiny
+        source.weight[3].fill_(1.0)
+
+    layer = FTQLinear.from_linear(source, bits=bits, backend="torch")
+
+    assert layer.scales[0] == 0
+    torch.testing.assert_close(layer.scales[1:3], tiny.expand(2), rtol=0, atol=0)
+    assert layer.scales[3] > 0.1
+    assert torch.equal(layer.scales[4:], torch.zeros_like(layer.scales[4:]))
+
+    path = tmp_path / "tiny-rows.safetensors"
+    layer.save_safetensors(path, "projection.weight")
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight", device=device, backend="torch")
+    assert torch.equal(reloaded.scales.view(torch.int32), layer.scales.view(torch.int32))
+    decoded = reloaded.dequantize_weight()
+    assert torch.equal(decoded[0], torch.zeros_like(decoded[0]))
+    assert decoded[1, 0] == tiny
+    assert decoded[2, 0] == -tiny
+    assert torch.equal(decoded[1, 1:], torch.zeros_like(decoded[1, 1:]))
+    assert torch.equal(decoded[2, 1:], torch.zeros_like(decoded[2, 1:]))
+    assert (decoded[3] > 0).all()
 
 
 @pytest.mark.parametrize(
@@ -660,7 +830,7 @@ def test_ftq_encode_reuses_emission_table_across_batches(monkeypatch, device):
     assert payload.numel() == 128 * 4 * rate
     assert scales.shape == (128,)
     assert kind == 2
-    assert delta == 0.5
+    assert delta == 0.95
 
 
 @pytest.mark.parametrize(
@@ -770,6 +940,133 @@ def test_ftq_beam_batch_avoids_host_sized_nonzero():
     assert not nonzero
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_ftq_from_linear_peak_allocation_is_bounded():
+    device = torch.device("cuda")
+    torch.manual_seed(10515)
+    source = nn.Linear(2048, 2048, device=device, dtype=torch.float16, bias=False)
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    layer = FTQLinear.from_linear(source, bits=4.0, backend="torch")
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - baseline
+    assert layer.scales.shape == (2048,)
+    assert layer.payload.numel() == (2048 // 16) ** 2 * 4 * 32
+    assert peak < 64 * 1024 * 1024, f"FTQ encoding allocated {peak} incremental bytes"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+@pytest.mark.parametrize(("rows", "cols"), [(2048, 2048), (33, 131073)])
+def test_ftq_pre_tile_peak_allocation_is_bounded(monkeypatch, rows, cols):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+
+    monkeypatch.setattr(
+        linear_ftq,
+        "_encode_tiles",
+        lambda tiles, rate, delta, lut, **kwargs: torch.zeros(
+            (tiles.shape[0], 4 * rate), dtype=torch.uint8, device=tiles.device
+        ),
+    )
+    device = torch.device("cuda")
+    torch.manual_seed(10515)
+    source = nn.Linear(cols, rows, device=device, dtype=torch.float16, bias=False)
+    torch.cuda.synchronize(device)
+    torch.cuda.reset_peak_memory_stats(device)
+    baseline = torch.cuda.memory_allocated(device)
+    layer = FTQLinear.from_linear(source, bits=4.0, backend="torch")
+    torch.cuda.synchronize(device)
+    peak = torch.cuda.max_memory_allocated(device) - baseline
+    assert layer.scales.shape == ((rows + 15) // 16 * 16,)
+    output_bytes = layer.payload.nbytes + layer.scales.nbytes
+    assert peak - output_bytes < 16 * 1024 * 1024, f"FTQ pre-tile encoding allocated {peak} incremental bytes"
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+def test_ftq_encode_scales_match_fp64_reference(monkeypatch, device):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+    from gptqmodel.quantization.ftq import _builtin_lut
+
+    generator = torch.Generator().manual_seed(10515)
+    weight = torch.randn((300, 4096), generator=generator).to(device)
+    weight[::37] *= 1e30
+    monkeypatch.setattr(
+        linear_ftq,
+        "_encode_tiles",
+        lambda tiles, rate, delta, lut, **kwargs: torch.zeros(
+            (tiles.shape[0], 4 * rate), dtype=torch.uint8, device=tiles.device
+        ),
+    )
+    payload, scales, kind, delta = linear_ftq._encode_weight(weight, 8, "torch")
+
+    lut = _builtin_lut(kind, weight.device)
+    lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
+    expected = (weight.double().square().mean(dim=1).sqrt() / lut_values.square().mean().sqrt()).float()
+    expected = F.pad(expected, (0, -weight.shape[0] % 16))
+    assert torch.equal(scales, expected)
+    assert payload.numel() == 19 * 256 * 4 * 8
+
+
+@pytest.mark.parametrize("bad_row", [0, 299])
+def test_ftq_encode_rejects_nonfinite_weights_in_any_chunk(monkeypatch, bad_row):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+
+    weight = torch.zeros((300, 4096))
+    weight[bad_row, -1] = float("nan")
+    monkeypatch.setattr(
+        linear_ftq,
+        "_encode_tiles",
+        lambda tiles, rate, delta, lut, **kwargs: torch.zeros(
+            (tiles.shape[0], 4 * rate), dtype=torch.uint8, device=tiles.device
+        ),
+    )
+    with pytest.raises(ValueError, match="finite weights representable in FP32"):
+        linear_ftq._encode_weight(weight, 8, "torch")
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("rate", [8, 24])
+@pytest.mark.parametrize("tile_budget", [3, 11])
+def test_ftq_encode_matches_dense_tile_reference(monkeypatch, dtype, rate, tile_budget):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+    from gptqmodel.quantization.ftq import _builtin_lut, _encode_tiles, _rate_layout
+
+    generator = torch.Generator().manual_seed(10515)
+    weight = torch.randn((69, 37), generator=generator).to(dtype).T
+    weight[0].zero_()
+    batch_size = 7
+    monkeypatch.setattr(linear_ftq, "_ENCODE_CHUNK_BYTES", tile_budget * 16**3)
+    monkeypatch.setattr(linear_ftq, "_ENCODE_BATCH", batch_size)
+    payload, scales, kind, delta = linear_ftq._encode_weight(weight, rate, "torch")
+
+    fine_bits = _rate_layout(rate)[1]
+    expected_kind = 2 if fine_bits else 0
+    expected_delta = _canonical_fine_delta(*_rate_layout(rate))
+    fp32 = weight.float()
+    lut = _builtin_lut(expected_kind, weight.device)
+    lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
+    expected_scales = (fp32.double().square().mean(dim=1).sqrt() / lut_values.square().mean().sqrt()).float()
+    normalizer = torch.where(expected_scales == 0, 1, expected_scales)
+    dense = F.pad(fp32 / normalizer[:, None], (0, -weight.shape[1] % 16, 0, -weight.shape[0] % 16))
+    tiles = dense.reshape(dense.shape[0] // 16, 16, dense.shape[1] // 16, 16).transpose(1, 2).reshape(-1, 16, 16)
+    expected_payload = torch.cat(
+        [_encode_tiles(batch, rate, expected_delta, lut) for batch in tiles.split(batch_size)]
+    ).flatten()
+
+    assert kind == expected_kind
+    assert delta == expected_delta
+    assert torch.equal(scales, F.pad(expected_scales, (0, -weight.shape[0] % 16)))
+    assert torch.equal(payload, expected_payload)
+
+
 def _portable_ftq_layer(out_features, in_features, *, flags=0, device="cpu", bias=False):
     generator = torch.Generator().manual_seed(10502)
     row_align = 128 if flags & _ROT_OUT else 16
@@ -870,3 +1167,34 @@ def test_ftq_forward_peak_does_not_hold_padded_columns():
     assert y.shape == (4096, out_features)
     assert y.untyped_storage().nbytes() == y.numel() * y.element_size()
     assert peak < y.nbytes * 3 // 2
+
+
+@pytest.mark.parametrize("bad_value", [1.0 + 2.0**-30, 1e300, 1e-300])
+def test_ftq_pack_original_rejects_inexact_fp64_bias(bad_value):
+    torch.manual_seed(10532)
+    linear = nn.Linear(32, 4, bias=True)
+    linear.bias = nn.Parameter(torch.full((4,), bad_value, dtype=torch.float64), requires_grad=False)
+
+    module = FTQModelLinear(4, 32, 4, bias=True, register_buffers=True)
+    before_payload = module.ftq_payload.clone()
+    before_bias = module.bias.clone()
+
+    with pytest.raises(ValueError, match="cannot be stored exactly as float32"):
+        module.pack_original(linear)
+
+    assert torch.equal(module.ftq_payload, before_payload)
+    assert torch.equal(module.bias, before_bias)
+
+
+@pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_ftq_pack_original_accepts_exact_bias(bias_dtype):
+    torch.manual_seed(10532)
+    linear = nn.Linear(32, 4, bias=True)
+    exact = torch.tensor([1.5, -0.25, 0.0, 2.0], dtype=bias_dtype)
+    linear.bias = nn.Parameter(exact, requires_grad=False)
+
+    module = FTQModelLinear(4, 32, 4, bias=True, register_buffers=False)
+    module.pack_original(linear)
+
+    assert module.bias.dtype == torch.float32
+    assert torch.equal(module.bias.to(torch.float64), exact.to(torch.float64))

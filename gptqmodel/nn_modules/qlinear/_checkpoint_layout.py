@@ -25,6 +25,8 @@ _PACK_DTYPE_BITS = {
     torch.int64: 64,
 }
 
+CPTC_BIAS_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+
 
 @dataclass(frozen=True)
 class DimensionRule:
@@ -296,7 +298,7 @@ def nvfp4_tensor_rules(module_config) -> dict[str, TensorRule]:
     if module_config.get("bias"):
         rules["bias"] = TensorRule.fixed(
             (out_features,),
-            (torch.float16, torch.bfloat16, torch.float32),
+            (torch.float16, torch.bfloat16, torch.float32, torch.float64),
         )
     return rules
 
@@ -439,12 +441,13 @@ def cptc_tensor_rules(module_config) -> dict[str, TensorRule]:
         rules["cptc_output_signs"] = TensorRule.fixed((out_features,), (torch.int8,))
     if module_config.get("bias"):
         rules["bias"] = TensorRule.fixed(
-            (out_features,), (torch.float16, torch.bfloat16, torch.float32)
+            (out_features,), CPTC_BIAS_DTYPES
         )
     return rules
 
 
 __all__ = [
+    "CPTC_BIAS_DTYPES",
     "DimensionRule",
     "TensorRule",
     "awq_gemm_tensor_rules",

@@ -29,6 +29,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD
 from ...quantization import fitq_codec as codec
 from ...quantization.config import fitq_code_name
+from ...quantization.fitq import MAX_ROT_IN, MAX_ROT_OUT
 from ...utils.arch import cuda_capability
 from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
@@ -207,9 +208,22 @@ class FITQLinear(WeightOnlyQuantLinear):
                 f"FITQLinear `{self.name}`: built for `{self.fitq_code}` but the result is `{fitq_result.code}`."
             )
         bias = None if linear is None else getattr(linear, "bias", None)
+        stored_bias = None
+        if bias is not None:
+            # Validate before allocating deferred buffers. The FP64 check runs on CPU.
+            source = bias.detach().to(device="cpu")
+            stored_bias = source.to(dtype=torch.float32)
+            if not torch.equal(stored_bias.to(torch.float64), source.to(torch.float64)):
+                raise ValueError(
+                    f"FITQLinear `{self.name}`: bias values cannot be stored exactly as float32."
+                )
         if not hasattr(self, "fitq_streams"):
             self._allocate_buffers(bias=bias is not None)
         device = self.fitq_streams.device
+        if stored_bias is not None:
+            if getattr(self, "bias", None) is None:
+                raise ValueError(f"FITQLinear `{self.name}`: received a bias but was built without one.")
+            stored_bias = stored_bias.to(device=device)
         self.fitq_streams.data.copy_(fitq_result.streams.to(device=device, dtype=torch.int32))
         self.fitq_s_row.data.copy_(fitq_result.s_row.to(device=device, dtype=torch.float16).view(torch.int16))
         self.fitq_sign_in.data.copy_(fitq_result.sign_in.to(device=device, dtype=torch.int32))
@@ -226,10 +240,8 @@ class FITQLinear(WeightOnlyQuantLinear):
                 device=device,
             )
         )
-        if bias is not None:
-            if getattr(self, "bias", None) is None:
-                raise ValueError(f"FITQLinear `{self.name}`: received a bias but was built without one.")
-            self.bias.data.copy_(bias.detach().to(device=device, dtype=torch.float32))
+        if stored_bias is not None:
+            self.bias.data.copy_(stored_bias)
         self.clear_weight_cache()
 
     # ------------------------------------------------------------------ decode
@@ -277,9 +289,16 @@ class FITQLinear(WeightOnlyQuantLinear):
             raise ValueError(
                 f"FITQLinear `{self.name}`: checkpoint code `{CODE_ORDER[code_index]}` != config `{self.fitq_code}`."
             )
-        for side, block, width in (("rot_in", rot_in, self.in_features), ("rot_out", rot_out, self.out_features)):
+        for side, block, width, max_block in (
+            ("rot_in", rot_in, self.in_features, MAX_ROT_IN),
+            ("rot_out", rot_out, self.out_features, MAX_ROT_OUT),
+        ):
             if block < 1 or block & (block - 1) or width % block:
                 raise ValueError(f"FITQLinear `{self.name}`: {side}={block} must be a power of two dividing {width}.")
+            if block > max_block:
+                raise ValueError(
+                    f"FITQLinear `{self.name}`: {side} rotation block {block} exceeds {max_block}."
+                )
 
     def signs(self, side: str) -> Optional[torch.Tensor]:
         """Unpacked ±1 sign vector of one side (None when that side is not rotated), cached."""

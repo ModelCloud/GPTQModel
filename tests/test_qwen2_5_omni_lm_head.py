@@ -214,10 +214,16 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
 @pytest.mark.parametrize("method", ["gptq", "rtn"])
 def test_omni_lm_head_rejects_shared_weights(tiny_omni_checkpoint, method):
     config_cls = QuantizeConfig if method == "gptq" else RTNConfig
-    qcfg = config_cls(bits=4, group_size=32, lm_head=True, device="cpu")
+    qcfg = config_cls(bits=4, group_size=32, lm_head=True, device="cpu", offload_to_disk=False)
     model = GPTQModel.load(str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH)
     embedding = thinker_text_model(model.model).token_embedding
+    assert not embedding.weight.is_meta
     model.model.thinker.lm_head.weight = embedding.weight
+    assert model.model.thinker.lm_head.weight is embedding.weight
+    assert (
+        model.model.thinker.lm_head.weight.untyped_storage().data_ptr()
+        == embedding.weight.untyped_storage().data_ptr()
+    )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
 
     with pytest.raises(NotImplementedError, match="tied weights"):
