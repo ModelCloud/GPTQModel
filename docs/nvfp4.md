@@ -221,7 +221,7 @@ flowchart LR
 | Forward call | Selected path |
 | --- | --- |
 | FP16/BF16 activation, packed tensors and activation on one CUDA or ROCm device, Triton importable, no grad | `_fused_forward` → `nvfp4_w4a16_linear` (FP64 bias uses `_nvfp4_wide_bias_kernel`) |
-| FP32 activation | `_wide_forward`, exact FP32 product and one rounding |
+| FP32 activation | `_wide_forward`, exact FP32 product (FP64 when the stored bias is FP64) and one rounding |
 | CPU, `meta`, or a runtime without Triton | `_wide_forward` |
 | Activation and packed tensors on different devices | `_wide_forward` |
 | Any differentiable operand requires grad under `torch.enable_grad` | `_wide_forward` |

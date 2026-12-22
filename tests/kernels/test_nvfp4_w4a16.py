@@ -308,6 +308,40 @@ def test_nvfp4_fp64_bias_cancellation_and_product_residue(dtype):
 
 
 @pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize(
+    ("dtype", "fraction_bits"),
+    [(torch.float16, 10), (torch.bfloat16, 7)],
+)
+def test_nvfp4_fp64_bias_rounds_epilogue_once(dtype, fraction_bits):
+    """The fused FP64 epilogue rounds directly to the activation dtype."""
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    midpoint = 2.0 ** (-fraction_bits - 1)
+    residue = 2.0**-30
+    packed = torch.zeros((3, 8), dtype=torch.uint8, device=device)
+    packed[:, 0] = 2  # E2M1 1.0.
+    scales = torch.full((3, 1), 56, dtype=torch.uint8, device=device)
+    x = torch.ones((1, 16), dtype=dtype, device=device)
+    bias = torch.tensor(
+        [midpoint - residue, midpoint, midpoint + residue],
+        dtype=torch.float64,
+        device=device,
+    )
+
+    actual = nvfp4_w4a16_linear(x, packed, scales, 1.0, bias=bias)
+
+    assert actual.dtype is dtype
+    torch.testing.assert_close(
+        actual,
+        torch.tensor(
+            [[1.0, 1.0, 1.0 + 2 * midpoint]], dtype=dtype, device=device
+        ),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
 def test_nvfp4_accepts_leading_dimensions():
     device = torch.device("cuda", torch.cuda.current_device())
     size_n, size_k = 64, 128
