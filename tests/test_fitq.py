@@ -9,7 +9,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import FITQConfig, QuantizeConfig
-from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
+from gptqmodel.nn_modules.qlinear.fitq import FITQCpuLinear, FITQCudaLinear, FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
 from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
@@ -792,6 +792,65 @@ def test_fitq_checkpoint_metadata_checked_at_post_init(field, value):
     layer.fitq_meta[field] = value
     with pytest.raises(ValueError, match="FITQLinear"):
         layer.post_init()
+
+
+UNSUPPORTED_FITQ_ROTATIONS = (
+    (8192, 16, 1, 8192),
+    (16, 256, 2, 256),
+)
+
+
+@pytest.mark.parametrize("layer_cls", (FITQLinear, FITQCpuLinear, FITQCudaLinear))
+@pytest.mark.parametrize(
+    "in_features,out_features,field,value",
+    UNSUPPORTED_FITQ_ROTATIONS,
+)
+def test_fitq_checkpoint_rejects_unsupported_rotation_blocks(
+    layer_cls, in_features, out_features, field, value
+):
+    source = layer_cls(bits=3, in_features=in_features, out_features=out_features)
+    state = {key: tensor.clone() for key, tensor in source.state_dict().items()}
+    state["fitq_meta"][field] = value
+
+    restored = layer_cls(bits=3, in_features=in_features, out_features=out_features)
+    restored.load_state_dict(state)
+    with pytest.raises(ValueError, match="rotation"):
+        restored.post_init()
+
+
+@pytest.mark.parametrize(
+    "in_features,out_features,field,value",
+    UNSUPPORTED_FITQ_ROTATIONS,
+)
+def test_fitq_first_forward_rejects_unsupported_rotation_blocks(
+    in_features, out_features, field, value
+):
+    layer = FITQLinear(bits=3, in_features=in_features, out_features=out_features)
+    layer.fitq_meta[field] = value
+    with pytest.raises(ValueError, match="rotation"):
+        layer(torch.zeros(1, in_features))
+
+
+@pytest.mark.parametrize(
+    "in_features,out_features,rot_in,rot_out",
+    [
+        (16, 16, 1, 1),
+        (8192, 16, 4096, 1),
+        (16, 256, 1, 128),
+        (32, 32, 16, 16),
+        # Smaller power-of-two blocks remain valid for the portable path.
+        (128, 64, 4, 2),
+    ],
+)
+def test_fitq_checkpoint_accepts_supported_rotation_blocks(
+    in_features, out_features, rot_in, rot_out
+):
+    layer = FITQLinear(bits=3, in_features=in_features, out_features=out_features)
+    layer.fitq_meta[1] = rot_in
+    layer.fitq_meta[2] = rot_out
+    layer.post_init()
+    assert (layer.rot_in, layer.rot_out) == (rot_in, rot_out)
+    assert torch.count_nonzero(layer(torch.zeros(1, in_features))) == 0
 
 
 @pytest.mark.parametrize(
