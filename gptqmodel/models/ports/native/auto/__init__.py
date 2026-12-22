@@ -53,6 +53,7 @@ class NativePreTrainedModel(TypedPreTrainedModel):
         "tokens_embed",
         "input_embedding",
     )
+    _INPUT_EMBEDDING_LEGACY_NAMES = ("embeddings",)
     _INPUT_EMBEDDING_OWNERS = ("embeddings", "model", "language_model", "base_model")
 
     @staticmethod
@@ -103,6 +104,22 @@ class NativePreTrainedModel(TypedPreTrainedModel):
             return (layer, *self._INPUT_EMBEDDING_NAMES)
         return self._INPUT_EMBEDDING_NAMES
 
+    def _resolve_input_embedding(self):
+        owners = tuple(self._input_embedding_owners())
+        for owner in owners:
+            for name in self._input_embedding_names(owner):
+                module = getattr(owner, name, None)
+                if isinstance(module, nn.Module):
+                    return owner, name, module
+        # ``embeddings`` is a legacy leaf spelling. Composite containers such as
+        # CLIPTextEmbeddings must keep resolving their canonical token table.
+        for owner in owners:
+            for name in self._INPUT_EMBEDDING_LEGACY_NAMES:
+                module = getattr(owner, name, None)
+                if self._is_input_embedding_leaf(module):
+                    return owner, name, module
+        return None
+
     def get_input_embeddings(self):
         """Resolve the token embedding by canonical name with legacy fallbacks.
 
@@ -112,12 +129,10 @@ class NativePreTrainedModel(TypedPreTrainedModel):
         copies and still supports ports that were never migrated.
         """
 
-        for owner in self._input_embedding_owners():
-            for name in self._input_embedding_names(owner):
-                module = getattr(owner, name, None)
-                if isinstance(module, nn.Module):
-                    return module
-        names = self._input_embedding_names()
+        resolved = self._resolve_input_embedding()
+        if resolved is not None:
+            return resolved[2]
+        names = (*self._input_embedding_names(), *self._INPUT_EMBEDDING_LEGACY_NAMES)
         raise NotImplementedError(
             f"`get_input_embeddings` found no token embedding on {type(self).__name__}; "
             f"tried {', '.join(names)}."
@@ -126,12 +141,12 @@ class NativePreTrainedModel(TypedPreTrainedModel):
     def set_input_embeddings(self, value):
         """Replace the token embedding wherever ``get_input_embeddings`` found it."""
 
-        for owner in self._input_embedding_owners():
-            for name in self._input_embedding_names(owner):
-                if isinstance(getattr(owner, name, None), nn.Module):
-                    setattr(owner, name, value)
-                    return
-        names = self._input_embedding_names()
+        resolved = self._resolve_input_embedding()
+        if resolved is not None:
+            owner, name, _ = resolved
+            setattr(owner, name, value)
+            return
+        names = (*self._input_embedding_names(), *self._INPUT_EMBEDDING_LEGACY_NAMES)
         raise NotImplementedError(
             f"`set_input_embeddings` found no token embedding on {type(self).__name__}; "
             f"tried {', '.join(names)}."
