@@ -655,10 +655,12 @@ def disk_offload(
 
 
 def has_offloaded_params(module: nn.Module) -> bool:
-    """Whether ``module``'s own hook keeps its tensors offloaded between forwards."""
+    """Whether ``module``'s own hook chain keeps its tensors offloaded between forwards."""
 
-    hook = getattr(module, HOOK_ATTR, None)
-    return isinstance(hook, AlignDevicesHook) and bool(hook.offload)
+    return any(
+        isinstance(hook, AlignDevicesHook) and bool(hook.offload)
+        for hook in iter_hooks(getattr(module, HOOK_ATTR, None))
+    )
 
 
 def _move_tensors_temporarily(

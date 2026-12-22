@@ -13,16 +13,20 @@ from torch import nn
 
 from gptqmodel.weight_loader import (
     AlignDevicesHook,
+    ModuleHook,
     OffloadedWeightsLoader,
     Placement,
     PlacementError,
+    SequentialHook,
     Target,
     WeightLoader,
     add_hook_to_module,
     align_module_device,
+    attach_align_device_hook,
     cpu_offload_with_hook,
     disk_offload,
     find_tied_parameters,
+    has_offloaded_params,
     init_empty_weights,
     load_into_existing,
     load_offloaded_weight,
@@ -379,6 +383,42 @@ def test_align_module_device_materializes_chained_disk_hook(tmp_path, execution_
     assert linear.scratch.device == original_buffer_device
     torch.testing.assert_close(linear(x).cpu(), expected)
     assert linear.weight.is_meta
+
+
+def test_has_offloaded_params_flattens_sequential_hook(tmp_path):
+    linear = nn.Linear(4, 4)
+    disk_offload(linear, str(tmp_path), execution_device="cpu")
+
+    assert isinstance(linear._hf_hook, SequentialHook)
+    assert has_offloaded_params(linear)
+
+
+def test_undo_offload_to_disk_restores_offload_hook_inside_sequential_hook(tmp_path):
+    from gptqmodel.utils.offload import undo_offload_to_disk
+
+    reference = nn.Linear(4, 4)
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    with init_empty_weights():
+        model = nn.Linear(4, 4)
+    offload_dir = str(tmp_path / "off")
+    WeightLoader(Placement({"": "disk>cpu"}), offload_dir=offload_dir).load(model, str(ckpt))
+    add_hook_to_module(model, ModuleHook())
+    attach_align_device_hook(
+        model,
+        execution_device="cpu",
+        offload=True,
+        weights_map=OffloadedWeightsLoader(save_folder=offload_dir),
+    )
+
+    assert isinstance(model._hf_hook, SequentialHook)
+    assert has_offloaded_params(model)
+    undo_offload_to_disk(model, device=torch.device("cpu"))
+
+    torch.testing.assert_close(model.weight, reference.weight, rtol=0, atol=0)
+    torch.testing.assert_close(model.bias, reference.bias, rtol=0, atol=0)
+    assert not hasattr(model, "_hf_hook")
 
 
 def test_align_module_device_unwinds_other_hooks_after_cleanup_failure(tmp_path, monkeypatch):

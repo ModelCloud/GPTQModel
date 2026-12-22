@@ -22,6 +22,7 @@ from ..weight_loader import (
     AlignDevicesHook,
     align_module_device,
     has_offloaded_params,
+    iter_hooks,
     remove_hook_from_module,
     remove_hook_from_submodules,
 )
@@ -1207,8 +1208,10 @@ def _restore_leaves_from_weights_map(mod: nn.Module, device: torch.device, dtype
     multiple stacks), directly read tensors by name instead of going through a forward-time preloader.
     Returns True if handled, False to fall back to align+clone.
     """
-    hook = getattr(mod, "_hf_hook", None)
-    wm = getattr(hook, "weights_map", None) if hook is not None else None
+    wm = None
+    for hook in iter_hooks(getattr(mod, "_hf_hook", None)):
+        if isinstance(hook, AlignDevicesHook) and hook.offload and hook.weights_map is not None:
+            wm = hook.weights_map
     if wm is None:
         return False
 
