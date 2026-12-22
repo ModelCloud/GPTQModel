@@ -1006,7 +1006,7 @@ def test_ftq_encode_matches_dense_tile_reference(monkeypatch, dtype, rate, tile_
 
     fine_bits = _rate_layout(rate)[1]
     expected_kind = 2 if fine_bits else 0
-    expected_delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+    expected_delta = _canonical_fine_delta(*_rate_layout(rate))
     fp32 = weight.float()
     lut = _builtin_lut(expected_kind, weight.device)
     lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
