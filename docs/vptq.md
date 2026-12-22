@@ -436,21 +436,25 @@ selectable.
 | Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script and `VPTQCudaLinear.forward` pass canonical FP32 bias directly to the native kernel. |
 
 CUDA linear inference preserves finite FP16 codebook sums even when they
-cannot be represented by one FP16 coefficient. The ordinary kernel still
-rounds each in-range value to the checkpoint precision. Previously both the
-packed GEMV and the native prefill reconstruction rounded every coefficient
-back to the codebook dtype before applying the activation.
+cannot be represented by one FP16 coefficient. The dense prefill path chooses
+its rounding target with `codebook_rounding_dtype(activation, codebook)`: a
+BF16 activation over an FP16 codebook now dequantizes directly to BF16 instead
+of rounding through FP16 and casting again. When an FP16 target or activation
+cannot hold the codebook bound, the reconstruction stays in FP32 and the wide
+bias epilogue rounds the output once. The packed GEMV path keeps its existing
+per-coefficient FP16 handling and preserves exceptional finite sums.
 
 ```mermaid
 flowchart TD
     A["VPTQCudaLinear.forward"] --> B{"Fused CUDA decode selected"}
-    B -->|yes| C["Round ordinary coefficients; keep exceptional finite FP16 sums wide"]
-    B -->|no| D{"Codebook range fits the FP16 operand"}
-    D -->|yes| E["Native dequantization and existing GEMM"]
-    D -->|no| F["Native dequantization preserves the FP32 weight and wide bias epilogue"]
-    C --> G["Round only the completed output to the activation dtype"]
-    E --> G
-    F --> G
+    B -->|yes| C["Packed reduction; keep exceptional finite FP16 sums wide"]
+    B -->|no| D["rounding_dtype = codebook_rounding_dtype(activation, codebook)"]
+    D --> E{"FP16 target or activation, and codebook bound exceeds FP16 range?"}
+    E -->|yes| F["Dequantize to FP32 and use the wide bias epilogue"]
+    E -->|no| G["Dequantize directly to rounding_dtype then GEMM"]
+    C --> H["Round only the completed output to the activation dtype"]
+    F --> H
+    G --> H
 ```
 
 The prefill range verdict follows the live checkpoint payload. Its FP32

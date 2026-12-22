@@ -52,7 +52,7 @@ __device__ __forceinline__ float reconstructed_rounding(float value) {
   return narrow;
 }
 
-template <typename weight_t, bool PreserveHalfRange>
+template <typename weight_t, bool PreserveHalfRange, bool RoundToWeight = true>
 __device__ __forceinline__ float reconstructed_weight(
     int row,
     int channel,
@@ -126,7 +126,10 @@ __device__ __forceinline__ float reconstructed_weight(
     value = value * scale;
     value = value + bias;
   }
-  return reconstructed_rounding<weight_t, PreserveHalfRange>(value);
+  if constexpr (RoundToWeight) {
+    return reconstructed_rounding<weight_t, PreserveHalfRange>(value);
+  }
+  return value;
 }
 
 template <typename scalar_t, typename weight_t>
@@ -164,7 +167,7 @@ __global__ void vptq_dequantize_kernel(
        linear += static_cast<int64_t>(blockDim.x) * gridDim.x) {
     const int row = linear / in_features;
     const int channel = linear - static_cast<int64_t>(row) * in_features;
-    const float w = reconstructed_weight<weight_t, !std::is_same_v<scalar_t, weight_t>>(
+    const float w = reconstructed_weight<weight_t, false, false>(
         row, channel, indices, centroids, res_centroids, outlier_indices,
         outlier_centroids, inverse_perm, weight_scale, weight_bias,
         group_size, in_features, out_features, vector_len, outlier_size,
@@ -758,7 +761,8 @@ at::Tensor vptq_dequantize_cuda(
     int64_t in_features, int64_t out_features, int64_t vector_len,
     int64_t outlier_size, int64_t outlier_vector_len, int64_t num_centroids,
     int64_t num_res_centroids, int64_t index_bits, int64_t res_bits,
-    int64_t norm_dim, bool preserve_half_range, bool validate_on_device) {
+    int64_t norm_dim, bool preserve_half_range, bool validate_on_device,
+    c10::optional<at::ScalarType> out_dtype) {
   TORCH_CHECK(indices.is_cuda(), "VPTQ CUDA indices must be a CUDA tensor");
   c10::cuda::CUDAGuard guard(indices.device());
   validate_vptq_inputs(
@@ -767,8 +771,14 @@ at::Tensor vptq_dequantize_cuda(
       out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
       num_res_centroids, index_bits, res_bits, norm_dim, validate_on_device);
 
-  const auto out_dtype = preserve_half_range ? at::kFloat : centroids.scalar_type();
-  auto out = at::empty({out_features, in_features}, centroids.options().dtype(out_dtype));
+  const auto target_dtype = out_dtype.has_value()
+      ? *out_dtype
+      : (preserve_half_range ? at::kFloat : centroids.scalar_type());
+  TORCH_CHECK(
+      target_dtype == at::kFloat || target_dtype == at::kHalf ||
+          target_dtype == at::kBFloat16 || target_dtype == at::kDouble,
+      "VPTQ CUDA dequantize output dtype must be a floating-point dtype");
+  auto out = at::empty({out_features, in_features}, centroids.options().dtype(target_dtype));
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, centroids.scalar_type(), "vptq_dequantize", [&] {
     using weight_t = scalar_t;
     AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, out.scalar_type(), "vptq_dequantize_out", [&] {
