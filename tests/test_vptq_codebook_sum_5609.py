@@ -23,6 +23,9 @@ from gptqmodel.nn_modules.qlinear._numerics import codebook_rounding_dtype
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 
 
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
 def _build(centroid: float, *, enable_norm: bool = False) -> VPTQLinear:
     module = VPTQLinear(
         bits=4,
@@ -139,6 +142,57 @@ def test_vptq_fp32_forward_keeps_the_codebook_dtype_rounding():
 
     assert torch.equal(out, expected)
     assert out[0, 0].item() == 500.0
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    ("centroid", "expected"),
+    [(32752.0, 2096128.0), (32768.0, 2097152.0)],
+)
+def test_vptq_fp32_forward_keeps_a_finite_fp16_codebook_sum(device, centroid, expected):
+    """An FP32 activation can hold a 65536 decode even when FP16 cannot."""
+
+    module = _build(centroid).to(device)
+    with torch.no_grad():
+        x = torch.ones(1, 32, dtype=torch.float32, device=device)
+        out = module(x)
+
+    assert out.dtype is torch.float32
+    assert torch.isfinite(out).all()
+    assert out[0, 0].item() == expected
+    assert torch.equal(out, torch.full_like(out, expected))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_vptq_bf16_forward_keeps_a_finite_fp32_codebook_sum(device):
+    """A BF16 activation must not narrow a finite FP32 codebook sum to inf."""
+
+    module = VPTQLinear(
+        bits=4,
+        in_features=32,
+        out_features=8,
+        bias=False,
+        vector_lens=(-1, 4),
+        num_centroids=(-1, 16),
+        num_res_centroids=(-1, 2),
+        dtype=torch.float32,
+        group_size=-1,
+    ).to(device)
+    with torch.no_grad():
+        module.indices.zero_()
+        module.centroids.weight.fill_(1.7e38)
+        module.res_centroids.weight.fill_(1.7e38)
+
+        stored = float(module.centroids.weight[0, 0].item())
+        x = torch.zeros(2, 32, dtype=torch.bfloat16, device=device)
+        x[0, 0] = 2.0**-120
+        weight = torch.full((8, 32), 2 * stored, dtype=torch.float64, device=device)
+        expected = (x.double() @ weight.T).to(x.dtype)
+        actual = module(x)
+
+    assert actual.dtype is torch.bfloat16
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_vptq_fp16_forward_survives_a_finite_fp16_codebook_sum():

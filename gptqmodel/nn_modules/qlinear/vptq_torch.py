@@ -44,12 +44,10 @@ from ._runtime_cache import tensor_cache_key
 log = setup_logger()
 
 
-# FP16 is the only activation dtype this gate widens: a BF16 activation over
-# an FP16 checkpoint already has the range (#5609), and FP32/FP64 keep the
-# historical codebook-dtype rounding. The answer is computed eagerly so a
-# compiled forward reads it as a Python constant, the same contract as the
-# MacaQ decode-range cache (#5754).
-_RANGE_GATE_DTYPE = torch.float16
+# Activation dtypes whose ordinary decode path is checked for overflow. The
+# answer is computed eagerly so a compiled forward reads it as a Python
+# constant, the same contract as the MacaQ decode-range cache (#5754).
+_RANGE_GATE_DTYPES = (torch.float16, torch.float32, torch.bfloat16, torch.float64)
 
 
 def _as_pair(value: Any, name: str) -> List[int]:
@@ -115,12 +113,12 @@ class VPTQLinear(WeightOnlyQuantLinear):
 
     QUANT_TYPE = "vptq"
 
-    # The FP16 and CPU FP32 decode-range answers derived from the codebooks and norm
-    # buffers. The class defaults keep a module usable before the first
-    # refresh; `clear_weight_cache()` recomputes them on every load, move and
-    # state-dict copy (#5754).
+    # The per-activation-dtype decode-range answers derived from the codebooks
+    # and norm buffers. The class defaults keep a module usable before the
+    # first refresh; `clear_weight_cache()` recomputes them on every load, move
+    # and state-dict copy (#5754).
     _codebook_range_key = None
-    _codebook_range_fits = (True, True, True)
+    _codebook_range_fits = (True, True, True, True)
     _codebook_range_fits_precomputed = None
 
     def __init__(
@@ -745,27 +743,27 @@ class VPTQLinear(WeightOnlyQuantLinear):
     # ------------------------------------------------------------------
     # codebook decode range
     # ------------------------------------------------------------------
-    def _compute_codebook_range_fits(self) -> tuple[bool, bool, bool]:
-        """Return checkpoint range verdicts for FP16, CPU FP32 and CPU BF16.
+    def _compute_codebook_range_fits(self) -> tuple[bool, bool, bool, bool]:
+        """Return whether the ordinary decode stays finite per activation dtype.
 
         ``dequantize`` sums the base and residual codebooks in FP32 and the
         norm epilogue multiplies by ``weight_scale`` before adding
-        ``weight_bias``. A conservative absolute bound is enough to decide
-        whether rounding the reconstruction to FP16 can produce ``inf``:
-        the largest base magnitude plus the largest residual magnitude,
-        scaled by the largest norm scale and offset by the largest norm bias.
-        Outlier columns replace base+residual columns, so their bound is
-        compared rather than added. A non-finite input selects the wide path:
-        widening cannot make a NaN finite, but it stays correct.
+        ``weight_bias``, then rounds to ``codebook_rounding_dtype`` and the
+        forward casts to the activation dtype. A conservative absolute bound
+        decides whether either cast can produce ``inf``: the largest base
+        magnitude plus the largest residual magnitude, scaled by the largest
+        norm scale and offset by the largest norm bias. Outlier columns replace
+        base+residual columns, so their bound is compared rather than added. A
+        non-finite input selects the wide path: widening cannot make a NaN
+        finite, but it stays correct.
         """
 
-        dtype = _RANGE_GATE_DTYPE
         centroids = getattr(self, "centroids", None)
         if centroids is None:
-            return True, True, True
+            return True, True, True, True
         weight = centroids.weight
         if weight.numel() == 0 or weight.device.type == "meta":
-            return True, True, True
+            return True, True, True, True
         with torch.no_grad():
             bound = weight.detach().abs().max().double()
             if self.enable_residual:
@@ -778,22 +776,29 @@ class VPTQLinear(WeightOnlyQuantLinear):
                 scale = self.weight_scale.detach().abs().max().double()
                 offset = self.weight_bias.detach().abs().max().double()
                 bound = bound * scale + offset
-            fits_fp32 = fits_bf16 = True
-            if weight.device.type == "cpu":
-                # Normalization may shrink the final weights, but its input
-                # must first hold the entire centroid sum.
-                fits_fp32 = bool(torch.maximum(decoded_bound, bound).float().isfinite().item())
-                # The product can be finite even when rounding an already
-                # finite FP32 reconstruction to BF16 would create infinity.
-                fits_bf16 = fits_fp32 and bool(bound.float().to(torch.bfloat16).isfinite().item())
+            # Normalization may shrink the final weights, but the ordinary
+            # decode computes its input in FP32 before applying the norm.
+            fp32_fits = bool(
+                torch.maximum(decoded_bound, bound).float().isfinite().item()
+            )
             # Rounding the conservative bound is itself a valid upper bound:
             # every dtype cast is monotone, and ``dequantize`` rounds to
             # ``codebook_rounding_dtype`` before the activation dtype. A
             # coarser intermediate -- a BF16 codebook with an FP16 activation
             # -- can round a value below FP16's max up to 65536, so test the
             # value after that intermediate rounding, not the raw bound.
-            rounded = bound.to(codebook_rounding_dtype(dtype, weight.dtype))
-            return bool(rounded.to(dtype).isfinite().item()), fits_fp32, fits_bf16
+            intermediate = bound.float()
+            verdicts = []
+            for activation_dtype in _RANGE_GATE_DTYPES:
+                rounded = intermediate.to(
+                    codebook_rounding_dtype(activation_dtype, weight.dtype)
+                )
+                verdicts.append(
+                    fp32_fits
+                    and bool(rounded.isfinite().item())
+                    and bool(rounded.to(activation_dtype).isfinite().item())
+                )
+            return tuple(verdicts)
 
     def _refresh_codebook_range_fits(self) -> None:
         """Precompute the range verdicts that a compiled forward reads.
@@ -812,7 +817,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
         """Drop the derived decode-range answer after a load, move or mutation."""
 
         self._codebook_range_key = None
-        self._codebook_range_fits = (True, True, True)
+        self._codebook_range_fits = (True, True, True, True)
         # A module built with ``register_buffers=False`` has codebooks but no
         # ``indices``/norm buffers until ``pack()`` allocates them; a move or
         # state-dict copy before that must not read them.
@@ -820,11 +825,11 @@ class VPTQLinear(WeightOnlyQuantLinear):
             self._refresh_codebook_range_fits()
 
     def _codebook_range_fits_dtype(self, dtype: torch.dtype) -> bool:
-        """Whether the decoded weight rounds into ``dtype`` without overflow."""
+        """Whether the ordinary decode for ``dtype`` stays finite."""
 
-        if dtype not in (_RANGE_GATE_DTYPE, torch.float32, torch.bfloat16):
+        if dtype not in _RANGE_GATE_DTYPES:
             return True
-        index = (_RANGE_GATE_DTYPE, torch.float32, torch.bfloat16).index(dtype)
+        index = _RANGE_GATE_DTYPES.index(dtype)
         centroids = getattr(self, "centroids", None)
         if centroids is None or centroids.weight.device.type == "meta":
             return True
@@ -961,23 +966,15 @@ class VPTQLinear(WeightOnlyQuantLinear):
 
         # Round the FP32 codebook reduction once, to a dtype that can hold it.
         # An FP16 checkpoint whose two finite codebooks sum above 65504 must
-        # not narrow to FP16 before a BF16 activation consumes it, while an
-        # FP32 activation keeps the historical codebook-dtype rounding (#5609).
+        # not narrow to FP16 before a BF16 or FP32 activation consumes it, while
+        # values that fit keep the historical codebook-dtype rounding (#5609).
         bias = self._promote_stored_bias(x, bias)
-        cpu_range_dtype = torch.bfloat16 if x.dtype == torch.bfloat16 else torch.float32
-        if x.device.type == "cpu" and not self._codebook_range_fits_dtype(cpu_range_dtype):
-            # Keep the decoded weights wide if reconstruction or its BF16
-            # conversion can overflow before a finite product.
+        if not self._codebook_range_fits_dtype(x.dtype):
+            # The ordinary path would narrow the reconstruction to a non-finite
+            # value before the dot product, turning zero lanes into
+            # ``0 * inf = NaN`` (#5754) or returning ``inf`` outright. Keep the
+            # weight and the product wide, and round the visible result once.
             weight = self.dequantize(dtype=torch.float64).to(device=x.device)
-            out = linear_wide_bias(x, weight, bias)
-        elif x.dtype == torch.float16 and not self._codebook_range_fits_dtype(
-            torch.float16
-        ):
-            # The reconstruction is outside FP16's finite range, so narrowing
-            # it before the dot turns every zero lane into ``0 * inf = NaN``
-            # (#5754). Keep the weight and the product wide, and round the
-            # visible result once instead.
-            weight = self.dequantize(dtype=torch.float32).to(device=x.device)
             out = linear_wide_bias(x, weight, bias)
         else:
             weight = self.dequantize(
