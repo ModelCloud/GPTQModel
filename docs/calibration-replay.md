@@ -121,7 +121,8 @@ Before-lines are from `origin/main`; after-lines are this change.
 | `layer_types` length differs from `num_hidden_layers` | no per-type capture |
 | no `attention_mask` in the calibration example, or its width differs from the captured hidden states | no per-type capture |
 | rotary forward has no `layer_type`/`attention_type` parameter | masks are rebuilt, the captured `position_embeddings` is kept |
-| `use_bidirectional_attention` set and the overlay helper is unavailable | no per-type capture |
+| `use_bidirectional_attention` is `"vision"` | causal masks; image blocks are not reconstructed |
+| `use_bidirectional_attention` has another enabled value and the overlay helper is unavailable | no per-type capture |
 | layer's declared type has no captured entry | layer-0 kwargs, unchanged |
 | layer's declared type maps to no single builder (`hybrid`, unknown) | that type keeps the layer-0 kwargs |
 | layer-0 mask is `None` (causal skip) but a later type needs a materialized mask | the later type's mask is injected |
@@ -364,7 +365,8 @@ there and win over the generic selection.
   declared type needs a materialized one; a `None` layer-0 mask no longer hides
   it.
 - Rebuilding masks for models whose per-type mask depends on model-specific
-  overlays other than `use_bidirectional_attention`.
+  overlays other than `use_bidirectional_attention`. For its `"vision"` value,
+  image tokens get causal masks without their image block.
 - End-to-end GPTQ-vs-RTN quality sweeps for the affected families.
 
 ## Replay masks for single-sample calibration
