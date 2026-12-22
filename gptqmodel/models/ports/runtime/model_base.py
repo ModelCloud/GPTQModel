@@ -674,9 +674,17 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             return getattr(embeddings, name)
         if (model := getattr(self, "model", None)) is not None and hasattr(model, name):
             return getattr(model, name)
-        if (language_model := getattr(self, "language_model", None)) is not None and language_model is not self:
+        if (
+            (language_model := getattr(self, "language_model", None)) is not None
+            and language_model is not self
+            and hasattr(language_model, "get_input_embeddings")
+        ):
             return language_model.get_input_embeddings()
-        if (base_model := getattr(self, "base_model", None)) is not None and base_model is not self:
+        if (
+            (base_model := getattr(self, "base_model", None)) is not None
+            and base_model is not self
+            and hasattr(base_model, "get_input_embeddings")
+        ):
             return base_model.get_input_embeddings()
         if (slot := self._legacy_input_embedding_slot()) is not None:
             owner, name = slot
@@ -691,9 +699,17 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             setattr(embeddings, name, value)
         elif (model := getattr(self, "model", None)) is not None and hasattr(model, name):
             setattr(model, name, value)
-        elif (language_model := getattr(self, "language_model", None)) is not None and language_model is not self:
+        elif (
+            (language_model := getattr(self, "language_model", None)) is not None
+            and language_model is not self
+            and hasattr(language_model, "set_input_embeddings")
+        ):
             language_model.set_input_embeddings(value)
-        elif (base_model := getattr(self, "base_model", None)) is not None and base_model is not self:
+        elif (
+            (base_model := getattr(self, "base_model", None)) is not None
+            and base_model is not self
+            and hasattr(base_model, "set_input_embeddings")
+        ):
             base_model.set_input_embeddings(value)
         elif (slot := self._legacy_input_embedding_slot()) is not None:
             owner, name = slot

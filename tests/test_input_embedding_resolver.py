@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Legacy ``embeddings`` leaves resolve through the shared input-embedding lookup."""
 
+import pytest
 import torch
 from torch import nn
 
@@ -138,3 +139,82 @@ def test_runtime_composite_embeddings_still_resolve_the_token_table():
     model.set_input_embeddings(replacement)
     assert model.get_input_embeddings() is replacement
     assert model.embeddings.token_embedding is replacement
+
+
+def test_native_buffer_only_legacy_embeddings_leaf():
+    class QuantizedEmbeddingLeaf(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("codes", torch.zeros(8, 2, dtype=torch.uint8))
+
+    class LegacyNativeModel(NativePreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.embeddings = QuantizedEmbeddingLeaf()
+
+    model = LegacyNativeModel()
+    old = model.embeddings
+    assert model.get_input_embeddings() is old
+
+    replacement = QuantizedEmbeddingLeaf()
+    model.set_input_embeddings(replacement)
+    assert model.get_input_embeddings() is replacement
+    assert model.embeddings is replacement
+
+
+def test_runtime_plain_module_owner_legacy_embeddings():
+    class PlainOwner(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embeddings = nn.Embedding(8, 4)
+
+    class WrapperModel(PreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.model = PlainOwner()
+
+    model = WrapperModel()
+    old = model.model.embeddings
+    assert model.get_input_embeddings() is old
+
+    replacement = nn.Embedding(8, 4)
+    model.set_input_embeddings(replacement)
+    assert model.get_input_embeddings() is replacement
+    assert model.model.embeddings is replacement
+
+
+def test_runtime_buffer_only_legacy_embeddings_leaf():
+    class QuantizedEmbeddingLeaf(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("codes", torch.zeros(8, 2, dtype=torch.uint8))
+
+    class Model(PreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.embeddings = QuantizedEmbeddingLeaf()
+
+    model = Model()
+    old = model.embeddings
+    assert model.get_input_embeddings() is old
+
+    replacement = QuantizedEmbeddingLeaf()
+    model.set_input_embeddings(replacement)
+    assert model.get_input_embeddings() is replacement
+    assert model.embeddings is replacement
+
+
+def test_runtime_composite_embeddings_without_token_table_is_rejected():
+    class CompositeEmbeddings(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.position_embedding = nn.Embedding(8, 4)
+
+    class CompositeModel(PreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.embeddings = CompositeEmbeddings()
+
+    model = CompositeModel()
+    with pytest.raises(NotImplementedError):
+        model.get_input_embeddings()
