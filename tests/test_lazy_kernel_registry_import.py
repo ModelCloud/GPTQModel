@@ -215,6 +215,37 @@ def test_kernel_registry_is_built_lazily_and_cached():
     )
 
 
+def test_every_kernel_module_imports_under_meta_device():
+    """Transformers' AWQ loader runs kernel discovery under ``torch.device("meta")``.
+
+    Kernel module bodies must therefore not materialize tensor values (e.g.
+    ``.item()``), or one kernel breaks loading for every format.
+    """
+
+    _assert_ok(
+        _run(
+            """
+            import importlib
+            import torch
+
+            with torch.device("meta"):
+                import gptqmodel.utils.importer as importer
+
+                broken = {}
+                for name in importer._qlinear_module_names():
+                    try:
+                        importlib.import_module(f"gptqmodel.nn_modules.qlinear.{name}")
+                    except (ImportError, OSError):
+                        pass  # optional dependency missing on this host
+                    except Exception as exc:
+                        broken[name] = repr(exc)
+
+            assert not broken, broken
+            """
+        )
+    )
+
+
 def test_optional_backend_probes_are_deferred_until_use():
     _assert_ok(
         _run(
