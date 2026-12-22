@@ -95,6 +95,105 @@ def test_w4a_replay_installs_on_native_llama_projection_names():
     assert model._w4a_replay_mode == "w4a_nvfp4"
 
 
+def test_paro_grouping_and_live_scope_follow_native_llama_projection_names():
+    from types import SimpleNamespace
+
+    from gptqmodel.looper.named_module import NamedModule
+    from gptqmodel.looper.paro_processor import ParoProcessor
+
+    model = _native_llama().eval()
+    layer = model.model.layers[0]
+    names = (
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+    )
+    modules = {
+        name: NamedModule(layer.get_submodule(name), name, f"model.layers.0.{name}", 0)
+        for name in names
+    }
+
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = SimpleNamespace(opt_scope="compute_block")
+    groups = processor._optimization_groups_for_layer(SimpleNamespace(modules=modules))
+
+    assert [(label, [module.name for module in members]) for label, members in groups] == [
+        ("attn_o", ["self_attn.out"]),
+        ("attn_qkv", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+        ("mlp_down", ["mlp.down"]),
+        ("mlp_gate_up", ["mlp.gate", "mlp.up"]),
+    ]
+    assert ParoProcessor._supports_live_layer_scope(list(modules.values())) is True
+
+
+def test_awq_staged_gsq_defaults_follow_native_llama_projection_names():
+    from types import SimpleNamespace
+
+    from gptqmodel.looper.gsq_training_awq import capture_awq_staged_teacher
+    from gptqmodel.looper.gsq_training_capture import capture_llama_gsq_inputs
+    from gptqmodel.looper.named_module import NamedModule
+
+    model = _native_llama().eval()
+    model.config._attn_implementation = "eager"
+    layer = model.model.layers[0]
+    names = (
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+    )
+    cache = capture_llama_gsq_inputs(model, [{"input_ids": [1, 2, 3, 4]}], layer_index=0)
+    modules = {
+        name: NamedModule(layer.get_submodule(name), name, f"model.layers.0.{name}", 0)
+        for name in names
+    }
+
+    teacher, batches = capture_awq_staged_teacher(
+        SimpleNamespace(inputs_cache=cache), layer, modules, set()
+    )
+
+    for name in names:
+        assert isinstance(teacher.get_submodule(name), torch.nn.Linear)
+    assert len(batches) == 1
+    assert batches[0][0].shape == (1, 4, 128)
+
+
+def test_awq_staged_gsq_affine_packer_defaults_follow_native_llama_projection_names():
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel.quantization.gsq_training_affine import pack_llama_affine_stages
+
+    model = _native_llama().eval()
+    layer = model.model.layers[0]
+    attention = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out")
+    mlp = ("mlp.gate", "mlp.up", "mlp.down")
+    records = {"attention": {"codes": {}, "scales": {}, "zeros": {}},
+               "mlp": {"codes": {}, "scales": {}, "zeros": {}}}
+    for stage, names in (("attention", attention), ("mlp", mlp)):
+        for name in names:
+            linear = layer.get_submodule(name)
+            groups = (linear.in_features + 31) // 32
+            key = f"{name}.weight"
+            records[stage]["codes"][key] = torch.zeros_like(linear.weight, dtype=torch.int64)
+            records[stage]["scales"][key] = torch.ones(
+                (linear.out_features, groups), dtype=torch.float16
+            )
+            records[stage]["zeros"][key] = torch.zeros(
+                (linear.out_features, groups), dtype=torch.int64
+            )
+
+    packed = pack_llama_affine_stages(layer, records, group_size=32, scale_dtype=torch.float16)
+
+    for name in (*attention, *mlp):
+        assert isinstance(packed.get_submodule(name), AwqTorchLinear)
+
+
 def test_w4a_replay_accepts_legacy_producer_scales_on_native_llama():
     from gptqmodel.nn_modules.qlinear.w4a_llama_replay import install_w4a_llama_replay
     from gptqmodel.quantization.config import QuantizeConfig

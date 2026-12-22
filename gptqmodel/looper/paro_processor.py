@@ -32,6 +32,8 @@ from torch import nn
 from torch.nn import Module
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
+from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES
+
 from ..looper.loop_processor import (
     CalibrationTypes,
     CheckpointSupport,
@@ -98,6 +100,12 @@ from .rotary import RotaryReplayMixin
 
 
 log = setup_logger()
+
+_PROJECTION_ROLE_BY_LEAF = {
+    name: role
+    for role, names in PROJECTION_ROLE_NAMES.items()
+    for name in names
+}
 
 
 @dataclass
@@ -2503,7 +2511,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
                 expert_like_modules += 1
                 continue
             dense_modules += 1
-            if leaf not in {"q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"}:
+            if leaf not in _PROJECTION_ROLE_BY_LEAF:
                 return False
         return dense_modules > 0 and expert_like_modules == 0
 
@@ -2602,13 +2610,14 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     def _module_compute_block_label(module_name: str) -> str:
         """Map common projection archetypes to compute_block optimization buckets."""
         leaf = module_name.rsplit(".", 1)[-1]
-        if leaf in {"q_proj", "k_proj", "v_proj"}:
+        role = _PROJECTION_ROLE_BY_LEAF.get(leaf)
+        if role in {"q", "k", "v"}:
             return "attn_qkv"
-        if leaf == "o_proj":
+        if role == "out":
             return "attn_o"
-        if leaf in {"gate_proj", "up_proj"}:
+        if role in {"gate", "up"}:
             return "mlp_gate_up"
-        if leaf == "down_proj":
+        if role == "down":
             return "mlp_down"
         return f"single:{module_name}"
 
@@ -2616,16 +2625,17 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     def _module_compute_block_order(module_name: str) -> tuple[int, str]:
         """Keep compute_block members in canonical architectural order."""
         leaf = module_name.rsplit(".", 1)[-1]
+        role = _PROJECTION_ROLE_BY_LEAF.get(leaf)
         order = {
-            "q_proj": 0,
-            "k_proj": 1,
-            "v_proj": 2,
-            "o_proj": 3,
-            "gate_proj": 4,
-            "up_proj": 5,
-            "down_proj": 6,
+            "q": 0,
+            "k": 1,
+            "v": 2,
+            "out": 3,
+            "gate": 4,
+            "up": 5,
+            "down": 6,
         }
-        return (order.get(leaf, 100), module_name)
+        return (order.get(role, 100), module_name)
 
     def _optimization_groups_for_layer(
         self,
