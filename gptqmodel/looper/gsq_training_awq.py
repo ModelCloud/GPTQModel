@@ -11,13 +11,11 @@ from ..models.module_plan import _model_module_plan
 from .gsq_training_capture import prepare_llama_gsq_capture
 
 
-PROJECTIONS = ('self_attn.q_proj', 'self_attn.k_proj', 'self_attn.v_proj', 'self_attn.o_proj',
-               'mlp.gate_proj', 'mlp.up_proj', 'mlp.down_proj')
-
-
 def capture_awq_staged_teacher(processor, layer, modules, fallback_names, projections=None):
     """Capture the scaled, pre-clipping teacher before AWQ overwrites weights."""
-    expected = tuple(projections or PROJECTIONS)
+    from ..quantization.gsq_training import staged_projection_names
+
+    expected = tuple(projections or staged_projection_names(layer))
     if set(modules) != set(expected) or fallback_names:
         raise ValueError('Staged AWQ GSQ requires every declared projection without fallback')
     if any(module.state.get('tp_pad_info') for module in modules.values()):

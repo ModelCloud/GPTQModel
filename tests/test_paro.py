@@ -2771,6 +2771,36 @@ def test_paro_processor_groups_common_llama_compute_blocks():
     ]
 
 
+@pytest.mark.parametrize("attention_gate", ("self_attn.gate", "self_attn.gate_proj"))
+def test_paro_processor_compute_blocks_keep_attention_gate_out_of_mlp_bucket(attention_gate):
+    """The attention output gate shares the ``gate`` leaf but not the MLP compute block."""
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = SimpleNamespace(opt_scope="compute_block")
+
+    names = (
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        attention_gate,
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+    )
+    state = SimpleNamespace(modules={name: SimpleNamespace(name=name) for name in names})
+
+    groups = processor._optimization_groups_for_layer(state)
+
+    assert [(label, [module.name for module in members]) for label, members in groups] == [
+        ("attn_o", ["self_attn.out"]),
+        ("attn_qkv", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+        ("mlp_down", ["mlp.down"]),
+        ("mlp_gate_up", ["mlp.gate", "mlp.up"]),
+        (f"single:{attention_gate}", [attention_gate]),
+    ]
+    assert ParoProcessor._supports_live_layer_scope(list(state.modules.values())) is True
+
+
 def test_paro_processor_module_scope_seed_uses_full_module_name():
     """Guard module scope against collapsing different layer linears onto one archetype seed."""
     full_name_a = "model.layers.0.self_attn.q_proj"
