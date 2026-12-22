@@ -205,6 +205,9 @@ class _HessianAccumulatorState:
         self.deferred_sources: list[Tuple[torch.Tensor, Optional[torch.cuda.Event]]] = []
         self.device_sample_counts: Dict[torch.device, int] = {}
         self.dirty = False
+        self.capture_failed = False
+        # An existing sum may hold rows of a batch that is not counted yet.
+        self.uncounted_rows = False
         self.final_device_hint: Optional[torch.device] = None
         self.users = 1
 
@@ -1824,13 +1827,19 @@ class GPTQ:
             accumulated_in_place = self._same_storage(xtx, target)
 
             with self.lock:
+                self._check_capture_valid()
                 self.fwd_counter += 1
 
-                if not accumulated_in_place:
+                if target is not None and not accumulated_in_place and self._hessian_state.uncounted_rows:
+                    # A resumed capture returns the entire moved accumulator.
+                    self._device_hessian_partials[dev] = xtx
+                elif not accumulated_in_place:
                     existing = self._device_hessian_partials.get(dev)
                     if existing is None:
+                        self._hessian_state.capture_failed = True
                         self._device_hessian_partials[dev] = xtx
                     else:
+                        self._wait_partial_ready(dev, on=existing.device)
                         if existing.device != partial_device:
                             # The compute device can move between batches (for
                             # example after a CPU allocation fallback). Keep a
@@ -1840,7 +1849,8 @@ class GPTQ:
                                 existing, partial_device, dtype=torch.float32
                             )
                             self._device_hessian_partials[dev] = existing
-                        self._wait_partial_ready(dev, on=partial_device)
+                        # Stays set if an error leaves the sum updated but not counted.
+                        self._hessian_state.capture_failed = True
                         existing.add_(xtx)
                         del xtx
 
@@ -1849,6 +1859,7 @@ class GPTQ:
                 self._device_sample_counts[dev] = self._device_sample_counts.get(dev, 0) + batch_token_size
                 self.nsamples += batch_token_size
                 self._hessian_dirty = True
+                self._hessian_state.capture_failed = False
 
     @staticmethod
     def _same_storage(left: object, right: object) -> bool:
@@ -1896,6 +1907,7 @@ class GPTQ:
         if existing is None or existing.dtype != torch.float32:
             return None
         planned = self._planned_partial_device(dev)
+        self._wait_partial_ready(dev, on=existing.device)
         if existing.device != planned:
             # Same rule as the merge path: one running sum per capture source,
             # moved to wherever this batch is computed.
@@ -1903,8 +1915,11 @@ class GPTQ:
             self._device_hessian_partials[dev] = existing
         if not self._can_accumulate_into(existing, planned):
             return None
-        self._wait_partial_ready(dev, on=existing.device)
         return existing
+
+    def _check_capture_valid(self) -> None:
+        if self._hessian_state.capture_failed:
+            raise RuntimeError("Hessian capture failed after an in-place update; create a new capture.")
 
     @contextlib.contextmanager
     def _inplace_accumulation(self, dev: torch.device):
@@ -1917,6 +1932,7 @@ class GPTQ:
 
         self.lock.acquire()
         try:
+            self._check_capture_valid()
             existing = self._device_hessian_partials.get(dev)
             target = self._prepare_inplace_partial(dev, existing)
         except BaseException:
@@ -1926,8 +1942,13 @@ class GPTQ:
             self.lock.release()
             yield None
             return
+        self._hessian_state.uncounted_rows = False
         try:
             yield target
+        except BaseException:
+            if self._hessian_state.uncounted_rows:
+                self._hessian_state.capture_failed = True
+            raise
         finally:
             self.lock.release()
 
@@ -1949,7 +1970,10 @@ class GPTQ:
         event = self._device_hessian_partial_ready.get(torch.device(device))
         if event is not None:
             target = torch.device(device if on is None else on)
-            torch.cuda.current_stream(target).wait_event(event)
+            if target.type == "cuda":
+                torch.cuda.current_stream(target).wait_event(event)
+            else:
+                event.synchronize()
 
     def _record_partial_ready(
         self, device: torch.device, on: Optional[torch.device] = None
@@ -2270,6 +2294,17 @@ class GPTQ:
         ratio = (threshold / norms.clamp_min(torch.finfo(norms.dtype).tiny)).clamp(max=1.0)
         return torch.where(usable_rows, ratio, torch.ones_like(norms)).float()
 
+    @staticmethod
+    def _product_not_started(exc: BaseException, device: torch.device) -> bool:
+        """Whether a failed CUDA product left its destination untouched.
+
+        PyTorch allocates the BLAS workspace before it launches the product and
+        reports a refusal as ``OutOfMemoryError``. An error raised by the BLAS
+        library itself gives no such guarantee.
+        """
+
+        return device.type == "cuda" and isinstance(exc, torch.OutOfMemoryError)
+
     def compute_hessian_xtx(
         self,
         matrix: torch.Tensor,
@@ -2284,6 +2319,11 @@ class GPTQ:
         the caller adds afterwards, so a capture peaks at one Hessian instead
         of two (#5731). ``out`` is ignored when it does not match the capture,
         and the caller keeps merging the returned product as before.
+
+        When a CUDA chunk cannot allocate, the capture resumes on CPU and
+        returns the moved accumulator, including any supplied ``out``.
+        ``uncounted_rows`` stays set while ``out`` may hold rows of this batch,
+        so `_inplace_accumulation` refuses the capture if an error leaves it so.
         """
 
         if out is not None and not self._can_accumulate_into(out, matrix.device):
@@ -2348,7 +2388,13 @@ class GPTQ:
                 if out is not None:
                     # ``C += A^T A`` in the BLAS epilogue: no transient product
                     # and no second read-modify-write pass over the Hessian.
-                    out.addmm_(mat32.T, mat32)
+                    self._hessian_state.uncounted_rows = True
+                    try:
+                        out.addmm_(mat32.T, mat32)
+                    except RuntimeError as exc:
+                        if self._product_not_started(exc, matrix.device):
+                            self._hessian_state.uncounted_rows = False
+                        raise
                     xtx = out
                 else:
                     # A first capture has no destination yet. Like the
@@ -2366,19 +2412,44 @@ class GPTQ:
             else torch.zeros((self.columns, self.columns), dtype=torch.float32, device=matrix.device)
         )
 
-        for start in range(0, rows, chunk_size):
+        start = 0
+        while start < rows:
             rows_this = min(chunk_size, rows - start)
             source = matrix[start:start + rows_this]
-            with self.borrow_materialized_chunk_fp32(source, rows_this) as materialized:
-                materialized32 = materialized
-                if scale is not None:
-                    # ``materialized`` is a private workspace copy, so the
-                    # in-place clamp never touches the caller's activations.
-                    materialized32.mul_(scale[start:start + rows_this].unsqueeze(1))
-                with quant_blas_backend(matrix.device):
-                    # Local accumulator: accumulate the chunk in place so the
-                    # chunk's product never materializes (#5731).
-                    xtx_accum.addmm_(materialized32.T, materialized32)
+            writing = written = False
+            try:
+                with self.borrow_materialized_chunk_fp32(source, rows_this) as materialized:
+                    materialized32 = materialized
+                    if scale is not None:
+                        # The private workspace leaves the source unchanged.
+                        materialized32.mul_(scale[start:start + rows_this].unsqueeze(1))
+                    with quant_blas_backend(matrix.device):
+                        writing = True
+                        if out is not None:
+                            self._hessian_state.uncounted_rows = True
+                        xtx_accum.addmm_(materialized32.T, materialized32)
+                        written = True
+            except RuntimeError as exc:
+                if writing:
+                    resumable = not written and self._product_not_started(exc, matrix.device)
+                else:
+                    resumable = matrix.device.type == "cuda" and _is_memory_allocation_failure(exc)
+                if not resumable:
+                    raise
+            else:
+                start += rows_this
+                continue
+
+            if out is not None and start == 0:
+                self._hessian_state.uncounted_rows = False
+            # This chunk's product never started. Keep the committed prefix and
+            # the original whole-batch scales, then retry this chunk on the host.
+            # Leave the exception scope first to release its workspace lease.
+            self.log_cpu_fallback("Hessian chunk", matrix.device)
+            xtx_accum = safe_move_to(xtx_accum, torch.device("cpu"), dtype=torch.float32)
+            matrix = matrix.to(device=torch.device("cpu"))
+            if scale is not None:
+                scale = scale.to(device=torch.device("cpu"))
 
         return xtx_accum
 
@@ -2484,6 +2555,7 @@ class GPTQ:
             if (
                 torch.device(inp_device).type == "cuda"
                 and _is_memory_allocation_failure(exc)
+                and not (out is not None and self._hessian_state.uncounted_rows)
             ):
                 log.warn(
                     "GPTQ module '%s' fell back to CPU Hessian accumulation due to GPU OOM during batch processing.",
@@ -2551,6 +2623,7 @@ class GPTQ:
         """
 
         with self.lock:
+            self._check_capture_valid()
             self._reap_deferred_hessian_sources()
             previous_samples = self._hessian_total_samples
             new_samples = sum(self._device_sample_counts.values())
@@ -2592,6 +2665,7 @@ class GPTQ:
 
     def materialize_global_hessian(self, target_device: Optional[torch.device] = None) -> None:
         with self.lock:
+            self._check_capture_valid()
             self._reap_deferred_hessian_sources()
             # Select the destination under the same lock as partial-state reads;
             # this closes the GIL=0 window between device selection and merge.
@@ -2925,6 +2999,7 @@ class GPTQ:
         """
 
         with self.lock:
+            self._check_capture_valid()
             device = self._select_hessian_target_device(target_device)
 
             if isinstance(self.module, nn.Embedding):

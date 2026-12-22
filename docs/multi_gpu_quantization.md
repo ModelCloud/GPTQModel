@@ -621,6 +621,36 @@ variable-length calibration samples, `batch_size=1`, `OMP_NUM_THREADS=4`:
 out-of-order case and the two-device case; the two-device tests skip when fewer
 than two CUDA devices are visible.
 
+## Continuing a GPTQ capture after allocation failure
+
+`GPTQ.add_batch` waits for the existing partial on its current device before
+moving it. A CPU reader synchronizes the event. A CUDA reader queues a stream
+wait. The running sum can already include chunks from the current batch.
+
+```mermaid
+flowchart TD
+    A["GPTQ.add_batch"] --> B["_wait_partial_ready before reading a partial"]
+    B --> C["compute_hessian_xtx stages the next chunk"]
+    C -->|ready| E["addmm_ updates the running sum"]
+    C -->|CUDA out of memory| D["Move sum, inputs and scales to CPU"]
+    E -->|workspace out of memory, sum unchanged| D
+    D -->|same offset| C
+    E -->|more rows| C
+    E -->|done| F["Publish the sum and count this batch once"]
+    E -->|other failure| H{"Can the running sum contain this batch's rows?"}
+    D -->|transfer fails| H
+    H -->|no: private or untouched sum| I["Keep the capture; retry an allocation failure on CPU"]
+    H -->|yes| G["Mark the shared capture failed"]
+    style G fill:#fff1f0,stroke:#d4380d
+```
+
+| Failure | Earlier behavior | Now |
+| --- | --- | --- |
+| CPU reader of a CUDA partial | Requested a CUDA stream on CPU and raised `ValueError` | Waits for the event before copying |
+| Later chunk cannot be staged | A full retry could count earlier rows twice | Resumes at the first uncommitted row with the original batch scales |
+| PyTorch cannot allocate the product's BLAS workspace | Same as above | Resumes the same way; the product has not started |
+| Product fails for another reason on an existing sum | A retry could reuse an uncertain sum | Raises, and every projection sharing that sum refuses it |
+
 ## Routed-expert Hessian ownership (EXL3)
 
 EXL3 keeps one shared Hessian accumulator per routed expert projection: `w1`
