@@ -451,7 +451,7 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
     def _apply_initializers(self, model: "PreTrainedModel") -> None:
         for child in model.children():
             if isinstance(child, PreTrainedModel):
-                self._apply_initializers(child)
+                child._apply_initializers(child)
             else:
                 self._apply_initializers_to_subtree(child, model._initialize_weights)
         model._initialize_weights(model)
@@ -459,7 +459,10 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
     @staticmethod
     def _apply_initializers_to_subtree(module: nn.Module, initialize) -> None:
         for child in module.children():
-            PreTrainedModel._apply_initializers_to_subtree(child, initialize)
+            if isinstance(child, PreTrainedModel):
+                child._apply_initializers(child)
+            else:
+                PreTrainedModel._apply_initializers_to_subtree(child, initialize)
         initialize(module)
 
     def _initialize_weights(self, module: nn.Module, is_custom_code: bool = True) -> None:
@@ -534,7 +537,12 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
                 _initialize(module.running_mean, nn.init.zeros_)
                 _initialize(module.running_var, nn.init.ones_)
                 _initialize(module.num_batches_tracked, nn.init.zeros_)
-        elif "RotaryEmbedding" in type(module).__name__ and hasattr(module, "original_inv_freq"):
+        elif (
+            "RotaryEmbedding" in type(module).__name__
+            and hasattr(module, "rope_type")
+            and hasattr(module, "inv_freq")
+            and hasattr(module, "original_inv_freq")
+        ):
             rope_fn = {
                 "axial": getattr(module, "compute_axial_rope_parameters", None),
                 "ntk_alpha": getattr(module, "compute_ntk_alpha_rope_parameters", None),

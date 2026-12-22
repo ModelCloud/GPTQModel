@@ -90,6 +90,113 @@ def test_multihead_attention_partial_load_keeps_loaded_tensors():
     torch.testing.assert_close(attention.in_proj_bias, torch.zeros_like(attention.in_proj_bias))
 
 
+def test_nested_pretrained_model_in_plain_wrapper_uses_its_own_initializer():
+    class Nested(PreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.weight = nn.Parameter(torch.empty(2))
+            self.linear = nn.Linear(2, 2)
+            self.seen = []
+
+        def _init_weights(self, module):
+            self.seen.append(module)
+            if module is self:
+                module.weight.data.fill_(4.0)
+            elif isinstance(module, nn.Linear):
+                module.weight.data.fill_(2.0)
+                module.bias.data.fill_(3.0)
+
+    class Wrapper(nn.Module):
+        def __init__(self, nested):
+            super().__init__()
+            self.nested = nested
+            self.linear = nn.Linear(2, 2)
+
+    class Parent(PreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.direct = Nested()
+            self.wrapper = Wrapper(Nested())
+            self.linear = nn.Linear(2, 2)
+            self.seen = []
+
+        def _init_weights(self, module):
+            self.seen.append(module)
+            if isinstance(module, nn.Linear):
+                module.weight.data.fill_(1.0)
+                module.bias.data.fill_(0.0)
+
+    model = Parent()
+    model.initialize_weights()
+
+    for nested in (model.direct, model.wrapper.nested):
+        torch.testing.assert_close(nested.weight, torch.full_like(nested.weight, 4.0))
+        torch.testing.assert_close(nested.linear.weight, torch.full_like(nested.linear.weight, 2.0))
+        torch.testing.assert_close(nested.linear.bias, torch.full_like(nested.linear.bias, 3.0))
+        assert nested in nested.seen
+        assert nested.linear in nested.seen
+        assert nested not in model.seen
+        assert nested.linear not in model.seen
+
+    for linear in (model.linear, model.wrapper.linear):
+        torch.testing.assert_close(linear.weight, torch.full_like(linear.weight, 1.0))
+        torch.testing.assert_close(linear.bias, torch.full_like(linear.bias, 0.0))
+    assert model.wrapper in model.seen
+    assert model.wrapper.linear in model.seen
+
+
+@pytest.mark.parametrize("missing", ["rope_type", "inv_freq"])
+def test_generic_initializer_skips_incomplete_rotary_embedding(missing):
+    from types import SimpleNamespace
+
+    class IncompleteRotaryEmbedding(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace()
+            if missing != "rope_type":
+                self.rope_type = "default"
+            if missing != "inv_freq":
+                self.register_buffer("inv_freq", torch.zeros(2))
+            self.register_buffer("original_inv_freq", torch.zeros(2))
+
+        def compute_default_rope_parameters(self, config):
+            raise AssertionError("incomplete rotary embedding must be skipped")
+
+    model = object.__new__(PreTrainedModel)
+    model.config = SimpleNamespace(initializer_range=0.02)
+    module = IncompleteRotaryEmbedding()
+
+    model._init_weights(module)
+
+    if missing != "inv_freq":
+        torch.testing.assert_close(module.inv_freq, torch.zeros(2))
+    torch.testing.assert_close(module.original_inv_freq, torch.zeros(2))
+
+
+def test_generic_initializer_updates_complete_rotary_embedding():
+    from types import SimpleNamespace
+
+    class CompleteRotaryEmbedding(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = SimpleNamespace()
+            self.rope_type = "default"
+            self.register_buffer("inv_freq", torch.zeros(2))
+            self.register_buffer("original_inv_freq", torch.zeros(2))
+
+        def compute_default_rope_parameters(self, config):
+            return torch.tensor([1.0, 2.0]), 1.0
+
+    model = object.__new__(PreTrainedModel)
+    model.config = SimpleNamespace(initializer_range=0.02)
+    module = CompleteRotaryEmbedding()
+
+    model._init_weights(module)
+
+    torch.testing.assert_close(module.inv_freq, torch.tensor([1.0, 2.0]))
+    torch.testing.assert_close(module.original_inv_freq, torch.tensor([1.0, 2.0]))
+
+
 @pytest.mark.parametrize("missing_buffer", ["query_decay", "key_decay", "diagonal_decay"])
 def test_minimax_partial_load_rebuilds_decay_from_checkpoint_slope(missing_buffer):
     config = MiniMaxConfig(
