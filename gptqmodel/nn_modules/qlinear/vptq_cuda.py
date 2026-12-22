@@ -172,7 +172,7 @@ class VPTQCudaLinear(VPTQLinear):
             self.weight_bias if self.enable_norm else None,
         )
         cache = getattr(self, "_native_half_range", None)
-        if cache is not None and cache[0] is self._codebook_range_fits_precomputed:
+        if cache is not None and cache[0] is self._codebook_bound_precomputed:
             tracked, fits = cache[1:]
             if all(tensor is former and (tensor is None or tensor._version == version)
                    for tensor, (former, version) in zip(payload, tracked)):
@@ -180,7 +180,7 @@ class VPTQCudaLinear(VPTQLinear):
         fits = self._codebook_range_fits_dtype(torch.float16)
         if not any(tensor is not None and tensor.is_inference() for tensor in payload):
             tracked = tuple((tensor, tensor._version if tensor is not None else None) for tensor in payload)
-            self._native_half_range = (self._codebook_range_fits_precomputed, tracked, fits)
+            self._native_half_range = (self._codebook_bound_precomputed, tracked, fits)
         return fits
 
     @torch.no_grad()

@@ -613,24 +613,32 @@ needed. To use multiple GPUs, launch one configuration per visible device with
 `results.json` into the PR table. Do not commit generated checkpoints or result
 files.
 
-## CPU inference when codebook sums exceed the reduction range
+## Portable inference when codebook sums exceed the rounding range
 
-The CPU Torch wrapper previously reconstructed every checkpoint in FP32.
-If adding the main and residual centroids overflowed that intermediate,
-normalization or small activations could not recover the representable answer.
-A finite FP32 reconstruction can also overflow when it is downcast to BF16
-before the dot product.
+The portable Torch wrapper previously reconstructed every checkpoint in FP32
+and then rounded the result to the codebook rounding dtype. If adding the main
+and residual centroids overflowed that intermediate, normalization or small
+activations could not recover the representable answer. A finite FP16 codebook
+sum such as `32768 + 32768 = 65536` could also become `inf` after that rounding
+even though an FP32 activation can represent it, and a finite FP32
+reconstruction can overflow when it is downcast to BF16 before the dot product.
 
-The wrapper now computes a conservative magnitude bound from packed codebooks
-and affine normalization data. Ordinary layers still reconstruct in FP32.
-When the bound exceeds the FP32 reconstruction range or the BF16 activation
-range, the CPU path reconstructs and multiplies in FP64, adds bias before
-rounding to the input dtype, and releases the reconstructed weight after
-the forward.
+The wrapper caches one conservative magnitude bound derived from the packed
+codebooks and affine normalization data. It accounts for FP32 rounding at
+each decode stage, including the centroid sum before normalization. A forward
+compares the bound with the overflow thresholds for the codebook rounding
+dtype and the activation dtype. This preserves ordinary FP32 reconstruction
+and historical codebook rounding when the bound fits.
+
+When the bound reaches an overflow threshold, the portable path reconstructs
+and multiplies in FP64 and adds bias before rounding to the input dtype.
+Accelerators where FP64 is unavailable or optional use CPU for this fallback.
+The packed operands move before reconstruction, and the result returns to the
+activation device. The reconstructed weight is released after the forward.
 
 ```mermaid
 flowchart LR
-    A[Packed centroids and normalization] --> B{Fits reconstruction and activation range}
+    A[Packed centroids and normalization] --> B{Fits FP32 arithmetic and rounding chain}
     B -->|Fits| C[Ordinary FP32 reconstruction]
     B -->|Exceeds range| D[FP64 reconstruction and linear reduction]
     C --> E[Result in input dtype]
