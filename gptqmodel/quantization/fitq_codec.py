@@ -92,10 +92,8 @@ class FITQCode:
 
 
 def _f32(bits: int) -> float:
-    # ``CODES`` calls this at import. Transformers' AWQ load imports the qlinear
-    # kernels, and with them this module, inside ``with torch.device('meta'):``,
-    # where a tensor-based ``.item()`` raises. Decode the IEEE-754 binary32
-    # pattern on the host instead; the value is bit-identical.
+    # Runs at import (CODES). Avoid torch: Transformers' AWQ loader imports this
+    # module under torch.device("meta"), where Tensor.item() raises.
     return float(struct.unpack("<f", struct.pack("<I", int(bits) & _U32))[0])
 
 

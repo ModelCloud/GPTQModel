@@ -2,7 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """FITQ codec against the normative vectors of FORMAT.md §6.8 (CC BY 4.0, Morrowmake)."""
 
+import importlib
 import json
+import struct
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,6 +37,24 @@ def test_spec_vector(vector):
         s_row = torch.tensor([int(vector["srow_f16"], 16)], dtype=torch.int16).view(torch.float16)
         w = codec.ring_values(q[:8], code, unit, s_row)
         assert [int(b) & 0xFFFFFFFF for b in w.view(torch.int32).tolist()] == vector["w_f32"]
+
+
+@pytest.mark.parametrize("bits", (0x0, 0x80000000, 0x3F800000, 0x1, 0x7F7FFFFF, 0x7F800000, 0x3C99E99B, 0x3E14F4B8))
+def test_f32_matches_torch_bit_view(bits):
+    signed = bits - (1 << 32) if bits >> 31 else bits
+    want = torch.tensor([signed], dtype=torch.int32).view(torch.float32).item()
+    assert struct.pack("<f", codec._f32(bits)) == struct.pack("<f", want)
+
+
+def test_codec_imports_under_meta_device(monkeypatch):
+    # Transformers' AWQ loader imports GPT-QModel kernels under torch.device("meta").
+    import gptqmodel.quantization as quantization
+
+    monkeypatch.setattr(quantization, "fitq_codec", codec)
+    monkeypatch.delitem(sys.modules, codec.__name__)
+    with torch.device("meta"):
+        fresh = importlib.import_module(codec.__name__)
+    assert [c.default_unit for c in fresh.CODES.values()] == [c.default_unit for c in codec.CODES.values()]
 
 
 @pytest.mark.parametrize("name", sorted(codec.CODES))
