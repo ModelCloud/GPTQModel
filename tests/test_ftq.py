@@ -438,6 +438,35 @@ def test_ftq_variable_rate_load_rejects_weight_replacement_after_forward(assign)
     torch.testing.assert_close(target(x), expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("assign", [False, True])
+@pytest.mark.parametrize(
+    ("scale_dtype", "error"),
+    [
+        pytest.param(torch.int32, "FTQ scales must be finite and nonnegative", id="nan"),
+        pytest.param(torch.int64, "dtype torch.int32", id="wrong-dtype"),
+    ],
+)
+def test_ftq_model_linear_load_rejects_invalid_scales(assign, scale_dtype, error):
+    source = FTQModelLinear(4, 65, 35, bias=False, register_buffers=False)
+    source.pack_original(nn.Linear(65, 35, bias=False))
+    state = source.state_dict()
+    invalid_scales = state["ftq_scales"].clone()
+    invalid_scales.view(torch.float32)[0] = float("nan")
+    invalid_state = {**state, "ftq_scales": invalid_scales.to(scale_dtype)}
+
+    target = FTQModelLinear(4, 65, 35, bias=False, register_buffers=True)
+    before = {name: tensor.clone() for name, tensor in target.state_dict().items()}
+    with pytest.raises(RuntimeError) as exc:
+        target.load_state_dict(invalid_state, assign=assign)
+    assert "ftq_scales" in str(exc.value)
+    assert error in str(exc.value)
+    for name, tensor in target.state_dict().items():
+        torch.testing.assert_close(tensor, before[name], rtol=0, atol=0)
+
+    target.load_state_dict(state, assign=assign)
+    torch.testing.assert_close(target.ftq_scales, source.ftq_scales, rtol=0, atol=0)
+
+
 def _build_ftq_grouped_banks(device, *, rotated, gated):
     banks = []
     for _ in range(2 if gated else 1):
@@ -988,3 +1017,34 @@ def test_ftq_forward_peak_does_not_hold_padded_columns():
     assert y.shape == (4096, out_features)
     assert y.untyped_storage().nbytes() == y.numel() * y.element_size()
     assert peak < y.nbytes * 3 // 2
+
+
+@pytest.mark.parametrize("bad_value", [1.0 + 2.0**-30, 1e300, 1e-300])
+def test_ftq_pack_original_rejects_inexact_fp64_bias(bad_value):
+    torch.manual_seed(10532)
+    linear = nn.Linear(32, 4, bias=True)
+    linear.bias = nn.Parameter(torch.full((4,), bad_value, dtype=torch.float64), requires_grad=False)
+
+    module = FTQModelLinear(4, 32, 4, bias=True, register_buffers=True)
+    before_payload = module.ftq_payload.clone()
+    before_bias = module.bias.clone()
+
+    with pytest.raises(ValueError, match="cannot be stored exactly as float32"):
+        module.pack_original(linear)
+
+    assert torch.equal(module.ftq_payload, before_payload)
+    assert torch.equal(module.bias, before_bias)
+
+
+@pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_ftq_pack_original_accepts_exact_bias(bias_dtype):
+    torch.manual_seed(10532)
+    linear = nn.Linear(32, 4, bias=True)
+    exact = torch.tensor([1.5, -0.25, 0.0, 2.0], dtype=bias_dtype)
+    linear.bias = nn.Parameter(exact, requires_grad=False)
+
+    module = FTQModelLinear(4, 32, 4, bias=True, register_buffers=False)
+    module.pack_original(linear)
+
+    assert module.bias.dtype == torch.float32
+    assert torch.equal(module.bias.to(torch.float64), exact.to(torch.float64))

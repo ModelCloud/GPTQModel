@@ -52,6 +52,11 @@ def _check_tensor(tensor, shape, dtype, name):
         raise ValueError(f"FTQ {name} must have shape {shape} and dtype {dtype}")
 
 
+def _validate_scales(scales: torch.Tensor, *, prefix: str = "FTQ") -> None:
+    if not torch.isfinite(scales).all() or (scales < 0).any():
+        raise ValueError(f"{prefix} scales must be finite and nonnegative")
+
+
 def _parse_row_bands(row_meta: torch.Tensor, padded_cols: int) -> tuple[tuple[tuple[int, int, int, float], ...], int]:
     bands = []
     offset = 0
@@ -340,8 +345,7 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         if payload.ndim != 1 or payload.dtype != torch.uint8:
             raise ValueError("FTQ payload must be a one-dimensional U8 tensor")
         _check_tensor(scales, (self._padded_rows,), (torch.float16, torch.float32)[self._scale_kind], "scales")
-        if not torch.isfinite(scales).all() or (scales < 0).any():
-            raise ValueError("FTQ scales must be finite and nonnegative")
+        _validate_scales(scales)
 
         tile_rows = self._padded_rows // 16
         self._bands = None
@@ -640,6 +644,14 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
 
     @torch.no_grad()
     def pack_original(self, linear, scales=None, zeros=None, g_idx=None, *, device=None, **kwargs):
+        bias = None
+        if linear.bias is not None:
+            source = linear.bias.detach().to(device="cpu")
+            bias = source.to(dtype=torch.float32, copy=True)
+            if not torch.equal(bias.to(torch.float64), source.to(torch.float64)):
+                raise ValueError(
+                    f"FTQModelLinear `{self.name}`: bias values cannot be stored exactly as float32."
+                )
         weight = self._weight_to_matrix(linear)
         if device is not None:
             weight = weight.to(device=device)
@@ -651,9 +663,6 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         self.register_buffer("ftq_signs_in", signs)
         self.register_buffer("ftq_payload", payload.cpu())
         self.register_buffer("ftq_scales", scales.cpu().view(torch.int32))
-        bias = (
-            linear.bias.detach().to(device="cpu", dtype=torch.float32, copy=True) if linear.bias is not None else None
-        )
         self.register_buffer("bias", bias)
 
     pack = pack_original
@@ -663,6 +672,31 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self._forward(x)
+
+    def _validate_loaded_state(self) -> None:
+        _validate_scales(self.ftq_scales.view(torch.float32))
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+    ):
+        scale_key = prefix + "ftq_scales"
+        if scale_key in state_dict:
+            scales = state_dict[scale_key]
+            try:
+                # PyTorch can cast on copy or replace the dtype on assignment.
+                _check_tensor(scales, (self._padded_rows,), torch.int32, "ftq_scales")
+                if not scales.is_meta:
+                    _validate_scales(scales.view(torch.float32))
+            except ValueError as exc:
+                error_msgs.append(f"{scale_key}: {exc}")
+                return
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+
+    def post_init(self):
+        self._validate_loaded_state()
+        super().post_init()
 
 
 @functools.lru_cache(maxsize=None)
@@ -746,8 +780,7 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
         scales = self._scales_wire.view((torch.float16, torch.float32)[self._scale_kind])
         if scales.shape != (count, self._padded_rows):
             raise ValueError("FTQ grouped scales must match the expert rows and scale width")
-        if not torch.isfinite(scales).all() or (scales < 0).any():
-            raise ValueError("FTQ grouped scales must be finite and nonnegative")
+        _validate_scales(scales, prefix="FTQ grouped")
         lut = self._lut_wire.view(torch.float16) if self._lut_kind >= 2 else self._lut_wire
         expected_lut_shape = (count, 512 if self._lut_kind & 1 else 1024, 2)
         if lut.shape != expected_lut_shape:
