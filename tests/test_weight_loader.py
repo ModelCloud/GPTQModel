@@ -354,6 +354,78 @@ def test_load_into_existing_reports_a_wholly_missing_tied_group(tmp_path):
     assert report.missing == ["embed.weight", "head.weight"]
 
 
+def _duplicate_tied_state(reference, *, distinct_head: bool):
+    state = {name: tensor.contiguous().clone() for name, tensor in reference.state_dict().items()}
+    assert "embed.weight" in state and "head.weight" in state
+    assert torch.equal(state["embed.weight"], state["head.weight"])
+    if distinct_head:
+        state["head.weight"] = state["head.weight"] + 0.5
+    return state
+
+
+@pytest.mark.parametrize("distinct_head", [False, True])
+def test_load_duplicate_tied_copies(tmp_path, distinct_head):
+    """Distinct copies stay separate; equal copies keep the declared tie."""
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    state = _duplicate_tied_state(reference, distinct_head=distinct_head)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    model = _meta_model(tie=True)
+    WeightLoader(Placement.single("cpu")).load(model, str(tmp_path))
+
+    if distinct_head:
+        assert model.head.weight is not model.embed.weight
+    else:
+        assert model.head.weight is model.embed.weight
+    torch.testing.assert_close(model.embed.weight, state["embed.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(model.head.weight, state["head.weight"], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("distinct_head", [False, True])
+def test_load_into_existing_duplicate_tied_copies(tmp_path, distinct_head):
+    """The in-place loader follows the same rule for duplicate tied copies."""
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    state = _duplicate_tied_state(reference, distinct_head=distinct_head)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    model = Tiny()
+    report = load_into_existing(model, str(tmp_path), strict=True)
+
+    assert report.missing == []
+    assert report.unexpected == []
+    if distinct_head:
+        assert model.head.weight is not model.embed.weight
+    else:
+        assert model.head.weight is model.embed.weight
+    torch.testing.assert_close(model.embed.weight, state["embed.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(model.head.weight, state["head.weight"], rtol=0, atol=0)
+
+
+def test_disk_offload_keeps_distinct_duplicate_tied_copies(tmp_path):
+    """Disk-offloaded slots compare the checkpoint copies, not the meta slots."""
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    state = _duplicate_tied_state(reference, distinct_head=True)
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+    save_file(state, str(checkpoint / "model.safetensors"), metadata={"format": "pt"})
+
+    offload_dir = tmp_path / "off"
+    placement = Placement({"": "disk>cpu"})
+    model = _meta_model(tie=True)
+    WeightLoader(placement, offload_dir=str(offload_dir)).load(model, str(checkpoint))
+
+    assert model.head.weight is not model.embed.weight
+    with open(os.path.join(offload_dir, "index.json")) as handle:
+        stored = json.load(handle)
+    assert "embed.weight" in stored and "head.weight" in stored
+
+
 def test_inplace_checkpoint_plans_skipped_and_unowned_tensors_before_reads(tmp_path, monkeypatch):
     from gptqmodel.weight_loader import reader
 

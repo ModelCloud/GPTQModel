@@ -360,6 +360,7 @@ class WeightLoader:
 
         plan: Dict[str, List[Tuple[TensorRef, str, object, torch.dtype]]] = {}
         owners: Dict[str, str] = {}
+        runtime_sources: Dict[str, Tuple[str, TensorRef]] = {}
         for source, ref in index.refs.items():
             runtime = self.key_converter(source) if self.key_converter is not None else source
             if runtime is None or runtime in self.skip or not in_scope(runtime):
@@ -369,6 +370,7 @@ class WeightLoader:
                 report.unexpected.append(runtime)
                 continue
             _validate_checkpoint_assignment(owners, runtime, ref, current)
+            runtime_sources[runtime] = (source, ref)
             storage = placement.resolve(runtime).storage
             plan.setdefault(unit_of(runtime), []).append(
                 (ref, runtime, storage, self._final_dtype(runtime, ref, current))
@@ -433,7 +435,8 @@ class WeightLoader:
             if staged_dir is not None:
                 shutil.rmtree(staged_dir, ignore_errors=True)
 
-        _retie(model, tied, set(report.loaded))
+        loaded = set(report.loaded)
+        _retie_loaded_groups(model, tied, loaded, runtime_sources)
         return report
 
     def read(
@@ -636,6 +639,112 @@ def _retie(model: nn.Module, tied: List[List[str]], preferred: Set[str]) -> None
             setattr(owner, leaf, source)
 
 
+def _checkpoint_tensors_equal(
+    first_name: str,
+    first_ref: TensorRef,
+    second_name: str,
+    second_ref: TensorRef,
+) -> Optional[bool]:
+    """Compare two checkpoint tensors through bounded slices."""
+
+    if tuple(first_ref.shape) != tuple(second_ref.shape) or first_ref.dtype != second_ref.dtype:
+        return False
+    if first_ref.path == second_ref.path and first_name == second_name:
+        return True
+    from ..utils.tied_weights import tensors_equal_in_chunks
+    from .reader import safe_open
+
+    try:
+        with safe_open(first_ref.path, framework="pt", device="cpu") as first_handle, safe_open(
+            second_ref.path, framework="pt", device="cpu"
+        ) as second_handle:
+            return tensors_equal_in_chunks(
+                first_handle.get_slice(first_name),
+                second_handle.get_slice(second_name),
+            )
+    except Exception:
+        return None
+
+
+def _loaded_tied_values_equal(model: nn.Module, names: List[str]) -> Optional[bool]:
+    """Compare loaded slots directly when they are materialized on one device."""
+
+    values = [recursive_getattr(model, name) for name in names]
+    if any(value.device.type == "meta" for value in values):
+        return None
+    first = values[0]
+    for value in values[1:]:
+        if (
+            value.device != first.device
+            or value.dtype != first.dtype
+            or tuple(value.shape) != tuple(first.shape)
+        ):
+            return None
+        if not torch.equal(first, value):
+            return False
+    return True
+
+
+def _separate_tied_group(model: nn.Module, group: List[str]) -> None:
+    """Give each member of a group its own Parameter when the group stays untied."""
+
+    first = recursive_getattr(model, group[0])
+    for name in group[1:]:
+        current = recursive_getattr(model, name)
+        if current is not first:
+            continue
+        replacement = (
+            torch.empty(current.shape, dtype=current.dtype, device="meta")
+            if current.device.type == "meta"
+            else current.detach().clone()
+        )
+        set_module_tensor_to_device(model, name, replacement.device, value=replacement)
+
+
+def _retie_loaded_groups(
+    model: nn.Module,
+    tied: List[List[str]],
+    loaded: Set[str],
+    runtime_sources: Dict[str, Tuple[str, TensorRef]],
+) -> None:
+    """Re-tie a loaded group only when the checkpoint copies agree.
+
+    A shell is tied before its checkpoint is loaded. When the checkpoint stores
+    both members of a declared tie with distinct values, loading each member
+    already separated materialized slots; re-tying here would overwrite the
+    embedding with the head and hide the difference from the post-load tie
+    check. Disk-offloaded meta slots also need to be separated explicitly.
+    """
+
+    retie: List[List[str]] = []
+    for group in tied:
+        loaded_members = [name for name in group if name in loaded]
+        if len(loaded_members) < 2:
+            retie.append(group)
+            continue
+        equal = _loaded_tied_values_equal(model, loaded_members)
+        if equal is None:
+            sources = [runtime_sources.get(name) for name in loaded_members]
+            if all(source is not None for source in sources):
+                first_name, first_ref = sources[0]
+                equal = True
+                for other_name, other_ref in sources[1:]:
+                    comparison = _checkpoint_tensors_equal(
+                        first_name, first_ref, other_name, other_ref
+                    )
+                    if comparison is None:
+                        equal = None
+                        break
+                    if not comparison:
+                        equal = False
+                        break
+        if equal is False:
+            _separate_tied_group(model, loaded_members)
+            continue
+        retie.append(group)
+    _retie(model, retie, loaded)
+
+
 def _subtree_targets(model: nn.Module, placement: Placement) -> Dict[str, Target]:
     """``module name -> Target`` for every module whose whole subtree shares one target."""
 
@@ -696,6 +805,7 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
     index = _selected_checkpoint_index(checkpoint)
     plan: Dict[str, List[str]] = {}
     runtime_names: Dict[str, str] = {}
+    runtime_sources: Dict[str, Tuple[str, TensorRef]] = {}
     owners: Dict[str, str] = {}
     for source, ref in index.refs.items():
         runtime = key_converter(source) if key_converter is not None else source
@@ -708,6 +818,7 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
         _validate_checkpoint_assignment(owners, runtime, ref, current)
         plan.setdefault(ref.path, []).append(source)
         runtime_names[source] = runtime
+        runtime_sources[runtime] = (source, ref)
 
     # A tied parameter is stored once in the checkpoint, under either member's
     # name. Loading one member re-ties the group, so the other names are not
@@ -732,6 +843,7 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
             set_module_tensor_to_device(model, runtime, device, value=value)
             report.loaded.append(runtime)
         gc.collect()
-    _retie(model, tied, set(report.loaded))
+    loaded = set(report.loaded)
+    _retie_loaded_groups(model, tied, loaded, runtime_sources)
     return report
 

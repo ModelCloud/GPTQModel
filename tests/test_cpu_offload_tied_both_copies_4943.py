@@ -6,7 +6,7 @@
 one device, but it runs in ``simple_dispatch_model``, after the checkpoint load.
 ``load_checkpoint_in_model_then_tie_weights`` calls
 ``tie_weights(missing_keys=...)`` first, and when the checkpoint stores *both*
-``lm_head.weight`` and ``model.embed_tokens.weight`` (AutoAWQ, GPTQModel <= 1.x)
+``lm_head.weight`` and ``model.token_embedding.weight`` (AutoAWQ, GPTQModel <= 1.x)
 transformers compares the two with ``torch.equal``. A map that puts one on CPU
 and the other on the accelerator made that comparison raise before any hook was
 installed.
@@ -183,7 +183,13 @@ def test_untied_checkpoint_keeps_its_own_head(checkpoints, map_name):
     inner = model.model
 
     assert torch.isfinite(_forward(model)).all()
-    assert inner.lm_head.weight is not inner.get_input_embeddings().weight
+    head = inner.lm_head.weight
+    embedding = inner.get_input_embeddings().weight
+    assert head is not embedding
+
+    source = load_file(str(checkpoints["untied_both"] / "model.safetensors"))
+    assert torch.equal(head.detach().cpu(), source["lm_head.weight"])
+    assert torch.equal(embedding.detach().cpu(), source["model.token_embedding.weight"])
 
 
 @requires_cuda
