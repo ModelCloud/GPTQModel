@@ -124,7 +124,7 @@ class Gemma4TextRouter(nn.Module):
 
     def forward(self, x):
         logits = self.proj(self.norm(x) * self.scale * self.scalar_root_size)
-        probabilities = logits.softmax(-1)
+        probabilities = logits.softmax(-1, dtype=torch.float32)
         weights, indices = probabilities.topk(self.top_k)
         weights = weights / weights.sum(-1, keepdim=True) * self.per_expert_scale[indices]
         return probabilities, weights, indices
@@ -151,7 +151,7 @@ class Gemma4TextExperts(nn.Module):
             token, slot = torch.where(top_k_index == expert)
             gate, up = F.linear(hidden_states[token], self.gate_up_proj[expert]).chunk(2, -1)
             result = F.linear(self.act_fn(gate) * up, self.down[expert])
-            out.index_add_(0, token, result * top_k_weights[token, slot, None])
+            out.index_add_(0, token, (result * top_k_weights[token, slot, None]).to(out.dtype))
         return out
 
 
