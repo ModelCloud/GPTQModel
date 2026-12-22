@@ -32,6 +32,7 @@ import torch
 
 from ..quantization.config import FITQConfig, fitq_code_name
 from ..utils.fallback import should_use_fallback
+from ..utils.kernel import resolve_kernel_config
 from ..utils.logger import setup_logger
 from ..utils.quant_metrics import relative_error_from_energies
 from ..utils.triangular import solve_triangular as _solve_triangular
@@ -125,9 +126,18 @@ def fitq_signs(n: int, seed: int, side: str) -> torch.Tensor:
 
 
 def encode_tiles(
-    targets: torch.Tensor, code: codec.FITQCode, keep: int, *, warmup: int = 16
+    targets: torch.Tensor, code: codec.FITQCode, keep: int, *, warmup: int = 16, isa: Optional[int] = None
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Encode q-domain ring targets ``[R, 256]`` -> (words int32 [R, W], q uint8 [R, 256])."""
+    """Encode q-domain ring targets ``[R, 256]`` -> (words int32 [R, W], q uint8 [R, 256]).
+
+    ``isa`` selects the CPU encoder path: ``None``/``-1`` probes the host,
+    ``0`` is scalar, ``1`` AVX2 and ``2`` AVX-512.
+    """
+
+    if isa is None:
+        isa = -1
+    elif isinstance(isa, bool) or isa not in (-1, 0, 1, 2):
+        raise ValueError("encode_tiles: `isa` must be -1, 0, 1, or 2")
 
     from ..utils.fitq import native_ops
 
@@ -157,7 +167,7 @@ def encode_tiles(
             per_parent = max(1, min(16, 4096 // keep))
             return cpu.encode(
                 targets.contiguous().to(torch.float32), code.L, code.trellis_kS, family, code.sc, code.delta,
-                code.f_bits, int(keep), per_parent, int(warmup),
+                code.f_bits, int(keep), per_parent, int(warmup), isa,
             )
     words, q = codec.encode_rings_reference(targets.to(torch.float32), code, keep=keep, warmup_steps=warmup)
     return codec.to_int32_words(words), q
@@ -173,6 +183,7 @@ def fitq_ldlq(
     keep: int,
     *,
     compensate: bool = True,
+    isa: Optional[int] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Block LDLQ in the rotated basis. Returns (streams int32 [tiles, W], decoded W~q fp32).
 
@@ -201,7 +212,7 @@ def fitq_ldlq(
         block = decoded[:, start:end]
         targets = (block / s32) / unit_t + centre
         rings = targets.reshape(tile_rows, codec.TILE_VALUES)
-        words, q = encode_tiles(rings, code, keep)
+        words, q = encode_tiles(rings, code, keep, isa=isa)
         streams[:, j] = words
         dq = ((q.reshape(rows, codec.TILE).to(torch.float32) - centre) * unit_t) * s32
         feedback = compensate and end < columns
@@ -282,6 +293,7 @@ def _proxy_scale_error(
     unit: float,
     keep: int,
     hessian_diagonal: torch.Tensor,
+    isa: Optional[int] = None,
 ) -> float:
     """Rank one ``scale_grid`` candidate with a reduced-beam encode.
 
@@ -301,6 +313,7 @@ def _proxy_scale_error(
         unit,
         probe_keep,
         compensate=factor is not None,
+        isa=isa,
     )
     delta = decoded - weight_rot
     total = 0.0
@@ -350,6 +363,7 @@ class FITQ(Tetra):
         code = self.code
         device = weight.device
         rows, columns = weight.shape
+        isa = resolve_kernel_config(qcfg).fitq_cpu_isa
         if rows % codec.TILE or columns % codec.TILE:
             raise ValueError(
                 f"FITQ: `{self.name}` has shape [{rows}, {columns}]; packed FITQ matrices need both "
@@ -487,6 +501,7 @@ class FITQ(Tetra):
                 unit,
                 keep,
                 compensate=factor is not None,
+                isa=isa,
             )
             err = hessian_error(weight_rot - decoded, hessian_metric, weight_rot)
             candidate = (err, index, gamma, s_row, streams, decoded)
@@ -524,6 +539,7 @@ class FITQ(Tetra):
                             unit,
                             keep,
                             hessian_diagonal,
+                            isa,
                         ),
                         index,
                     )

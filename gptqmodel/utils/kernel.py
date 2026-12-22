@@ -63,6 +63,7 @@ _BOOL_FIELDS = (
     "machete_offline",
     "nf12_hip_force_dot_fallback",
     "kernel_rebuild",
+    "exl3_exact_decode",
     "exl3_fp16_gemv",
     "exl3_fused_gemm",
     "gguf_native_quantized_loader",
@@ -131,6 +132,7 @@ _OPTIONAL_MIN_FLOAT_FIELDS = {
 _NVCC_COMPILE_LEVELS = frozenset({"O0", "O1", "O2", "O3", "NONE", "NOOPT", "NO_OPT", "OFF", "DISABLE", "0"})
 
 _OPTIONAL_CHOICE_FIELDS = {
+    "fitq_cpu_isa": frozenset({0, 1, 2}),
     "paro_rotate_cta_m": frozenset({4, 8, 16}),
     "paro_rotate_row_pad": frozenset({0, 2}),
 }
@@ -287,6 +289,10 @@ class KernelConfig:
 
     # EXL3 scratch, telemetry and capture. Replace ``GPTQMODEL_EXL3_*``.
     exl3_tile_batch: Optional[int] = None
+    # Grouped routed-expert decode multiplies the bit-exact fp16 codebook
+    # weights instead of their unrounded values. Replaces
+    # ``GPTQMODEL_EXL3_EXACT_DECODE``.
+    exl3_exact_decode: bool = False
     # New CUDA variants change summation order. Existing integer checkpoints
     # use their original GEMM by default. INT8 uses 0 (off), 1 (residual),
     # or 2 (plain).
@@ -299,6 +305,11 @@ class KernelConfig:
     exl3_capture_batch_spool: Optional[str] = None
     exl3_capture_batch_checkpoint_interval: int = 1
     exl3_capture_frontier: Optional[str] = None
+
+    # FITQ CPU encoder ISA cap. Replaces ``GPTQMODEL_FITQ_CPU_ISA``:
+    # ``None`` probes the host, 0 = scalar, 1 = AVX2, 2 = AVX-512.
+    # All three paths produce bit-identical streams and codes.
+    fitq_cpu_isa: Optional[int] = None
 
     # ROCm quantization BLAS. Replaces ``GPTQMODEL_ROCM_QUANT_BLAS``.
     rocm_quant_blas: Optional[str] = None

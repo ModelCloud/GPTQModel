@@ -153,3 +153,12 @@ def test_each_retired_env_var_warns_exactly_once(monkeypatch):
     text = "\n".join(calls)
     assert "KernelConfig.torch_streaming" in text
     assert "RuntimeConfig.cpu_workers" in text
+
+
+def test_behavior_env_switches_are_retired():
+    expected = {
+        "GPTQMODEL_EXL3_EXACT_DECODE": "KernelConfig.exl3_exact_decode",
+        "GPTQMODEL_FITQ_CPU_ISA": "KernelConfig.fitq_cpu_isa",
+    }
+    for name, replacement in expected.items():
+        assert gptqmodel._RETIRED_KERNEL_ENV_VARS.get(name) == replacement

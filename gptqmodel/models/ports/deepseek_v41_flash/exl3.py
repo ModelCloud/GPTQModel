@@ -10,7 +10,6 @@ Either fused path falls back to the per-expert loop when it cannot run.
 """
 
 import math
-import os
 import weakref
 from dataclasses import dataclass
 
@@ -24,6 +23,7 @@ from ....nn_modules.exllamav3 import ExllamaV3Linear
 from ....nn_modules.exllamav3_bf16_kernels import FP16_SAFE_AMAX, try_prescale
 from ....nn_modules.exllamav3_torch import ExllamaV3TorchLinear
 from ....utils.backend import BACKEND
+from ....utils.kernel import resolve_kernel_config
 
 
 def is_routed_projection(path):
@@ -93,12 +93,14 @@ class V41Q4NXLinear(ExllamaV3Linear):
                 or (self.trellis.is_cuda and torch.cuda.get_device_capability(self.trellis.device) < (8, 0)))
 
 
-def bind_q4nx_routing(model, paths):
+def bind_q4nx_routing(model, paths, *, kernel=None):
+    exact = bool(resolve_kernel_config(kernel).exl3_exact_decode)
     for name in {path.partition(".experts.")[0] for path in paths}:
         layer = model.get_submodule(name)
         layer._q4nx_routing = True
         layer._q4nx_forward = routed_q4nx
         layer._q4nx_tables = None
+        layer._q4nx_exact_decode = exact
 
 
 @dataclass(frozen=True)
@@ -129,7 +131,7 @@ def _routing_tables(layer, device, width):
         return False
     if all(isinstance(linear, V41Q4NXLinear) and getattr(linear, "q4nx", None) is None
            for bank in banks for linear in bank):
-        return _grouped_tables(banks, experts, device, width)
+        return _grouped_tables(banks, experts, device, width, layer._q4nx_exact_decode)
     for bank in banks:
         first = bank[0]
         if not isinstance(first, V41Q4NXLinear) or first.trellis is None:
@@ -182,14 +184,10 @@ class _GroupedTables:
     experts: tuple
     scale_versions: tuple
     width: int
+    exact: bool
 
 
-# ``GPTQMODEL_EXL3_EXACT_DECODE=1`` makes the grouped decode kernels multiply the
-# bit-exact fp16 codebook weights instead of the unrounded codebook values.
-_EXACT_DECODE = os.environ.get("GPTQMODEL_EXL3_EXACT_DECODE", "0") == "1"
-
-
-def _grouped_tables(banks, experts, device, width):
+def _grouped_tables(banks, experts, device, width, exact):
     """Pointer tables for standard-codebook (3inst / mcg / mul1) routed experts."""
 
     from ....exllamav3.moe_grouped import build_grouped_experts
@@ -202,7 +200,7 @@ def _grouped_tables(banks, experts, device, width):
         return False
     versions = tuple((linear.suh, linear.suh._version) for bank in banks for linear in bank
                      if not linear.suh.is_inference())
-    return _GroupedTables(grouped, experts, versions, width)
+    return _GroupedTables(grouped, experts, versions, width, exact)
 
 
 def _routed_grouped(tables, x, indices, weights, limit, activation_bound):
@@ -212,7 +210,7 @@ def _routed_grouped(tables, x, indices, weights, limit, activation_bound):
         return None
     return grouped_experts_forward(
         tables.grouped, x, indices, weights, limit=limit, activation_bound=activation_bound,
-        exact=_EXACT_DECODE,
+        exact=tables.exact,
     )
 
 
