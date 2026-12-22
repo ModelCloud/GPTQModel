@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import functools
 import os
-from collections.abc import Mapping
-from contextlib import contextmanager
+from collections.abc import Iterable, Mapping
+from contextlib import ExitStack, contextmanager
 from typing import Dict, List, Optional, Union
 
 import torch
@@ -32,7 +32,6 @@ from ..utils.host import to_cpu
 from .device import DeviceLike, find_device, normalize_device, send_to_device
 from .store import OffloadedWeightsLoader, PrefixedDataset, offload_state_dict
 from .tensors import (
-    get_non_persistent_buffers,
     named_module_tensors,
     recursive_getattr,
     set_module_tensor_to_device,
@@ -280,6 +279,7 @@ class AlignDevicesHook(ModuleHook):
         self.tied_params_names = set()
         self.tied_params_map = tied_params_map
         self.tied_pointers_to_remove = set()
+        self._weights_aligned = False
 
     def __repr__(self):
         return (
@@ -314,7 +314,13 @@ class AlignDevicesHook(ModuleHook):
                 name: to_cpu(tensor)
                 for name, tensor in self._tensors(module, include_buffers=self.offload_buffers)
             }
+        resident_buffers = dict(module.named_buffers(recurse=self.place_submodules))
         for name, _ in self._tensors(module, include_buffers=self.offload_buffers, remove_non_persistent=True):
+            # The checkpoint loader can leave a buffer resident when it
+            # stores only parameters. Keep the value if there is no backing.
+            if name in resident_buffers and name not in self.weights_map:
+                continue
+            resident_buffers.pop(name, None)
             if (
                 self.tied_params_map is not None
                 and recursive_getattr(module, name).data_ptr() in self.tied_params_map
@@ -323,11 +329,7 @@ class AlignDevicesHook(ModuleHook):
             set_module_tensor_to_device(module, name, "meta")
 
         if self.execution_device is not None:
-            if self.offload_buffers:
-                resident = get_non_persistent_buffers(module, recurse=self.place_submodules)
-            else:
-                resident = [name for name, _ in module.named_buffers(recurse=self.place_submodules)]
-            for name in resident:
+            for name in resident_buffers:
                 set_module_tensor_to_device(
                     module, name, self.execution_device, tied_params_map=self.tied_params_map
                 )
@@ -373,7 +375,7 @@ class AlignDevicesHook(ModuleHook):
     def pre_forward(self, module, *args, **kwargs):
         if self.io_same_device:
             self.input_device = find_device([args, kwargs])
-        if self.offload:
+        if self.offload and not self._weights_aligned:
             self._onload_weights(module)
         return (
             send_to_device(args, self.execution_device),
@@ -381,11 +383,33 @@ class AlignDevicesHook(ModuleHook):
         )
 
     def post_forward(self, module, output):
-        if self.offload:
+        if self.offload and not self._weights_aligned:
             self._offload_weights(module)
         if self.io_same_device and self.input_device is not None:
             output = send_to_device(output, self.input_device, skip_keys=self.skip_keys)
         return output
+
+    def _use_execution_device(self, execution_device: torch.device, cleanup: ExitStack):
+        cleanup.callback(setattr, self, "execution_device", self.execution_device)
+        self.execution_device = execution_device
+
+    def _align_weights(self, module: nn.Module, execution_device: Optional[torch.device], cleanup: ExitStack):
+        if execution_device is not None:
+            self._use_execution_device(execution_device, cleanup)
+
+        if not self._weights_aligned:
+            # Register cleanup before the store read, which may fail after
+            # materializing only some tensors.
+            cleanup.callback(self._offload_weights, module)
+            self._onload_weights(module)
+            cleanup.callback(setattr, self, "_weights_aligned", False)
+            self._weights_aligned = True
+
+        if execution_device is not None:
+            # A nested scope can change devices, and resident buffers have
+            # no store entry to move them during onload.
+            tensors = ((name, tensor) for name, tensor in self._tensors(module) if not tensor.is_meta)
+            _move_tensors_temporarily(module, tensors, execution_device, cleanup)
 
     def detach_hook(self, module):
         if self.offload:
@@ -637,39 +661,62 @@ def has_offloaded_params(module: nn.Module) -> bool:
     return isinstance(hook, AlignDevicesHook) and bool(hook.offload)
 
 
+def _move_tensors_temporarily(
+    module: nn.Module,
+    tensors: Iterable[tuple[str, torch.Tensor]],
+    execution_device: torch.device,
+    cleanup: ExitStack,
+) -> None:
+    for name, tensor in tensors:
+        if tensor.device != execution_device:
+            set_module_tensor_to_device(module, name, execution_device)
+            cleanup.callback(set_module_tensor_to_device, module, name, tensor.device)
+
+
 @contextmanager
 def align_module_device(module: nn.Module, execution_device: Optional[DeviceLike] = None):
-    """Temporarily materialize an offloaded module subtree (or move a resident one).
+    """Keep a subtree's offloaded weights materialized within the context.
 
-    ``WeightLoader.dispatch`` puts a hook on every tensor-owning module in an
-    offloaded subtree. Aligning a parent therefore has to onload those
-    descendant hooks as well as the parent's own hook.
+    Resident modules retain their placement, except for direct parameters of
+    the requested module when an explicit execution device is given.
     """
 
-    offloaded = []
-    direct_devices = {}
-    try:
-        for submodule in module.modules():
-            if not has_offloaded_params(submodule):
-                continue
-            hook = submodule._hf_hook
-            original = hook.execution_device
-            offloaded.append((submodule, hook, original))
-            if execution_device is not None:
-                hook.execution_device = execution_device
-            hook.pre_forward(submodule)
+    if execution_device is not None:
+        execution_device = normalize_device(execution_device)
+        if execution_device == "disk" or execution_device.type == "meta":
+            raise ValueError("align_module_device requires a device with tensor storage.")
 
-        if execution_device is not None and not has_offloaded_params(module):
-            for name, param in module.named_parameters(recurse=False):
-                direct_devices[name] = param.device
-                set_module_tensor_to_device(module, name, execution_device)
+    with ExitStack() as cleanup:
+        offloaded_paths = set()
+        input_hooks = []
+        for path, submodule in module.named_modules():
+            for hook in iter_hooks(module_hook(submodule)):
+                if not isinstance(hook, AlignDevicesHook):
+                    continue
+                if hook.offload:
+                    hook._align_weights(submodule, execution_device, cleanup)
+                    offloaded_paths.add(path)
+                elif (
+                    execution_device is not None
+                    and hook.execution_device is not None
+                    and not hook.place_submodules
+                    and next(named_module_tensors(submodule), None) is None
+                ):
+                    input_hooks.append((path, hook))
+
+        if execution_device is not None:
+            # A tensorless dispatch boundary also moves inputs used directly
+            # by the block (for example a residual), outside its weight hooks.
+            offload_ancestors = set(offloaded_paths)
+            for path in offloaded_paths:
+                while path:
+                    path = path.rpartition(".")[0]
+                    if path in offload_ancestors:
+                        break
+                    offload_ancestors.add(path)
+            for path, hook in input_hooks:
+                if path in offload_ancestors:
+                    hook._use_execution_device(execution_device, cleanup)
+            if "" not in offloaded_paths:
+                _move_tensors_temporarily(module, module.named_parameters(recurse=False), execution_device, cleanup)
         yield
-    finally:
-        for name, device in direct_devices.items():
-            set_module_tensor_to_device(module, name, device)
-        for submodule, hook, original in reversed(offloaded):
-            try:
-                hook.post_forward(submodule, None)
-            finally:
-                if execution_device is not None:
-                    hook.execution_device = original
