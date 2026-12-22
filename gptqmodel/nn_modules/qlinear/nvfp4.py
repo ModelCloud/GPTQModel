@@ -7,10 +7,9 @@ holds one E4M3 code byte per 16-value block, and ``weight_scale_2`` is the
 per-tensor multiplier. A block's effective scale is
 ``e4m3_value(weight_scale) * weight_scale_2``.
 
-The forward decodes output-channel tiles to FP32, multiplies them, and adds the
-bias before the single cast to the activation dtype. Decoded weights are
-local to one tile and are never cached, which keeps the persistent module in
-its packed representation.
+The portable forward decodes output-channel tiles to FP32 or FP64 and adds
+the bias after the product and before rounding to the activation dtype.
+Decoded weights are local to one tile and are never cached.
 """
 
 from __future__ import annotations
@@ -38,6 +37,24 @@ from ._compile_support import COMPILE_LEVEL
 # projection would be hundreds of MiB, so the forward decodes output-channel
 # tiles and releases each one after its own product.
 _DECODE_TILE_BYTES = 64 * 1024 * 1024
+
+
+class _RoundFP64ToHalf(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, value, dtype):
+        # Torch can convert FP64 to half through FP32. Use round-to-odd for
+        # that intermediate so an inexact FP32 result cannot turn into a
+        # midpoint for the final round-to-nearest-even conversion.
+        intermediate = value.float()
+        bits = intermediate.view(torch.int32)
+        inexact_even = value.isfinite() & (value != intermediate) & ((bits & 1) == 0)
+        step = torch.where(intermediate.abs() > value.abs(), -1, 1).to(torch.int32)
+        odd_bits = torch.where(inexact_even, bits + step, bits)
+        return odd_bits.view(torch.float32).to(dtype)
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        return grad_output.to(torch.float64), None
 
 
 class NVFP4Linear(WeightOnlyQuantLinear):
@@ -303,7 +320,12 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             return x.new_empty((*x.shape[:-1], self.out_features))
         if x.numel() == 0:
             return self.empty_linear_output(x, (self.weight_scale_2, bias))
-        compute_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+        compute_dtype = (
+            torch.float64
+            if x.dtype == torch.float64
+            or (bias is not None and bias.dtype == torch.float64)
+            else torch.float32
+        )
         with torch.autocast(device_type=x.device.type, enabled=False):
             output = self._tiled_product(x, bias, compute_dtype)
             # A product above FP32 range may return to range after the bias.
@@ -320,6 +342,8 @@ class NVFP4Linear(WeightOnlyQuantLinear):
                     )
                 elif not bool(torch.isfinite(output).all()):
                     output = self._tiled_product(x, bias, torch.float64)
+        if output.dtype == torch.float64 and x.dtype in (torch.float16, torch.bfloat16):
+            return _RoundFP64ToHalf.apply(output, x.dtype)
         return output.to(x.dtype)
 
     def _needs_differentiable_forward(self, x: torch.Tensor) -> bool:
@@ -352,7 +376,13 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             return False
         if self.weight_scale_2.device != x.device:
             return False
-        return self.bias is None or self.bias.device == x.device
+        if self.bias is None:
+            return True
+        return (
+            self.bias.device == x.device
+            and self.bias.dtype
+            in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+        )
 
     def _fused_forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run the fused decode GEMM; the packed weight is never materialized."""
