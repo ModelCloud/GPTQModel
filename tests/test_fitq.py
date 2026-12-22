@@ -14,6 +14,7 @@ from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
 from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
 from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 
 
 def test_config_maps_rates_to_code_types():
@@ -75,6 +76,29 @@ def test_config_rejects_invalid_weight_error_threshold():
     for bad in (0.0, -0.1, float("inf"), float("nan")):
         with pytest.raises(ValueError):
             FITQConfig(max_weight_relative_error=bad)
+
+
+@pytest.mark.parametrize("isa", [None, 0])
+def test_kernel_config_selects_cpu_isa(monkeypatch, isa):
+    lin, x = _linear(n=32, k=64, seed=11)
+    seen = []
+    original = fitq_quant.fitq_ldlq
+
+    def record(*args, **kwargs):
+        seen.append(kwargs.get("isa"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(fitq_quant, "fitq_ldlq", record)
+    kernel = KernelConfig(fitq_cpu_isa=isa) if isa is not None else None
+    q = FITQ(lin, FITQConfig(bits=3, keep=16, scale_grid=(1.0,), kernel=kernel), bits=3)
+    q.add_batch(x)
+    previous_policy = get_kernel_config()
+    configure_kernel(KernelConfig(fitq_cpu_isa=2))
+    try:
+        q.quantize()
+    finally:
+        configure_kernel(previous_policy)
+    assert seen and set(seen) == {isa}
 
 
 def test_config_round_trips_weight_error_threshold():
@@ -474,7 +498,7 @@ def test_two_stage_scale_search_falls_back_when_proxy_loses(monkeypatch):
     monkeypatch.setattr(
         fitq_quant,
         "_proxy_scale_error",
-        lambda weight_rot, factor, s_row, code, unit, keep, hessian_diagonal: -float(
+        lambda weight_rot, factor, s_row, code, unit, keep, hessian_diagonal, isa=None: -float(
             s_row.float().mean()
         ),
     )

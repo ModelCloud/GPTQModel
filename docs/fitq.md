@@ -85,9 +85,11 @@ flowchart TD
   thread owns one `O(keep x 64)` workspace, so memory does not grow with the
   number of rings. A beam step evaluates 16 (AVX-512) or 8 (AVX2) branches
   per vector, with a scalar path elsewhere; `torch.ops.gptqmodel_fitq_cpu.isa()`
-  reports the path (0 scalar, 1 AVX2, 2 AVX-512) and
-  `GPTQMODEL_FITQ_CPU_ISA=avx2|scalar` caps it. Selection is exact: once
-  `keep` candidates exist, a branch that cannot beat the current `keep`-th
+  reports the best available path. Set
+  `FITQConfig(kernel=KernelConfig(fitq_cpu_isa=...))` to cap encoding at scalar
+  (0), AVX2 (1), or AVX-512 (2). The default (`None`) uses the best available
+  path. Direct `encode_tiles` calls accept the cap as `isa=`. Once `keep`
+  candidates exist, a branch that cannot beat the current `keep`-th
   total is rejected by one vector compare, and the per-parent best-k uses an
   insertion list or, on AVX-512 with caps up to 4, a branch-free min/max
   network. Output is bit-identical across ISA paths and thread counts. On

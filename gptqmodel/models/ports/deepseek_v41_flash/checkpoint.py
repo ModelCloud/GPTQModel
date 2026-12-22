@@ -353,5 +353,5 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     if packed_exl3:
         from .exl3 import bind_q4nx_routing
 
-        bind_q4nx_routing(model, specs)
+        bind_q4nx_routing(model, specs, kernel=kernel)
     return model.eval(), str(index_path.parent), selection
