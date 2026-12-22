@@ -9,7 +9,7 @@ import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
 from gptqmodel import FITQConfig, QuantizeConfig
-from gptqmodel.nn_modules.qlinear.fitq import FITQLinear
+from gptqmodel.nn_modules.qlinear.fitq import FITQCpuLinear, FITQCudaLinear, FITQLinear
 from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
 from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
@@ -800,18 +800,19 @@ UNSUPPORTED_FITQ_ROTATIONS = (
 )
 
 
+@pytest.mark.parametrize("layer_cls", (FITQLinear, FITQCpuLinear, FITQCudaLinear))
 @pytest.mark.parametrize(
     "in_features,out_features,field,value",
     UNSUPPORTED_FITQ_ROTATIONS,
 )
 def test_fitq_checkpoint_rejects_unsupported_rotation_blocks(
-    in_features, out_features, field, value
+    layer_cls, in_features, out_features, field, value
 ):
-    source = FITQLinear(bits=3, in_features=in_features, out_features=out_features)
+    source = layer_cls(bits=3, in_features=in_features, out_features=out_features)
     state = {key: tensor.clone() for key, tensor in source.state_dict().items()}
     state["fitq_meta"][field] = value
 
-    restored = FITQLinear(bits=3, in_features=in_features, out_features=out_features)
+    restored = layer_cls(bits=3, in_features=in_features, out_features=out_features)
     restored.load_state_dict(state)
     with pytest.raises(ValueError, match="rotation"):
         restored.post_init()
@@ -837,6 +838,8 @@ def test_fitq_first_forward_rejects_unsupported_rotation_blocks(
         (8192, 16, 4096, 1),
         (16, 256, 1, 128),
         (32, 32, 16, 16),
+        # Smaller power-of-two blocks remain valid for the portable path.
+        (128, 64, 4, 2),
     ],
 )
 def test_fitq_checkpoint_accepts_supported_rotation_blocks(
@@ -847,6 +850,7 @@ def test_fitq_checkpoint_accepts_supported_rotation_blocks(
     layer.fitq_meta[2] = rot_out
     layer.post_init()
     assert (layer.rot_in, layer.rot_out) == (rot_in, rot_out)
+    assert torch.count_nonzero(layer(torch.zeros(1, in_features))) == 0
 
 
 @pytest.mark.parametrize(
