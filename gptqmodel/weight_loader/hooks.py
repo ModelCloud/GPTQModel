@@ -639,29 +639,37 @@ def has_offloaded_params(module: nn.Module) -> bool:
 
 @contextmanager
 def align_module_device(module: nn.Module, execution_device: Optional[DeviceLike] = None):
-    """Temporarily materialize an offloaded module (or move a resident one)."""
+    """Temporarily materialize an offloaded module subtree (or move a resident one).
 
-    if has_offloaded_params(module):
-        hook = module._hf_hook
-        original = hook.execution_device
-        if execution_device is not None:
-            hook.execution_device = execution_device
-        try:
-            hook.pre_forward(module)
-            yield
-        finally:
-            hook.post_forward(module, None)
-            if execution_device is not None:
-                hook.execution_device = original
-        return
-    if execution_device is None:
-        yield
-        return
-    devices = {name: param.device for name, param in module.named_parameters(recurse=False)}
+    ``WeightLoader.dispatch`` puts a hook on every tensor-owning module in an
+    offloaded subtree. Aligning a parent therefore has to onload those
+    descendant hooks as well as the parent's own hook.
+    """
+
+    offloaded = []
+    direct_devices = {}
     try:
-        for name in devices:
-            set_module_tensor_to_device(module, name, execution_device)
+        for submodule in module.modules():
+            if not has_offloaded_params(submodule):
+                continue
+            hook = submodule._hf_hook
+            original = hook.execution_device
+            offloaded.append((submodule, hook, original))
+            if execution_device is not None:
+                hook.execution_device = execution_device
+            hook.pre_forward(submodule)
+
+        if execution_device is not None and not has_offloaded_params(module):
+            for name, param in module.named_parameters(recurse=False):
+                direct_devices[name] = param.device
+                set_module_tensor_to_device(module, name, execution_device)
         yield
     finally:
-        for name, device in devices.items():
+        for name, device in direct_devices.items():
             set_module_tensor_to_device(module, name, device)
+        for submodule, hook, original in reversed(offloaded):
+            try:
+                hook.post_forward(submodule, None)
+            finally:
+                if execution_device is not None:
+                    hook.execution_device = original

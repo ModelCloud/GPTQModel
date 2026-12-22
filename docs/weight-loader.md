@@ -311,6 +311,36 @@ flowchart TD
   transformers reads those attribute names (for example, `generate` sets
   `encoder._hf_hook.io_same_device`).
 
+#### Offloaded subtree alignment
+
+`WeightLoader.dispatch` attaches an offload hook to each tensor-owning module
+in an offloaded subtree. `align_module_device(parent, device)` therefore
+materializes every offloaded descendant, aligns the parent's resident direct
+tensors when it has no offload hook of its own, and restores the previous
+`meta` state and execution devices on exit.
+
+```mermaid
+flowchart TD
+    A["align_module_device(parent, device)"] --> B["Visit the module subtree"]
+    B --> C{"Module has an offload hook?"}
+    C -- Yes --> D["Save execution device and call hook.pre_forward"]
+    C -- No --> E["Continue to the next module"]
+    D --> E
+    E --> F{"Parent has no offload hook?"}
+    F -- Yes --> G["Move direct resident parameters to the device"]
+    F -- No --> H["Yield the materialized subtree"]
+    G --> H
+    H --> I["Context exit or exception"]
+    I --> J["Restore direct resident parameters"]
+    J --> K["Reverse hook.post_forward and restore execution devices"]
+```
+
+| Situation | Before | After |
+| --- | --- | --- |
+| `align_module_device(parent)` with offloaded descendants | Only the parent's direct hook was materialized; descendants stayed `meta` | Every offloaded descendant is materialized and restored |
+| Parent with resident direct tensors and offloaded descendants | Direct tensors moved; descendants stayed `meta` | Direct tensors move and descendants materialize |
+| Context exit | Only the parent hook was restored | Descendant hooks restore in reverse order, then execution devices restore |
+
 The offload store (`gptqmodel.weight_loader.store`) keeps the existing on-disk
 layout. `index.json` maps a name to `{"dtype", "shape"}` and `<name>.dat`
 holds the raw bytes: `bfloat16` is stored as `int16` words and `float8_*` as

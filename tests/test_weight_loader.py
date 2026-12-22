@@ -19,6 +19,7 @@ from gptqmodel.weight_loader import (
     Target,
     WeightLoader,
     add_hook_to_module,
+    align_module_device,
     cpu_offload_with_hook,
     find_tied_parameters,
     init_empty_weights,
@@ -302,6 +303,31 @@ def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
     ids = torch.randint(0, 32, (2, 5))
     torch.testing.assert_close(model(ids), reference(ids))
     assert model.layers[1].proj.weight.device.type == "meta"
+    remove_hook_from_submodules(model)
+
+
+def test_align_module_device_materializes_an_offloaded_subtree(tmp_path):
+    """Aligning a parent onloads descendant hooks and returns them to meta."""
+
+    torch.manual_seed(0)
+    reference = Tiny(tie=False)
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    model = _meta_model(tie=False)
+    loader = WeightLoader(Placement({"": "cpu", "layers.1": "disk>cpu"}), offload_dir=str(tmp_path / "off"))
+    loader.load(model, str(ckpt))
+    loader.dispatch(model)
+    block = model.layers[1]
+    assert not list(block.parameters(recurse=False))
+    assert all(param.device.type == "meta" for param in block.parameters())
+
+    with align_module_device(block, torch.device("cpu")):
+        assert all(param.device.type == "cpu" for param in block.parameters())
+        x = torch.randn(2, 16)
+        torch.testing.assert_close(block(x), reference.layers[1](x))
+
+    assert all(param.device.type == "meta" for param in block.parameters())
     remove_hook_from_submodules(model)
 
 
