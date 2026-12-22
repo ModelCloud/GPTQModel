@@ -146,6 +146,20 @@ def test_materialized_distinct_parameters_with_shared_storage_are_tied():
     assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
 
 
+def test_materialized_alias_to_another_parameter_overrides_an_untied_snapshot():
+    """A live parameter alias is authoritative even without input sharing."""
+
+    model = _TiedModel(tie_word_embeddings=True, declared=True)
+    other = nn.Embedding(8, 4)
+    model.add_module("other", other)
+    model.lm_head.weight = other.weight
+    model._gptqmodel_tied_weights_keys = {}
+
+    assert model.lm_head.weight is other.weight
+    assert model.lm_head.weight is not model.embed_tokens.weight
+    assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
 def test_materialized_independent_storage_with_untied_snapshot_stays_untied():
     """The untied snapshot remains valid when live storage is independent."""
 
