@@ -426,9 +426,10 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
     used ``find_tied_parameters`` alone and therefore missed a lazily loaded
     shell.
 
-    Real storage identity is authoritative. Composite/VLM configs commonly
-    leave a nested ``text_config.tie_word_embeddings=True`` while the loaded
-    model keeps independent input and output embeddings (for example
+    Real storage identity is authoritative for materialized parameters; the
+    load-time snapshot only governs lazy/meta shells. Composite/VLM configs
+    commonly leave a nested ``text_config.tie_word_embeddings=True`` while the
+    loaded model keeps independent input and output embeddings (for example
     Qwen3-VL), so nested config flags must not be treated as proof of tying
     (issue #4369).
 
@@ -453,18 +454,9 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
         return False
     lm_head_name = lm_head_name or getattr(gptq_model, "lm_head", "lm_head")
 
-    # The load-time snapshot is the authority on whether this checkpoint really
-    # ties the head. A lazy shell starts with `lm_head.weight is
-    # embed.weight` (one shared meta placeholder) even when the checkpoint
-    # stores a distinct head, so the identity check below must not run before
-    # the snapshot. An empty snapshot means the checkpoint leaves the head
-    # untied (#4799).
-    snapshot = lm_head_is_tied(model, lm_head_name)
-    if snapshot is not None:
-        return snapshot
-
-    # 1. Actual storage identity: the input embedding and output head are the
-    #    same parameter (or share materialized storage).
+    # 1. Live materialized storage identity is authoritative. The load-time
+    #    snapshot only resolves lazy/meta shells, where every meta tensor
+    #    reports a zero pointer and cannot establish sharing.
     try:
         input_embeddings = model.get_input_embeddings()
         output_embeddings = model.get_output_embeddings()
@@ -472,15 +464,16 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
         input_embeddings = output_embeddings = None
     input_weight = getattr(input_embeddings, "weight", None)
     output_weight = getattr(output_embeddings, "weight", None)
+    if not torch.is_tensor(output_weight):
+        head = get_module(model, key=lm_head_name)
+        output_weight = getattr(head, "weight", None)
     if torch.is_tensor(input_weight) and torch.is_tensor(output_weight):
-        if output_weight is input_weight:
-            return True
-        # Meta tensors all report data_ptr() == 0, so only compare storage for
-        # materialized parameters.
         if not (
             getattr(input_weight, "is_meta", False)
             or getattr(output_weight, "is_meta", False)
         ):
+            if output_weight is input_weight:
+                return True
             try:
                 same_storage = (
                     input_weight.untyped_storage().data_ptr()
@@ -491,6 +484,12 @@ def lm_head_quantization_is_tied(gptq_model, lm_head_name: Optional[str] = None)
                 same_storage = False
             if same_storage:
                 return True
+
+    # The load-time snapshot governs lazy/meta shells. An empty snapshot means
+    # the checkpoint leaves the head untied (#4799).
+    snapshot = lm_head_is_tied(model, lm_head_name)
+    if snapshot is not None:
+        return snapshot
 
     # 2. ``find_tied_parameters`` (materialized parameters only).
     if any(
