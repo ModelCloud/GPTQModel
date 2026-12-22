@@ -10,8 +10,8 @@ seeds a capture task for the declared MoE root (``mlp``) on *every* layer, but
 the root hook only runs on a layer that executes an expert. On a dense layer
 the seeded ``mlp`` feature therefore exists with zero elements, and
 ``awq_get_modules_for_scaling`` preferred it over the dense block's own
-captured feature. The ``post_attention_layernorm -> [mlp.gate_proj,
-mlp.up_proj]`` group was then dropped without a log line, so those projections
+captured feature. The ``post_attention_layernorm -> [mlp.gate,
+mlp.up]`` group was then dropped without a log line, so those projections
 were quantized with plain RTN inside an "AWQ" checkpoint.
 
 The same mechanism is why #4697 (a definition without lifecycle hooks silently
@@ -153,7 +153,7 @@ def _rows_by_layer_module(model) -> dict[tuple[int, str], dict]:
 
 
 def test_dense_prefix_layer_keeps_its_norm_gate_up_group(tmp_path: Path, caplog):
-    """Layer 0 is dense: its ``mlp.gate_proj/up_proj`` must keep an AWQ scale."""
+    """Layer 0 is dense: its ``mlp.gate/up`` must keep an AWQ scale."""
 
     model_dir = tmp_path / "ernie_dense_prefix"
     config, tokenizer = _build_tiny_ernie(
@@ -169,7 +169,7 @@ def test_dense_prefix_layer_keeps_its_norm_gate_up_group(tmp_path: Path, caplog)
         model = _quantize(model_dir, _calibration_rows(tokenizer))
 
     rows = _rows_by_layer_module(model)
-    for suffix in ("gate_proj", "up_proj"):
+    for suffix in ("gate", "up"):
         key = (0, f"mlp.{suffix}")
         assert key in rows, sorted(rows)
         # "not applicable" is AWQ's marker for a plain-quantized (unscaled)
@@ -177,9 +177,9 @@ def test_dense_prefix_layer_keeps_its_norm_gate_up_group(tmp_path: Path, caplog)
         assert rows[key]["loss"] != "not applicable", rows[key]
 
     # The dense layer's group is real, not a leftover from the MoE layer.
-    assert (1, "mlp.experts.0.gate_proj") in rows or (
+    assert (1, "mlp.experts.0.gate") in rows or (
         1,
-        "mlp.shared_experts.gate_proj",
+        "mlp.shared_experts.gate",
     ) in rows, sorted(rows)
 
     messages = [record.getMessage() for record in caplog.records]
@@ -216,7 +216,7 @@ def test_moe_layer_keeps_awq_without_lifecycle_hooks(tmp_path: Path, caplog):
         model = _quantize(model_dir, _calibration_rows(tokenizer))
 
     rows = _rows_by_layer_module(model)
-    for suffix in ("gate_proj", "up_proj"):
+    for suffix in ("gate", "up"):
         key = (0, f"mlp.shared_experts.{suffix}")
         assert key in rows, sorted(rows)
         assert rows[key]["loss"] != "not applicable", rows[key]
@@ -224,7 +224,7 @@ def test_moe_layer_keeps_awq_without_lifecycle_hooks(tmp_path: Path, caplog):
     routed = [
         expert
         for expert in range(config.moe_num_experts)
-        if rows[(0, f"mlp.experts.{expert}.gate_proj")]["loss"] != "not applicable"
+        if rows[(0, f"mlp.experts.{expert}.gate")]["loss"] != "not applicable"
     ]
     assert routed, "no routed expert kept an AWQ scale"
 

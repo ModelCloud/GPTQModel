@@ -37,6 +37,7 @@ class TestPackable(unittest.TestCase):
     model_id = "/monster/data/model/TinyLlama-1.1B-Chat-v1.0-GPTQ-4bit"
 
     TARGET = "model.layers.6.self_attn.v_proj"
+    RUNTIME_TARGET = "model.layers.6.self_attn.v"
 
     @classmethod
     def setUpClass(cls):
@@ -72,7 +73,7 @@ class TestPackable(unittest.TestCase):
             # repack happened. Saving goes through GPTQModel.save, not this helper.
             model = convert_gptq_v2_to_v1_format(model, model.quantize_config, self.QLINEAR_DICT[backend])
 
-        module = find_modules(model.model, [self.QLINEAR_DICT[backend]])[self.TARGET]
+        module = find_modules(model.model, [self.QLINEAR_DICT[backend]])[self.RUNTIME_TARGET]
         state_dict = module.state_dict()
         device = module.qweight.data.device
 

@@ -140,7 +140,7 @@ def test_phimoe_bypass_lifecycle_feeds_every_defused_expert():
 
     subset = {}
     for expert_index in range(_NUM_EXPERTS):
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             subset[f"mlp.experts.{expert_index}.{projection}"] = getattr(
                 experts[expert_index], projection
             )
@@ -153,7 +153,7 @@ def test_phimoe_bypass_lifecycle_feeds_every_defused_expert():
     calls = {}
     handles = []
     for expert_index in range(_NUM_EXPERTS):
-        gate = getattr(experts[expert_index], "gate_proj")
+        gate = getattr(experts[expert_index], "gate")
 
         def record(_module, _inputs, _output, index=expert_index):
             calls[index] = calls.get(index, 0) + 1

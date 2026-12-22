@@ -101,10 +101,10 @@ class TestLlama3_2DynamicSkipLayerReplay(ModelTest):
 
     def _assert_dynamic_config_targets_only_layers_0_and_2(self, cfg) -> None:
         assert cfg.dynamic == self.DYNAMIC
-        assert cfg.dynamic_get("model.layers.0.self_attn.q_proj") is not False
-        assert cfg.dynamic_get("model.layers.1.self_attn.q_proj") is False
-        assert cfg.dynamic_get("model.layers.2.self_attn.q_proj") is not False
-        assert cfg.dynamic_get("model.layers.3.self_attn.q_proj") is False
+        assert cfg.dynamic_get("model.layers.0.self_attn.q") is not False
+        assert cfg.dynamic_get("model.layers.1.self_attn.q") is False
+        assert cfg.dynamic_get("model.layers.2.self_attn.q") is not False
+        assert cfg.dynamic_get("model.layers.3.self_attn.q") is False
 
     def _assert_only_layers_0_and_2_quantized(self, model) -> None:
         quantized_layer_names = {0: [], 1: [], 2: []}

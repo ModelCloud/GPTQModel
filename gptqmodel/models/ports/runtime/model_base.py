@@ -448,22 +448,11 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
         """Dispatch each module's initializer, including nested model bases."""
         self._apply_initializers(self)
 
-    def _apply_initializers(self, model: "PreTrainedModel") -> None:
-        for child in model.children():
-            if isinstance(child, PreTrainedModel):
-                child._apply_initializers(child)
-            else:
-                self._apply_initializers_to_subtree(child, model._initialize_weights)
-        model._initialize_weights(model)
-
-    @staticmethod
-    def _apply_initializers_to_subtree(module: nn.Module, initialize) -> None:
+    def _apply_initializers(self, module: nn.Module) -> None:
+        owner = module if isinstance(module, PreTrainedModel) else self
         for child in module.children():
-            if isinstance(child, PreTrainedModel):
-                child._apply_initializers(child)
-            else:
-                PreTrainedModel._apply_initializers_to_subtree(child, initialize)
-        initialize(module)
+            owner._apply_initializers(child)
+        owner._initialize_weights(module)
 
     def _initialize_weights(self, module: nn.Module, is_custom_code: bool = True) -> None:
         if getattr(module, "_is_hf_initialized", False):

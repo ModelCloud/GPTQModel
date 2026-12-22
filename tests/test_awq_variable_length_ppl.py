@@ -201,7 +201,7 @@ def test_awq_quantize_with_batch_size_greater_than_one(tmp_path):
     save_path = tmp_path / "awq-batch-size-4"
     try:
         model.quantize(CalibrationConfig(dataset=calibration, batch_size=4))
-        quantized = model.model.model.layers[0].self_attn.q_proj
+        quantized = model.model.model.layers[0].self_attn.q
         assert isinstance(quantized, BaseQuantLinear), type(quantized)
         model.save(str(save_path))
     finally:

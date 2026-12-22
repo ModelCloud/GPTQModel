@@ -91,7 +91,7 @@ def test_forward_entries(variant, backend, inputs):
     _matches_reference(loss.reshape(1), expected[prefix + "loss"].reshape(1))
 
     model = _load(variant, backend)
-    embeds_logits = model(inputs_embeds=model.model.embed_tokens(short), use_cache=False).logits
+    embeds_logits = model(inputs_embeds=model.model.token_embedding(short), use_cache=False).logits
     _matches_reference(embeds_logits, expected[prefix + "inputs_embeds.logits"])
     _matches_reference(embeds_logits, expected[prefix + "short.logits"])
 

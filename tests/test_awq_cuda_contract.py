@@ -225,7 +225,7 @@ def test_awq_gemm_non_4bit_global_width_quantizes_with_default_backend(bits):
     packed = [
         module
         for name, module in model.model.named_modules()
-        if name.endswith("q_proj")
+        if name.endswith(".self_attn.q")
     ]
     assert packed and all(isinstance(module, AwqTorchLinear) for module in packed)
 

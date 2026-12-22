@@ -66,7 +66,7 @@ def varied_model(config=None, dtype=torch.float32, *, seed=271):
             layer.mixer.router.e_score_correction_bias = layer.mixer.router.e_score_correction_bias.float()
     with torch.no_grad():
         for name, p in model.named_parameters():
-            if name.endswith("norm.weight") or name.endswith("norm_f.weight"):
+            if name.endswith((".norm.weight", ".final_layernorm.weight")):
                 p.copy_(torch.linspace(0.65, 1.35, p.numel()).reshape_as(p))
             elif name.endswith("A_log"):
                 p.copy_(torch.linspace(-0.5, 0.5, p.numel()))
@@ -115,9 +115,9 @@ def _norm(x, weight, eps):
 
 
 def _mlp(x, module):
-    x = _linear(x, module.up_proj)
+    x = _linear(x, module.up)
     # Tiny oracle uses source relu2, not the port's activation registry.
-    return _linear(x.relu().square(), module.down_proj)
+    return _linear(x.relu().square(), module.down)
 
 
 def _moe(x, module):
@@ -188,9 +188,9 @@ def _mamba(x, module, mask=None):
 def _attention(x, module, mask=None):
     c = module.config
     batch, length = x.shape[:2]
-    q = _linear(x, module.q_proj).view(batch, length, c.num_attention_heads, module.head_dim).transpose(1, 2)
-    k = _linear(x, module.k_proj).view(batch, length, c.num_key_value_heads, module.head_dim).transpose(1, 2)
-    v = _linear(x, module.v_proj).view(batch, length, c.num_key_value_heads, module.head_dim).transpose(1, 2)
+    q = _linear(x, module.q).view(batch, length, c.num_attention_heads, module.head_dim).transpose(1, 2)
+    k = _linear(x, module.k).view(batch, length, c.num_key_value_heads, module.head_dim).transpose(1, 2)
+    v = _linear(x, module.v).view(batch, length, c.num_key_value_heads, module.head_dim).transpose(1, 2)
     k, v = [a.repeat_interleave(c.num_attention_heads // c.num_key_value_heads, 1) for a in (k, v)]
     scores = q @ k.transpose(-1, -2) / module.head_dim ** 0.5
     blocked = torch.arange(length)[None, :] > torch.arange(length)[:, None]
@@ -199,7 +199,7 @@ def _attention(x, module, mask=None):
         blocked = blocked | ~mask.bool()[:, None, None, :]
     scores = scores.masked_fill(blocked, torch.finfo(torch.float32).min)
     output = scores.softmax(-1) @ v
-    return _linear(output.transpose(1, 2).reshape(batch, length, -1), module.o_proj)
+    return _linear(output.transpose(1, 2).reshape(batch, length, -1), module.out)
 
 
 def oracle(model, ids, mask=None):
@@ -213,7 +213,7 @@ def oracle(model, ids, mask=None):
         else:
             delta = _moe(h, layer.mixer)
         x = x + delta
-    return _linear(_norm(x, model.model.norm_f.weight, model.config.layer_norm_epsilon), model.lm_head)
+    return _linear(_norm(x, model.model.final_layernorm.weight, model.config.layer_norm_epsilon), model.lm_head)
 
 
 @pytest.mark.parametrize("kv_heads,bias,latent", [(1, False, None), (2, True, 8), (4, False, 8), (4, True, None)])

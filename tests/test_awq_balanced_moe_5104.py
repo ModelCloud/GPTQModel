@@ -35,7 +35,7 @@ _NUM_LAYERS = 2
 _NUM_EXPERTS = 16
 _TOKENS_PER_ROW = 24
 _ROWS = 4
-_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+_PROJECTIONS = ("gate", "up", "down")
 _CONFIG_ARGS = {
     "num_hidden_layers": _NUM_LAYERS,
     "hidden_size": 64,

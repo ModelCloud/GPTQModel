@@ -47,10 +47,11 @@ _LAYERS = 2
 # one back to CPU before the forward, and the decode step moves it out again:
 # that second materialization is what stripped the buffers' version counters.
 _OFFLOAD_MAP = {
-    "model.embed_tokens": "cuda:0",
+    "model.token_embedding": "cuda:0",
     "model.layers.0": "cpu>cuda:0",
     "model.layers.1": "cpu>cuda:0",
     "model.norm": "cuda:0",
+    "model.rotary_emb": "cuda:0",
     "lm_head": "cuda:0",
 }
 
@@ -157,7 +158,7 @@ def test_eager_generate_keeps_version_counters_on_offloaded_layers(offloaded_gpt
 
     model = _offloaded_model(offloaded_gptq_checkpoint)
     try:
-        packed = model.model.model.layers[0].self_attn.q_proj.qweight
+        packed = model.model.model.layers[0].self_attn.q.qweight
         assert packed.device.type == "cpu"
         assert packed._version >= 0  # readable before generate()
 
@@ -172,7 +173,7 @@ def test_eager_generate_keeps_version_counters_on_offloaded_layers(offloaded_gpt
             "offload hook under inference_mode (#5099)"
         )
         # The map still offloads; the fix must not pin the layer on the accelerator.
-        assert model.model.model.layers[0].self_attn.q_proj.qweight.device.type == "cpu"
+        assert model.model.model.layers[0].self_attn.q.qweight.device.type == "cpu"
     finally:
         del model
         torch.cuda.empty_cache()

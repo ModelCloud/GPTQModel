@@ -153,7 +153,7 @@ def test_quantize_save_reload_without_activation_policy(tmp_path, monkeypatch, l
         (saved / "quantize_config.json").unlink()
         loaded = GPTQModel.load(str(saved), backend=backend, device=device, dtype=dtype)
         assert loaded.quantize_config.model_rotation == "hadamard"
-        assert loaded.model.model.layers[0].mlp.down_proj.online_full_had
+        assert loaded.model.model.layers[0].mlp.down.online_full_had
         with torch.inference_mode():
             restored_logits = loaded.model(input_ids=ids, use_cache=False).logits
         torch.testing.assert_close(restored_logits, logits, rtol=0, atol=0)

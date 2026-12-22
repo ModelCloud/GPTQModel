@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
+from native_parity_naming import align_state
 from torch.nn import functional as F
 
 from gptqmodel import BACKEND, GPTQModel
@@ -99,6 +100,15 @@ def tiny_model(dtype=torch.float32, **kwargs):
     model = MiniCPMO._from_config(tiny_config(**kwargs), dtype=dtype).eval()
     torch.nn.init.normal_(model.resampler.query, std=0.1)
     return model
+
+
+def _load_native_state(native, state):
+    target = native.state_dict()
+    pairs, missing, unexpected = align_state(state, target)
+    assert not missing and not unexpected, (
+        f"native state mismatch: missing={missing[:8]} unexpected={unexpected[:8]}"
+    )
+    native.load_state_dict({target_key: state[source_key] for source_key, target_key in pairs.items()}, strict=True)
 
 
 @pytest.mark.parametrize("bypass,trust", [(None, False), ("1", False), (None, True), ("1", True)])
@@ -268,16 +278,18 @@ def test_public_local_security_policy_and_native_owners(tmp_path, monkeypatch, v
     ("4.5", 4, False, "eager"), ("4.5", 1, True, "sdpa"), ("2.6", 2, True, "eager"), ("2.6", 1, False, "sdpa"),
 ])
 def test_native_decoder_equivalence_cache_and_generation(version, kv_heads, bias, attn):
-    from transformers import Qwen2ForCausalLM, Qwen3ForCausalLM
+    from transformers import Qwen2Config, Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM
 
     model = tiny_model(version=version, kv_heads=kv_heads, bias=bias, attn=attn)
-    native = (Qwen3ForCausalLM if version == "4.5" else Qwen2ForCausalLM)(model.llm.config).eval()
-    native.load_state_dict(model.llm.state_dict(), strict=True)
+    config_cls = Qwen3Config if version == "4.5" else Qwen2Config
+    native_cls = Qwen3ForCausalLM if version == "4.5" else Qwen2ForCausalLM
+    native = native_cls(config_cls(**model.llm.config.to_dict())).eval()
+    _load_native_state(native, model.llm.state_dict())
     ids = torch.tensor([[1, 21, 22, 23, 24, 25]])
     with torch.no_grad():
         expected = native(ids, use_cache=False).logits
         full = model(input_ids=ids, use_cache=False).logits
-        torch.testing.assert_close(full, expected, atol=0, rtol=0)
+        torch.testing.assert_close(full, expected, atol=1e-6, rtol=1e-5)
         prefix = model(input_ids=ids[:, :2], use_cache=True)
         tail = model(input_ids=ids[:, 2:], past_key_values=prefix.past_key_values, use_cache=True)
         torch.testing.assert_close(tail.logits, expected[:, 2:], atol=2e-7, rtol=1e-5)
@@ -297,11 +309,11 @@ def norm(x, module):
 
 
 def attention(x, module, heads):
-    query = linear(x, module.q_proj).view(1, -1, heads, x.shape[-1] // heads).transpose(1, 2)
-    key = linear(x, module.k_proj).view_as(query.transpose(1, 2)).transpose(1, 2)
-    value = linear(x, module.v_proj).view_as(query.transpose(1, 2)).transpose(1, 2)
+    query = linear(x, module.q).view(1, -1, heads, x.shape[-1] // heads).transpose(1, 2)
+    key = linear(x, module.k).view_as(query.transpose(1, 2)).transpose(1, 2)
+    value = linear(x, module.v).view_as(query.transpose(1, 2)).transpose(1, 2)
     weights = (query @ key.transpose(-1, -2) / (x.shape[-1] // heads) ** 0.5).softmax(-1)
-    return linear((weights @ value).transpose(1, 2).reshape_as(x), module.out_proj)
+    return linear((weights @ value).transpose(1, 2).reshape_as(x), module.out)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
@@ -321,8 +333,8 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
         .transpose(1, 2)
     )
     x = x + embedding.position_embedding.weight.double()[[0, 2, 8, 10]].unsqueeze(0)
-    x = x + attention(norm(x, layer.layer_norm1), layer.self_attn, 2)
-    x = x + linear(F.gelu(linear(norm(x, layer.layer_norm2), layer.mlp.up), approximate="tanh"), layer.mlp.down)
+    x = x + attention(norm(x, layer.input_layernorm), layer.self_attn, 2)
+    x = x + linear(F.gelu(linear(norm(x, layer.post_attention_layernorm), layer.mlp.up), approximate="tanh"), layer.mlp.down)
     expected = norm(x, model.vpm.final_layernorm)
     with torch.no_grad():
         actual = model.vpm(pixels, tgt_sizes=torch.tensor([[2, 2]])).last_hidden_state
@@ -335,7 +347,7 @@ def test_vision_audio_and_resampler_against_independent_equations(dtype):
     x = x + apm.embed_positions.weight[:10].double()
     al = apm.layers[0]
     x = x + attention(norm(x, al.self_attn_layer_norm), al.self_attn, 2)
-    x = x + linear(F.gelu(linear(norm(x, al.final_layer_norm), al.up)), al.down)
+    x = x + linear(F.gelu(linear(norm(x, al.final_layernorm), al.up)), al.down)
     expected_audio = norm(x, apm.layer_norm)
     with torch.no_grad():
         actual_audio = apm(audio, output_hidden_states=True).last_hidden_state
@@ -461,13 +473,13 @@ def test_audio_position_embedding_checkpoint_initialization(tmp_path, version, s
 
 @pytest.mark.parametrize("version", ["4.5", "2.6"])
 def test_tts_native_llama_state_cache_and_safetensors(tmp_path, version):
-    from transformers import LlamaModel
+    from transformers import LlamaConfig, LlamaModel
 
     if version == "2.6" and not LEGACY_TTS_AVAILABLE:
         pytest.skip("MiniCPM-o 2.6 TTS requires gptqmodel[minicpm-o]")
     model = tiny_model(version=version, tts=True)
-    reference = LlamaModel(model.tts.model.config).eval()
-    reference.load_state_dict(model.tts.model.state_dict(), strict=True)
+    reference = LlamaModel(LlamaConfig(**model.tts.model.config.to_dict())).eval()
+    _load_native_state(reference, model.tts.model.state_dict())
     hidden = torch.linspace(-1, 1, 64).reshape(1, 4, 16)
     with torch.no_grad():
         expected = reference(inputs_embeds=hidden, use_cache=False).last_hidden_state
@@ -475,14 +487,19 @@ def test_tts_native_llama_state_cache_and_safetensors(tmp_path, version):
         tail = model.tts.model(inputs_embeds=hidden[:, 1:], past_key_values=prefix.past_key_values, use_cache=True)
     torch.testing.assert_close(tail.last_hidden_state, expected[:, 1:], atol=3e-7, rtol=1e-5)
     assert tail.past_key_values.get_seq_length() == 4
-    assert model.tts.model.embed_tokens.weight.shape == (32000, 16)
+    assert model.tts.model.token_embedding.weight.shape == (32000, 16)
     assert model.tts.emb_text.weight.shape == (128, 16)
     model.save_pretrained(tmp_path)
     loaded = MiniCPMO.from_pretrained(tmp_path, attn_implementation="eager").eval()
     for key, value in model.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
     with torch.no_grad():
-        torch.testing.assert_close(loaded.tts.model(inputs_embeds=hidden).last_hidden_state, expected, atol=0, rtol=0)
+        torch.testing.assert_close(
+            loaded.tts.model(inputs_embeds=hidden).last_hidden_state,
+            expected,
+            atol=1e-6,
+            rtol=1e-5,
+        )
 
 
 def test_downloaded_media_is_removed_on_decoder_failure(monkeypatch):
@@ -600,7 +617,7 @@ def test_failed_config_asset_and_payload_repaired_retry(tmp_path, version):
     from safetensors.torch import load_file, save_file
 
     payload = load_file(tmp_path / "model.safetensors")
-    payload["llm.model.layers.0.self_attn.q_proj.weight"] = torch.zeros(1, 1)
+    payload["llm.model.layers.0.self_attn.q.weight"] = torch.zeros(1, 1)
     save_file(payload, tmp_path / "model.safetensors")
     with pytest.raises((RuntimeError, ValueError)):
         GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)

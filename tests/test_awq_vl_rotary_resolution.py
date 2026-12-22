@@ -245,6 +245,6 @@ def test_tiny_qwen2_vl_quantizes_with_awq_and_gptq(method, tmp_path, monkeypatch
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, sort="desc"))
 
     q_proj = model.model.get_submodule(
-        "model.language_model.layers.0.self_attn.q_proj"
+        "model.language_model.layers.0.self_attn.q"
     )
     assert not isinstance(q_proj, nn.Linear)

@@ -182,7 +182,7 @@ def test_mla_awq_quantization_completes(tmp_path: Path):
 
     modules = dict(model.model.named_modules())
     for expert_index in range(config.n_routed_experts):
-        name = f"model.layers.0.mlp.experts.{expert_index}.gate_proj"
+        name = f"model.layers.0.mlp.experts.{expert_index}.gate"
         assert isinstance(modules[name], AwqTorchLinear), name
     assert isinstance(modules["model.layers.0.self_attn.q_a_proj"], AwqTorchLinear)
     assert isinstance(modules["model.layers.0.self_attn.q_b_proj"], AwqTorchLinear)

@@ -488,7 +488,7 @@ def test_public_awq_scales_and_quantizes_only_text_linears_and_reloads(tmp_path,
     folded = ("ffn_norm", "operator_norm")
     before = {key: value.clone() for key, value in source.state_dict().items()
               if not key.startswith("model.language_model.layers.")
-              or (any(tag in key for tag in ("norm", "gate_proj", "conv.conv"))
+              or (any(tag in key for tag in ("norm", "self_attn.gate", "conv.conv"))
                   and not any(f".{tag}." in key for tag in folded))}
     norms = {key: value.clone() for key, value in source.state_dict().items()
              if key.startswith("model.language_model.layers.") and ".ffn_norm." in key}

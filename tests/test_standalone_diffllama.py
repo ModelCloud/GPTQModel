@@ -95,8 +95,7 @@ def test_switch_sdpa_and_cached_padding(packed, device):
 
 
 def test_released_schema_and_lambda_layout():
-    from transformers import DiffLlamaConfig, DiffLlamaForCausalLM
-
+    from gptqmodel.models.ports.differential import DiffLlamaConfig, DiffLlamaForCausalLM
     from gptqmodel_torch.checkpoint import _source_shapes
     from gptqmodel_torch.diffllama import StandaloneDiffLlama
 
@@ -117,7 +116,7 @@ def test_released_schema_and_lambda_layout():
     shapes, projections = _source_shapes(model)
     assert shapes == {k: tuple(v.shape) for k, v in oracle.state_dict().items()}
     assert len(projections) == 112
-    assert len(shapes) == 211 and model.lm_head.weight is model.model.embed_tokens.weight
+    assert len(shapes) == 211 and model.lm_head.weight is model.model.token_embedding.weight
     assert [v for name, v in shapes.items() if ".lambda_" in name] == [(64,)] * 64
 
 

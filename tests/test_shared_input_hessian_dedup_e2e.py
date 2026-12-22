@@ -105,26 +105,26 @@ def test_tiny_llama_dedup_matches_independent_hessians(tiny_llama_dir, monkeypat
     elections_on, weights_on, captured_on = _quantize(tiny_llama_dir, method, True, monkeypatch)
     elections_off, weights_off, captured_off = _quantize(tiny_llama_dir, method, False, monkeypatch)
 
-    qkv = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
-    gate_up = ["mlp.gate_proj", "mlp.up_proj"]
+    qkv = ["self_attn.q", "self_attn.k", "self_attn.v"]
+    gate_up = ["mlp.gate", "mlp.up"]
     expected_on = [
-        ({"self_attn.k_proj": "self_attn.q_proj", "self_attn.v_proj": "self_attn.q_proj"}, qkv),
-        ({}, ["self_attn.o_proj"]),
-        ({"mlp.up_proj": "mlp.gate_proj"}, gate_up),
-        ({}, ["mlp.down_proj"]),
+        ({"self_attn.k": "self_attn.q", "self_attn.v": "self_attn.q"}, qkv),
+        ({}, ["self_attn.out"]),
+        ({"mlp.up": "mlp.gate"}, gate_up),
+        ({}, ["mlp.down"]),
     ] * 2
     assert elections_on == expected_on
     assert elections_off == [({}, names) for _, names in expected_on]
 
     # Followers never ran their own capture hook; leaders and singletons captured every batch.
     for full_name, count in captured_on.items():
-        if full_name.endswith(("k_proj", "v_proj", "up_proj")):
+        if full_name.endswith(("self_attn.k", "self_attn.v", "mlp.up")):
             assert count == 0, full_name
         else:
             assert count == captured_off[full_name] > 0, full_name
 
     # k_proj/v_proj have a narrower output than q_proj (GQA) yet share q_proj's Hessian.
-    assert weights_on["model.layers.0.self_attn.k_proj"].shape[0] < weights_on["model.layers.0.self_attn.q_proj"].shape[0]
+    assert weights_on["model.layers.0.self_attn.k"].shape[0] < weights_on["model.layers.0.self_attn.q"].shape[0]
 
     assert weights_on.keys() == weights_off.keys()
     assert len(weights_on) == 14

@@ -115,9 +115,24 @@ def test_public_load_local_model_and_tokenizer(tmp_path, monkeypatch, trust, byp
     with torch.inference_mode():
         torch.testing.assert_close(loaded.model(ids).logits, expected(ids).logits, rtol=0, atol=0)
     assert set(loaded.model.state_dict()) == set(expected.state_dict())
-    assert loaded.module_plan().find("self_attn.q_proj").quantize
+    assert loaded.module_plan().find("self_attn.q").quantize
     assert loaded.tokenizer is not None
     assert not marker.exists()
+
+
+def _released_qwen2_key(name):
+    for runtime, released in (
+        (".token_embedding.", ".embed_tokens."),
+        (".self_attn.q.", ".self_attn.q_proj."),
+        (".self_attn.k.", ".self_attn.k_proj."),
+        (".self_attn.v.", ".self_attn.v_proj."),
+        (".self_attn.out.", ".self_attn.o_proj."),
+        (".mlp.gate.", ".mlp.gate_proj."),
+        (".mlp.up.", ".mlp.up_proj."),
+        (".mlp.down.", ".mlp.down_proj."),
+    ):
+        name = name.replace(runtime, released)
+    return name
 
 
 def _norm(x, weight, eps):
@@ -133,9 +148,9 @@ def _attention(x, state, prefix, config, mask, positions):
     batch, seq, _ = x.shape
     heads, kv = config.num_attention_heads, config.num_key_value_heads
     dim = getattr(config, "head_dim", config.hidden_size // heads)
-    q = _linear(x, state, prefix + ".q_proj").view(batch, seq, heads, dim).transpose(1, 2)
-    k = _linear(x, state, prefix + ".k_proj").view(batch, seq, kv, dim).transpose(1, 2)
-    v = _linear(x, state, prefix + ".v_proj").view(batch, seq, kv, dim).transpose(1, 2)
+    q = _linear(x, state, prefix + ".q").view(batch, seq, heads, dim).transpose(1, 2)
+    k = _linear(x, state, prefix + ".k").view(batch, seq, kv, dim).transpose(1, 2)
+    v = _linear(x, state, prefix + ".v").view(batch, seq, kv, dim).transpose(1, 2)
     theta = config.rope_parameters["rope_theta"]
     freq = positions.double().unsqueeze(-1) / theta ** (torch.arange(0, dim, 2).double() / dim)
     angles = torch.cat([freq, freq], -1).unsqueeze(1)
@@ -150,18 +165,18 @@ def _attention(x, state, prefix, config, mask, positions):
     allowed = torch.ones(seq, seq, dtype=torch.bool).tril()[None, None] & mask[:, None, None, :].bool()
     scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
     y = (scores.softmax(-1) @ v).transpose(1, 2).reshape(batch, seq, heads * dim)
-    return _linear(y, state, prefix + ".o_proj")
+    return _linear(y, state, prefix + ".out")
 
 
 def _mlp(x, state, prefix):
-    return _linear(F.silu(_linear(x, state, prefix + ".gate_proj")) * _linear(x, state, prefix + ".up_proj"),
-                   state, prefix + ".down_proj")
+    return _linear(F.silu(_linear(x, state, prefix + ".gate")) * _linear(x, state, prefix + ".up"),
+                   state, prefix + ".down")
 
 
 def independent_logits(model, ids, mask, positions):
     """Double precision equations, with no native Qwen2 forward helpers."""
     state, config = model.state_dict(), model.config
-    x = F.embedding(ids, state["model.embed_tokens.weight"].double())
+    x = F.embedding(ids, state["model.token_embedding.weight"].double())
     for index in range(config.num_hidden_layers):
         prefix = f"model.layers.{index}"
         y = _norm(x, state[prefix + ".input_layernorm.weight"], config.rms_norm_eps)
@@ -209,7 +224,10 @@ def test_native_qwen_parity_generation_cache_and_mtp_isolation(implementation, k
     config = Qwen2Config.from_dict(model.config.to_dict())
     config._attn_implementation = implementation
     reference = Qwen2ForCausalLM(config).to(dtype).eval()
-    native_state = {k: v for k, v in model.state_dict().items() if not k.startswith("model.mtp_layers.")}
+    native_state = {
+        _released_qwen2_key(k): v for k, v in model.state_dict().items()
+        if not k.startswith("model.mtp_layers.")
+    }
     reference.load_state_dict(native_state, strict=True)
     ids = torch.tensor([[4, 5, 6, 7, 8, 9], [5, 6, 7, 8, 9, 10]])
     mask = torch.ones_like(ids)
@@ -324,8 +342,8 @@ def test_public_awq_scales_packs_every_decoder_and_preserves_dense_mtp(tmp_path,
     )
     packed = {name for name, module in model.model.named_modules() if isinstance(module, AwqTorchLinear)}
     assert packed == {f"model.layers.{i}.{name}" for i in range(2) for name in [
-        "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-        "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+        "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+        "mlp.gate", "mlp.up", "mlp.down",
     ]}
     assert len(packed) == 14
     assert all(module.qweight.dtype == torch.int32 for module in model.model.modules()
@@ -390,7 +408,10 @@ def test_optional_native_sliding_window_layout_cache_continuation(implementation
     config = Qwen2Config.from_dict(model.config.to_dict())
     config._attn_implementation = implementation
     reference = Qwen2ForCausalLM(config).eval()
-    reference.load_state_dict({k: v for k, v in model.state_dict().items() if not k.startswith("model.mtp_layers.")})
+    reference.load_state_dict({
+        _released_qwen2_key(k): v for k, v in model.state_dict().items()
+        if not k.startswith("model.mtp_layers.")
+    })
     ids = torch.tensor([[4, 5, 6, 7, 8, 9]])
     with torch.inference_mode():
         full = model(ids).logits

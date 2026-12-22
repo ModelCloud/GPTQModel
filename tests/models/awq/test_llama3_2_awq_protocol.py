@@ -152,10 +152,10 @@ class _BaseLlama3_2AWQProtocol(ModelTest):
         assert len(cfg.dynamic) == 1
         (exclusion,) = cfg.dynamic
         assert exclusion.startswith("-:"), exclusion
-        assert cfg.dynamic_get("model.layers.1.self_attn.q_proj") is False
-        assert cfg.dynamic_get("model.layers.32.mlp.up_proj") is False
-        assert cfg.dynamic_get("model.layers.0.self_attn.q_proj") is not False
-        assert cfg.dynamic_get("model.layers.33.mlp.up_proj") is not False
+        assert cfg.dynamic_get("model.layers.1.self_attn.q") is False
+        assert cfg.dynamic_get("model.layers.32.mlp.up") is False
+        assert cfg.dynamic_get("model.layers.0.self_attn.q") is not False
+        assert cfg.dynamic_get("model.layers.33.mlp.up") is not False
 
     def _assert_only_first_layer_quantized(self, model):
         layer0_quantized = []

@@ -477,7 +477,7 @@ def test_awq_scale_folds_are_neutral_on_every_decoder_layer_type(definition, con
         return model.llm(input_ids=ids, use_cache=False).logits
 
     experts = [f"mlp.experts.{index}" for index in range(3)]
-    routed = [f"{expert}.{proj}" for expert in experts for proj in ("gate_proj", "up_proj")]
+    routed = [f"{expert}.{proj}" for expert in experts for proj in ("gate", "up")]
     for index, layer in enumerate(model.llm.model.layers):
         checked = assert_awq_folds_neutral(definition, model, layer, forward)
         groups = {source: (targets, consumers) for source, targets, consumers in checked}
@@ -488,21 +488,21 @@ def test_awq_scale_folds_are_neutral_on_every_decoder_layer_type(definition, con
             # `out_proj` reads a gated RMSNorm output, which cannot absorb a scale.
             assert not any(source.startswith("linear_attn.") for source in groups)
         else:
-            assert groups["input_layernorm"][0] == ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"]
-            # o_proj reads the value width only without grouped KV heads.
-            assert ("self_attn.v_proj" in groups) == (kv == 4)
+            assert groups["input_layernorm"][0] == ["self_attn.q", "self_attn.k", "self_attn.v"]
+            # `out` reads the value width only without grouped KV heads.
+            assert ("self_attn.v" in groups) == (kv == 4)
             if kv == 4:
-                assert groups["self_attn.v_proj"][0] == ["self_attn.o_proj"]
+                assert groups["self_attn.v"][0] == ["self_attn.out"]
         targets, consumers = groups["post_attention_layernorm"]
         if config_class is Ovis2_6_Next_Config:
-            assert targets == ["mlp.shared_expert.gate_proj", "mlp.shared_expert.up_proj", *routed]
-            assert consumers == ["mlp.gate", "mlp.shared_expert_gate"]
-            assert groups["mlp.shared_expert.up_proj"][0] == ["mlp.shared_expert.down_proj"]
+            assert targets == ["mlp.shared_expert.gate", "mlp.shared_expert.up", *routed]
+            assert consumers == ["mlp.router", "mlp.shared_expert_gate"]
+            assert groups["mlp.shared_expert.up"][0] == ["mlp.shared_expert.down"]
         else:
             assert targets == routed
-            assert consumers == ["mlp.gate"]
+            assert consumers == ["mlp.router"]
         for expert in experts:
-            assert groups[f"{expert}.up_proj"][0] == [f"{expert}.down_proj"]
+            assert groups[f"{expert}.up"][0] == [f"{expert}.down"]
 
 
 @pytest.mark.parametrize("definition,config_class", CASES)
@@ -679,10 +679,10 @@ def visual_oracle(model, patches, grids):
                 config.layer_norm_eps,
             )
 
-        z = norm(x, "layer_norm1")
+        z = norm(x, "input_layernorm")
         query, key, value = [
             linear(z, root + ".self_attn." + name).reshape(-1, heads, head_dim)
-            for name in ["q_proj", "k_proj", "v_proj"]
+            for name in ["q", "k", "v"]
         ]
         if config.use_rope:
 
@@ -700,10 +700,10 @@ def visual_oracle(model, patches, grids):
         scores.masked_fill_(~same, -torch.inf)
         probabilities = scores.softmax(-1, dtype=torch.float32).to(value.dtype)
         attended = torch.einsum("hij,jhd->ihd", probabilities, value).reshape(-1, width)
-        x = x + linear(attended, root + ".self_attn.out_proj")
-        z = norm(x, "layer_norm2")
-        z = F.gelu(linear(z, root + ".mlp.fc1"), approximate="tanh")
-        x = x + linear(z, root + ".mlp.fc2")
+        x = x + linear(attended, root + ".self_attn.out")
+        z = norm(x, "post_attention_layernorm")
+        z = F.gelu(linear(z, root + ".mlp.up"), approximate="tanh")
+        x = x + linear(z, root + ".mlp.down")
     merged = x.reshape(-1, width * stride**2)
     head = model.visual_tokenizer.head
     logits = F.layer_norm(

@@ -856,7 +856,8 @@ def test_lazy_turtle_preserves_chunk_weight_converter_split_info(tmp_path):
     )
 
 
-def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path):
+@pytest.mark.parametrize("query", ["q_proj", "q"])
+def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path, query):
     reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
@@ -881,25 +882,16 @@ def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path):
         hf_conversion_map_reversed=reversed_map,
     )
 
-    assert turtle.translator._resolve_checkpoint_tensor_source(
+    query_plan = turtle.translator.plan_tensor(
         "model.layers.0.self_attn",
-        "q_proj.weight",
-    ) == (
-        "model.layers.0.attn.gqkv_proj.weight",
-        None,
-        1,
-        0,
+        f"{query}.weight",
+        phase="test",
+        kind="param",
+        target_shape=(2, 3),
     )
-
-    materialized = plan.transform_checkpoint_tensor(
-        checkpoint_tensor,
-        expert_index=None,
-        split_index=1,
-        split_dim=0,
-        expected_shape=(2, 3),
-    )
-
-    assert torch.equal(materialized, checkpoint_tensor.chunk(4, dim=0)[1])
+    assert query_plan is not None
+    materialized = plan.execute(query_plan, turtle.session)
+    torch.testing.assert_close(materialized, checkpoint_tensor[2:4], rtol=0, atol=0)
 
 
 def test_lazy_turtle_resolves_ernie_text_vision_defused_experts_from_converter(tmp_path):

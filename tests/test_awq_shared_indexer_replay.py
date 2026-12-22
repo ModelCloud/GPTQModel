@@ -391,7 +391,7 @@ def test_shared_indexer_policy_leaves_full_layers_packed(tmp_path):
 
     assert policy("model.layers.1.self_attn.q_a_proj") == {"mode": "batch"}
     assert policy("model.layers.0.self_attn.q_a_proj") == {"mode": "token_rows"}
-    assert policy("model.layers.1.mlp.gate_proj") == {"mode": "token_rows"}
+    assert policy("model.layers.1.mlp.gate") == {"mode": "token_rows"}
 
 
 @pytest.mark.parametrize(

@@ -66,11 +66,11 @@ class TestQ4BitBLAS(unittest.TestCase):
             self.assertNotEqual(param.device, torch.device("meta"))
 
         self.assertGreater(
-            torch.count_nonzero(self.model_q.model.model.decoder.layers[0].self_attn.q_proj.bias),
+            torch.count_nonzero(self.model_q.model.model.decoder.layers[0].self_attn.q.bias),
             0,
         )
         self.assertGreater(
-            torch.count_nonzero(self.model_q.model.model.decoder.layers[0].fc1.bias),
+            torch.count_nonzero(self.model_q.model.model.decoder.layers[0].up.bias),
             0,
         )
 

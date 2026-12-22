@@ -45,13 +45,13 @@ def test_openvla_module_tree_covers_llama_decoder_paths():
     assert OpenVLAQModel.rotary_embedding == "language_model.model.rotary_emb"
     assert OpenVLAQModel.extract_layers_node() == ["language_model.model.layers"]
 
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
 
 
 def test_openvla_base_modules_include_vision_stack_and_language_roots():
@@ -59,7 +59,7 @@ def test_openvla_base_modules_include_vision_stack_and_language_roots():
         def __init__(self):
             super().__init__()
             self.model = nn.Module()
-            self.model.embed_tokens = nn.Embedding(4, 4)
+            self.model.token_embedding = nn.Embedding(4, 4)
             self.model.layers = nn.ModuleList([nn.Identity()])
             self.model.norm = nn.LayerNorm(4)
             self.model.rotary_emb = nn.Identity()
@@ -76,7 +76,7 @@ def test_openvla_base_modules_include_vision_stack_and_language_roots():
 
     assert "vision_backbone" in base_modules
     assert "projector" in base_modules
-    assert "language_model.model.embed_tokens" in base_modules
+    assert "language_model.model.token_embedding" in base_modules
     assert "language_model.model.norm" in base_modules
     assert "language_model.model.rotary_emb" in base_modules
     assert "language_model.lm_head" in base_modules
@@ -87,7 +87,7 @@ def test_openvla_pre_quantize_hook_materializes_base_modules():
     model = nn.Module()
     model.language_model = nn.Module()
     model.language_model.model = nn.Module()
-    model.language_model.model.embed_tokens = nn.Embedding(4, 4)
+    model.language_model.model.token_embedding = nn.Embedding(4, 4)
     model.language_model.model.norm = nn.LayerNorm(4)
     model.language_model.model.rotary_emb = nn.Identity()
     model.vision_backbone = nn.Linear(4, 4)
@@ -108,7 +108,7 @@ def test_openvla_pre_quantize_hook_materializes_base_modules():
     qmodel.pre_quantize_generate_hook_start()
 
     assert materialized == [
-        (model.language_model.model.embed_tokens, torch.device("cpu"), "language_model.model.embed_tokens"),
+        (model.language_model.model.token_embedding, torch.device("cpu"), "language_model.model.token_embedding"),
         (model.language_model.model.norm, torch.device("cpu"), "language_model.model.norm"),
         (model.language_model.model.rotary_emb, torch.device("cpu"), "language_model.model.rotary_emb"),
         (model.vision_backbone, torch.device("cpu"), "vision_backbone"),

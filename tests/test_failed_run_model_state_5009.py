@@ -210,7 +210,7 @@ def test_failed_weight_only_run_repairs_inference_tensors(tmp_path, offload, mon
     original = WeightOnlyProcessor.quantize_module
 
     def boom(self, module, **kwargs):
-        if getattr(module, "full_name", "").endswith("layers.1.self_attn.q_proj"):
+        if getattr(module, "full_name", "").endswith("layers.1.self_attn.q"):
             raise RuntimeError("injected quantization failure")
         return original(self, module, **kwargs)
 

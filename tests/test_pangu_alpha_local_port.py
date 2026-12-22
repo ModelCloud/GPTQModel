@@ -111,20 +111,20 @@ def source_equations(state, config, ids, positions, mask=None, types=None, head_
     def heads(x):
         return x.reshape(x.shape[0], x.shape[1], config.num_heads, -1).transpose(1, 2)
 
-    hidden = F.embedding(ids, state["transformer.wte.weight"])
+    hidden = F.embedding(ids, state["transformer.token_embedding.weight"])
     hidden += F.embedding(positions, state["transformer.wpe.weight"])
     if types is not None:
-        hidden += F.embedding(types, state["transformer.wte.weight"])
+        hidden += F.embedding(types, state["transformer.token_embedding.weight"])
     query = F.embedding(positions, state["transformer.wqe.weight"])
     caches, states, probabilities = [], [], []
     for i in range(config.num_layers):
         p = f"transformer.h.{i}"
         if i == config.num_layers - 1:
-            hidden = norm(hidden, "transformer.ln_f")
+            hidden = norm(hidden, "transformer.final_layernorm")
         states.append(hidden)
-        normalized = norm(hidden, p + ".ln_1")
-        q = heads(linear(query if i == config.num_layers - 1 else normalized, p + ".attn.q_proj"))
-        k, v = (heads(linear(normalized, p + ".attn." + name)) for name in ("k_proj", "v_proj"))
+        normalized = norm(hidden, p + ".input_layernorm")
+        q = heads(linear(query if i == config.num_layers - 1 else normalized, p + ".self_attn.q"))
+        k, v = (heads(linear(normalized, p + ".self_attn." + name)) for name in ("k", "v"))
         scores = torch.einsum("bhqd,bhkd->bhqk", q, k)
         if config.scale_attn_weights:
             scores /= (config.hidden_size // config.num_heads) ** 0.5
@@ -136,10 +136,10 @@ def source_equations(state, config, ids, positions, mask=None, types=None, head_
         if head_mask is not None:
             weights = weights * head_mask[i][None, :, None, None]
         context = torch.einsum("bhqk,bhkd->bhqd", weights, v).transpose(1, 2).reshape_as(hidden)
-        hidden = hidden + linear(context, p + ".attn.c_proj")
-        mlp = linear(norm(hidden, p + ".ln_2"), p + ".mlp.c_fc")
+        hidden = hidden + linear(context, p + ".self_attn.out")
+        mlp = linear(norm(hidden, p + ".post_attention_layernorm"), p + ".mlp.up")
         mlp = F.gelu(mlp) if config.activation_function == "gelu" else F.relu(mlp)
-        hidden = hidden + linear(mlp, p + ".mlp.c_proj")
+        hidden = hidden + linear(mlp, p + ".mlp.down")
         caches.append((k, v))
         probabilities.append(weights)
     return linear(hidden, "lm_head"), caches, states + [hidden], probabilities
@@ -234,7 +234,7 @@ def test_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, tied):
             model.save_pretrained(target, safe_serialization=True)
             assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
             restored = GPTPanguForCausalLM.from_pretrained(target, dtype=dtype).eval()
-            assert (restored.lm_head.weight is restored.transformer.wte.weight) is tied
+            assert (restored.lm_head.weight is restored.transformer.token_embedding.weight) is tied
             assert restored.state_dict().keys() == model.state_dict().keys()
             for key, tensor in model.state_dict().items():
                 torch.testing.assert_close(restored.state_dict()[key], tensor, atol=0, rtol=0)
@@ -430,7 +430,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
     expected = {
         f"transformer.h.{i}.{name}"
         for i in range(layers)
-        for name in ("attn.q_proj", "attn.k_proj", "attn.v_proj", "attn.c_proj", "mlp.c_fc", "mlp.c_proj")
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out", "mlp.up", "mlp.down")
     }
     # AWQ folds the searched scales into the source norms and compensates the
     # consumer weights, so `ln_1`/`ln_2` change even though they are not
@@ -438,7 +438,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
     folded = {
         f"transformer.h.{i}.{name}"
         for i in range(layers)
-        for name in ("ln_1", "ln_2")
+        for name in ("input_layernorm", "post_attention_layernorm")
     }
     assert linears == expected
     for name, value in dense.state_dict().items():
@@ -535,17 +535,17 @@ def _pangu_edges(layer, nodes):
         (
             0,
             [
-                ("ln_1", ["attn.q_proj", "attn.k_proj", "attn.v_proj"]),
-                ("attn.v_proj", ["attn.c_proj"]),
-                ("ln_2", ["mlp.c_fc"]),
+                ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+                ("self_attn.v", ["self_attn.out"]),
+                ("post_attention_layernorm", ["mlp.up"]),
             ],
         ),
         (
             -1,
             [
-                ("ln_1", ["attn.k_proj", "attn.v_proj"]),
-                ("attn.v_proj", ["attn.c_proj"]),
-                ("ln_2", ["mlp.c_fc"]),
+                ("input_layernorm", ["self_attn.k", "self_attn.v"]),
+                ("self_attn.v", ["self_attn.out"]),
+                ("post_attention_layernorm", ["mlp.up"]),
             ],
         ),
     ],
@@ -565,7 +565,7 @@ def test_awq_declares_pangu_layer_variant_folds(layer_index, expected):
         # HF passes a real query-embedding tensor to the top block; q_proj must
         # not be in the norm fold.
         assert torch.is_tensor(kwargs.get("custom_query"))
-        assert "attn.q_proj" not in expected[0][1]
+        assert "self_attn.q" not in expected[0][1]
 
     snapshot = {name: value.clone() for name, value in layer.state_dict().items()}
     scales_list = []
@@ -605,7 +605,7 @@ def test_awq_pangu_declaration_matches_filter_oracle(layer_index):
     )
     generic = generic_provider(wrapper, layer, features, {})
     if layer is model.transformer.h[-1]:
-        q_proj = layer.attn.q_proj
+        q_proj = layer.self_attn.q
         filtered = []
         for node in generic:
             consumers = node.get("layers") or []
@@ -681,18 +681,18 @@ def test_awq_pangu_top_query_scores_declared_source_activation():
     )
 
     declaration = next(
-        fold for fold in wrapper.awq_fold_declarations(layer) if fold.source == "ln_1"
+        fold for fold in wrapper.awq_fold_declarations(layer) if fold.source == "input_layernorm"
     )
-    assert declaration.targets == ("attn.k_proj", "attn.v_proj")
+    assert declaration.targets == ("self_attn.k", "self_attn.v")
     assert torch.is_tensor(kwargs.get("custom_query"))
 
-    node = next(node for node in nodes if get_op_name(layer, node["prev_op"]) == "ln_1")
+    node = next(node for node in nodes if get_op_name(layer, node["prev_op"]) == "input_layernorm")
     assert node["_input_feature_name"] in declaration.targets
-    assert node["_input_feature_name"] == "attn.k_proj"
-    assert node["inp"] is features["attn.k_proj"]
-    assert node["inp"] is not features["attn.q_proj"]
+    assert node["_input_feature_name"] == "self_attn.k"
+    assert node["inp"] is features["self_attn.k"]
+    assert node["inp"] is not features["self_attn.q"]
     # q_proj's capture is the query embedding: a different tensor and value.
-    assert not torch.equal(features["attn.q_proj"], features["attn.k_proj"])
+    assert not torch.equal(features["self_attn.q"], features["self_attn.k"])
 
 
 def test_awq_pangu_ordinary_declaration_keeps_generic_search_input():
@@ -715,8 +715,8 @@ def test_awq_pangu_ordinary_declaration_keeps_generic_search_input():
         assert node["inp"] is original["inp"]
         assert node["inp"] is features[node["_input_feature_name"]]
 
-    ln_1 = next(node for node in nodes if get_op_name(layer, node["prev_op"]) == "ln_1")
-    assert ln_1["_input_feature_name"] == "attn.q_proj"
+    ln_1 = next(node for node in nodes if get_op_name(layer, node["prev_op"]) == "input_layernorm")
+    assert ln_1["_input_feature_name"] == "self_attn.q"
 
 
 def test_awq_scale_groups_are_neutral_for_first_and_last_block():
@@ -736,19 +736,19 @@ def test_awq_scale_groups_are_neutral_for_first_and_last_block():
 
     checked = assert_awq_folds_neutral(PanguAlphaQModel, model, layers[0], forward, tree=tree)
     assert checked == [
-        ("ln_1", ["attn.q_proj", "attn.k_proj", "attn.v_proj"], []),
-        ("attn.v_proj", ["attn.c_proj"], []),
-        ("ln_2", ["mlp.c_fc"], []),
+        ("input_layernorm", ["self_attn.q", "self_attn.k", "self_attn.v"], []),
+        ("self_attn.v", ["self_attn.out"], []),
+        ("post_attention_layernorm", ["mlp.up"], []),
     ]
 
     checked = assert_awq_folds_neutral(PanguAlphaQModel, model, layers[-1], forward, tree=tree)
     assert checked == [
-        ("ln_1", ["attn.k_proj", "attn.v_proj"], []),
-        ("attn.v_proj", ["attn.c_proj"], []),
-        ("ln_2", ["mlp.c_fc"], []),
+        ("input_layernorm", ["self_attn.k", "self_attn.v"], []),
+        ("self_attn.v", ["self_attn.out"], []),
+        ("post_attention_layernorm", ["mlp.up"], []),
     ]
-    assert all("attn.q_proj" not in targets for _, targets, _ in checked)
-    assert all(source != "mlp.c_fc" for source, _, _ in checked)
+    assert all("self_attn.q" not in targets for _, targets, _ in checked)
+    assert all(source != "mlp.up" for source, _, _ in checked)
 
 
 def test_awq_c_fc_is_not_a_neutral_fold_source():
@@ -760,10 +760,10 @@ def test_awq_c_fc_is_not_a_neutral_fold_source():
     try:
         with torch.no_grad():
             before = forward().clone()
-            width = layer.mlp.c_fc.weight.shape[0]
+            width = layer.mlp.up.weight.shape[0]
             apply_scale(
                 layer,
-                [("mlp.c_fc", ["mlp.c_proj"], torch.linspace(0.55, 1.45, width), None)],
+                [("mlp.up", ["mlp.down"], torch.linspace(0.55, 1.45, width), None)],
             )
             after = forward()
     finally:

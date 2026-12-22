@@ -144,7 +144,7 @@ def test_every_routed_expert_sees_every_calibration_batch(tmp_path: Path, monkey
     expert_names = [
         name
         for name in stats
-        if name.startswith("mlp.experts.") and name.endswith(("gate_proj", "up_proj", "down_proj"))
+        if name.startswith("mlp.experts.") and name.rsplit(".", 1)[-1] in ("gate", "up", "down")
     ]
     assert len(expert_names) == _NUM_EXPERTS * 3
 
@@ -202,9 +202,9 @@ def test_every_routed_expert_hessian_sees_every_batch(tmp_path: Path, monkeypatc
     expert_names = [
         name
         for name in batches
-        if "experts." in name and name.endswith(("gate_proj", "up_proj", "down_proj"))
+        if "experts." in name and name.rsplit(".", 1)[-1] in ("gate", "down")
     ]
-    # GPTQ quantizes the fused gate/up pair as one module named `gate_proj`, so
+    # GPTQ quantizes the fused gate/up pair as one module named `gate`, so
     # each expert contributes two Hessians, not three.
     assert len(expert_names) == _NUM_EXPERTS * 2
 

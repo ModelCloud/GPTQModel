@@ -5,7 +5,7 @@
 ``save_pretrained()`` used to redirect unconditionally to ``save_quantized()``:
 a dense wrapper raised ``ValueError: Save aborted as model is not quantized``,
 and a loaded checkpoint with requantized module replacements wrote the dense
-``model.embed_tokens.weight`` instead of the packed
+``model.token_embedding.weight`` instead of the packed
 ``qweight``/``qzeros``/``scales`` payload. ``save()`` already selected the
 writer by state; the two public names must agree.
 """
@@ -204,7 +204,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_both_save_names
     non_embedding_tensors = {
         key: value
         for key, value in source_tensors.items()
-        if not key.startswith("model.embed_tokens.")
+        if not key.startswith("model.token_embedding.")
     }
     ids = torch.tensor([[4, 5, 6, 7]])
     with torch.inference_mode():
@@ -216,8 +216,8 @@ def test_requantized_input_embedding_keeps_packed_layout_through_both_save_names
 
         keys = _saved_tensor_keys(output)
         for suffix in ("g_idx", "qweight", "qzeros", "scales"):
-            assert f"model.embed_tokens.{suffix}" in keys
-        assert "model.embed_tokens.weight" not in keys
+            assert f"model.token_embedding.{suffix}" in keys
+        assert "model.token_embedding.weight" not in keys
 
         saved_tensors = _saved_tensors(output)
         for key, tensor in non_embedding_tensors.items():

@@ -26,10 +26,12 @@ from pathlib import Path
 import pytest
 import torch
 from tokenizers import Tokenizer, models
-from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.quantization.config import GPTQConfig
 
 
@@ -106,7 +108,7 @@ def _snapshot(qmodel: LlamaQModel):
     """Return the embedding, one decoder weight and the logits, cloned."""
 
     embedding = qmodel.model.get_input_embeddings().weight.detach().clone()
-    decoder = qmodel.model.model.layers[0].mlp.down_proj.weight.detach().clone()
+    decoder = qmodel.model.model.layers[0].mlp.down.weight.detach().clone()
     with torch.no_grad():
         logits = qmodel.model(_FIXED_IDS).logits.clone()
     return embedding, decoder, logits
@@ -118,7 +120,7 @@ def _assert_snapshot_unchanged(qmodel: LlamaQModel, snapshot) -> None:
         embedding, qmodel.model.get_input_embeddings().weight
     ), "the failed call rotated the input embedding"
     assert torch.equal(
-        decoder, qmodel.model.model.layers[0].mlp.down_proj.weight
+        decoder, qmodel.model.model.layers[0].mlp.down.weight
     ), "the failed call rotated a decoder weight"
     with torch.no_grad():
         after = qmodel.model(_FIXED_IDS).logits

@@ -57,7 +57,7 @@ class TestLlama3_2_GGUF(ModelTest):
     def test_llama3_2_gguf_full_model(self):
         self.quantize_and_evaluate()
 
-        module = self.model.model.model.layers[0].self_attn.q_proj
+        module = self.model.model.model.layers[0].self_attn.q
         assert isinstance(module, GGUFTorchLinear)
         assert module.gguf_tensor_qtype == "Q4_K"
         assert hasattr(module, "qweight")
