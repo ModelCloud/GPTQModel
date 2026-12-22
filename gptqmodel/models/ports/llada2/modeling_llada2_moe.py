@@ -53,6 +53,7 @@ from ..runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_llada2_moe import LLaDA2MoeConfig
 
 
@@ -367,8 +368,8 @@ class LLaDA2MoePreTrainedModel(TypedPreTrainedModel):
         super()._init_weights(module)
         std = self.config.initializer_range
         if isinstance(module, LLaDA2MoeGate):
-            nn.init.normal_(module.weight, mean=0.0, std=std)
-            nn.init.zeros_(module.expert_bias)
+            init.normal_(module.weight, mean=0.0, std=std)
+            init.zeros_(module.expert_bias)
 
 
 class LLaDA2MoeModel(LLaDA2MoePreTrainedModel):

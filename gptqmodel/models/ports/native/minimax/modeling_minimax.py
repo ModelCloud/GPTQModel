@@ -37,6 +37,7 @@ from ..mixtral.modeling_mixtral import (
     MixtralTopKRouter,
 )
 from .configuration_minimax import MiniMaxConfig
+from ...runtime import initialization as init
 
 
 class MiniMaxCache(DynamicCache):
@@ -186,9 +187,9 @@ class MiniMaxPreTrainedModel(MixtralPreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, MiniMaxLightningAttention):
             slope = module.get_slope_rate(module.slope_rate.device)
-            module.slope_rate.copy_(slope)
+            init.copy_(module.slope_rate, slope)
             for name, value in zip(("query_decay", "key_decay", "diagonal_decay"), module.decay_factors(slope)):
-                getattr(module, name).copy_(value)
+                init.copy_(getattr(module, name), value)
 
     _can_record_outputs = {
         "hidden_states": MiniMaxDecoderLayer,

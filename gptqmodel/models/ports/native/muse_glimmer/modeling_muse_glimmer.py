@@ -32,6 +32,7 @@ from ..lfm3_vl.modeling_lfm3_vl import (
     Lfm3VlPreTrainedModel,
 )
 from .configuration_muse_glimmer import MuseGlimmerConfig, MuseGlimmerTextConfig, MuseGlimmerVisionConfig
+from ...runtime import initialization as init
 
 
 class MuseGlimmerRMSNorm(nn.Module):
@@ -125,12 +126,12 @@ class MuseGlimmerPreTrainedModel(Lfm3VlPreTrainedModel):
     def _init_weights(self, module):
         if isinstance(module, Lfm2RotaryEmbedding):
             freq, _ = module.frequencies(None, module.inv_freq.device)
-            module.inv_freq.copy_(freq)
-            module.original_inv_freq.copy_(freq)
+            init.copy_(module.inv_freq, freq)
+            init.copy_(module.original_inv_freq, freq)
         else:
             super()._init_weights(module)
         if isinstance(module, Gemma3RMSNorm):
-            module.weight.fill_(1.0)
+            init.constant_(module.weight, 1.0)
 
 
 class MuseGlimmerTextModel(MuseGlimmerPreTrainedModel):

@@ -36,6 +36,7 @@ from ..runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_nemotron_h_puzzle import NemotronHPuzzleConfig
 
 
@@ -231,8 +232,8 @@ class NemotronHPuzzlePreTrainedModel(NemotronHPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, NemotronHTopkRouter):
-            nn.init.normal_(module.weight, std=self.config.initializer_range)
-            nn.init.zeros_(module.e_score_correction_bias)
+            init.normal_(module.weight, std=self.config.initializer_range)
+            init.zeros_(module.e_score_correction_bias)
 
 
 class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):

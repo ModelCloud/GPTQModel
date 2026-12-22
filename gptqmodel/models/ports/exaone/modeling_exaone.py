@@ -38,6 +38,7 @@ from ..runtime import (
     is_exact_cache_class,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_exaone import ExaoneConfig
 
 
@@ -238,9 +239,9 @@ class ExaonePreTrainedModel(TypedPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, ExaoneRMSNorm):
-            nn.init.ones_(module.weight)
+            init.ones_(module.weight)
         elif isinstance(module, ExaoneRotaryEmbedding):
-            module.inv_freq = module.frequencies(device=module.inv_freq.device)[0]
+            init.copy_(module.inv_freq, module.frequencies(device=module.inv_freq.device)[0])
 
 
 class ExaoneModel(ExaonePreTrainedModel):

@@ -29,6 +29,7 @@ from ..runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_xverse import XverseConfig
 
 
@@ -248,22 +249,22 @@ class XversePreTrainedModel(TypedPreTrainedModel):
 
     def _init_weights(self, module):
         if isinstance(module, nn.Linear):
-            nn.init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
+            init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
             if module.bias is not None:
-                nn.init.zeros_(module.bias)
+                init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
-            nn.init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
-            if module.padding_idx is not None:
+            init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
+            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
         elif isinstance(module, XverseRMSNorm):
-            nn.init.ones_(module.weight)
+            init.ones_(module.weight)
         elif isinstance(module, XverseRotaryEmbedding):
             frequencies = 1.0 / (
                 module.config.rope_parameters["rope_theta"]
                 ** (torch.arange(0, module.dim, 2, device=module.inv_freq.device, dtype=torch.float32) / module.dim)
             )
-            module.inv_freq.copy_(frequencies)
+            init.copy_(module.inv_freq, frequencies)
 
 
 class XverseModel(XversePreTrainedModel):

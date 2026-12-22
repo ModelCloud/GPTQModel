@@ -15,6 +15,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from ..model_entry import TypedPreTrainedModel
 from ..native.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 from ..runtime import DynamicCache, GenerationMixin, deprecate_kwarg, logging
+from ..runtime import initialization as init
 from .configuration import ZDTaichu5_0_Config
 
 
@@ -65,9 +66,9 @@ class ZDTaichu5_0_ForConditionalGeneration(TypedPreTrainedModel, GenerationMixin
 
     def _init_weights(self, module):
         if isinstance(module, nn.Linear):
-            nn.init.normal_(module.weight, std=self.config.llm_config.initializer_range)
+            init.normal_(module.weight, std=self.config.llm_config.initializer_range)
             if module.bias is not None:
-                nn.init.zeros_(module.bias)
+                init.zeros_(module.bias)
 
     def get_input_embeddings(self):
         return self.language_model.get_input_embeddings()

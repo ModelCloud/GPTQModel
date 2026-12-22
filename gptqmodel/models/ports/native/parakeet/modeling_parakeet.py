@@ -24,6 +24,7 @@ from ...runtime import (
 from ..auto import NativePreTrainedModel
 from .configuration_parakeet import ParakeetCTCConfig, ParakeetEncoderConfig, ParakeetRNNTConfig, ParakeetTDTConfig
 from .generation_parakeet import ParakeetRNNTDecoderCache, ParakeetRNNTGenerationMixin, ParakeetTDTGenerationMixin
+from ...runtime import initialization as init
 
 
 @dataclass
@@ -229,11 +230,11 @@ class ParakeetPreTrainedModel(NativePreTrainedModel):
         if isinstance(module, ParakeetEncoderRelPositionalEncoding):
             width = module.inv_freq.numel() * 2
             exponent = torch.arange(0, width, 2, device=module.inv_freq.device).float() / width
-            module.inv_freq.copy_(1 / (10000**exponent))
+            init.copy_(module.inv_freq, 1 / (10000**exponent))
         if isinstance(module, ParakeetEncoderAttention):
             std = self.config.initializer_range
-            nn.init.normal_(module.bias_u, std=std)
-            nn.init.normal_(module.bias_v, std=std)
+            init.normal_(module.bias_u, std=std)
+            init.normal_(module.bias_v, std=std)
 
     def _get_subsampling_output_length(self, input_lengths):
         return self.encoder._get_subsampling_output_length(input_lengths)

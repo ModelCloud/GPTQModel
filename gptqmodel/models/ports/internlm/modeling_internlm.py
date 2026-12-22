@@ -23,6 +23,7 @@ from ..runtime import (
     can_return_tuple,
     deprecate_kwarg,
 )
+from ..runtime import initialization as init
 from .configuration_internlm import InternLMConfig
 
 
@@ -211,7 +212,7 @@ class InternLMPreTrainedModel(TypedPreTrainedModel):
     def _init_weights(self, module):
         if isinstance(module, InternLMRotaryEmbedding):
             with torch.no_grad():
-                module.inv_freq.copy_(module.initial_frequencies(device=module.inv_freq.device))
+                init.copy_(module.inv_freq, module.initial_frequencies(device=module.inv_freq.device))
         else:
             super()._init_weights(module)
 

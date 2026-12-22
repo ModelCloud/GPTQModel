@@ -19,6 +19,7 @@ from ..native.llama.modeling_llama import (
 )
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP
 from ..runtime import GradientCheckpointingLayer, use_experts_implementation
+from ..runtime import initialization as init
 
 
 class AriaTextConfig(LlamaConfig):
@@ -103,8 +104,8 @@ class AriaTextModel(LlamaPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, AriaExperts):
-            nn.init.normal_(module.fused_gate_up, std=self.config.initializer_range)
-            nn.init.normal_(module.down, std=self.config.initializer_range)
+            init.normal_(module.fused_gate_up, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
 
 
 class AriaTextForCausalLM(LlamaForCausalLM):

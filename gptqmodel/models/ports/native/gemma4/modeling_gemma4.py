@@ -207,7 +207,9 @@ class Gemma4PreTrainedModel(Gemma4UnifiedPreTrainedModel):
     @torch.no_grad()
     def _init_weights(self, module):
         if isinstance(module, Gemma4VisionRotaryEmbedding):
-            module.reset_frequencies()
+            freq = module.frequencies(module.inv_freq.device)
+            init.copy_(module.inv_freq, freq)
+            init.copy_(module.original_inv_freq, freq)
             return
         super()._init_weights(module)
         if isinstance(module, Gemma4TextRouter):
@@ -217,10 +219,10 @@ class Gemma4PreTrainedModel(Gemma4UnifiedPreTrainedModel):
             for weight in (module.gate_up_proj, module.down):
                 init.normal_(weight, std=self.config.initializer_range)
         elif isinstance(module, Gemma4AudioAttention):
-            module.softcap.fill_(module.cap)
+            init.constant_(module.softcap, module.cap)
             init.zeros_(module.per_dim_scale)
         elif isinstance(module, Gemma4AudioRelPositionalEncoding):
-            module.inv_timescales.copy_(module.timescales(module.inv_timescales.device))
+            init.copy_(module.inv_timescales, module.timescales(module.inv_timescales.device))
         elif isinstance(module, Gemma4VisionPatchEmbedder):
             init.normal_(module.position_embedding_table, std=self.config.initializer_range)
 

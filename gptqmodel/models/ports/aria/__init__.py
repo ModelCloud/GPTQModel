@@ -17,6 +17,7 @@ from ..runtime import (
     can_return_tuple,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 
 
 class AriaVisionConfig(SmolVLMVisionConfig):
@@ -112,7 +113,7 @@ class AriaModel(LlavaPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, _AriaProjector):
-            nn.init.normal_(module.query, std=self.config.initializer_range)
+            init.normal_(module.query, std=self.config.initializer_range)
 
     def get_image_features(self, pixel_values, pixel_mask=None, vision_feature_layer=None, **kwargs):
         patch_mask = None

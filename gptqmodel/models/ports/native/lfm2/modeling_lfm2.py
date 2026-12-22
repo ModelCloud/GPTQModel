@@ -26,6 +26,7 @@ from ..auto import NativePreTrainedModel
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb
 from ..liquid_config import normalize_liquid_decoder_config
 from .configuration_lfm2 import Lfm2Config
+from ...runtime import initialization as init
 
 
 def eager_attention_forward(module, q, k, v, attention_mask, scaling, dropout=0.0, **kwargs):
@@ -250,8 +251,8 @@ class Lfm2PreTrainedModel(NativePreTrainedModel):
                 prefix = label + "_" if label else ""
                 target = module.get_buffer(prefix + "inv_freq")
                 freq, _ = module.frequencies(label, target.device)
-                target.copy_(freq)
-                module.get_buffer(prefix + "original_inv_freq").copy_(freq)
+                init.copy_(target, freq)
+                init.copy_(module.get_buffer(prefix + "original_inv_freq"), freq)
         else:
             super()._init_weights(module)
 

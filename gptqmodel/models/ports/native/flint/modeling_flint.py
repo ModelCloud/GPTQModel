@@ -21,6 +21,7 @@ from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, apply_r
 from ..mixtral import modeling_mixtral as mixtral
 from ..qwen3_moe import modeling_qwen3_moe as expert
 from .configuration_flint import FlintConfig
+from ...runtime import initialization as init
 
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
@@ -136,9 +137,9 @@ class FlintPreTrainedModel(mixtral.MixtralPreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, (FlintExperts, FlintTopKRouter)):
             for param in module.parameters(recurse=False):
-                nn.init.normal_(param, std=self.config.initializer_range)
+                init.normal_(param, std=self.config.initializer_range)
         if isinstance(module, FlintAttention):
-            nn.init.normal_(module.sinks, std=self.config.initializer_range)
+            init.normal_(module.sinks, std=self.config.initializer_range)
 
 
 class FlintRotaryEmbedding(LlamaRotaryEmbedding):

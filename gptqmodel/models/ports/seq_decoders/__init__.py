@@ -23,6 +23,7 @@ from ..runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 from ..xglm import XGLMDecoderLayer
 from .configuration import (
     BigBirdPegasusConfig,
@@ -49,8 +50,7 @@ class _SinusoidalTable(nn.Embedding):
         dims = torch.arange(0, self.embedding_dim, 2, device=self.weight.device, dtype=torch.float32)
         phase = positions[:, None] * (10000 ** (-dims / self.embedding_dim))
         table = torch.cat([phase.sin(), phase[:, :self.embedding_dim // 2].cos()], -1)
-        with torch.no_grad():
-            self.weight.copy_(table)
+        init.copy_(self.weight, table)
         self.weight.requires_grad_(False)
 
 

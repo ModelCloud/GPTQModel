@@ -5,8 +5,10 @@
 import pytest
 import torch
 import transformers.initialization as framework_init
+from torch import nn
 
 from gptqmodel.models.ports.runtime import initialization as init
+from gptqmodel.models.ports.runtime.model_base import PreTrainedModel
 
 
 CASES = {
@@ -63,3 +65,21 @@ def test_torch_init_functions_are_snapshotted():
         assert init.TORCH_INIT_FUNCTIONS["normal_"] is original
     finally:
         torch.nn.init.normal_ = original
+
+
+def test_multihead_attention_partial_load_keeps_loaded_tensors():
+    from types import SimpleNamespace
+
+    model = object.__new__(PreTrainedModel)
+    model.config = SimpleNamespace(initializer_range=0.02)
+    attention = nn.MultiheadAttention(embed_dim=8, num_heads=2)
+    loaded_weight = 0.123
+    with torch.no_grad():
+        attention.in_proj_weight.fill_(loaded_weight)
+        attention.in_proj_bias.fill_(0.456)
+    attention.in_proj_weight._is_hf_initialized = True
+
+    model._init_weights(attention)
+
+    torch.testing.assert_close(attention.in_proj_weight, torch.full_like(attention.in_proj_weight, loaded_weight))
+    torch.testing.assert_close(attention.in_proj_bias, torch.zeros_like(attention.in_proj_bias))

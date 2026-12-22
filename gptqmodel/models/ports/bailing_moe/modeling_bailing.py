@@ -46,6 +46,7 @@ from ..runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_bailing import BailingConfig, is_native_hybrid
 
 
@@ -469,26 +470,27 @@ class BailingPreTrainedModel(TypedPreTrainedModel):
 
     def _init_weights(self, module):
         if isinstance(module, (nn.Linear, nn.Embedding, Gate)):
-            nn.init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
+            init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
             bias = module._parameters.get("bias")
             if bias is not None:
-                nn.init.zeros_(bias)
+                init.zeros_(bias)
             if isinstance(module, nn.Embedding) and module.padding_idx is not None:
-                with torch.no_grad():
-                    module.weight[module.padding_idx].zero_()
+                if not getattr(module.weight, "_is_hf_initialized", False):
+                    with torch.no_grad():
+                        module.weight[module.padding_idx].zero_()
             # `expert_bias` is registered only by the non-legacy routing variant.
             if isinstance(module, Gate) and "expert_bias" in module._buffers:
-                nn.init.zeros_(module._buffers["expert_bias"])
+                init.zeros_(module._buffers["expert_bias"])
         elif isinstance(module, RMSNorm):
-            nn.init.ones_(module.weight)
+            init.ones_(module.weight)
         elif isinstance(module, RotaryEmbedding):
             frequency, _ = module._parameters_for_length(module.config.max_position_embeddings)
-            module.inv_freq.copy_(frequency.to(module.inv_freq.device))
+            init.copy_(module.inv_freq, frequency.to(module.inv_freq.device))
         elif isinstance(module, LinearAttention):
             slope = -torch.tensor(lightning_slopes(module.num_heads), device=module.slope.device) * (
                 1 - (module.layer_idx - 1) / max(module.config.layers_hidden - 1, 1) + 1e-5
             )
-            module.slope.copy_(slope)
+            init.copy_(module.slope, slope)
 
 
 class BailingModel(BailingPreTrainedModel):

@@ -61,6 +61,7 @@ from ...runtime import (
 from ..auto import NativePreTrainedModel
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
 from .configuration_deepseek_v4 import DeepseekV4Config
+from ...runtime import initialization as init
 
 
 class DeepseekV4RotaryEmbedding(PatternRotaryEmbedding):
@@ -215,11 +216,11 @@ class DeepseekV4PreTrainedModel(NativePreTrainedModel):
         ):
             for k, p in module.named_parameters(recurse=False):
                 if k in {"scale", "hc_scale"}:
-                    nn.init.ones_(p)
+                    init.ones_(p)
                 elif k in {"base", "hc_base"}:
-                    nn.init.zeros_(p)
+                    init.zeros_(p)
                 else:
-                    nn.init.normal_(p, std=self.config.initializer_range)
+                    init.normal_(p, std=self.config.initializer_range)
 
 
 class DeepseekV4Model(DeepseekV4PreTrainedModel):

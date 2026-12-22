@@ -16,6 +16,7 @@ from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
 from ..auto import NativePreTrainedModel
 from ..gptj.modeling_gptj import GPTJBlock, GPTJForCausalLM, GPTJModel
 from .configuration_codegen import CodeGenConfig
+from ...runtime import initialization as init
 
 
 class CodeGenRotaryEmbedding(nn.Module):
@@ -117,7 +118,7 @@ class CodeGenPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, CodeGenRotaryEmbedding):
-            module.embed_positions.copy_(create_sinusoidal_positions(module.max_positions, module.pos_embd_dim))
+            init.copy_(module.embed_positions, create_sinusoidal_positions(module.max_positions, module.pos_embd_dim))
 
     _no_split_modules = ["CodeGenBlock"]
     _supports_flash_attn = True

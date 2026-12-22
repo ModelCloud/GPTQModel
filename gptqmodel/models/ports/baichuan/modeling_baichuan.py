@@ -34,6 +34,7 @@ from ..runtime import (
     GenerationMixin,
     deprecate_kwarg,
 )
+from ..runtime import initialization as init
 from .configuration_baichuan import BaichuanConfig
 
 
@@ -81,7 +82,7 @@ class BaichuanPreTrainedModel(TypedPreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, RotaryEmbedding) and hasattr(module, "inv_freq"):
             with torch.no_grad():
-                module.inv_freq.copy_(module.frequencies(module.inv_freq.device))
+                init.copy_(module.inv_freq, module.frequencies(module.inv_freq.device))
 
 
 class BaichuanModel(BaichuanPreTrainedModel):

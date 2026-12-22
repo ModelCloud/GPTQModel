@@ -486,7 +486,20 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
         elif isinstance(module, nn.MultiheadAttention):
-            module._reset_parameters()
+            if module._qkv_same_embed_dim:
+                _initialize(module.in_proj_weight, nn.init.xavier_uniform_)
+            else:
+                _initialize(module.q_proj_weight, nn.init.xavier_uniform_)
+                _initialize(module.k_proj_weight, nn.init.xavier_uniform_)
+                _initialize(module.v_proj_weight, nn.init.xavier_uniform_)
+            if module.in_proj_bias is not None:
+                _initialize(module.in_proj_bias, nn.init.constant_, 0.0)
+            if module.out_proj.bias is not None:
+                _initialize(module.out_proj.bias, nn.init.constant_, 0.0)
+            if module.bias_k is not None:
+                _initialize(module.bias_k, nn.init.xavier_normal_)
+            if module.bias_v is not None:
+                _initialize(module.bias_v, nn.init.xavier_normal_)
         elif (
             isinstance(module, (nn.GroupNorm, nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d))
             or "LayerNorm" in type(module).__name__
