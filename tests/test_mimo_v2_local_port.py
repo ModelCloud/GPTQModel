@@ -6,6 +6,7 @@ import json
 
 import pytest
 import torch
+from native_parity_naming import align_state
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
@@ -119,7 +120,7 @@ def test_real_image_video_audio_encoder_and_decoder_roundtrip(tmp_path, dtype):
     import numpy as np
     import torch.nn.functional as F
     from PIL import Image
-    from transformers import Qwen2Model
+    from transformers import Qwen2Config, Qwen2Model
 
     from gptqmodel.models.ports.mimo_v2.processing_mimo_v2 import MiMoV2Processor
 
@@ -140,8 +141,13 @@ def test_real_image_video_audio_encoder_and_decoder_roundtrip(tmp_path, dtype):
         codes = torch.tensor([[[1, 2], [3, 4]], [[5, 6], [5, 6]]])
         local_embeds = sum(model.speech_embeddings[i](codes[:, :, i]) for i in range(2))
         local = model.audio_encoder.input_local_transformer
-        native = Qwen2Model._from_config(local.config, dtype=dtype).eval()
-        native.load_state_dict(local.state_dict())
+        # Build an independent Transformers config; the package config uses a
+        # different class and module spellings.
+        native = Qwen2Model._from_config(Qwen2Config(**local.config.to_dict()), dtype=dtype).eval()
+        local_state = local.state_dict()
+        pairs, missing, unexpected = align_state(local_state, native.state_dict())
+        assert not missing and not unexpected
+        native.load_state_dict({target: local_state[source] for source, target in pairs.items()}, strict=True)
         local_hidden = native(inputs_embeds=local_embeds, use_cache=False, is_causal=False).last_hidden_state
         audio_expected = F.linear(F.gelu(F.linear(local_hidden.flatten(1), model.audio_encoder.projection.mlp[0].weight)),
                                   model.audio_encoder.projection.mlp[2].weight)
