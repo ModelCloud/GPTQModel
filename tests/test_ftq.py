@@ -532,6 +532,49 @@ def test_ftq_encode_batches_tiles(monkeypatch):
         ),
     ],
 )
+@pytest.mark.parametrize("bits", [2.0, 2.5, 3.0])
+def test_ftq_from_linear_preserves_tiny_nonzero_rows(device, bits, monkeypatch, tmp_path):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+
+    # Put the positive and negative rows in separate scale chunks.
+    monkeypatch.setattr(linear_ftq, "_ENCODE_CHUNK_BYTES", 2 * 16 * 12)
+    tiny = torch.tensor(2.0**-149, dtype=torch.float32, device=device)
+    source = nn.Linear(16, 4, bias=False, device=device, dtype=torch.float32)
+    with torch.no_grad():
+        source.weight.zero_()
+        source.weight[1, 0] = tiny
+        source.weight[2, 0] = -tiny
+        source.weight[3].fill_(1.0)
+
+    layer = FTQLinear.from_linear(source, bits=bits, backend="torch")
+
+    assert layer.scales[0] == 0
+    torch.testing.assert_close(layer.scales[1:3], tiny.expand(2), rtol=0, atol=0)
+    assert layer.scales[3] > 0.1
+    assert torch.equal(layer.scales[4:], torch.zeros_like(layer.scales[4:]))
+
+    path = tmp_path / "tiny-rows.safetensors"
+    layer.save_safetensors(path, "projection.weight")
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight", device=device, backend="torch")
+    assert torch.equal(reloaded.scales.view(torch.int32), layer.scales.view(torch.int32))
+    decoded = reloaded.dequantize_weight()
+    assert torch.equal(decoded[0], torch.zeros_like(decoded[0]))
+    assert decoded[1, 0] == tiny
+    assert decoded[2, 0] == -tiny
+    assert torch.equal(decoded[1, 1:], torch.zeros_like(decoded[1, 1:]))
+    assert torch.equal(decoded[2, 1:], torch.zeros_like(decoded[2, 1:]))
+    assert (decoded[3] > 0).all()
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("bits", [3, 4, 5, 8])
 def test_ftq_from_linear_rejects_or_decodes_finite_extreme_weight(device, dtype, bits):
