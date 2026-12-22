@@ -614,13 +614,18 @@ sum such as `32768 + 32768 = 65536` could also become `inf` after that rounding
 even though an FP32 activation can represent it, and a finite FP32
 reconstruction can overflow when it is downcast to BF16 before the dot product.
 
-The wrapper now computes a conservative magnitude bound from packed codebooks
-and affine normalization data and checks the ordinary decode chain: FP32
-arithmetic, `codebook_rounding_dtype`, and the activation dtype. Ordinary
-layers still reconstruct in FP32 and keep the historical codebook-dtype
-rounding. When the bound cannot fit that chain, on any device, the portable
-path reconstructs and multiplies in FP64, adds bias before rounding to the
-input dtype, and releases the reconstructed weight after the forward.
+The wrapper caches one conservative magnitude bound derived from the packed
+codebooks and affine normalization data. It accounts for FP32 rounding at
+each decode stage, including the centroid sum before normalization. A forward
+compares the bound with the overflow thresholds for the codebook rounding
+dtype and the activation dtype. This preserves ordinary FP32 reconstruction
+and historical codebook rounding when the bound fits.
+
+When the bound reaches an overflow threshold, the portable path reconstructs
+and multiplies in FP64 and adds bias before rounding to the input dtype.
+Accelerators where FP64 is unavailable or optional use CPU for this fallback.
+The packed operands move before reconstruction, and the result returns to the
+activation device. The reconstructed weight is released after the forward.
 
 ```mermaid
 flowchart LR
