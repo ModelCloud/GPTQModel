@@ -33,6 +33,7 @@ from ...utils.macaq_triton import (
     triton_mxfp4_available,
 )
 from ...utils.torch import dynamo_is_compiling
+from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import macaq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
@@ -170,6 +171,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
     # The bias is not: it is added after the FP32 reduction, so a checkpoint
     # FP32 bias must survive a BF16 load instead of being rounded (#5632).
     MODEL_DTYPE_BUFFERS = ("BH", "pre_scale")
+    CHECKPOINT_EXACT_DTYPE_BUFFERS = ("bias",)
 
     # Decode-range answers derived from the packed scales. The class defaults
     # keep a module usable before the first refresh; `clear_weight_cache()`
@@ -344,6 +346,25 @@ class MacaqLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
         self._refresh_packed_range_fits()
         super().post_init()
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args):
+        bias = state_dict.get(prefix + "bias") if state_dict is not None else None
+        if (
+            self.bias is not None
+            and isinstance(bias, torch.Tensor)
+            and bias.shape == self.bias.shape
+            and bias.dtype != self.bias.dtype
+        ):
+            require_no_forward(self, "change checkpoint bias dtype")
+            assign = isinstance(local_metadata, dict) and bool(
+                local_metadata.get("assign_to_params_buffers", False)
+            )
+            if not assign:
+                # Copy loading uses the destination dtype. Allocate the
+                # checkpoint width before the base class copies the values.
+                with torch.inference_mode(False):
+                    self.bias = torch.empty_like(self.bias, dtype=bias.dtype)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, *args)
 
     @property
     def plain_mxfp4(self) -> bool:
