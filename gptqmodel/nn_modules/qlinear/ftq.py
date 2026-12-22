@@ -131,17 +131,29 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
         raise ValueError("FTQ linear requires positive in_features and out_features")
     padded_rows = _align(rows, 16)
     padded_cols = _align(cols, 16)
-    # One FP32 chunk plus its FP64 cast and square fits the working budget.
-    row_blocks = max(1, _ENCODE_CHUNK_BYTES // (padded_cols * 20) // 16)
-    row_chunk = row_blocks * 16
-    for start in range(0, rows, row_chunk):
-        chunk = weight[start : min(start + row_chunk, rows)].detach().float()
-        if not torch.isfinite(chunk).all():
-            raise ValueError("FTQ encoding requires finite weights representable in FP32")
-        del chunk
+    weight = weight.detach()
     lut = _builtin_lut(kind, weight.device)
     lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
     lut_rms = lut_values.square().mean().sqrt()
+
+    # Keep complete rows for the FP64 reduction. The cast and in-place square
+    # need at most 12 bytes per element, with one row as the minimum.
+    scale_rows = max(1, _ENCODE_CHUNK_BYTES // (cols * 12))
+    padded_scales = torch.zeros(padded_rows, dtype=torch.float32, device=weight.device)
+    scales = padded_scales[:rows]
+    for start in range(0, rows, scale_rows):
+        end = min(start + scale_rows, rows)
+        squared = weight[start:end].float().double().square_()
+        scales[start:end].copy_(squared.mean(dim=1).sqrt() / lut_rms)
+        del squared
+    if not torch.isfinite(scales).all():
+        # A non-finite FP32 weight always makes its row scale non-finite.
+        # Distinguish input and scale overflow only on this error path.
+        for start in range(0, rows, scale_rows):
+            if not torch.isfinite(weight[start : start + scale_rows].float()).all():
+                raise ValueError("FTQ encoding requires finite weights representable in FP32")
+        raise ValueError("FTQ encoding requires FP32-representable row scales")
+
     batch_size = 4096 if native is not None else _ENCODE_BATCH
     emissions = None if native is not None else _emission_table(lut)
     tile_cols = padded_cols // 16
@@ -161,31 +173,33 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
         encoded_tiles += count
         buffered = 0
 
-    scales = []
+    # Budget for the FP32 cast, normalized, padded and tile-order values.
+    tiles_per_chunk = max(1, _ENCODE_CHUNK_BYTES // (16 * 16 * 16))
+    row_chunk = max(1, tiles_per_chunk // tile_cols) * 16
+    col_chunk = min(tiles_per_chunk, tile_cols) * 16
+    # Column chunks only occur within a single 16-row band, preserving tile order.
     for start in range(0, rows, row_chunk):
         end = min(start + row_chunk, rows)
-        chunk = weight[start:end].detach().float()
-        scales_chunk = (chunk.double().square().mean(dim=1).sqrt() / lut_rms).float()
-        if not torch.isfinite(scales_chunk).all():
-            raise ValueError("FTQ encoding requires FP32-representable row scales")
-        scales.append(scales_chunk)
-        normalizer = torch.where(scales_chunk == 0, 1, scales_chunk)
-        normalized = chunk / normalizer[:, None]
         block_rows = _align(end - start, 16)
-        padded = F.pad(normalized, (0, padded_cols - cols, 0, block_rows - (end - start)))
-        chunk_tiles = padded.reshape(block_rows // 16, 16, tile_cols, 16).transpose(1, 2).reshape(-1, 16, 16)
-        offset = 0
-        while offset < chunk_tiles.shape[0]:
-            take = min(batch_size - buffered, chunk_tiles.shape[0] - offset)
-            tile_buffer[buffered : buffered + take].copy_(chunk_tiles[offset : offset + take])
-            buffered += take
-            offset += take
-            if buffered == batch_size:
-                flush(batch_size)
-        del chunk, scales_chunk, normalizer, normalized, padded, chunk_tiles
+        row_scales = scales[start:end]
+        normalizer = torch.where(row_scales == 0, 1, row_scales)
+        for left in range(0, cols, col_chunk):
+            right = min(left + col_chunk, cols)
+            block_cols = _align(right - left, 16)
+            normalized = weight[start:end, left:right].float() / normalizer[:, None]
+            padded = F.pad(normalized, (0, block_cols - (right - left), 0, block_rows - (end - start)))
+            chunk_tiles = padded.reshape(block_rows // 16, 16, block_cols // 16, 16).transpose(1, 2).reshape(-1, 16, 16)
+            offset = 0
+            while offset < chunk_tiles.shape[0]:
+                take = min(batch_size - buffered, chunk_tiles.shape[0] - offset)
+                tile_buffer[buffered : buffered + take].copy_(chunk_tiles[offset : offset + take])
+                buffered += take
+                offset += take
+                if buffered == batch_size:
+                    flush(batch_size)
+            del normalized, padded, chunk_tiles
     if buffered:
         flush(buffered)
-    padded_scales = F.pad(torch.cat(scales), (0, -rows % 16))
     _validate_reconstructed_finite(payload, padded_scales, lut, rate, delta, padded_cols)
     return payload, padded_scales, kind, delta
 
