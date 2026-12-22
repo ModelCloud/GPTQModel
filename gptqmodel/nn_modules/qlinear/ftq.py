@@ -29,7 +29,7 @@ from ...quantization.ftq import (
 )
 from ...utils.backend import BACKEND
 from ...weight_loader import safe_open
-from ..forward_dtype_lock import ForwardDtypeLockMixin
+from ..forward_dtype_lock import ForwardDtypeLockMixin, require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import TensorRule
 from ._compile_support import COMPILE_LEVEL
@@ -324,7 +324,8 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
     def _load_from_state_dict(
         self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
     ):
-        if self._flags & _VAR_RATE:
+        if self._flags & _VAR_RATE and any(prefix + name in state_dict for name in self._buffers):
+            require_no_forward(self, "load FTQ weights")
             row_meta = state_dict.get(f"{prefix}row_meta", self.row_meta)
             payload = state_dict.get(f"{prefix}payload", self.payload)
             try:
@@ -339,6 +340,14 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
                 error_msgs.append(
                     f"{self.__class__.__name__}: FTQ payload has {payload.numel()} bytes, "
                     f"expected {expected_bytes}"
+                )
+                return
+            # PyTorch requires matching shapes in both load modes and would
+            # still copy the other buffers after reporting a payload mismatch.
+            if payload.shape != self.payload.shape:
+                error_msgs.append(
+                    f"size mismatch for {prefix}payload: FTQ checkpoint has {payload.numel()} bytes, "
+                    f"but the destination has {self.payload.numel()}"
                 )
                 return
             super()._load_from_state_dict(
