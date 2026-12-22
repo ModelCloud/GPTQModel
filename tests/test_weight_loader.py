@@ -13,14 +13,20 @@ from torch import nn
 
 from gptqmodel.weight_loader import (
     AlignDevicesHook,
+    ModuleHook,
     OffloadedWeightsLoader,
     Placement,
     PlacementError,
+    SequentialHook,
     Target,
     WeightLoader,
     add_hook_to_module,
+    align_module_device,
+    attach_align_device_hook,
     cpu_offload_with_hook,
+    disk_offload,
     find_tied_parameters,
+    has_offloaded_params,
     init_empty_weights,
     load_into_existing,
     load_offloaded_weight,
@@ -303,6 +309,138 @@ def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
     torch.testing.assert_close(model(ids), reference(ids))
     assert model.layers[1].proj.weight.device.type == "meta"
     remove_hook_from_submodules(model)
+
+
+@pytest.mark.parametrize(
+    "execution_device",
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(CUDA_COUNT < 1, reason="needs an accelerator"))],
+)
+@pytest.mark.parametrize("offload_buffers", [False, True])
+def test_align_module_device_materializes_an_offloaded_subtree(tmp_path, execution_device, offload_buffers):
+    """Aligning a parent onloads descendant hooks and returns them to meta."""
+
+    torch.manual_seed(0)
+    reference = Tiny(tie=False)
+    reference.layers[1].proj.register_buffer("stored_scale", torch.tensor(3.0))
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    model = _meta_model(tie=False)
+    model.layers[1].proj.register_buffer("stored_scale", torch.tensor(0.0))
+    loader = WeightLoader(
+        Placement({"": "cpu", "layers.1": f"disk>{execution_device}"}),
+        offload_dir=str(tmp_path / "off"),
+        offload_buffers=offload_buffers,
+    )
+    loader.load(model, str(ckpt))
+    loader.dispatch(model)
+    block = model.layers[1]
+    assert not list(block.parameters(recurse=False))
+    assert all(param.device.type == "meta" for param in block.parameters())
+
+    with align_module_device(block, torch.device("cpu")):
+        torch.testing.assert_close(block.proj.stored_scale, reference.layers[1].proj.stored_scale, rtol=0, atol=0)
+        assert all(param.device.type == "cpu" for param in block.parameters())
+        x = torch.randn(2, 16)
+        with align_module_device(block.proj):
+            torch.testing.assert_close(block(x), reference.layers[1](x))
+            assert all(param.device.type == "cpu" for param in block.parameters())
+        assert all(param.device.type == "cpu" for param in block.parameters())
+
+    assert all(param.device.type == "meta" for param in block.parameters())
+    buffer_device = torch.device("meta" if offload_buffers else execution_device)
+    assert block.proj.stored_scale.device == buffer_device
+    assert block(x).device == torch.device(execution_device)
+    remove_hook_from_submodules(model)
+
+
+@pytest.mark.parametrize(
+    "execution_device",
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(CUDA_COUNT < 1, reason="needs an accelerator"))],
+)
+def test_align_module_device_materializes_chained_disk_hook(tmp_path, execution_device):
+    linear = nn.Linear(4, 4)
+    linear.register_buffer("scratch", torch.arange(4), persistent=False)
+    x = torch.randn(2, 4)
+    expected_weight = linear.weight.detach().clone()
+    expected = linear(x)
+    disk_offload(linear, str(tmp_path), execution_device=execution_device)
+    original_buffer_device = linear.scratch.device
+    assert linear.weight.is_meta
+
+    with pytest.raises(RuntimeError, match="abort alignment"), align_module_device(linear, "cpu"):
+        torch.testing.assert_close(linear.weight, expected_weight, rtol=0, atol=0)
+        assert linear.scratch.device.type == "cpu"
+        with align_module_device(linear, execution_device):
+            torch.testing.assert_close(linear(x).cpu(), expected)
+            assert linear.weight.device == original_buffer_device
+            assert linear.scratch.device == original_buffer_device
+        assert linear.weight.device.type == "cpu"
+        assert linear.scratch.device.type == "cpu"
+        raise RuntimeError("abort alignment")
+
+    assert linear.weight.is_meta
+    assert linear.scratch.device == original_buffer_device
+    torch.testing.assert_close(linear(x).cpu(), expected)
+    assert linear.weight.is_meta
+
+
+def test_has_offloaded_params_flattens_sequential_hook(tmp_path):
+    linear = nn.Linear(4, 4)
+    disk_offload(linear, str(tmp_path), execution_device="cpu")
+
+    assert isinstance(linear._hf_hook, SequentialHook)
+    assert has_offloaded_params(linear)
+
+
+def test_undo_offload_to_disk_restores_offload_hook_inside_sequential_hook(tmp_path):
+    from gptqmodel.utils.offload import undo_offload_to_disk
+
+    reference = nn.Linear(4, 4)
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    with init_empty_weights():
+        model = nn.Linear(4, 4)
+    offload_dir = str(tmp_path / "off")
+    WeightLoader(Placement({"": "disk>cpu"}), offload_dir=offload_dir).load(model, str(ckpt))
+    add_hook_to_module(model, ModuleHook())
+    attach_align_device_hook(
+        model,
+        execution_device="cpu",
+        offload=True,
+        weights_map=OffloadedWeightsLoader(save_folder=offload_dir),
+    )
+
+    assert isinstance(model._hf_hook, SequentialHook)
+    assert has_offloaded_params(model)
+    undo_offload_to_disk(model, device=torch.device("cpu"))
+
+    torch.testing.assert_close(model.weight, reference.weight, rtol=0, atol=0)
+    torch.testing.assert_close(model.bias, reference.bias, rtol=0, atol=0)
+    assert not hasattr(model, "_hf_hook")
+
+
+def test_align_module_device_unwinds_other_hooks_after_cleanup_failure(tmp_path, monkeypatch):
+    block = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 4))
+    disk_offload(block, str(tmp_path), execution_device="cpu")
+    first, last = (layer._hf_hook for layer in block)
+    original_cleanup = last._offload_weights
+
+    def fail_after_offload(module):
+        original_cleanup(module)
+        raise RuntimeError("offload cleanup failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(last, "_offload_weights", fail_after_offload)
+        with pytest.raises(RuntimeError, match="offload cleanup failed"), align_module_device(block, "cpu"):
+            assert all(not param.is_meta for param in block.parameters())
+
+    assert all(param.is_meta for param in block.parameters())
+    assert first.execution_device == last.execution_device == "cpu"
+    with align_module_device(block):
+        assert all(not param.is_meta for param in block.parameters())
+    assert all(param.is_meta for param in block.parameters())
 
 
 def test_load_into_existing_keeps_slot_device_and_dtype(tmp_path):

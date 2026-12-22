@@ -311,6 +311,41 @@ flowchart TD
   transformers reads those attribute names (for example, `generate` sets
   `encoder._hf_hook.io_same_device`).
 
+#### Offloaded subtree alignment
+
+`WeightLoader.dispatch` attaches an offload hook to each tensor-owning module
+in an offloaded subtree. `align_module_device(parent, device)` materializes
+the offloaded descendants, including hooks inside a `SequentialHook`.
+The outer alignment scope for each hook owns the onload and offload. Forwards
+and nested scopes keep those weights materialized. An explicit device also
+temporarily moves resident buffers of the offloaded modules and retargets the
+input hooks of their tensorless parents. A buffer with no backing entry stays
+resident so dispatch can preserve its value. Direct parameters of a resident
+parent are aligned separately.
+
+```mermaid
+flowchart TD
+    A["align_module_device(parent, device)"] --> B["Walk the subtree and flatten hook chains"]
+    B --> C{"Offload hook already aligned?"}
+    C -- No --> D["Register cleanup and onload weights"]
+    C -- Yes --> E["Reuse the materialized weights"]
+    D -- "Store read fails" --> I["Unwind registered cleanup in reverse order"]
+    D --> F["Apply temporary device moves"]
+    E --> F
+    F -- "Device move fails" --> I
+    F --> G["Yield with weights materialized"]
+    G -- "Normal exit or exception" --> I
+    I --> J["Restore devices and release weights owned by this scope"]
+    classDef cleanup fill:#fff1dc,stroke:#b45309,color:#78350f
+    class I,J cleanup
+```
+
+| Situation | Before subtree alignment | Current behavior |
+| --- | --- | --- |
+| Parent with offloaded descendants | The parent's direct hook handled its own weights | Every descendant offload hook materializes its weights, including chained hooks |
+| Forward or nested alignment | Each hook invocation could drop weights back to `meta` | The outer scope keeps the weights live until exit |
+| Failed entry or scope exit | A failed cleanup could prevent other hooks from restoring | Registered cleanup restores device overrides and offloads the weights owned by the exiting scope |
+
 The offload store (`gptqmodel.weight_loader.store`) keeps the existing on-disk
 layout. `index.json` maps a name to `{"dtype", "shape"}` and `<name>.dat`
 holds the raw bytes: `bfloat16` is stored as `int16` words and `float8_*` as

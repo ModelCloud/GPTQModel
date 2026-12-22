@@ -417,7 +417,9 @@ def test_padded_a_log_disk_offload_restore_and_resave(tmp_path, kind):
 
     attention = restored.get_submodule(prefix)
     with align_module_device(attention, torch.device("cpu")):
+        assert all(param.device.type == "cpu" for param in attention.parameters())
         restored.save_pretrained(saved)
+    assert all(param.device.type == "meta" for param in attention.parameters())
     reloaded = loader.from_pretrained(saved, local_files_only=True)
     torch.testing.assert_close(reloaded.state_dict()[key], expected, rtol=0, atol=0)
     with torch.no_grad():
