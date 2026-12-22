@@ -507,10 +507,34 @@ class VPTQLinear(WeightOnlyQuantLinear):
                         f"VPTQLinear `{self.name}`: `perm` has {self.perm.numel()} elements; "
                         f"expected {in_features}."
                     )
+                if self.perm.shape != (in_features,):
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `perm` has shape {tuple(self.perm.shape)}; "
+                        f"expected ({in_features},)."
+                    )
+                if self.perm.is_floating_point() or self.perm.is_complex():
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `perm` must use an integer dtype, "
+                        f"got {self.perm.dtype}."
+                    )
+                perm = self.perm.to(torch.int64)
+                expected_perm = torch.arange(
+                    in_features, dtype=torch.int64, device=perm.device
+                )
+                if not torch.equal(torch.sort(perm, stable=True).values, expected_perm):
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `perm` must be a permutation of "
+                        f"0..{in_features - 1} without duplicates or out-of-range entries."
+                    )
                 if self.inverse_perm.numel() != in_features:
                     raise ValueError(
                         f"VPTQLinear `{self.name}`: `inverse_perm` has {self.inverse_perm.numel()} elements; "
                         f"expected {in_features}."
+                    )
+                if self.inverse_perm.shape != (in_features,):
+                    raise ValueError(
+                        f"VPTQLinear `{self.name}`: `inverse_perm` has shape "
+                        f"{tuple(self.inverse_perm.shape)}; expected ({in_features},)."
                     )
             self.inverse_perm.copy_(torch.argsort(self.perm.to(torch.int64), stable=True).to(torch.int32))
 
