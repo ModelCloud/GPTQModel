@@ -301,7 +301,12 @@ class NVFP4Linear(WeightOnlyQuantLinear):
         """Multiply, add the stored bias, and round once to ``x.dtype``."""
         if x.numel() == 0 or self.out_features == 0:
             return x.new_empty((*x.shape[:-1], self.out_features))
-        compute_dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+        compute_dtype = (
+            torch.float64
+            if x.dtype == torch.float64
+            or (isinstance(bias, torch.Tensor) and bias.dtype == torch.float64)
+            else torch.float32
+        )
         with torch.autocast(device_type=x.device.type, enabled=False):
             output = self._tiled_product(x, bias, compute_dtype)
             # A product above FP32 range may return to range after the bias.
@@ -339,7 +344,13 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             return False
         if self.weight_scale_2.device != x.device:
             return False
-        return self.bias is None or self.bias.device == x.device
+        if self.bias is None:
+            return True
+        return (
+            self.bias.device == x.device
+            and self.bias.dtype
+            in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+        )
 
     def _fused_forward(self, x: torch.Tensor) -> torch.Tensor:
         """Run the fused decode GEMM; the packed weight is never materialized."""

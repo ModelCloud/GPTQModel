@@ -296,7 +296,7 @@ def nvfp4_tensor_rules(module_config) -> dict[str, TensorRule]:
     if module_config.get("bias"):
         rules["bias"] = TensorRule.fixed(
             (out_features,),
-            (torch.float16, torch.bfloat16, torch.float32),
+            (torch.float16, torch.bfloat16, torch.float32, torch.float64),
         )
     return rules
 

@@ -555,6 +555,111 @@ def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
     torch.testing.assert_close(target(x), torch.tensor([[-1.0]], dtype=x.dtype), rtol=0, atol=0)
 
 
+def _fp64_cancellation_state(device: torch.device) -> dict[str, torch.Tensor]:
+    return {
+        "weight": torch.tensor([[2] + [0] * 7], dtype=torch.uint8, device=device),
+        "weight_scale": torch.tensor([[56]], dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1.0, dtype=torch.float32, device=device),
+        "bias": torch.tensor([-1.0 + 2.0**-25], dtype=torch.float64, device=device),
+    }
+
+
+def _fp64_residue_state(device: torch.device) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    """Weights 1.5 and 2**-10; x = [1, 2**-14] makes a 2**-24 product residue."""
+
+    weight = torch.zeros((1, 16), dtype=torch.uint8, device=device)
+    weight[0, 0] = 3  # E2M1 1.5 in the low nibble.
+    weight[0, 8] = 1  # E2M1 0.5 in the low nibble of the second block.
+    state = {
+        "weight": weight,
+        "weight_scale": torch.tensor([[56, 1]], dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1.0, dtype=torch.float32, device=device),
+        "bias": torch.tensor([-1.5], dtype=torch.float64, device=device),
+    }
+    x = torch.zeros((1, 32), dtype=torch.float32, device=device)
+    x[0, 0] = 1.0
+    x[0, 16] = 2.0**-14
+    return state, x
+
+
+@pytest.mark.parametrize("device_name", ["cpu", "cuda"])
+def test_portable_nvfp4_preserves_fp64_bias_cancellation(device_name):
+    if device_name == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_name)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=1, bias=True, dtype=torch.float32
+    ).to(device)
+    module.load_state_dict(_fp64_cancellation_state(device), strict=True)
+    module.post_init()
+
+    output = module(torch.ones((1, 16), dtype=torch.float32, device=device))
+
+    assert module.bias.dtype is torch.float64
+    torch.testing.assert_close(
+        output,
+        torch.tensor([[2.0**-25]], dtype=torch.float32, device=device),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize("device_name", ["cpu", "cuda"])
+def test_portable_nvfp4_preserves_fp64_product_residue(device_name):
+    if device_name == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_name)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=32, out_features=1, bias=True, dtype=torch.float32
+    ).to(device)
+    state, x = _fp64_residue_state(device)
+    module.load_state_dict(state, strict=True)
+    module.post_init()
+
+    output = module(x)
+
+    torch.testing.assert_close(
+        output,
+        torch.tensor([[2.0**-24]], dtype=torch.float32, device=device),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_fused_nvfp4_preserves_fp64_bias_and_product_residue(dtype, monkeypatch):
+    device = _FUSED_DEVICE
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=32, out_features=1, bias=True, dtype=dtype
+    ).to(device)
+    state, x = _fp64_residue_state(device)
+    module.load_state_dict(state, strict=True)
+    module.post_init()
+    x = x.to(dtype)
+
+    calls = []
+    real = nvfp4_module.nvfp4_w4a16_linear
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", spy)
+    with torch.inference_mode():
+        assert module._fused_forward_available(x)
+        output = module(x)
+
+    assert calls == [1]
+    assert output.dtype is dtype
+    torch.testing.assert_close(
+        output,
+        torch.tensor([[2.0**-24]], dtype=dtype, device=device),
+        rtol=0,
+        atol=0,
+    )
+
+
 def test_state_dict_roundtrip_reproduces_the_forward():
     _, result = _quantized()
     source = nvfp4_module.NVFP4Linear(bits=4, in_features=64, out_features=32, dtype=torch.bfloat16)
@@ -603,6 +708,7 @@ def test_checkpoint_tensor_rules_match_the_packed_layout():
     assert rules["weight_scale_2"].shape == ()
     assert rules["weight"].dtypes == frozenset({torch.uint8})
     assert rules["weight_scale_2"].dtypes == frozenset({torch.float32})
+    assert torch.float64 in rules["bias"].dtypes
     with pytest.raises(ValueError):
         nvfp4_tensor_rules(
             {"in_features": 64, "out_features": 32, "options": {"block_size": 32}}
