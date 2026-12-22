@@ -29,7 +29,7 @@ from ...quantization.ftq import (
 )
 from ...utils.backend import BACKEND
 from ...weight_loader import safe_open
-from ..forward_dtype_lock import ForwardDtypeLockMixin
+from ..forward_dtype_lock import ForwardDtypeLockMixin, require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import TensorRule
 from ._compile_support import COMPILE_LEVEL
@@ -47,8 +47,20 @@ def _align(value: int, block: int) -> int:
 
 
 def _check_tensor(tensor, shape, dtype, name):
-    if tensor is None or tensor.shape != shape or tensor.dtype != dtype:
+    if not isinstance(tensor, torch.Tensor) or tensor.shape != shape or tensor.dtype != dtype:
         raise ValueError(f"FTQ {name} must have shape {shape} and dtype {dtype}")
+
+
+def _parse_row_bands(row_meta: torch.Tensor, padded_cols: int) -> tuple[tuple[tuple[int, int, int, float], ...], int]:
+    bands = []
+    offset = 0
+    for start, delta, rate, reserved in struct.iter_unpack("<QfH2s", bytes(row_meta.cpu().flatten().tolist())):
+        _rate_layout(rate)
+        if start != offset or reserved != b"\x00\x00" or not math.isfinite(delta) or delta < 0:
+            raise ValueError("Invalid FTQ row_meta record")
+        offset += padded_cols // 16 * 4 * rate
+        bands.append((start, offset, rate, _resolve_fine_delta(rate, delta)))
+    return tuple(bands), offset
 
 
 def _signs(packed: torch.Tensor) -> torch.Tensor:
@@ -149,6 +161,8 @@ class _FTQExecution:
         return self._lut_wire.view(torch.float16) if self._lut_kind >= 2 else self._lut_wire
 
     def _stored_rows(self):
+        if self._flags & _VAR_RATE and self._bands is None:
+            raise RuntimeError("FTQ variable-rate row metadata is not loaded")
         return _iter_stored_rows(
             self.payload,
             self.scales,
@@ -173,6 +187,8 @@ class _FTQExecution:
     def _forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.dtype not in _FLOAT_DTYPES or x.shape[-1:] != (self.in_features,) or x.device != self.payload.device:
             raise ValueError("FTQ input must match in_features and device and use FP16, BF16 or FP32")
+        if self._flags & _VAR_RATE and self._bands is None:
+            raise RuntimeError("FTQ variable-rate row metadata is not loaded")
         if not x.numel():
             return x.new_empty((*x.shape[:-1], self.out_features))
         native = _native_backend(x.device, self._ftq_backend)
@@ -263,16 +279,7 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         self._bands = None
         if flags & _VAR_RATE:
             _check_tensor(row_meta, (tile_rows, 16), torch.uint8, "row_meta")
-            bands = []
-            offset = 0
-            for start, delta, rate, reserved in struct.iter_unpack("<QfH2s", bytes(row_meta.cpu().flatten().tolist())):
-                _rate_layout(rate)
-                if start != offset or reserved != b"\x00\x00" or not math.isfinite(delta) or delta < 0:
-                    raise ValueError("Invalid FTQ row_meta record")
-                offset += self._padded_cols // 16 * 4 * rate
-                bands.append((start, offset, rate, _resolve_fine_delta(rate, delta)))
-            self._bands = tuple(bands)
-            expected_bytes = offset
+            self._bands, expected_bytes = _parse_row_bands(row_meta, self._padded_cols)
         else:
             if row_meta is not None:
                 raise ValueError("FTQ row_meta requires the variable-rate flag")
@@ -313,6 +320,44 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
             if tensor is not None and tensor.device != payload.device:
                 raise ValueError(f"FTQ {name} must be on the same device as the payload")
             self.register_buffer(name, None if tensor is None else tensor.detach().contiguous(), persistent=True)
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+    ):
+        if self._flags & _VAR_RATE and any(prefix + name in state_dict for name in self._buffers):
+            require_no_forward(self, "load FTQ weights")
+            row_meta = state_dict.get(f"{prefix}row_meta", self.row_meta)
+            payload = state_dict.get(f"{prefix}payload", self.payload)
+            try:
+                _check_tensor(row_meta, (self._padded_rows // 16, 16), torch.uint8, "row_meta")
+                if not isinstance(payload, torch.Tensor) or payload.ndim != 1 or payload.dtype != torch.uint8:
+                    raise ValueError("FTQ payload must be a one-dimensional U8 tensor")
+                bands, expected_bytes = _parse_row_bands(row_meta, self._padded_cols)
+            except ValueError as exc:
+                error_msgs.append(f"{self.__class__.__name__}: {exc}")
+                return
+            if payload.numel() != expected_bytes:
+                error_msgs.append(
+                    f"{self.__class__.__name__}: FTQ payload has {payload.numel()} bytes, "
+                    f"expected {expected_bytes}"
+                )
+                return
+            # PyTorch requires matching shapes in both load modes and would
+            # still copy the other buffers after reporting a payload mismatch.
+            if payload.shape != self.payload.shape:
+                error_msgs.append(
+                    f"size mismatch for {prefix}payload: FTQ checkpoint has {payload.numel()} bytes, "
+                    f"but the destination has {self.payload.numel()}"
+                )
+                return
+            super()._load_from_state_dict(
+                state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+            )
+            self._bands = bands
+            return
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
 
     @classmethod
     @torch.no_grad()

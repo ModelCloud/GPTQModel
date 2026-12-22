@@ -338,6 +338,106 @@ def test_ftq_variable_rates_and_rotation():
         FTQLinear(**arguments)
 
 
+def _variable_rate_layer(rates, *, device="cpu"):
+    records = []
+    offset = 0
+    for rate in rates:
+        records.append(list(struct.pack("<QfH2x", offset, 0.0, rate)))
+        offset += 4 * rate
+    payload = torch.arange(offset).to(torch.uint8).to(device)
+    return FTQLinear(
+        shape=(32, 16),
+        rate_q3=32,
+        payload=payload,
+        scales=torch.ones(32, dtype=torch.float32, device=device),
+        lut_kind=2,
+        fine_delta=0.0,
+        flags=4,
+        row_meta=torch.tensor(records, dtype=torch.uint8, device=device),
+    )
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+@pytest.mark.parametrize("assign", [False, True])
+def test_ftq_variable_rate_load_state_dict_refreshes_bands(tmp_path, device, assign):
+    source = _variable_rate_layer([24, 40], device=device)
+    target = _variable_rate_layer([40, 24], device=device)
+    x = torch.eye(16, dtype=torch.float32, device=device)
+    assert not torch.equal(source(x), _variable_rate_layer([40, 24], device=device)(x))
+
+    result = target.load_state_dict(source.state_dict(), assign=assign)
+    assert not result.missing_keys
+    assert not result.unexpected_keys
+    torch.testing.assert_close(target(x), source(x), rtol=0, atol=0)
+    torch.testing.assert_close(target.dequantize_weight(), source.dequantize_weight(), rtol=0, atol=0)
+
+    path = tmp_path / "variable-rate.safetensors"
+    target.save_safetensors(path, "projection.weight")
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight", device=device)
+    torch.testing.assert_close(reloaded(x), source(x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_ftq_variable_rate_load_rejects_invalid_row_meta(assign):
+    source = _variable_rate_layer([24, 40])
+    target = _variable_rate_layer([40, 24])
+    x = torch.eye(16, dtype=torch.float32)
+    expected = _variable_rate_layer([40, 24])(x)
+    state = source.state_dict()
+    state["row_meta"] = state["row_meta"].clone()
+    state["row_meta"][1, 0] ^= 1
+    with pytest.raises(RuntimeError, match="row_meta"):
+        target.load_state_dict(state, assign=assign)
+    torch.testing.assert_close(target(x), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_ftq_variable_rate_load_rejects_payload_size_mismatch(assign):
+    source = _variable_rate_layer([24, 40])
+    target = _variable_rate_layer([24, 40])
+    state = source.state_dict()
+    state["payload"] = torch.cat([state["payload"], torch.zeros(1, dtype=torch.uint8)])
+    with pytest.raises(RuntimeError, match="payload"):
+        target.load_state_dict(state, assign=assign)
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_ftq_variable_rate_load_rejects_different_payload_shape_without_mutation(assign):
+    target = _variable_rate_layer([40, 24])
+    original = _variable_rate_layer([40, 24])
+    incompatible = _variable_rate_layer([8, 24])
+    compatible = _variable_rate_layer([24, 40])
+    state = incompatible.state_dict()
+    state["_scales_wire"] = torch.full((32,), 2.0).view(torch.int32)
+    with pytest.raises(RuntimeError, match="size mismatch for payload"):
+        target.load_state_dict(state, assign=assign)
+    torch.testing.assert_close(target.state_dict(), original.state_dict(), rtol=0, atol=0)
+    torch.testing.assert_close(target.dequantize_weight(), original.dequantize_weight(), rtol=0, atol=0)
+
+    target.load_state_dict(compatible.state_dict(), assign=assign)
+    x = torch.eye(16, dtype=torch.float32)
+    torch.testing.assert_close(target(x), compatible(x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("assign", [False, True])
+def test_ftq_variable_rate_load_rejects_weight_replacement_after_forward(assign):
+    target = _variable_rate_layer([40, 24])
+    source = _variable_rate_layer([24, 40])
+    x = torch.eye(16, dtype=torch.float32)
+    expected = target(x)
+    with pytest.raises(RuntimeError, match="after the module's first forward"):
+        target.load_state_dict(source.state_dict(), assign=assign)
+    torch.testing.assert_close(target(x), expected, rtol=0, atol=0)
+
+
 def _build_ftq_grouped_banks(device, *, rotated, gated):
     banks = []
     for _ in range(2 if gated else 1):
