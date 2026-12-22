@@ -928,19 +928,30 @@ def _sample_fitq_result():
     return result
 
 
+@pytest.mark.parametrize("register_buffers", [True, False], ids=["eager", "deferred"])
 @pytest.mark.parametrize("bad_value", [1.0 + 2.0**-30, 1e300, 1e-300])
-def test_fitq_pack_rejects_inexact_fp64_bias(bad_value):
+def test_fitq_pack_rejects_inexact_fp64_bias(bad_value, register_buffers):
     result = _sample_fitq_result()
-    module = FITQLinear(bits=3, in_features=16, out_features=16, bias=True)
-    before_streams = module.fitq_streams.clone()
-    before_bias = module.bias.clone()
+    module = FITQLinear(bits=3, in_features=16, out_features=16, bias=True, register_buffers=register_buffers)
+    before = {name: tensor.clone() for name, tensor in module.state_dict().items()}
 
-    source = type("BiasHolder", (), {"bias": torch.full((16,), bad_value, dtype=torch.float64)})()
+    source = torch.nn.Linear(16, 16, dtype=torch.float64)
+    with torch.no_grad():
+        source.bias.fill_(bad_value)
     with pytest.raises(ValueError, match="cannot be stored exactly as float32"):
         module.pack(source, fitq_result=result)
 
-    assert torch.equal(module.fitq_streams, before_streams)
-    assert torch.equal(module.bias, before_bias)
+    after = module.state_dict()
+    assert after.keys() == before.keys()
+    for name, tensor in before.items():
+        torch.testing.assert_close(after[name], tensor, rtol=0, atol=0)
+
+    exact = 1.0 + 2.0**-23
+    with torch.no_grad():
+        source.bias.fill_(exact)
+    module.pack(source, fitq_result=result)
+    torch.testing.assert_close(module.bias, torch.full((16,), exact, dtype=torch.float32), rtol=0, atol=0)
+    assert torch.equal(module.fitq_streams, result.streams)
 
 
 @pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
