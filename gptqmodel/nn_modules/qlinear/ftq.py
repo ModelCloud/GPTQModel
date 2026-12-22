@@ -39,6 +39,7 @@ from ._numerics import fp32_epilogue_context
 _ROT_IN, _ROT_OUT, _VAR_RATE, _CUSTOM_LUT = 1, 2, 4, 8
 _BANDS_PER_CHUNK = 8
 _ENCODE_BATCH = 1024
+_ENCODE_CHUNK_BYTES = 8 * 1024 * 1024
 _FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
 
 
@@ -120,30 +121,66 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
     kind = 2 if fine_bits else 0
     delta = 1 / (1 << fine_bits) if fine_bits else 0.0
     native = _native_backend(weight.device, backend)
-    weight = weight.detach().float()
-    if not torch.isfinite(weight).all():
-        raise ValueError("FTQ encoding requires finite weights representable in FP32")
     rows, cols = weight.shape
     if not rows or not cols:
         raise ValueError("FTQ linear requires positive in_features and out_features")
+    padded_rows = _align(rows, 16)
+    padded_cols = _align(cols, 16)
+    # One FP32 chunk plus its FP64 cast and square fits the working budget.
+    row_blocks = max(1, _ENCODE_CHUNK_BYTES // (padded_cols * 20) // 16)
+    row_chunk = row_blocks * 16
+    for start in range(0, rows, row_chunk):
+        chunk = weight[start : min(start + row_chunk, rows)].detach().float()
+        if not torch.isfinite(chunk).all():
+            raise ValueError("FTQ encoding requires finite weights representable in FP32")
+        del chunk
     lut = _builtin_lut(kind, weight.device)
     lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
-    scales = (weight.double().square().mean(dim=1).sqrt() / lut_values.square().mean().sqrt()).float()
-    if not torch.isfinite(scales).all():
-        raise ValueError("FTQ encoding requires FP32-representable row scales")
-    normalizer = torch.where(scales == 0, 1, scales)
-    dense = F.pad(weight / normalizer[:, None], (0, -cols % 16, 0, -rows % 16))
-    tiles = dense.reshape(dense.shape[0] // 16, 16, dense.shape[1] // 16, 16).transpose(1, 2).reshape(-1, 16, 16)
+    lut_rms = lut_values.square().mean().sqrt()
     batch_size = 4096 if native is not None else _ENCODE_BATCH
     emissions = None if native is not None else _emission_table(lut)
-    payload = torch.cat(
-        [
-            _encode_tiles(batch, rate, delta, lut, gb10=native is not None, emissions=emissions)
-            for batch in tiles.split(batch_size)
-        ]
-    ).flatten()
-    padded_scales = F.pad(scales, (0, -rows % 16))
-    padded_cols = _align(cols, 16)
+    tile_cols = padded_cols // 16
+    tile_count = (padded_rows // 16) * tile_cols
+    payload = torch.empty(tile_count * 4 * rate, dtype=torch.uint8, device=weight.device)
+    payload_tiles = payload.view(-1, 4 * rate)
+    tile_buffer = torch.empty((batch_size, 16, 16), dtype=torch.float32, device=weight.device)
+    buffered = 0
+    encoded_tiles = 0
+
+    def flush(count):
+        nonlocal buffered, encoded_tiles
+        encoded = _encode_tiles(
+            tile_buffer[:count], rate, delta, lut, gb10=native is not None, emissions=emissions
+        )
+        payload_tiles[encoded_tiles : encoded_tiles + count].copy_(encoded)
+        encoded_tiles += count
+        buffered = 0
+
+    scales = []
+    for start in range(0, rows, row_chunk):
+        end = min(start + row_chunk, rows)
+        chunk = weight[start:end].detach().float()
+        scales_chunk = (chunk.double().square().mean(dim=1).sqrt() / lut_rms).float()
+        if not torch.isfinite(scales_chunk).all():
+            raise ValueError("FTQ encoding requires FP32-representable row scales")
+        scales.append(scales_chunk)
+        normalizer = torch.where(scales_chunk == 0, 1, scales_chunk)
+        normalized = chunk / normalizer[:, None]
+        block_rows = _align(end - start, 16)
+        padded = F.pad(normalized, (0, padded_cols - cols, 0, block_rows - (end - start)))
+        chunk_tiles = padded.reshape(block_rows // 16, 16, tile_cols, 16).transpose(1, 2).reshape(-1, 16, 16)
+        offset = 0
+        while offset < chunk_tiles.shape[0]:
+            take = min(batch_size - buffered, chunk_tiles.shape[0] - offset)
+            tile_buffer[buffered : buffered + take].copy_(chunk_tiles[offset : offset + take])
+            buffered += take
+            offset += take
+            if buffered == batch_size:
+                flush(batch_size)
+        del chunk, scales_chunk, normalizer, normalized, padded, chunk_tiles
+    if buffered:
+        flush(buffered)
+    padded_scales = F.pad(torch.cat(scales), (0, -rows % 16))
     _validate_reconstructed_finite(payload, padded_scales, lut, rate, delta, padded_cols)
     return payload, padded_scales, kind, delta
 
