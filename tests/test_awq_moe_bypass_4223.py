@@ -220,7 +220,7 @@ def test_awq_bypass_replay_scales_every_expert(tmp_path: Path, monkeypatch, capl
     assert raised == []
     rows = {str(row["module"]): row for row in model.quant_log}
     for expert_index in range(config.num_experts):
-        for suffix in ("gate_proj", "up_proj"):
+        for suffix in ("gate", "up"):
             module_name = f"mlp.experts.{expert_index}.{suffix}"
             assert module_name in rows
             assert rows[module_name]["loss"] != "not applicable", module_name
@@ -254,9 +254,9 @@ def test_all_experts_replay_keeps_the_block_signature():
     class Expert(nn.Module):
         def __init__(self):
             super().__init__()
-            self.gate_proj = nn.Linear(4, 8, bias=False)
-            self.up_proj = nn.Linear(4, 8, bias=False)
-            self.down_proj = nn.Linear(8, 4, bias=False)
+            self.gate = nn.Linear(4, 8, bias=False)
+            self.up = nn.Linear(4, 8, bias=False)
+            self.down = nn.Linear(8, 4, bias=False)
 
     class Block(nn.Module):
         def __init__(self):
@@ -269,10 +269,10 @@ def test_all_experts_replay_keeps_the_block_signature():
     block = Block()
     calls = []
     for expert in block.experts:
-        expert.gate_proj.register_forward_pre_hook(lambda module, args: calls.append(module))
+        expert.gate.register_forward_pre_hook(lambda module, args: calls.append(module))
     processor = AWQProcessor.__new__(AWQProcessor)
     processor.gptq_model = SimpleNamespace()
-    targets = [(f"experts.{index}.gate_proj", expert.gate_proj) for index, expert in enumerate(block.experts)]
+    targets = [(f"experts.{index}.gate", expert.gate) for index, expert in enumerate(block.experts)]
     hidden = torch.randn(3, 4)
     with processor._all_experts_replay_forward(GateUpDownMoELifecycleHooks(), block, block.experts, targets):
         assert list(inspect.signature(block.forward).parameters) == ["hidden_states"]
@@ -280,5 +280,5 @@ def test_all_experts_replay_keeps_the_block_signature():
         assert processor._sanitize_kwargs({"position_ids": torch.arange(3)}, block) == {}
         torch.testing.assert_close(block(hidden), hidden * 2)
     # The wrapper really ran: every replayed expert saw the block input.
-    assert calls == [expert.gate_proj for expert in block.experts]
+    assert calls == [expert.gate for expert in block.experts]
     assert list(inspect.signature(block.forward).parameters) == ["hidden_states"]

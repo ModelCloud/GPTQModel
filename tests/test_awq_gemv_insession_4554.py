@@ -206,7 +206,7 @@ def test_awq_gemv_quantize_save_and_reload_on_cpu(tmp_path):
     # The checkpoint keeps the requested GEMV packing: qweight is
     # [out_features, in_features / 8], not the GEMM [in_features, out/8] layout.
     tensors = load_file(str(out / "model.safetensors"))
-    assert tensors["model.layers.0.self_attn.q_proj.qweight"].shape == (
+    assert tensors["model.layers.0.self_attn.q.qweight"].shape == (
         HIDDEN_SIZE,
         HIDDEN_SIZE // 8,
     )
@@ -446,7 +446,7 @@ def test_awq_gemv_fast_quantize_save_and_reload_on_cpu(tmp_path, fmt, native_cls
     # The checkpoint keeps the GEMV_FAST interleaved packing: INT16 qweight of
     # shape [out_features / 4, in_features].
     tensors = load_file(str(out / "model.safetensors"))
-    qweight = tensors["model.layers.0.self_attn.q_proj.qweight"]
+    qweight = tensors["model.layers.0.self_attn.q.qweight"]
     assert qweight.dtype == torch.int16
     assert qweight.shape == (hidden // 4, hidden)
 

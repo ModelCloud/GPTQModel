@@ -58,7 +58,7 @@ def test_gemma4_multimodal_base_modules_include_per_layer_helpers():
         def __init__(self):
             super().__init__()
             self.layers = nn.ModuleList([nn.Identity()])
-            self.embed_tokens = nn.Embedding(4, 4)
+            self.token_embedding = nn.Embedding(4, 4)
             self.embed_tokens_per_layer = nn.Embedding(4, 4)
             self.per_layer_model_projection = nn.Linear(4, 4, bias=False)
             self.per_layer_projection_norm = nn.LayerNorm(4)
@@ -88,7 +88,7 @@ def test_gemma4_multimodal_base_modules_include_per_layer_helpers():
     assert "model.embed_vision" in base_modules
     assert "model.audio_tower" in base_modules
     assert "model.embed_audio" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.embed_tokens_per_layer" in base_modules
     assert "model.language_model.per_layer_model_projection" in base_modules
     assert "model.language_model.per_layer_projection_norm" in base_modules

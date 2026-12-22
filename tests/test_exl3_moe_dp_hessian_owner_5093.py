@@ -34,7 +34,7 @@ _NUM_EXPERTS = 4
 _ROWS = 4
 _TOKENS_PER_ROW = 32
 _EXPECTED_NSAMPLES = _ROWS * _TOKENS_PER_ROW
-_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+_PROJECTIONS = ("gate", "up", "down")
 # EXL3 requires 128-aligned input features on every projection it quantizes.
 _CONFIG_ARGS = {
     "num_hidden_layers": _NUM_LAYERS,
@@ -55,15 +55,16 @@ def _build_fixture(model_dir: Path) -> None:
 
     import torch
 
-    tests_dir = str(Path(__file__).resolve().parent)
-    if tests_dir not in sys.path:
-        sys.path.insert(0, tests_dir)
+    # Preload the installed HF helper before adding ``tests`` to sys.path:
+    # otherwise the local ``tests/kernels`` package shadows it.
     try:
-        # The installed HF helper wins over tests/kernels where it exists; the
-        # local test package is the only ``kernels`` module in the GPU image.
         import kernels  # noqa: F401
     except ModuleNotFoundError:
         pass
+
+    tests_dir = str(Path(__file__).resolve().parent)
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
     from test_checkpoint_quantization import build_native_model
     from test_tiny_moe_quant_smoke import _build_local_tokenizer
 

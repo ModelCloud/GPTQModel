@@ -78,7 +78,7 @@ def test_real_checkpoint_owned_modules_and_aliases(version, kv, bias, shared, de
         assert "1" in plan.find("self_attn.out").flags
         assert not plan.find("self_attn.query_layernorm").quantize
         assert not plan.find("self_attn.key_layernorm").quantize
-    assert plan.find("self_attn.q_proj") is None
+    assert plan.find("self_attn.q") is None
     assert plan.find("self_attn.fused_qkv.unknown") is None
 
 

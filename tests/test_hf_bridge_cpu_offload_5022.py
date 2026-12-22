@@ -20,17 +20,19 @@ from tests.offload_test_utils import cpu_offload
 # that offloads the embeddings instead. Both are the shapes the issue reports.
 OFFLOAD_MAPS = {
     "late-layer": {
-        "model.embed_tokens": "cuda:0",
+        "model.token_embedding": "cuda:0",
         "model.layers.0": "cuda:0",
         "model.layers.1": "cpu>cuda:0",
         "model.norm": "cuda:0",
+        "model.rotary_emb": "cuda:0",
         "lm_head": "cpu>cuda:0",
     },
     "embeddings": {
-        "model.embed_tokens": "cpu>cuda:0",
+        "model.token_embedding": "cpu>cuda:0",
         "model.layers.0": "cuda:0",
         "model.layers.1": "cuda:0",
         "model.norm": "cuda:0",
+        "model.rotary_emb": "cuda:0",
         "lm_head": "cuda:0",
     },
 }
@@ -153,7 +155,7 @@ def test_native_load_uses_an_offload_safe_kernel(checkpoints, map_name):
             attn_implementation="eager",
         )
         try:
-            kernel = type(model.model.model.layers[0].self_attn.q_proj).__name__
+            kernel = type(model.model.model.layers[0].self_attn.q).__name__
             assert kernel in OFFLOAD_SAFE_KERNELS, f"{name}: native load picked `{kernel}`"
             tolerance = 8 * torch.finfo(torch.float16).eps * max(float(expected.abs().max()), 1.0)
             torch.testing.assert_close(_logits(model.model), expected, rtol=0, atol=tolerance)
@@ -1092,7 +1094,7 @@ def test_v1_grouped_checkpoint_loads_with_a_cpu_offload_placement(v1_offload_che
         offloaded.hf_device_map[f"model.layers.{index}"] == "cpu"
         for index in range(len(offloaded.model.layers))
     )
-    assert offloaded.model.layers[0].self_attn.q_proj.qweight.device.type == "cpu"
+    assert offloaded.model.layers[0].self_attn.q.qweight.device.type == "cpu"
 
     # The all-GPU reference uses the portable kernel so it does not depend on a
     # native kernel build; it is only the numeric oracle.

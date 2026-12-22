@@ -29,7 +29,7 @@ def test_save_reload_is_exact_and_safetensors_only(tmp_path, variant, dtype):
     model = LocateAnythingQModel.loader.from_pretrained(FIXTURES / variant, dtype=dtype, attn_implementation="eager")
     tied = model.config.text_config.tie_word_embeddings
     lm = model.language_model
-    assert (lm.lm_head.weight is lm.model.embed_tokens.weight) is tied
+    assert (lm.lm_head.weight is lm.model.token_embedding.weight) is tied
     assert "language_model.lm_head.weight" in model.state_dict()
     reference = _tokens(model.eval(), [1, 5, 9, 11, 6])
 
@@ -41,7 +41,7 @@ def test_save_reload_is_exact_and_safetensors_only(tmp_path, variant, dtype):
         assert "model.safetensors" in files and not any(name.endswith((".bin", ".pt", ".pth")) for name in files)
         model = LocateAnythingQModel.loader.from_pretrained(out, dtype=dtype, attn_implementation="eager").eval()
         lm = model.language_model
-        assert (lm.lm_head.weight is lm.model.embed_tokens.weight) is tied
+        assert (lm.lm_head.weight is lm.model.token_embedding.weight) is tied
         states.append({k: v.clone() for k, v in model.state_dict().items()})
         assert torch.equal(_tokens(model, [1, 5, 9, 11, 6]), reference)
     assert states[0].keys() == states[1].keys()
@@ -164,7 +164,7 @@ def test_awq_quantize_save_reload(tmp_path, variant):
     kept = {
         name: tensor.clone()
         for name, tensor in dense.state_dict().items()
-        if name.startswith(("vision_model.", "mlp1.", "language_model.model.embed_tokens.", "language_model.lm_head."))
+        if name.startswith(("vision_model.", "mlp1.", "language_model.model.token_embedding.", "language_model.lm_head."))
     }
     model = GPTQModel.load(
         str(target),

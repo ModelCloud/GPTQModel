@@ -101,8 +101,8 @@ def test_llama3_2_1b_gsq_paper_budget_w3(staged):
         (TRAIN_SEQUENCES, GPTQ_SEQUENCES, VALIDATION_SEQUENCES) if staged else
         (GPTQ_SEQUENCES, GPTQ_SEQUENCES, 0))
     for layer in wrapper.model.model.layers:
-        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                     "mlp.gate", "mlp.up", "mlp.down"):
             assert isinstance(layer.get_submodule(name), TorchLinear)
     finalize_llama_gsq_wrapper(wrapper, run)
     output_root = Path(os.environ.get("GPTQMODEL_GSQ_PAPER_SAVE_ROOT", "/monster/data/model"))

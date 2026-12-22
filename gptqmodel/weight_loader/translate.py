@@ -1373,6 +1373,10 @@ class CheckpointTranslator:
         runtime_candidates: list[tuple[str, Optional[int], Optional[int], Optional[int]]] = [
             (combined_name, None, None, None)
         ]
+        for aliased_name in self._all_runtime_to_checkpoint_candidates(combined_name):
+            candidate = (aliased_name, None, None, None)
+            if candidate not in runtime_candidates:
+                runtime_candidates.append(candidate)
         for fused_rel_name, expert_index, split_index, split_dim in self._fused_checkpoint_requests(rel_name):
             fused_name = self._join_tensor_name(module_path, fused_rel_name)
             fused_candidate = (fused_name, expert_index, split_index, split_dim)

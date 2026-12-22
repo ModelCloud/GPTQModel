@@ -114,7 +114,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
         bos_token_id=2, eos_token_id=2, pad_token_id=0,
     )
     dense = Qwen2ForCausalLM(config)
-    dense.model.layers[0].self_attn.q_proj.bias.data.copy_(torch.linspace(-0.25, 0.25, 32))
+    dense.model.layers[0].self_attn.q.bias.data.copy_(torch.linspace(-0.25, 0.25, 32))
     dense.save_pretrained(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
     if method == "llvq":
@@ -144,7 +144,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
 
     before = _packed_state(model)
     assert len(before) == 7
-    projection = "model.layers.0.self_attn.q_proj"
+    projection = "model.layers.0.self_attn.q"
     assert ("shell_codes" if method == "llvq" else "codes") in before[projection]
     assert before[projection]["tail"].shape == (32, 8)
     assert before[projection]["bias"].dtype == torch.float32
@@ -185,7 +185,7 @@ def test_tiny_qwen_tetra_checkpoint_requires_payload(tmp_path, method, buffer):
     state = load_file(str(checkpoint))
     del state[f"{projection}.{buffer}"]
     save_file(state, str(checkpoint), metadata=metadata)
-    with pytest.raises(ValueError, match=rf"Missing required quantized weights.*q_proj\.{buffer}"):
+    with pytest.raises(ValueError, match=rf"Missing required quantized weights.*self_attn\.q\.{buffer}"):
         GPTQModel.load(str(saved), **load_kwargs)
 
 

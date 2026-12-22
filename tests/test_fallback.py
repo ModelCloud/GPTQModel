@@ -186,7 +186,7 @@ def test_dynamic_fallback_override_survives_a_real_quantize(tmp_path, monkeypatc
         desc_act=False,
         device="cpu",
         dynamic={
-            r"+:.*\.mlp\.down_proj$": {
+            r"+:.*\.mlp\.down$": {
                 "fallback": {"strategy": "median", "threshold": 1e9},
             },
         },
@@ -201,7 +201,7 @@ def test_dynamic_fallback_override_survives_a_real_quantize(tmp_path, monkeypatc
         backend=BACKEND.TORCH,
     )
 
-    down_proj = "model.layers.0.mlp.down_proj"
+    down_proj = "model.layers.0.mlp.down"
     assert down_proj in resolved, sorted(resolved)
     # The looper really passed a processor-level fallback.
     processor_fallback, down_proj_fallback = resolved[down_proj]
@@ -212,7 +212,7 @@ def test_dynamic_fallback_override_survives_a_real_quantize(tmp_path, monkeypatc
     assert float(down_proj_fallback.threshold) == 1e9
 
     # Sibling modules keep the processor fallback.
-    gate_fallback = resolved["model.layers.0.mlp.gate_proj"][1]
+    gate_fallback = resolved["model.layers.0.mlp.gate"][1]
     assert gate_fallback.strategy is FallbackStrategy.RTN
     assert gate_fallback.threshold == "0.5%"
 

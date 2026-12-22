@@ -175,7 +175,7 @@ def test_awq_pack_step_resolves_the_kernel_from_the_module_geometry(tmp_path, mo
 
     # `q_proj` is 96 -> 96: the width the CUDA GEMM kernel rejects.
     assert (
-        "model.layers.0.self_attn.q_proj",
+        "model.layers.0.self_attn.q",
         96,
         96,
     ) in seen

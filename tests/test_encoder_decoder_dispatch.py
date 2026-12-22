@@ -76,7 +76,7 @@ def test_interleaved_encoder_decoder_requests_match_dense_logits(family):
 
     model.get_encoder().register_forward_hook(count("encoder"))
     for index, layer in enumerate(model.model.decoder.layers):
-        layer.encoder_attn.k_proj.register_forward_hook(count(index))
+        layer.cross_attn.k.register_forward_hook(count(index))
     model.register_forward_hook(lambda module, args, result: observed.append(result.logits[:, -1, :]))
     scheduler = ContinuousDispatch(
         model, device="cpu", dtype=torch.float32, conditional=ConditionalDispatchAdapter(model), page_size=2
@@ -140,20 +140,20 @@ def test_standalone_decoder_reuses_request_private_encoder_projections(family):
                 add_cross_attention=True,
             )
         ).eval()
-        key_projection = model.bert.encoder.layer[0].crossattention.self.key
+        key_projection = model.bert.encoder.layer[0].crossattention.self.k
     elif family == "bart_decoder":
         from gptqmodel.models.ports.native.bart.modeling_bart import BartForCausalLM
 
         encoder_model, _ = _case("bart")
         model = BartForCausalLM(encoder_model.config).eval()
-        key_projection = model.model.decoder.layers[0].encoder_attn.k_proj
+        key_projection = model.model.decoder.layers[0].cross_attn.k
     elif family == "mbart":
         from gptqmodel.models.ports.seq_decoders import MBartConfig, MBartForCausalLM
 
         model = MBartForCausalLM(
             MBartConfig(vocab_size=32, d_model=16, decoder_layers=1, decoder_attention_heads=2, decoder_ffn_dim=32)
         ).eval()
-        key_projection = model.model.decoder.layers[0].encoder_attn.k_proj
+        key_projection = model.model.decoder.layers[0].cross_attn.k
     elif family == "prophetnet":
         from gptqmodel.models.ports.prophetnet import ProphetNetConfig, ProphetNetForCausalLM
 
@@ -171,7 +171,7 @@ def test_standalone_decoder_reuses_request_private_encoder_projections(family):
                 vocab_size=32, n_embd=16, n_head=2, n_layer=1, bos_token_id=1, eos_token_id=2, add_cross_attention=True
             )
         ).eval()
-        key_projection = model.transformer.h[0].crossattention.c_attn
+        key_projection = model.transformer.h[0].crossattention.fused_qkv
 
     prompt = [3, 4]
     sources = [

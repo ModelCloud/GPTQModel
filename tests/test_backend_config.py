@@ -285,7 +285,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
     model.quantize(calibration)
 
     assert model.quantize_backend is BACKEND.QQQ_TORCH
-    packed = model.model.get_submodule("model.layers.0.self_attn.q_proj")
+    packed = model.model.get_submodule("model.layers.0.self_attn.q")
     assert isinstance(packed, QQQTorchLinear)
     assert packed.B.any()
 

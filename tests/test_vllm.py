@@ -144,7 +144,7 @@ class TestLoadVLLM(ModelTest):
 
             inspect_model = GPTQModel.load(tmp_dir)
             for name, submodule in inspect_model.named_modules():
-                if name == 'model.model.layers.0.self_attn.q_proj' and isinstance(submodule, BaseQuantLinear):  # module 0 was skipped
+                if name == 'model.model.layers.0.self_attn.q' and isinstance(submodule, BaseQuantLinear):  # module 0 was skipped
                     raise ValueError("first layer should be native module")
             del inspect_model
 

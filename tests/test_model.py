@@ -544,20 +544,20 @@ class TestModelSave(unittest.TestCase):
             new_model = GPTQModel.load(tmp_dir_name, device="cuda")
             print("new_model", new_model)
 
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].gate_proj, MarlinLinear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].up_proj, MarlinLinear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].down_proj, MarlinLinear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].gate, MarlinLinear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].up, MarlinLinear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[2].down, MarlinLinear)
 
             # No calibration data was routed to these MoE expert modules.
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].gate_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].up_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].down_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].gate_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].up_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].down_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].gate_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].up_proj, nn.Linear)
-            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].down_proj, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].gate, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].up, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[10].down, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].gate, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].up, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[15].down, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].gate, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].up, nn.Linear)
+            self.assertIsInstance(new_model.model.model.layers[0].mlp.experts[20].down, nn.Linear)
 
 
 

@@ -214,7 +214,7 @@ def test_vision_attention_against_independent_float64_segment_equations(full, kv
     x = torch.randn(7, 16)
     angles = torch.arange(28).reshape(7, 4).float() / 7
     cos, sin = angles.cos(), angles.sin()
-    q, k, v = F.linear(x.double(), attention.qkv.weight.double(), attention.qkv.bias.double()).split([16, kv*4, kv*4], -1)
+    q, k, v = F.linear(x.double(), attention.fused_qkv.weight.double(), attention.fused_qkv.bias.double()).split([16, kv*4, kv*4], -1)
     q, k, v = q.reshape(7, 4, 4), k.reshape(7, kv, 4), v.reshape(7, kv, 4)
     def rotate(t):
         return torch.cat([-t[..., 2:], t[..., :2]], -1)
@@ -311,7 +311,7 @@ def independent_logits(model, ids, positions, mask):
 
     c = model.config
     w = {k: v.double() for k, v in model.state_dict().items()}
-    h = F.embedding(ids, w["model.embed_tokens.weight"])
+    h = F.embedding(ids, w["model.token_embedding.weight"])
 
     def norm(x, name):
         return x * torch.rsqrt(x.square().mean(-1, keepdim=True) + c.layernorm_epsilon) * w[name + ".weight"]
@@ -320,7 +320,7 @@ def independent_logits(model, ids, positions, mask):
         return F.linear(x, w[name + ".weight"], w.get(name + ".bias"))
 
     def mlp(x, name):
-        return linear(F.silu(linear(x, name + ".gate_proj")) * linear(x, name + ".up_proj"), name + ".down_proj")
+        return linear(F.silu(linear(x, name + ".gate")) * linear(x, name + ".up"), name + ".down")
 
     for i in range(c.num_hidden_layers):
         p = f"model.layers.{i}"
@@ -330,9 +330,9 @@ def independent_logits(model, ids, positions, mask):
         hd, vd = getattr(c, prefix + "head_dim"), getattr(c, prefix + "v_head_dim")
         x = norm(h, p + ".input_layernorm")
         if c.attention_projection_layout == "fused_qkv":
-            q, k, v = linear(x, p + ".self_attn.qkv_proj").split([heads * hd, kv * hd, kv * vd], -1)
+            q, k, v = linear(x, p + ".self_attn.fused_qkv").split([heads * hd, kv * hd, kv * vd], -1)
         else:
-            q, k, v = [linear(x, p + ".self_attn." + n + "_proj") for n in ("q", "k", "v")]
+            q, k, v = [linear(x, p + ".self_attn." + n) for n in ("q", "k", "v")]
         q, k, v = q.unflatten(-1, (heads, hd)), k.unflatten(-1, (kv, hd)), v.unflatten(-1, (kv, vd))
         if c.attention_value_scale is not None:
             v = v * c.attention_value_scale
@@ -364,13 +364,13 @@ def independent_logits(model, ids, positions, mask):
             if sink is not None:
                 probs = probs[..., :-1]
             outputs.append(probs @ v[:, :, key_head])
-        h = h + linear(torch.cat(outputs, -1), p + ".self_attn.o_proj")
+        h = h + linear(torch.cat(outputs, -1), p + ".self_attn.out")
         x = norm(h, p + ".post_attention_layernorm")
         if c.n_routed_experts and c.moe_layer_freq[i]:
             flat = x.flatten(0, 1)
-            logits = linear(flat, p + ".mlp.gate")
+            logits = linear(flat, p + ".mlp.router")
             scores = logits.sigmoid()
-            choice = scores + w[p + ".mlp.gate.e_score_correction_bias"]
+            choice = scores + w[p + ".mlp.router.e_score_correction_bias"]
             groups = choice.unflatten(-1, (c.n_group, -1))
             selected_groups = groups.topk(2, -1).values.sum(-1).topk(c.topk_group, -1).indices
             group_mask = torch.zeros_like(groups[..., 0], dtype=torch.bool).scatter_(1, selected_groups, True)

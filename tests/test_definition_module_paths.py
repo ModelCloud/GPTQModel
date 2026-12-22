@@ -64,7 +64,7 @@ def test_lfm2_moe_pre_lm_head_norm_resolves_to_embedding_norm():
 class _ThinkerTextModel(nn.Module):
     def __init__(self):
         super().__init__()
-        self.embed_tokens = nn.Embedding(8, 8)
+        self.token_embedding = nn.Embedding(8, 8)
         self.rotary_emb = nn.Linear(8, 8, bias=False)
         self.layers = nn.ModuleList()
 
@@ -100,4 +100,4 @@ def test_qwen3_omni_hook_ignores_checkpoint_speaker_table(tmp_path):
     definition.pre_quantize_generate_hook_end()
 
     text_model = definition.model.thinker.model.language_model
-    assert isinstance(text_model.embed_tokens, nn.Embedding)
+    assert isinstance(text_model.token_embedding, nn.Embedding)

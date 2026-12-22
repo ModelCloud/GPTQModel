@@ -63,7 +63,7 @@ def _checkpoint_and_row(source, family):
                            bos_token="<|extra_203|>", eos_token="<|extra_204|>")
     tokens.save_pretrained(source)
     ids[:, 1] = tokens.encode("<|visual token 000000|>")[0]
-    return ref, {"input_ids": ids}, "model.embed_tokens", 14
+    return ref, {"input_ids": ids}, "model.token_embedding", 14
 
 
 @pytest.mark.parametrize("family", ["fuyu", "git", "moss_transcribe_diarize", "emu3_text_model"])

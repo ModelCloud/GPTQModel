@@ -428,12 +428,12 @@ def test_independent_decoder_equations_and_3axis_rope(kv_heads, implementation):
     def rotate(x):
         return x * cos + torch.cat([-x[..., head_dim // 2 :], x[..., : head_dim // 2]], -1) * sin
 
-    hidden = F.embedding(ids, state["embed_tokens.weight"])
+    hidden = F.embedding(ids, state["token_embedding.weight"])
     for index in range(2):
         root = f"layers.{index}."
         x = norm(hidden, state[root + "input_layernorm.weight"])
         q, k, v = [
-            F.linear(x, state[root + f"self_attn.{name}_proj.weight"], state[root + f"self_attn.{name}_proj.bias"])
+            F.linear(x, state[root + f"self_attn.{name}.weight"], state[root + f"self_attn.{name}.bias"])
             .reshape(2, seq, -1, head_dim)
             .transpose(1, 2)
             for name in "qkv"
@@ -445,12 +445,12 @@ def test_independent_decoder_equations_and_3axis_rope(kv_heads, implementation):
         scores = q @ k.transpose(-1, -2) / head_dim**0.5
         scores.masked_fill_(torch.ones(seq, seq, dtype=torch.bool).triu(1), -torch.inf)
         attended = (scores.float().softmax(-1).double() @ v).transpose(1, 2).reshape(2, seq, 32)
-        hidden = hidden + F.linear(attended, state[root + "self_attn.o_proj.weight"])
+        hidden = hidden + F.linear(attended, state[root + "self_attn.out.weight"])
         x = norm(hidden, state[root + "post_attention_layernorm.weight"])
         hidden = hidden + F.linear(
-            F.silu(F.linear(x, state[root + "mlp.gate_proj.weight"]))
-            * F.linear(x, state[root + "mlp.up_proj.weight"]),
-            state[root + "mlp.down_proj.weight"],
+            F.silu(F.linear(x, state[root + "mlp.gate.weight"]))
+            * F.linear(x, state[root + "mlp.up.weight"]),
+            state[root + "mlp.down.weight"],
         )
     expected = norm(hidden, state["norm.weight"])
     with torch.no_grad():

@@ -22,7 +22,7 @@ def test_deepseek_vl_v2_pre_quantize_hook_materializes_base_modules():
     model = nn.Module()
     model.language = nn.Module()
     model.language.model = nn.Module()
-    model.language.model.embed_tokens = nn.Embedding(4, 4)
+    model.language.model.token_embedding = nn.Embedding(4, 4)
     model.language.model.norm = nn.LayerNorm(4)
     model.vision = nn.Linear(4, 4)
     model.projector = nn.Linear(4, 4)
@@ -45,7 +45,7 @@ def test_deepseek_vl_v2_pre_quantize_hook_materializes_base_modules():
 
     cpu = torch.device("cpu")
     assert materialized == [
-        (model.language.model.embed_tokens, cpu, "language.model.embed_tokens"),
+        (model.language.model.token_embedding, cpu, "language.model.token_embedding"),
         (model.language.model.norm, cpu, "language.model.norm"),
         (model.vision, cpu, "vision"),
         (model.projector, cpu, "projector"),
