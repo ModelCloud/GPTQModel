@@ -41,6 +41,7 @@ _BANDS_PER_CHUNK = 8
 _ENCODE_BATCH = 1024
 _ENCODE_CHUNK_BYTES = 8 * 1024 * 1024
 _FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+_MIN_FP32_SUBNORMAL = 2.0**-149
 
 
 def _align(value: int, block: int) -> int:
@@ -135,6 +136,7 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
     lut = _builtin_lut(kind, weight.device)
     lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
     lut_rms = lut_values.square().mean().sqrt()
+    min_scale = torch.tensor(_MIN_FP32_SUBNORMAL, dtype=torch.float32, device=weight.device)
 
     # Keep complete rows for the FP64 reduction. The cast and in-place square
     # need at most 12 bytes per element, with one row as the minimum.
@@ -144,8 +146,13 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
     for start in range(0, rows, scale_rows):
         end = min(start + scale_rows, rows)
         squared = weight[start:end].float().double().square_()
-        scales[start:end].copy_(squared.mean(dim=1).sqrt() / lut_rms)
-        del squared
+        row_norms = squared.mean(dim=1).sqrt()
+        row_scales = (row_norms / lut_rms).float()
+        # A nonzero row whose computed scale rounds to zero still has a
+        # representable positive scale: the smallest FP32 subnormal.
+        row_scales = torch.where((row_scales == 0) & (row_norms > 0), min_scale, row_scales)
+        scales[start:end].copy_(row_scales)
+        del squared, row_norms, row_scales
     if not torch.isfinite(scales).all():
         # A non-finite FP32 weight always makes its row scale non-finite.
         # Distinguish input and scale overflow only on this error path.
@@ -153,7 +160,6 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
             if not torch.isfinite(weight[start : start + scale_rows].float()).all():
                 raise ValueError("FTQ encoding requires finite weights representable in FP32")
         raise ValueError("FTQ encoding requires FP32-representable row scales")
-
     batch_size = 4096 if native is not None else _ENCODE_BATCH
     emissions = None if native is not None else _emission_table(lut)
     tile_cols = padded_cols // 16
