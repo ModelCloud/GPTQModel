@@ -206,7 +206,7 @@ def test_awq_gemv_quantize_save_and_reload_on_cpu(tmp_path):
     # The checkpoint keeps the requested GEMV packing: qweight is
     # [out_features, in_features / 8], not the GEMM [in_features, out/8] layout.
     tensors = load_file(str(out / "model.safetensors"))
-    assert tensors["model.layers.0.self_attn.q_proj.qweight"].shape == (
+    assert tensors["model.layers.0.self_attn.q.qweight"].shape == (
         HIDDEN_SIZE,
         HIDDEN_SIZE // 8,
     )
@@ -251,16 +251,18 @@ def test_gemv_fast_oracle_matches_packer_rounding_contract():
     # 2. FP32 ``W + z*s`` drops low bits of ``W``, turning a weight strictly
     #    above ``0.5 * s`` into a false half-step even when ``z`` is even.
     in_features, out_features, group_size = 256, 128, 128
-    linear = nn.Linear(in_features, out_features, bias=False)
-    scale_val = 0.02313232421875  # exact FP16 scale from seed 4736 fixture
-    scales = torch.full((out_features, 2), scale_val, dtype=torch.float16)
+    linear = nn.Linear(in_features, out_features, bias=False, dtype=torch.float32)
+    scale_val = 0.02313232421875
+    # The input scale rounds down to scale_val in the checkpoint. Using the
+    # FP32 scale for code selection would move both probes below their midpoints.
+    scales = torch.full((out_features, 2), scale_val + 2**-18, dtype=torch.float32)
     zeros = torch.empty((out_features, 2), dtype=torch.float16)
     zeros[:, 0] = 7.0
     zeros[:, 1] = 12.0
     with torch.no_grad():
         linear.weight.zero_()
         # Group 0 (odd z=7): w / s == 1.5 -> round(1.5) + 7 = 9, not round(8.5) = 8.
-        linear.weight[:, 0] = torch.tensor(1.5 * scale_val, dtype=torch.float16).float()
+        linear.weight[:, 0] = 1.5 * scale_val
         # Group 1 (even z=12): w > 0.5 * s in FP64 -> round(w/s) + 12 = 13,
         # whereas FP32 (w + 12*s) / s collapses to 12.5 -> 12.
         linear.weight[:, group_size] = torch.nextafter(
@@ -287,7 +289,11 @@ def test_gemv_fast_oracle_matches_packer_rounding_contract():
     with torch.inference_mode():
         out = module(inputs)
 
-    expected = _gemv_fast_oracle(linear, scales, zeros, group_size, inputs)
+    codes = torch.tensor([9, 13])
+    offsets = (-scale_val * torch.tensor([7, 12])).half().float()
+    expected = (codes * scale_val + offsets).half()[:, None].expand_as(out)
+    oracle = _gemv_fast_oracle(linear, scales, zeros, group_size, inputs)
+    torch.testing.assert_close(oracle, expected, rtol=0, atol=0)
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
 
 
@@ -499,7 +505,7 @@ def test_awq_gemv_fast_quantize_save_and_reload_on_cpu(tmp_path, fmt, native_cls
     # The checkpoint keeps the GEMV_FAST interleaved packing: INT16 qweight of
     # shape [out_features / 4, in_features].
     tensors = load_file(str(out / "model.safetensors"))
-    qweight = tensors["model.layers.0.self_attn.q_proj.qweight"]
+    qweight = tensors["model.layers.0.self_attn.q.qweight"]
     assert qweight.dtype == torch.int16
     assert qweight.shape == (hidden // 4, hidden)
 
