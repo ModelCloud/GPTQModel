@@ -526,7 +526,12 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
                 _initialize(module.running_mean, nn.init.zeros_)
                 _initialize(module.running_var, nn.init.ones_)
                 _initialize(module.num_batches_tracked, nn.init.zeros_)
-        elif "RotaryEmbedding" in type(module).__name__ and hasattr(module, "original_inv_freq"):
+        elif (
+            "RotaryEmbedding" in type(module).__name__
+            and hasattr(module, "rope_type")
+            and hasattr(module, "inv_freq")
+            and hasattr(module, "original_inv_freq")
+        ):
             rope_fn = {
                 "axial": getattr(module, "compute_axial_rope_parameters", None),
                 "ntk_alpha": getattr(module, "compute_ntk_alpha_rope_parameters", None),

@@ -170,6 +170,26 @@ def test_public_rejects_foreign_nested_architecture_then_retries(tmp_path, compo
     assert type(GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32).model) is Lfm3OmniForConditionalGeneration
 
 
+def test_partial_load_initializes_missing_audio_projection_with_nested_config():
+    config = tiny_config()
+    audio_config = config.audio_encoder_config.text_config
+    audio_config.conv_bias = True
+    audio_config.initializer_range = 0.25
+    model = Lfm3OmniForConditionalGeneration(config)
+    state_dict = model.state_dict()
+    prefix = "model.audio_encoder.lfm.layers.0.conv.in_proj"
+    bias = torch.full_like(state_dict[prefix + ".bias"], 0.125)
+    state_dict[prefix + ".bias"] = bias
+    del state_dict[prefix + ".weight"]
+
+    torch.manual_seed(971)
+    reloaded = Lfm3OmniForConditionalGeneration.from_pretrained(None, config=config, state_dict=state_dict)
+    projection = reloaded.get_submodule(prefix)
+
+    torch.testing.assert_close(projection.bias, bias, rtol=0, atol=0)
+    assert projection.weight.std().item() == pytest.approx(0.25, abs=0.05)
+
+
 def reference_text_forward(model, ids, positions, keep):
     """Independent tensor equations of pinned upstream text, no port mask/cache/RoPE helpers."""
     weights, config = model.state_dict(), model.config.text_config
