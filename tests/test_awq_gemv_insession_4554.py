@@ -221,21 +221,74 @@ def test_awq_gemv_quantize_save_and_reload_on_cpu(tmp_path):
 def _gemv_fast_oracle(linear: nn.Linear, scales: torch.Tensor, zeros: torch.Tensor, group_size: int, x):
     """Independent fake-quant reference for the GEMV_FAST pack contract.
 
-    Codes are ``round((W + z * s) / s)`` clamped to 4 bits; the checkpoint stores
-    the FP16 scale and the FP16-rounded offset ``-s * z``, so the dequantized
-    weight is ``code * s + fp16(-s * z)``, accumulated in FP32.
+    Codes are ``round(W / s) + z`` clamped to 4 bits, with the quotient rounded
+    in FP64 before adding the zero point to match ``awq_affine_codes()``; the
+    checkpoint stores the FP16 scale and the FP16-rounded offset ``-s * z``, so
+    the dequantized weight is ``code * s + fp16(-s * z)``, accumulated in FP32.
     """
 
     group_index = torch.arange(linear.in_features) // group_size
-    s = scales.float()[:, group_index]
+    stored_scales = scales.to(torch.float16)
+    s = stored_scales.float()[:, group_index]
     z = zeros.float()[:, group_index]
-    codes = torch.round((linear.weight.float() + z * s) / s).clamp(0, 15)
+    codes = (
+        torch.round(linear.weight.double() / stored_scales.double()[:, group_index])
+        + zeros.double()[:, group_index]
+    ).clamp(0, 15).float()
     offset = (-s * z).to(torch.float16).float()
     weight = codes * s + offset
     out = x.float() @ weight.t()
     if linear.bias is not None:
         out = out + linear.bias.float()
     return out.to(x.dtype)
+
+
+def test_gemv_fast_oracle_matches_packer_rounding_contract():
+    # Two ways the old FP32 ``round((W + z*s) / s)`` oracle diverged from
+    # ``awq_affine_codes()``:
+    # 1. Odd zero points flip round-to-even parity on exact half-steps unless
+    #    ``W / s`` is rounded before adding ``z``.
+    # 2. FP32 ``W + z*s`` drops low bits of ``W``, turning a weight strictly
+    #    above ``0.5 * s`` into a false half-step even when ``z`` is even.
+    in_features, out_features, group_size = 256, 128, 128
+    linear = nn.Linear(in_features, out_features, bias=False)
+    scale_val = 0.02313232421875  # exact FP16 scale from seed 4736 fixture
+    scales = torch.full((out_features, 2), scale_val, dtype=torch.float16)
+    zeros = torch.empty((out_features, 2), dtype=torch.float16)
+    zeros[:, 0] = 7.0
+    zeros[:, 1] = 12.0
+    with torch.no_grad():
+        linear.weight.zero_()
+        # Group 0 (odd z=7): w / s == 1.5 -> round(1.5) + 7 = 9, not round(8.5) = 8.
+        linear.weight[:, 0] = torch.tensor(1.5 * scale_val, dtype=torch.float16).float()
+        # Group 1 (even z=12): w > 0.5 * s in FP64 -> round(w/s) + 12 = 13,
+        # whereas FP32 (w + 12*s) / s collapses to 12.5 -> 12.
+        linear.weight[:, group_size] = torch.nextafter(
+            torch.tensor(0.5 * scale_val, dtype=torch.float32),
+            torch.tensor(float("inf"), dtype=torch.float32),
+        )
+
+    module = AwqGEMVFastTorchLinear(
+        bits=4,
+        group_size=group_size,
+        sym=False,
+        desc_act=False,
+        in_features=in_features,
+        out_features=out_features,
+        bias=False,
+        pack_dtype=torch.int16,
+        register_buffers=True,
+    )
+    module.pack(linear, scales, zeros)
+
+    inputs = torch.zeros((2, in_features), dtype=torch.float16)
+    inputs[0, 0] = 1.0
+    inputs[1, group_size] = 1.0
+    with torch.inference_mode():
+        out = module(inputs)
+
+    expected = _gemv_fast_oracle(linear, scales, zeros, group_size, inputs)
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
 
 
 def _packed_gemv_fast(native_cls, in_features=256, out_features=128, group_size=128):
