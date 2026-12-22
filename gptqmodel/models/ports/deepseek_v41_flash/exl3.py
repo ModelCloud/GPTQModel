@@ -94,7 +94,7 @@ class V41Q4NXLinear(ExllamaV3Linear):
 
 
 def bind_q4nx_routing(model, paths, *, kernel=None):
-    exact = bool(resolve_kernel_config(kernel).exl3_exact_decode)
+    exact = resolve_kernel_config(kernel, use_process_default=False).exl3_exact_decode
     for name in {path.partition(".experts.")[0] for path in paths}:
         layer = model.get_submodule(name)
         layer._q4nx_routing = True

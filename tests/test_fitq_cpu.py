@@ -121,6 +121,15 @@ def test_encode_tiles_forwards_cpu_isa(ops, monkeypatch):
     assert calls[-1][-1] == 0
 
 
+@pytest.mark.parametrize("isa", [True, 1.0, "1", -2, 3])
+def test_encode_tiles_rejects_invalid_cpu_isa(monkeypatch, isa):
+    monkeypatch.setattr(fitq_cpu, "cpu_ops", lambda: None)
+    code = codec.get_code("t3")
+    _, targets = _rings(code, 1)
+    with pytest.raises(ValueError, match="isa"):
+        fitq_quant.encode_tiles(targets, code, 16, isa=isa)
+
+
 @pytest.mark.parametrize("n_values", (32, 160))
 def test_short_rings(ops, n_values):
     code = codec.get_code("t4")

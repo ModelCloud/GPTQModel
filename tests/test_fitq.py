@@ -14,7 +14,7 @@ from gptqmodel.quantization import fitq as fitq_quant
 from gptqmodel.quantization import fitq_codec as codec
 from gptqmodel.quantization.config import FITQ_VALID_BITS, METHOD, Fallback, fitq_code_name
 from gptqmodel.quantization.fitq import FITQ, hessian_error, refit_row_scales
-from gptqmodel.utils.kernel import KernelConfig
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 
 
 def test_config_maps_rates_to_code_types():
@@ -78,7 +78,8 @@ def test_config_rejects_invalid_weight_error_threshold():
             FITQConfig(max_weight_relative_error=bad)
 
 
-def test_kernel_config_selects_cpu_isa(monkeypatch):
+@pytest.mark.parametrize("isa", [None, 0])
+def test_kernel_config_selects_cpu_isa(monkeypatch, isa):
     lin, x = _linear(n=32, k=64, seed=11)
     seen = []
     original = fitq_quant.fitq_ldlq
@@ -88,14 +89,16 @@ def test_kernel_config_selects_cpu_isa(monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(fitq_quant, "fitq_ldlq", record)
-    q = FITQ(
-        lin,
-        FITQConfig(bits=3, keep=16, scale_grid=(1.0,), kernel=KernelConfig(fitq_cpu_isa=0)),
-        bits=3,
-    )
+    kernel = KernelConfig(fitq_cpu_isa=isa) if isa is not None else None
+    q = FITQ(lin, FITQConfig(bits=3, keep=16, scale_grid=(1.0,), kernel=kernel), bits=3)
     q.add_batch(x)
-    q.quantize()
-    assert seen and set(seen) == {0}
+    previous_policy = get_kernel_config()
+    configure_kernel(KernelConfig(fitq_cpu_isa=2))
+    try:
+        q.quantize()
+    finally:
+        configure_kernel(previous_policy)
+    assert seen and set(seen) == {isa}
 
 
 def test_config_round_trips_weight_error_threshold():

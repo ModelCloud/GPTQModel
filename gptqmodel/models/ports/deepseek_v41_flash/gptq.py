@@ -189,7 +189,7 @@ def _quantize_q4nx_projection(model, path, module, inputs, config):
     replacement = V41Q4NXLinear.from_tensors(
         in_features=k, out_features=n, name=path,
         tensors={name: tensor.to(destination) for name, tensor in tensors.items()},
-        kernel=resolve_kernel_config(config),
+        kernel=resolve_kernel_config(config, use_process_default=False),
     )
     replacement.post_init()
     spec = {"bits": bits, "codebook": config.codebook}
@@ -305,7 +305,7 @@ def quantize_projections(wrapper, calibration, projections):
     for path, replacement in replacements.items():
         model.set_submodule(path, replacement)
     if use_exl3:
-        bind_q4nx_routing(model, specs, kernel=resolve_kernel_config(config))
+        bind_q4nx_routing(model, specs, kernel=resolve_kernel_config(config, use_process_default=False))
     model.config.gptqmodel_v41_projections = specs
     # The port installs fresh kernel modules, which start in training mode even
     # though the shell was loaded for inference. Their ``train`` transition also

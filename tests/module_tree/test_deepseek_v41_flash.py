@@ -19,6 +19,7 @@ from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQMod
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
 from gptqmodel.utils.hf import INTERNAL_CHECKPOINT_SELECTION_KWARG, CheckpointSelection
+from gptqmodel.utils.kernel import KernelConfig, configure_kernel, get_kernel_config
 from gptqmodel.weight_loader import Placement
 
 
@@ -687,13 +688,17 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         for path, module in original.items()
     ]
     rows = [[4, 7, 8, 9, 11, 12], [21, 20, 16, 15, 10, 13]]
+    previous_policy = get_kernel_config()
+    configure_kernel(KernelConfig(exl3_exact_decode=True))
     try:
         report = wrapped.quantize(CalibrationConfig(dataset=rows, min_length=0), projections=list(paths))
     finally:
+        configure_kernel(previous_policy)
         for handle in handles:
             handle.remove()
 
     assert wrapped.quantized and len(report["exl3"]) == len(paths)
+    assert wrapped.model.layers[1].mlp._q4nx_exact_decode is False
     assert wrapped.model.layers[1].mlp.experts[1].gate is untouched
     assert wrapped.model.config.gptqmodel_v41_projections == {
         path: {"bits": bits, "codebook": "q4nx"} for path, bits in paths.items()
@@ -1087,14 +1092,16 @@ def test_dspark_config_resolves_draft_overrides_and_round_trips(tmp_path):
 
 @pytest.mark.parametrize("v41_checkpoint", [256], indirect=True)
 @pytest.mark.parametrize("bits,codebook", [(2, "mcg"), (3, "mul1"), (2, "3inst")])
-def test_v41_exl3_grouped_routing_matches_expert_order(v41_checkpoint, bits, codebook):
+@pytest.mark.parametrize("exact", [False, True])
+def test_v41_exl3_grouped_routing_matches_expert_order(v41_checkpoint, bits, codebook, exact):
     if not torch.cuda.is_available() or torch.version.hip or torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("DeepSeek V4.1 grouped EXL3 routing requires NVIDIA SM80+")
     from gptqmodel.exllamav3.modules.quant.exl3_lib.quantize import reconstruct_exl3_tensors
     from gptqmodel.models.ports.deepseek_v41_flash.exl3 import _GroupedTables
 
     tensors = _replace_v41_experts(v41_checkpoint, bits=bits, all_experts=True, codebook=codebook)
-    model = GPTQModel.load(v41_checkpoint, device="cuda", backend="exl3_exllama_v3")
+    kernel = KernelConfig(exl3_exact_decode=True) if exact else None
+    model = GPTQModel.load(v41_checkpoint, device="cuda", backend="exl3_exllama_v3", kernel=kernel)
     assert model.quantize_config.codebook == codebook
     layer = model.model.layers[0].mlp
     leaves = ("trellis", "suh", "svh", codebook)
@@ -1134,6 +1141,7 @@ def test_v41_exl3_grouped_routing_matches_expert_order(v41_checkpoint, bits, cod
             x = (0.4 * torch.randn((1, rows, 256), generator=generator, device="cuda")).bfloat16()
             actual = layer(x, None)
             assert isinstance(layer._q4nx_tables, _GroupedTables)
+            assert layer._q4nx_tables.exact is exact
             # One-ulp BF16 flips of the rounded projection outputs bound the difference.
             assert rel(actual, reference(x)) <= 1e-2
         previous_tables = layer._q4nx_tables

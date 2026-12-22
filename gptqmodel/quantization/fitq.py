@@ -130,13 +130,13 @@ def encode_tiles(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Encode q-domain ring targets ``[R, 256]`` -> (words int32 [R, W], q uint8 [R, 256]).
 
-    ``isa`` selects the CPU encoder path: ``None``/``-1`` probes the host,
-    ``0`` is scalar, ``1`` AVX2 and ``2`` AVX-512.
+    ``isa`` caps the CPU encoder path: ``None``/``-1`` selects the best
+    available path, ``0`` caps it at scalar, ``1`` at AVX2 and ``2`` at AVX-512.
     """
 
     if isa is None:
         isa = -1
-    elif isinstance(isa, bool) or isa not in (-1, 0, 1, 2):
+    elif isinstance(isa, bool) or not isinstance(isa, int) or isa not in (-1, 0, 1, 2):
         raise ValueError("encode_tiles: `isa` must be -1, 0, 1, or 2")
 
     from ..utils.fitq import native_ops
@@ -363,7 +363,7 @@ class FITQ(Tetra):
         code = self.code
         device = weight.device
         rows, columns = weight.shape
-        isa = resolve_kernel_config(qcfg).fitq_cpu_isa
+        isa = resolve_kernel_config(qcfg, use_process_default=False).fitq_cpu_isa
         if rows % codec.TILE or columns % codec.TILE:
             raise ValueError(
                 f"FITQ: `{self.name}` has shape [{rows}, {columns}]; packed FITQ matrices need both "
