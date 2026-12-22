@@ -176,7 +176,7 @@ class FalconMambaPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, FalconMambaMixer):
-            nn.init.ones_(module.D)
+            init.ones_(module.D)
             with torch.no_grad():
                 init.copy_(module.A_log,torch.arange(1, module.ssm_state_size + 1, device=module.A_log.device).float().log())
                 dt = (
@@ -188,11 +188,11 @@ class FalconMambaPreTrainedModel(NativePreTrainedModel):
                 init.copy_(module.dt_proj.bias,dt + (-dt).expm1().neg().log())
                 scale = self.config.time_step_scale * self.config.time_step_rank**-0.5
                 if self.config.time_step_init_scheme == "constant":
-                    nn.init.constant_(module.dt_proj.weight, scale)
+                    init.constant_(module.dt_proj.weight, scale)
                 else:
-                    nn.init.uniform_(module.dt_proj.weight, -scale, scale)
+                    init.uniform_(module.dt_proj.weight, -scale, scale)
         if isinstance(module, FalconMambaWeightlessRMSNorm):
-            nn.init.ones_(module.weight)
+            init.ones_(module.weight)
 
 
 class FalconMambaModel(FalconMambaPreTrainedModel):

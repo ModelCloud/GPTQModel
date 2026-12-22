@@ -130,3 +130,75 @@ def test_falcon_mamba_cuda_parallel_scan_matches_sequential_cache(dtype):
                 expected_state = expected.cache.get_recurrent_state(layer)
                 torch.testing.assert_close(actual_state, expected_state, **options)
                 assert actual_state.untyped_storage().nbytes() == actual_state.numel() * actual_state.element_size()
+
+
+@pytest.mark.parametrize("scheme", ["random", "constant"])
+@pytest.mark.parametrize(
+    "missing",
+    [
+        (),
+        ("backbone.layers.0.mixer.A_log",),
+        ("backbone.layers.0.mixer.D",),
+        ("backbone.layers.0.mixer.A_log", "backbone.layers.0.mixer.dt_proj.weight"),
+        ("backbone.layers.0.mixer.A_log", "backbone.layers.0.mixer.dt_proj.bias"),
+    ],
+    ids=["full", "missing-A_log", "missing-D", "missing-A_log-and-dt_weight", "missing-A_log-and-dt_bias"],
+)
+def test_falcon_mamba_partial_checkpoint_preserves_supplied_mixer_slots(tmp_path, scheme, missing):
+    from gptqmodel.models.ports.native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig
+    from gptqmodel.models.ports.native.falcon_mamba.modeling_falcon_mamba import FalconMambaForCausalLM
+
+    torch.manual_seed(80)
+    config = FalconMambaConfig(
+        vocab_size=32,
+        hidden_size=16,
+        num_hidden_layers=2,
+        state_size=4,
+        conv_kernel=4,
+        expand=2,
+        time_step_init_scheme=scheme,
+    )
+    model = FalconMambaForCausalLM(config).eval()
+    mixer = model.backbone.layers[0].mixer
+    with torch.no_grad():
+        mixer.A_log.fill_(-3.0)
+        mixer.D.fill_(2.0)
+        mixer.dt_proj.weight.fill_(0.125)
+        mixer.dt_proj.bias.fill_(0.75)
+
+    state = dict(model.state_dict())
+    for name in missing:
+        del state[name]
+    model.save_pretrained(tmp_path, state_dict=state)
+
+    loaded = FalconMambaForCausalLM.from_pretrained(tmp_path).eval()
+    loaded_state = loaded.state_dict()
+
+    for name, value in state.items():
+        torch.testing.assert_close(loaded_state[name], value, atol=0, rtol=0)
+
+    if "backbone.layers.0.mixer.A_log" in missing:
+        expected = torch.arange(1, config.state_size + 1, dtype=torch.float32).log()
+        expected = expected.repeat(config.intermediate_size, 1)
+        torch.testing.assert_close(
+            loaded_state["backbone.layers.0.mixer.A_log"], expected, atol=0, rtol=0
+        )
+    if "backbone.layers.0.mixer.D" in missing:
+        expected = torch.ones(config.intermediate_size)
+        torch.testing.assert_close(
+            loaded_state["backbone.layers.0.mixer.D"], expected, atol=0, rtol=0
+        )
+    if "backbone.layers.0.mixer.dt_proj.weight" in missing:
+        weight = loaded_state["backbone.layers.0.mixer.dt_proj.weight"]
+        scale = config.time_step_scale * config.time_step_rank**-0.5
+        if scheme == "constant":
+            torch.testing.assert_close(weight, torch.full_like(weight, scale), atol=0, rtol=0)
+        else:
+            assert weight.abs().max().item() <= scale
+            assert torch.unique(weight).numel() > 1
+    if "backbone.layers.0.mixer.dt_proj.bias" in missing:
+        bias = loaded_state["backbone.layers.0.mixer.dt_proj.bias"]
+        time_step = torch.nn.functional.softplus(bias)
+        assert torch.isfinite(bias).all()
+        assert (time_step >= config.time_step_floor - 1e-7).all()
+        assert (time_step <= config.time_step_max + 1e-6).all()
