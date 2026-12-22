@@ -4475,6 +4475,12 @@ def _serialize_dynamic_override_value(value: Any) -> Any:
         return str(value)
     if isinstance(value, Enum):
         return value.value
+    if isinstance(value, (GPTAQConfig, FOEMConfig)):
+        payload = asdict(value)
+        # Typed dynamic defaults inherit staging; an explicit dict "auto" overrides it.
+        if value.device == "auto":
+            payload.pop("device")
+        return _serialize_dynamic_override_value(payload)
     if is_dataclass(value) and not isinstance(value, type):
         return _serialize_dynamic_override_value(asdict(value))
     if isinstance(value, Mapping):
@@ -5013,6 +5019,45 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
         if alpha is not None and float(alpha) > 0:
             return True
     return False
+
+
+def native_correction_config_for_module(
+    config: "BaseQuantizeConfig", module_name: str
+) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig]], Optional[Union[str, torch.device]]]:
+    """Return the native-input consumer and its staging device override.
+
+    Follow the task precedence of `GPTQProcessor.preprocess`: GPTAQ, G2PTQ, then FOEM. Zero-alpha
+    corrections and excluded modules consume no native inputs. A rule that
+    does not name a device retains the capture pass's global staging policy.
+    """
+
+    resolved = config.resolve_module_config(module_name)
+    if resolved.excluded:
+        return None, None
+
+    def setting(key, normalizer, cls):
+        global_config = getattr(config, key, None)
+        inherited_device = global_config.device if global_config is not None else None
+        override = resolved.get(key, None)
+        if override is None:
+            return global_config, inherited_device
+        value = normalizer(override)
+        if isinstance(override, dict):
+            device = override.get("device")
+        else:
+            device = override.device if isinstance(override, cls) and override.device != cls.device else None
+        return value, inherited_device if device is None else device
+
+    gptaq, device = setting("gptaq", _normalize_gptaq, GPTAQConfig)
+    if gptaq is not None:
+        return (gptaq, device) if gptaq.alpha > 0 else (None, None)
+    g2ptq = resolved.get("g2ptq", None)
+    if (getattr(config, "g2ptq", None) if g2ptq is None else _normalize_g2ptq(g2ptq)) is not None:
+        return None, None
+    foem, device = setting("foem", _normalize_foem, FOEMConfig)
+    if foem is not None and foem.alpha > 0:
+        return foem, device
+    return None, None
 
 
 def resolve_module_config_snapshot(config: "BaseQuantizeConfig", module_name: str) -> ResolvedModuleConfig:
