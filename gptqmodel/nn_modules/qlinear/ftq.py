@@ -205,8 +205,9 @@ class _FTQExecution:
             output = output[..., : self.out_features]
             if self.bias is not None:
                 output = output + self.bias.float()
-            elif output.dtype == x.dtype:
-                output = output.contiguous()
+            elif self.signs_out is not None and self.out_features < self._padded_rows:
+                # A single-token slice can already be contiguous and still retain padding.
+                return output.to(x.dtype, copy=True, memory_format=torch.contiguous_format)
         return output.to(x.dtype)
 
 

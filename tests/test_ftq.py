@@ -619,12 +619,15 @@ def _portable_ftq_layer(out_features, in_features, *, flags=0, device="cpu", bia
         (17, _ROT_OUT),
         (128, _ROT_OUT),
         (17, _ROT_IN | _ROT_OUT),
+        (129, 0),
+        (129, _ROT_OUT),
     ],
 )
-def test_ftq_forward_owns_logical_output_storage(device, dtype, bias, out_features, flags):
+@pytest.mark.parametrize("batch_shape", [(), (1, 1), (5,)], ids=["vector", "single-token", "batch"])
+def test_ftq_forward_owns_logical_output_storage(device, dtype, bias, out_features, flags, batch_shape):
     layer = _portable_ftq_layer(out_features, 64, flags=flags, device=device, bias=bias)
     generator = torch.Generator().manual_seed(10502)
-    x = torch.randn((5, 64), generator=generator).to(device=device, dtype=dtype)
+    x = torch.randn((*batch_shape, 64), generator=generator).to(device=device, dtype=dtype)
 
     weight = layer.dequantize_weight().double()
     expected_bias = None if layer.bias is None else layer.bias.double()
@@ -632,9 +635,10 @@ def test_ftq_forward_owns_logical_output_storage(device, dtype, bias, out_featur
 
     y = layer(x)
     torch.testing.assert_close(y, expected, rtol=2e-3, atol=2e-3)
-    assert y.shape == (5, out_features)
+    assert y.shape == (*batch_shape, out_features)
     assert y.dtype == dtype
-    assert y.untyped_storage().nbytes() == y.numel() * y.element_size()
+    storage_bytes = y.untyped_storage().nbytes()
+    assert storage_bytes == y.nbytes
 
 
 def test_ftq_forward_peak_does_not_hold_padded_columns():
