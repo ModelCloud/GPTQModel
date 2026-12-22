@@ -32,7 +32,7 @@ from torch import nn
 from torch.nn import Module
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
-from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES
+from gptqmodel_torch.attention_keys import resolve_projection_role
 
 from ..looper.loop_processor import (
     CalibrationTypes,
@@ -100,12 +100,6 @@ from .rotary import RotaryReplayMixin
 
 
 log = setup_logger()
-
-_PROJECTION_ROLE_BY_LEAF = {
-    name: role
-    for role, names in PROJECTION_ROLE_NAMES.items()
-    for name in names
-}
 
 
 @dataclass
@@ -2506,12 +2500,11 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         dense_modules = 0
         for module in group_modules:
             module_name = getattr(module, "name", "")
-            leaf = module_name.rsplit(".", 1)[-1]
             if any(marker in module_name for marker in expert_markers) or module_name.startswith(expert_prefixes):
                 expert_like_modules += 1
                 continue
             dense_modules += 1
-            if leaf not in _PROJECTION_ROLE_BY_LEAF:
+            if resolve_projection_role(module_name) is None:
                 return False
         return dense_modules > 0 and expert_like_modules == 0
 
@@ -2609,8 +2602,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     @staticmethod
     def _module_compute_block_label(module_name: str) -> str:
         """Map common projection archetypes to compute_block optimization buckets."""
-        leaf = module_name.rsplit(".", 1)[-1]
-        role = _PROJECTION_ROLE_BY_LEAF.get(leaf)
+        role = resolve_projection_role(module_name)
         if role in {"q", "k", "v"}:
             return "attn_qkv"
         if role == "out":
@@ -2624,8 +2616,7 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     @staticmethod
     def _module_compute_block_order(module_name: str) -> tuple[int, str]:
         """Keep compute_block members in canonical architectural order."""
-        leaf = module_name.rsplit(".", 1)[-1]
-        role = _PROJECTION_ROLE_BY_LEAF.get(leaf)
+        role = resolve_projection_role(module_name)
         order = {
             "q": 0,
             "k": 1,

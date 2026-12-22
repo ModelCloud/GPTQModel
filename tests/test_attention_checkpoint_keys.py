@@ -130,3 +130,16 @@ def test_attention_container_table_covers_checkpoint_spellings():
     from gptqmodel_torch import attention_keys
 
     assert set(SELF_ATTENTION_SPELLINGS) | set(CROSS_ATTENTION_SPELLINGS) <= attention_keys._ATTENTION_CONTAINERS
+
+
+def test_projection_role_scopes_attention_gate_by_container():
+    from gptqmodel_torch.attention_keys import resolve_projection_role
+
+    assert resolve_projection_role("self_attn.gate") == "attention_gate"
+    assert resolve_projection_role("self_attn.gate_proj") == "attention_gate"
+    assert resolve_projection_role("cross_attn.gate") == "attention_gate"
+    assert resolve_projection_role("mlp.gate") == "gate"
+    assert resolve_projection_role("mlp.gate_proj") == "gate"
+    assert resolve_projection_role("mlp.experts.0.gate") == "gate"
+    assert resolve_projection_role("self_attn.out") == "out"
+    assert resolve_projection_role("self_attn.q_norm") is None
