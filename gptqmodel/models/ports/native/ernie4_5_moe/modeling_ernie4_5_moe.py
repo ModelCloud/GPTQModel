@@ -30,6 +30,7 @@ from ..dense_mlp import ActivatedGatedMLP
 from ..ernie4_5.modeling_ernie4_5 import Ernie4_5Attention
 from ..expert_forward import GatedExpertsForward
 from .configuration_ernie4_5_moe import Ernie4_5_MoeConfig
+from ...runtime import initialization as init
 
 
 class Ernie4_5_MoeRotaryEmbedding(RotaryEmbedding):
@@ -121,12 +122,12 @@ class Ernie4_5_MoePreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Ernie4_5_MoeExperts):
-            nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down, std=self.config.initializer_range)
+            init.normal_(module.gate_up_proj, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
         elif isinstance(module, Ernie4_5_MoeTopKRouter):
-            nn.init.normal_(module.weight, std=self.config.initializer_range)
+            init.normal_(module.weight, std=self.config.initializer_range)
         elif isinstance(module, Ernie4_5_MoeStatics):
-            nn.init.zeros_(module.e_score_correction_bias)
+            init.zeros_(module.e_score_correction_bias)
 
     _can_record_outputs = {"router_logits": OutputRecorder(Ernie4_5_MoeTopKRouter, index=0), "hidden_states": Ernie4_5_MoeDecoderLayer, "attentions": Ernie4_5_MoeAttention}
 

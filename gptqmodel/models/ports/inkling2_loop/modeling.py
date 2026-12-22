@@ -63,6 +63,7 @@ from ..runtime import (
     find_first_full_attention_index,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 from .configuration import Inkling2LoopConfig, Inkling2LoopTextConfig
 from .conversion import build_checkpoint_mapping, dense_expert_conversions
 from .experts import Inkling2LoopExperts, build_experts
@@ -181,24 +182,24 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Inkling2LoopRelativePositionBias):
-            nn.init.normal_(module.proj, mean=0.0, std=0.02)
+            init.normal_(module.proj, mean=0.0, std=0.02)
         elif isinstance(module, Inkling2LoopExperts):
-            nn.init.normal_(module.fused_gate_up, mean=0.0, std=0.02)
-            nn.init.normal_(module.down, mean=0.0, std=0.02)
+            init.normal_(module.fused_gate_up, mean=0.0, std=0.02)
+            init.normal_(module.down, mean=0.0, std=0.02)
         elif isinstance(module, Inkling2LoopTopKRouter):
-            nn.init.normal_(module.weight, mean=0.0, std=0.02)
-            nn.init.zeros_(module.e_score_correction_bias)
+            init.normal_(module.weight, mean=0.0, std=0.02)
+            init.zeros_(module.e_score_correction_bias)
         elif isinstance(module, (Inkling2LoopScaledL2Clip, Inkling2LoopLogScaledL2Clip)):
-            nn.init.ones_(module.scale)
+            init.ones_(module.scale)
         elif isinstance(module, Inkling2LoopDynamicShortConvolution):
-            nn.init.zeros_(module.static_weight)
+            init.zeros_(module.static_weight)
         elif isinstance(
             module, (Inkling2LoopBlockAttentionResidual, Inkling2LoopMessageAttentionResidual)
         ):
-            nn.init.zeros_(module.query)
+            init.zeros_(module.query)
             # `kv_query` exists only when the checkpoint stores split message queries.
             if isinstance(module, Inkling2LoopMessageAttentionResidual) and "kv_query" in module._parameters:
-                nn.init.zeros_(module._parameters["kv_query"])
+                init.zeros_(module._parameters["kv_query"])
 
 
 class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):

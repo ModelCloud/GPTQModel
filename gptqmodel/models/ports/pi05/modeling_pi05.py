@@ -10,6 +10,7 @@ from ..native.auto import NativePreTrainedModel
 from ..native.gemma.modeling_gemma import GemmaAttention, GemmaMLP, GemmaModel, GemmaRotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipVisionModel
 from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GradientCheckpointingLayer, can_return_tuple
+from ..runtime import initialization as init
 from .configuration_pi05 import PI05Config
 
 
@@ -74,8 +75,8 @@ class PI05PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, PI05AdaptiveNorm):
-            nn.init.zeros_(module.dense.weight)
-            nn.init.zeros_(module.dense.bias)
+            init.zeros_(module.dense.weight)
+            init.zeros_(module.dense.bias)
 
 
 class PI05Model(PI05PreTrainedModel):

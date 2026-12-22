@@ -37,6 +37,7 @@ from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts
 from ..llama.modeling_llama import LlamaPreTrainedModel, LlamaRMSNorm, repeat_kv
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP
 from .configuration_inkling import InklingAudioConfig, InklingConfig, InklingTextConfig, InklingVisionConfig
+from ...runtime import initialization as init
 
 
 @dataclass
@@ -230,9 +231,10 @@ class InklingPreTrainedModel(LlamaPreTrainedModel):
         if isinstance(module, (InklingExperts, InklingSharedExperts, InklingRelativeLogits, InklingTopkRouter)):
             for k, p in module.named_parameters(recurse=False):
                 if k != "global_scale":
-                    nn.init.normal_(p, std=self.config.get_text_config().initializer_range)
+                    init.normal_(p, std=self.config.get_text_config().initializer_range)
         if isinstance(module, InklingAudioModelEmbeddings):
-            module.audio_tokens_offsets.copy_(
+            init.copy_(
+                module.audio_tokens_offsets,
                 torch.arange(module.config.n_mel_bins, device=module.audio_tokens_offsets.device)
                 * module.config.mel_vocab_size
             )

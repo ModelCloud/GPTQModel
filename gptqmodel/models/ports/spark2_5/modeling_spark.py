@@ -47,6 +47,7 @@ from ..runtime import (
     logging,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_spark import Spark2_5Config
 
 
@@ -314,17 +315,18 @@ class Spark2_5PreTrainedModel(TypedPreTrainedModel):
 
     def _init_weights(self, module):
         if isinstance(module, Spark2_5RMSNorm):
-            nn.init.ones_(module.weight)
+            init.ones_(module.weight)
             return
         std = self.config.initializer_range
         if isinstance(module, nn.Linear):
-            module.weight.data.normal_(mean=0.0, std=std)
+            init.normal_(module.weight, mean=0.0, std=std)
             if module.bias is not None:
-                module.bias.data.zero_()
+                init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
-            module.weight.data.normal_(mean=0.0, std=std)
-            if module.padding_idx is not None:
-                module.weight.data[module.padding_idx].zero_()
+            init.normal_(module.weight, mean=0.0, std=std)
+            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+                with torch.no_grad():
+                    module.weight[module.padding_idx].zero_()
 
 
 class Spark2_5Model(Spark2_5PreTrainedModel):

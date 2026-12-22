@@ -29,6 +29,7 @@ from ..runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 from .configuration_telechat2 import Telechat2Config
 
 
@@ -134,11 +135,11 @@ class TelechatPreTrainedModel(TypedPreTrainedModel):
 
     def _init_weights(self, module):
         if isinstance(module, (nn.Linear, nn.Embedding)):
-            nn.init.normal_(module.weight, std=self.config.initializer_range)
+            init.normal_(module.weight, std=self.config.initializer_range)
             if isinstance(module, nn.Linear) and module.bias is not None:
-                nn.init.zeros_(module.bias)
+                init.zeros_(module.bias)
         elif isinstance(module, MixedFusedRMSNorm):
-            nn.init.ones_(module.weight)
+            init.ones_(module.weight)
 
 
 class TelechatModel(TelechatPreTrainedModel):

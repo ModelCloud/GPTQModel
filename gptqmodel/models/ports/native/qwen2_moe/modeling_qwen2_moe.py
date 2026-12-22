@@ -35,6 +35,7 @@ from ..dense_mlp import ActivatedGatedMLP
 from ..expert_forward import GatedExpertsForward
 from ..qwen2.modeling_qwen2 import Qwen2Attention
 from .configuration_qwen2_moe import Qwen2MoeConfig
+from ...runtime import initialization as init
 
 
 class Qwen2MoeRotaryEmbedding(RotaryEmbedding):
@@ -131,10 +132,10 @@ class Qwen2MoePreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Qwen2MoeExperts):
-            nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down, std=self.config.initializer_range)
+            init.normal_(module.gate_up_proj, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
         elif isinstance(module, Qwen2MoeTopKRouter):
-            nn.init.normal_(module.weight, std=self.config.initializer_range)
+            init.normal_(module.weight, std=self.config.initializer_range)
 
     _can_record_outputs = {"router_logits": OutputRecorder(Qwen2MoeTopKRouter, index=0), "hidden_states": Qwen2MoeDecoderLayer, "attentions": Qwen2MoeAttention}
 

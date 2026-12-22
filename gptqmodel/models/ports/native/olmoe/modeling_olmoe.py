@@ -26,6 +26,7 @@ from ..llama.modeling_llama import (
 from ..mixtral import modeling_mixtral as mixtral
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP, Qwen3MoeTopKRouter
 from .configuration_olmoe import OlmoeConfig
+from ...runtime import initialization as init
 
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
@@ -101,7 +102,7 @@ class OlmoePreTrainedModel(mixtral.MixtralPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, OlmoeTopKRouter):
-            nn.init.normal_(module.weight, std=self.config.initializer_range)
+            init.normal_(module.weight, std=self.config.initializer_range)
 
 
 class OlmoeModel(OlmoePreTrainedModel, mixtral.MixtralModel):

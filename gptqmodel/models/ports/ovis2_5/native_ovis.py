@@ -20,6 +20,7 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
 )
+from ..runtime import initialization as init
 from .configuration_ovis2_5 import Siglip2NavitConfig
 from .vision_ovis2_5 import (
     PackedVisionEncoder,
@@ -143,7 +144,7 @@ class Ovis2_5VisionModel(PackedVisionEncoder, Ovis2_5PreTrainedModel):
         if isinstance(module, VisionRotaryEmbedding):
             with torch.no_grad():
                 idx = torch.arange(0, module.dim, 2, device=module.inv_freq.device).float()
-                module.inv_freq.copy_(module.theta ** (-idx / module.dim))
+                init.copy_(module.inv_freq, module.theta ** (-idx / module.dim))
 
     def get_input_embeddings(self):
         return self.embeddings.patch_embedding

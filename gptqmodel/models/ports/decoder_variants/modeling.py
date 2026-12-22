@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Decoder variants built from package-owned attention, MLP and cache components."""
 
+import torch
 from torch import nn
 from torch.nn import functional as F
 
@@ -50,6 +51,7 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
 )
+from ..runtime import initialization as init
 from .configuration import (
     ArceeConfig,
     AXK1Config,
@@ -220,7 +222,7 @@ class NemotronModel(_Decoder):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, _LayerNorm1P):
-            nn.init.zeros_(module.weight)
+            init.zeros_(module.weight)
 
 
 class MinistralModel(_Decoder):
@@ -404,9 +406,10 @@ class YoutuModel(DeepseekV3Model):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, nn.Embedding):
-            nn.init.normal_(module.weight, std=self.config.embedding_initializer_range)
-            if module.padding_idx is not None:
-                nn.init.zeros_(module.weight[module.padding_idx])
+            init.normal_(module.weight, std=self.config.embedding_initializer_range)
+            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+                with torch.no_grad():
+                    module.weight[module.padding_idx].zero_()
 
 
 class YoutuForCausalLM(_Head):

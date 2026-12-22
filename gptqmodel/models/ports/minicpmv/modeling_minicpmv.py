@@ -18,6 +18,7 @@ from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..native.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
 from ..runtime import GenerationMixin
+from ..runtime import initialization as init
 from .configuration_minicpm import MiniCPMVConfig
 from .legacy_decoder import MiniCPMForCausalLM
 from .resampler import Resampler
@@ -70,8 +71,8 @@ class MiniCPMV(TypedPreTrainedModel, GenerationMixin):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Resampler):
-            nn.init.trunc_normal_(module.query, std=0.02)
-            nn.init.normal_(module.proj, std=self.config.hidden_size ** -0.5)
+            init.trunc_normal_(module.query, std=0.02)
+            init.normal_(module.proj, std=self.config.hidden_size ** -0.5)
 
     def get_input_embeddings(self):
         return self.llm.get_input_embeddings()

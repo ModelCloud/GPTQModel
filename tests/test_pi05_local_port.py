@@ -308,3 +308,22 @@ def test_lerobot_processor_external_tokenizer_and_explicit_override(tmp_path):
     assert PI05Processor.from_pretrained(policy, **selector).image_token_id == tokenizer.convert_tokens_to_ids(
         "<image>"
     )
+
+
+def test_loaded_adaptive_norm_weights_survive_post_init(tmp_path):
+    model = PI05ForConditionalGeneration(PI05Config(**tiny_config()))
+    weight_sentinel = 0.123
+    bias_sentinel = -0.456
+    with torch.no_grad():
+        for layer in model.model.dit.layers:
+            for norm in (layer.input_layernorm, layer.post_attention_layernorm):
+                norm.dense.weight.fill_(weight_sentinel)
+                norm.dense.bias.fill_(bias_sentinel)
+
+    model.save_pretrained(tmp_path)
+    loaded = PI05ForConditionalGeneration.from_pretrained(tmp_path)
+
+    for layer in loaded.model.dit.layers:
+        for norm in (layer.input_layernorm, layer.post_attention_layernorm):
+            torch.testing.assert_close(norm.dense.weight, torch.full_like(norm.dense.weight, weight_sentinel))
+            torch.testing.assert_close(norm.dense.bias, torch.full_like(norm.dense.bias, bias_sentinel))

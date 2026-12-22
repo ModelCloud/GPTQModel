@@ -30,6 +30,7 @@ from ..hunyuan_v1_dense.modeling_hunyuan_v1_dense import HunYuanDenseV1Attention
 from ..llama.modeling_llama import LlamaRMSNorm as HunYuanMoEV1RMSNorm
 from ..llama.modeling_llama import LlamaRotaryEmbedding as HunYuanMoEV1RotaryEmbedding
 from .configuration_hunyuan_v1_moe import HunYuanMoEV1Config
+from ...runtime import initialization as init
 
 
 class HunYuanMoEV1MLP(HunYuanDenseV1MLP):
@@ -107,8 +108,8 @@ class HunYuanMoEV1PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, HunYuanMoEV1Experts):
-            nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down, std=self.config.initializer_range)
+            init.normal_(module.gate_up_proj, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
 
     _can_record_outputs = {
         "hidden_states": HunYuanMoEV1DecoderLayer,

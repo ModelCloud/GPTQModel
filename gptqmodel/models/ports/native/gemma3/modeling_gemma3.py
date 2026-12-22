@@ -33,6 +33,7 @@ from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma2.modeling_gemma2 import Gemma2DecoderLayer, Gemma2ForCausalLM
 from .configuration_gemma3 import Gemma3Config, Gemma3TextConfig
+from ...runtime import initialization as init
 
 
 class Gemma3TextScaledWordEmbedding(nn.Embedding):
@@ -119,13 +120,13 @@ class Gemma3PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Gemma3RMSNorm):
-            module.weight.zero_()
+            init.zeros_(module.weight)
         elif isinstance(module, Gemma3RotaryEmbedding):
             module.reset_frequencies()
         elif isinstance(module, Gemma3MultiModalProjector):
-            module.mm_input_projection_weight.zero_()
+            init.zeros_(module.mm_input_projection_weight)
         elif isinstance(module, Gemma3TextScaledWordEmbedding):
-            module.embed_scale.fill_(module.scalar_embed_scale)
+            init.constant_(module.embed_scale, module.scalar_embed_scale)
 
 
 class Gemma3TextModel(Gemma3PreTrainedModel):

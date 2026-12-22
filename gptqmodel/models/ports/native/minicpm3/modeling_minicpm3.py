@@ -19,6 +19,7 @@ from ..llama.modeling_llama import (
 )
 from ..mistral.modeling_mistral import MistralForSequenceClassification
 from .configuration_minicpm3 import MiniCPM3Config
+from ...runtime import initialization as init
 
 
 class MiniCPM3ScaledWordEmbedding(nn.Embedding):
@@ -62,7 +63,7 @@ class MiniCPM3PreTrainedModel(granite.GranitePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, MiniCPM3ScaledWordEmbedding):
-            module.embed_scale.fill_(module.scalar_embed_scale)
+            init.constant_(module.embed_scale, module.scalar_embed_scale)
 
     config_class = MiniCPM3Config
     _no_split_modules = ["MiniCPM3DecoderLayer"]

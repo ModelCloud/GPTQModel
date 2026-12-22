@@ -25,6 +25,7 @@ from ..decoder_forward import LayerTypeMaskDecoderForward
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_gemma2 import Gemma2Config
+from ...runtime import initialization as init
 
 
 class Gemma2TextScaledWordEmbedding(nn.Embedding):
@@ -112,9 +113,9 @@ class Gemma2PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Gemma2RMSNorm):
-            module.weight.zero_()
+            init.zeros_(module.weight)
         elif isinstance(module, Gemma2TextScaledWordEmbedding):
-            module.embed_scale.fill_(module.scalar_embed_scale)
+            init.constant_(module.embed_scale, module.scalar_embed_scale)
 
 
 class Gemma2Model(Gemma2PreTrainedModel):

@@ -24,6 +24,7 @@ from ..runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from . import core, core_glm4
 from .configuration_chatglm import ChatGLMConfig
 
@@ -39,15 +40,15 @@ class ChatGLMPreTrainedModel(TypedPreTrainedModel):
 
     def _init_weights(self, module):
         if isinstance(module, (nn.Linear, nn.Embedding)):
-            nn.init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
+            init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
             if isinstance(module, nn.Linear) and module.bias is not None:
-                nn.init.zeros_(module.bias)
+                init.zeros_(module.bias)
         elif isinstance(module, (core.RMSNorm, nn.LayerNorm)):
-            nn.init.ones_(module.weight)
+            init.ones_(module.weight)
             if isinstance(module, nn.LayerNorm) and module.bias is not None:
-                nn.init.zeros_(module.bias)
+                init.zeros_(module.bias)
         elif isinstance(module, core.RotaryEmbedding):
-            module.inv_freq.copy_(1.0 / (
+            init.copy_(module.inv_freq, 1.0 / (
                 10000 ** (torch.arange(0, module.dim, 2, device=module.inv_freq.device).float() / module.dim)
             ))
 

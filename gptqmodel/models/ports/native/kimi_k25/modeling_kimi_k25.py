@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization
+from ...runtime import initialization as init
 from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
@@ -168,11 +168,11 @@ class Kimi_K25PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Kimi_K25VisionPositionEmbeddings):
-            initialization.normal_(module.position_embeddings)
-            module.time_position_embeddings.copy_(module.time_table(module.time_position_embeddings.device))
+            init.normal_(module.position_embeddings)
+            init.copy_(module.time_position_embeddings, module.time_table(module.time_position_embeddings.device))
         if isinstance(module, Kimi_K25VisionRotaryEmbedding):
-            module.inv_freq.copy_(module.frequencies(module.inv_freq.device))
-            module.original_inv_freq.copy_(module.inv_freq)
+            init.copy_(module.inv_freq, module.frequencies(module.inv_freq.device))
+            init.copy_(module.original_inv_freq, module.inv_freq)
 
 
 class Kimi_K25VisionModel(Kimi_K25PreTrainedModel):
