@@ -379,7 +379,14 @@ def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, met
 
 
 def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint, tmp_path):
-    """Restore a legacy runtime key and reject a genuinely unmapped replacement."""
+    """A genuinely unmapped checkpoint key must not load silently.
+
+    The runtime key converter is idempotent on keys that already name runtime
+    parameters (see the sibling test below), but a key that maps to no
+    parameter leaves the tower on ``torch.empty`` storage. The loader must name
+    the missing parameter instead of returning a model that runs on random
+    values (issue #4758).
+    """
 
     qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
     model = GPTQModel.load(
@@ -392,14 +399,37 @@ def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint
 
     checkpoint = output / "model.safetensors"
     state = load_file(str(checkpoint))
-    runtime_key = "thinker.model.audio_tower.conv1.weight"
-    weight = state.pop("thinker.audio_tower.conv1.weight")
-    state[runtime_key] = weight
+    state["thinker.unknown_tower.conv1.weight"] = state.pop("thinker.audio_tower.conv1.weight")
     save_file(state, str(checkpoint))
-    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
-    torch.testing.assert_close(reloaded.model.get_parameter(runtime_key), weight, rtol=0, atol=0)
 
-    state["thinker.audio_tower.unmapped_conv.weight"] = state.pop(runtime_key)
-    save_file(state, str(checkpoint))
     with pytest.raises(RuntimeError, match=r"non-quantized parameter\(s\).*thinker\.model\.audio_tower\.conv1\.weight"):
         GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+
+
+def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, tmp_path):
+    """Runtime-layout keys already name the live parameters and load directly.
+
+    The loader keeps a checkpoint key that names a runtime parameter instead of
+    renaming it through the HF source map (#5131). An older checkpoint written
+    in the runtime layout therefore loads into the matching tensor instead of
+    leaving it on ``torch.empty`` storage.
+    """
+
+    qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
+    model = GPTQModel.load(
+        str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+    )
+    inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
+    model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
+    output = tmp_path / "quantized"
+    model.save(str(output))
+
+    checkpoint = output / "model.safetensors"
+    state = load_file(str(checkpoint))
+    expected = state.pop("thinker.audio_tower.conv1.weight")
+    state["thinker.model.audio_tower.conv1.weight"] = expected
+    save_file(state, str(checkpoint))
+
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    loaded = thinker_multimodal_model(reloaded.model).audio_tower.conv1.weight
+    torch.testing.assert_close(loaded, expected, rtol=0, atol=0)

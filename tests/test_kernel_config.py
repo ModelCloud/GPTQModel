@@ -80,6 +80,18 @@ def test_invalid_values_are_rejected(field, value):
         KernelConfig(**{field: value})
 
 
+def test_behavior_selection_fields_are_typed_config():
+    assert KernelConfig().exl3_exact_decode is False
+    assert KernelConfig().fitq_cpu_isa is None
+    assert KernelConfig(exl3_exact_decode=True).exl3_exact_decode is True
+    for value in (0, 1, 2):
+        assert KernelConfig(fitq_cpu_isa=value).fitq_cpu_isa == value
+    with pytest.raises(TypeError):
+        KernelConfig(exl3_exact_decode=1)
+    with pytest.raises(ValueError):
+        KernelConfig(fitq_cpu_isa=3)
+
+
 def test_policy_is_process_wide_and_replaceable():
     try:
         configured = configure_kernel(KernelConfig(marlin_fp32=False))
