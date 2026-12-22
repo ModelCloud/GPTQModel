@@ -761,3 +761,34 @@ def test_ftq_forward_peak_does_not_hold_padded_columns():
     assert y.shape == (4096, out_features)
     assert y.untyped_storage().nbytes() == y.numel() * y.element_size()
     assert peak < y.nbytes * 3 // 2
+
+
+@pytest.mark.parametrize("bad_value", [1.0 + 2.0**-30, 1e300, 1e-300])
+def test_ftq_pack_original_rejects_inexact_fp64_bias(bad_value):
+    torch.manual_seed(10532)
+    linear = nn.Linear(32, 4, bias=True)
+    linear.bias = nn.Parameter(torch.full((4,), bad_value, dtype=torch.float64), requires_grad=False)
+
+    module = FTQModelLinear(4, 32, 4, bias=True, register_buffers=True)
+    before_payload = module.ftq_payload.clone()
+    before_bias = module.bias.clone()
+
+    with pytest.raises(ValueError, match="cannot be stored exactly as float32"):
+        module.pack_original(linear)
+
+    assert torch.equal(module.ftq_payload, before_payload)
+    assert torch.equal(module.bias, before_bias)
+
+
+@pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_ftq_pack_original_accepts_exact_bias(bias_dtype):
+    torch.manual_seed(10532)
+    linear = nn.Linear(32, 4, bias=True)
+    exact = torch.tensor([1.5, -0.25, 0.0, 2.0], dtype=bias_dtype)
+    linear.bias = nn.Parameter(exact, requires_grad=False)
+
+    module = FTQModelLinear(4, 32, 4, bias=True, register_buffers=False)
+    module.pack_original(linear)
+
+    assert module.bias.dtype == torch.float32
+    assert torch.equal(module.bias.to(torch.float64), exact.to(torch.float64))

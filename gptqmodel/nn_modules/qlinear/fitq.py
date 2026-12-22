@@ -210,6 +210,17 @@ class FITQLinear(WeightOnlyQuantLinear):
         if not hasattr(self, "fitq_streams"):
             self._allocate_buffers(bias=bias is not None)
         device = self.fitq_streams.device
+        stored_bias = None
+        if bias is not None:
+            if getattr(self, "bias", None) is None:
+                raise ValueError(f"FITQLinear `{self.name}`: received a bias but was built without one.")
+            source = bias.detach().to(device="cpu")
+            stored_cpu = source.to(dtype=torch.float32)
+            if not torch.equal(stored_cpu.to(torch.float64), source.to(torch.float64)):
+                raise ValueError(
+                    f"FITQLinear `{self.name}`: bias values cannot be stored exactly as float32."
+                )
+            stored_bias = stored_cpu.to(device=device)
         self.fitq_streams.data.copy_(fitq_result.streams.to(device=device, dtype=torch.int32))
         self.fitq_s_row.data.copy_(fitq_result.s_row.to(device=device, dtype=torch.float16).view(torch.int16))
         self.fitq_sign_in.data.copy_(fitq_result.sign_in.to(device=device, dtype=torch.int32))
@@ -226,10 +237,8 @@ class FITQLinear(WeightOnlyQuantLinear):
                 device=device,
             )
         )
-        if bias is not None:
-            if getattr(self, "bias", None) is None:
-                raise ValueError(f"FITQLinear `{self.name}`: received a bias but was built without one.")
-            self.bias.data.copy_(bias.detach().to(device=device, dtype=torch.float32))
+        if stored_bias is not None:
+            self.bias.data.copy_(stored_bias)
         self.clear_weight_cache()
 
     # ------------------------------------------------------------------ decode
