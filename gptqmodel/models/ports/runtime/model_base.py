@@ -14,6 +14,7 @@ from __future__ import annotations
 import inspect
 import sys
 from itertools import cycle
+from typing import Callable
 
 import pcre
 import torch
@@ -21,7 +22,7 @@ from torch import nn
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from .attention import ALL_ATTENTION_FUNCTIONS, attention_backend_name
-from .generation import GenerationConfig
+from .generation import CompileConfig, GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
 
@@ -322,12 +323,31 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
 
         return resize_token_embeddings(self, *args, **kwargs)
 
-    def get_compiled_call(self, compile_config):
+    def _default_compile_config(self) -> CompileConfig:
+        """Build the default ``CompileConfig`` for ``get_compiled_call``.
+
+        Inductor + ``reduce-overhead`` (the ``CompileConfig`` defaults) target
+        CUDA. ``torch_tpu`` registers a ``"tpu"`` TorchDynamo backend and
+        Neuron registers a ``"neuron"`` backend; route those devices through
+        their backend with static shapes.
+        """
+        if self.device.type in ("tpu", "neuron"):
+            return CompileConfig(backend=self.device.type, dynamic=False, mode="default")
+        return CompileConfig()
+
+    def get_compiled_call(self, compile_config: CompileConfig | None) -> Callable:
         """Return a ``torch.compile``'d ``__call__`` for the given config."""
-        if compile_config == getattr(self, "_last_compile_config", None) and hasattr(self, "_compiled_call"):
-            return self._compiled_call
-        self._last_compile_config = compile_config
-        self._compiled_call = torch.compile(self.__call__, **compile_config.to_dict())
+        if "llama4" in self.config.model_type:
+            return self.__call__
+        compile_config = compile_config or self._default_compile_config()
+        generation_config = getattr(self, "generation_config", None)
+        default_config = getattr(generation_config, "compile_config", None) or self._default_compile_config()
+        if (
+            not hasattr(self, "_compiled_call")
+            or getattr(self, "_last_compile_config", default_config) != compile_config
+        ):
+            self._last_compile_config = compile_config
+            self._compiled_call = torch.compile(self.__call__, **compile_config.to_dict())
         return self._compiled_call
 
     def activation_checkpointing_enable(
