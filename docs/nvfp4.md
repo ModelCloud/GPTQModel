@@ -169,8 +169,8 @@ flowchart TD
     J -->|no| W["_nvfp4_wide_tile repeats reduction and bias in FP64"]
     W --> I
     WB --> I
-    B -->|"no: CPU, FP32, no Triton, device mismatch, grad"| G["_wide_forward(x, bias)"]
-    G --> H["_decode_tile per output tile<br/>FP32 weight tile, torch.mm"]
+    B -->|"no: CPU, FP32, no Triton, device mismatch, trainable operand in grad mode"| G["_wide_forward(x, bias)"]
+    G --> H["_decode_tile per output tile<br/>FP32 or FP64 weight tile, torch.mm"]
     I["Round output once to x.dtype"]
     H --> I
     classDef fused fill:#e8f5e9,stroke:#2e7d32;
@@ -191,14 +191,19 @@ executions check the FP32 result in Torch before retrying in FP64.
 
 ```mermaid
 flowchart LR
-    Input["_wide_forward"] --> Product["_tiled_product in FP32 or FP64"]
-    Product --> Dispatch{"Triton correction available"}
+    Input["_wide_forward"] --> Precision{"FP64 activation or bias?"}
+    Precision -->|yes| Wide["_tiled_product in FP64"]
+    Precision -->|no| Product["_tiled_product in FP32"]
+    Product --> Dispatch{"Triton correction available and no trainable operand in grad mode"}
     Dispatch -->|yes| Native["nvfp4_repair_portable_range checks and repairs tiles on device"]
     Dispatch -->|no| Finite{"Result after bias is finite"}
     Native --> Output["Round to input dtype"]
     Finite -->|yes| Output
-    Finite -->|no| Wide["_tiled_product in FP64"]
-    Wide --> Output
+    Finite -->|no| Wide
+    Wide --> Narrow{"FP16 or BF16 output?"}
+    Narrow -->|yes| Odd["_RoundFP64ToHalf"]
+    Odd --> Output
+    Narrow -->|no| Output
 ```
 
 The previous forward had one path. It decoded an output-channel tile to FP32,
@@ -219,7 +224,16 @@ flowchart LR
 | FP32 activation | `_wide_forward`, exact FP32 product and one rounding |
 | CPU, `meta`, or a runtime without Triton | `_wide_forward` |
 | Activation and packed tensors on different devices | `_wide_forward` |
-| `requires_grad` under `torch.enable_grad` | `_wide_forward` |
+| Any differentiable operand requires grad under `torch.enable_grad` | `_wide_forward` |
+
+`_needs_differentiable_forward(x)` is true when grad mode is enabled and any
+of the activation `x`, `bias`, or `weight_scale_2` requires grad. Both the
+fused dispatch and the Triton range-repair branch check that predicate. When
+it is true, `_wide_forward` keeps the Torch graph and a nonfinite FP32 result
+falls back to the FP64 Torch reduction instead of the repair kernel. Under
+`no_grad` or inference mode the fused and repair kernels remain eligible.
+An empty batch uses `empty_linear_output` with the trainable bias and scale,
+so those operands receive zero gradients rather than leaving the graph.
 
 The fused path is used by both `NVFP4Linear` and the Inkling 2 expert
 projections that already called the shared scaled-WxA16 GEMM.

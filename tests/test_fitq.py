@@ -916,3 +916,52 @@ def test_ldlq_scratch_stays_bounded():
         f"FITQ encoder peak scratch {(peak - base) / 2**20:.1f} MiB exceeds "
         f"3x the {matrix_bytes / 2**20:.1f} MiB decoded matrix"
     )
+
+
+def _sample_fitq_result():
+    torch.manual_seed(10532)
+    linear = torch.nn.Linear(16, 16, bias=True)
+    x = torch.randn(32, 16)
+    quantizer = FITQ(linear, FITQConfig(bits=3, keep=16), bits=3)
+    quantizer.add_batch(x)
+    result, _, _ = quantizer.quantize()
+    return result
+
+
+@pytest.mark.parametrize("register_buffers", [True, False], ids=["eager", "deferred"])
+@pytest.mark.parametrize("bad_value", [1.0 + 2.0**-30, 1e300, 1e-300])
+def test_fitq_pack_rejects_inexact_fp64_bias(bad_value, register_buffers):
+    result = _sample_fitq_result()
+    module = FITQLinear(bits=3, in_features=16, out_features=16, bias=True, register_buffers=register_buffers)
+    before = {name: tensor.clone() for name, tensor in module.state_dict().items()}
+
+    source = torch.nn.Linear(16, 16, dtype=torch.float64)
+    with torch.no_grad():
+        source.bias.fill_(bad_value)
+    with pytest.raises(ValueError, match="cannot be stored exactly as float32"):
+        module.pack(source, fitq_result=result)
+
+    after = module.state_dict()
+    assert after.keys() == before.keys()
+    for name, tensor in before.items():
+        torch.testing.assert_close(after[name], tensor, rtol=0, atol=0)
+
+    exact = 1.0 + 2.0**-23
+    with torch.no_grad():
+        source.bias.fill_(exact)
+    module.pack(source, fitq_result=result)
+    torch.testing.assert_close(module.bias, torch.full((16,), exact, dtype=torch.float32), rtol=0, atol=0)
+    assert torch.equal(module.fitq_streams, result.streams)
+
+
+@pytest.mark.parametrize("bias_dtype", [torch.float16, torch.bfloat16, torch.float32, torch.float64])
+def test_fitq_pack_accepts_exact_bias(bias_dtype):
+    result = _sample_fitq_result()
+    exact = torch.linspace(-2.0, 1.75, 16, dtype=bias_dtype)
+    module = FITQLinear(bits=3, in_features=16, out_features=16, bias=True)
+    source = type("BiasHolder", (), {"bias": exact})()
+
+    module.pack(source, fitq_result=result)
+
+    assert module.bias.dtype == torch.float32
+    assert torch.equal(module.bias.to(torch.float64), exact.to(torch.float64))

@@ -17,7 +17,7 @@ from ...utils.rocm import IS_ROCM
 from ...utils.torch import dynamo_is_compiling
 from ...utils.vptq_cuda import vptq_cuda_runtime_available, vptq_cuda_runtime_error
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import linear_fp32_reduce
+from ._numerics import codebook_rounding_dtype, linear_fp32_reduce, linear_wide_bias
 from ._runtime_cache import tensor_cache_key
 from .vptq_torch import VPTQLinear
 
@@ -172,7 +172,7 @@ class VPTQCudaLinear(VPTQLinear):
             self.weight_bias if self.enable_norm else None,
         )
         cache = getattr(self, "_native_half_range", None)
-        if cache is not None and cache[0] is self._codebook_range_fits_precomputed:
+        if cache is not None and cache[0] is self._codebook_bound_precomputed:
             tracked, fits = cache[1:]
             if all(tensor is former and (tensor is None or tensor._version == version)
                    for tensor, (former, version) in zip(payload, tracked)):
@@ -180,12 +180,13 @@ class VPTQCudaLinear(VPTQLinear):
         fits = self._codebook_range_fits_dtype(torch.float16)
         if not any(tensor is not None and tensor.is_inference() for tensor in payload):
             tracked = tuple((tensor, tensor._version if tensor is not None else None) for tensor in payload)
-            self._native_half_range = (self._codebook_range_fits_precomputed, tracked, fits)
+            self._native_half_range = (self._codebook_bound_precomputed, tracked, fits)
         return fits
 
     @torch.no_grad()
-    def _dequantize_cuda(self, *, preserve_half_range: bool = False) -> torch.Tensor:
-        """Reconstruct weights with the native CUDA kernel for GEMM."""
+    def _dequantize_cuda(
+        self, *, out_dtype: torch.dtype | None = None, preserve_half_range: bool = False
+    ) -> torch.Tensor:
         from ...utils.vptq_cuda import vptq_cuda_dequantize
 
         return vptq_cuda_dequantize(
@@ -210,6 +211,7 @@ class VPTQCudaLinear(VPTQLinear):
             norm_dim=self.norm_dim,
             preserve_half_range=preserve_half_range,
             validate_on_device=self._can_validate_native_bounds_on_device(),
+            out_dtype=out_dtype,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -256,13 +258,21 @@ class VPTQCudaLinear(VPTQLinear):
             # The fused GEMV repeats weight reconstruction across activation
             # rows. For larger M, reconstruct once and let cuBLAS reuse weight.
             storage_dtype = self.centroids.weight.dtype
-            preserve_half_range = torch.float16 in (x.dtype, storage_dtype) and not self._cuda_half_range_fits()
-            weight = self._dequantize_cuda(preserve_half_range=preserve_half_range)
-            if preserve_half_range:
-                from ._numerics import linear_wide_bias
-
+            # Round the reconstructed codebook sum once, to the dtype the
+            # activation consumes. A BF16 activation over FP16 codebooks must
+            # not pass through FP16 first.
+            rounding_dtype = codebook_rounding_dtype(x.dtype, storage_dtype)
+            needs_wide = (
+                torch.float16 in (x.dtype, rounding_dtype)
+                and not self._cuda_half_range_fits()
+            )
+            if needs_wide:
+                # Match packed GEMV: keep finite FP16 overflows wide while
+                # retaining codebook rounding for the other coefficients.
+                weight = self._dequantize_cuda(preserve_half_range=True)
                 out = linear_wide_bias(x, weight, bias)
             else:
+                weight = self._dequantize_cuda(out_dtype=rounding_dtype)
                 out = linear_fp32_reduce(x, weight.to(dtype=x.dtype), bias)
 
         if self.adapter is not None:

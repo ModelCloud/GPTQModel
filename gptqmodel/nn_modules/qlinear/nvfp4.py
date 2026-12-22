@@ -316,8 +316,10 @@ class NVFP4Linear(WeightOnlyQuantLinear):
 
     def _wide_forward(self, x: torch.Tensor, bias: Optional[torch.Tensor]) -> torch.Tensor:
         """Multiply, add the stored bias, and round once to ``x.dtype``."""
-        if x.numel() == 0 or self.out_features == 0:
+        if self.out_features == 0:
             return x.new_empty((*x.shape[:-1], self.out_features))
+        if x.numel() == 0:
+            return self.empty_linear_output(x, (self.weight_scale_2, bias))
         compute_dtype = (
             torch.float64
             if x.dtype == torch.float64
@@ -333,7 +335,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
                     x.device.type == "cuda" and nvfp4_w4a16_available(x.device)
                     and self.weight.is_contiguous() and self.weight_scale.is_contiguous()
                     and (bias is None or bias.device == x.device)
-                    and not (torch.is_grad_enabled() and x.requires_grad)
+                    and not self._needs_differentiable_forward(x)
                 ):
                     nvfp4_repair_portable_range(
                         x, self.weight, self.weight_scale, self.weight_scale_2, bias, output,
@@ -343,6 +345,17 @@ class NVFP4Linear(WeightOnlyQuantLinear):
         if output.dtype == torch.float64 and x.dtype in (torch.float16, torch.bfloat16):
             return _RoundFP64ToHalf.apply(output, x.dtype)
         return output.to(x.dtype)
+
+    def _needs_differentiable_forward(self, x: torch.Tensor) -> bool:
+        """Whether any differentiable operand must keep its Torch graph."""
+
+        if not torch.is_grad_enabled():
+            return False
+        return (
+            x.requires_grad
+            or (self.bias is not None and self.bias.requires_grad)
+            or self.weight_scale_2.requires_grad
+        )
 
     def _fused_forward_available(self, x: torch.Tensor) -> bool:
         """Whether the fused W4A16 GEMM can serve this forward.
@@ -355,7 +368,7 @@ class NVFP4Linear(WeightOnlyQuantLinear):
 
         if x.dtype not in (torch.float16, torch.bfloat16) or x.numel() == 0:
             return False
-        if x.requires_grad and torch.is_grad_enabled():
+        if self._needs_differentiable_forward(x):
             return False
         if not nvfp4_w4a16_available(x.device):
             return False

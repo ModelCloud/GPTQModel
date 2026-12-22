@@ -829,6 +829,165 @@ def test_fused_forward_is_selected_on_accelerator(monkeypatch):
     )
 
 
+def _trainable_operand_fixture(device, dtype=torch.bfloat16):
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=1, bias=True, dtype=dtype
+    ).to(device)
+    linear.load_state_dict({
+        "weight": torch.tensor([[2] + [0] * 7], dtype=torch.uint8, device=device),
+        "weight_scale": torch.tensor([[56]], dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1.0, dtype=torch.float32, device=device),
+        "bias": torch.tensor([0.5], dtype=dtype, device=device),
+    }, strict=True)
+    linear.post_init()
+    return linear
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+@pytest.mark.parametrize("operand", ("x", "bias", "weight_scale_2"))
+def test_trainable_nvfp4_operands_keep_gradients_after_fused_warmup(operand, monkeypatch):
+    device = _FUSED_DEVICE
+    linear = _trainable_operand_fixture(device)
+    x = torch.ones((2, 16), dtype=torch.bfloat16, device=device)
+    operands = {
+        "x": x,
+        "bias": linear.bias,
+        "weight_scale_2": linear.weight_scale_2,
+    }
+    operands[operand].requires_grad_(True)
+
+    calls = []
+    native = nvfp4_module.nvfp4_w4a16_linear
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", record)
+
+    with torch.no_grad():
+        assert linear._fused_forward_available(x)
+        warm = linear(x)
+    assert calls == [1]
+    assert not warm.requires_grad
+
+    output = linear(x)
+    assert output.requires_grad
+    assert calls == [1]
+    output.sum().backward()
+
+    expected = {
+        "x": torch.tensor(
+            [1.0] + [0.0] * 15, dtype=torch.bfloat16, device=device
+        ).expand(2, 16),
+        "bias": torch.tensor([2.0], dtype=torch.bfloat16, device=device),
+        "weight_scale_2": torch.tensor(2.0, dtype=torch.float32, device=device),
+    }
+    torch.testing.assert_close(
+        operands[operand].grad, expected[operand], rtol=0, atol=0
+    )
+    for name, tensor in operands.items():
+        if name != operand:
+            assert tensor.grad is None
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_wide_nvfp4_repair_keeps_trainable_bias_in_autograd(monkeypatch):
+    device = _FUSED_DEVICE
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=2, bias=True, dtype=torch.float32
+    ).to(device)
+    packed = torch.zeros((2, 8), dtype=torch.uint8, device=device)
+    packed[:, 0] = torch.tensor([4, 4 << 4], dtype=torch.uint8, device=device)
+    bias = torch.tensor([-2.0**127, 0], dtype=torch.float32, device=device)
+    linear.load_state_dict({
+        "weight": packed,
+        "weight_scale": torch.full((2, 1), 56, dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1.0, dtype=torch.float32, device=device),
+        "bias": bias,
+    }, strict=True)
+    linear.post_init()
+    linear.bias.requires_grad_(True)
+    x = torch.zeros((2, 16), dtype=torch.float32, device=device)
+    x[:, :2] = torch.tensor(
+        [[2.0**127, 2.0**-20], [1.0, 2.0]], dtype=torch.float32, device=device
+    )
+    expected = (x[:, :2].double() * 2 + linear.bias.double()).float()
+
+    calls = []
+    native = nvfp4_module.nvfp4_repair_portable_range
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_repair_portable_range", record)
+
+    with torch.no_grad():
+        torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
+    assert calls == [1]
+
+    calls.clear()
+    output = linear(x)
+    assert output.requires_grad
+    assert calls == []
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+    output.sum().backward()
+    expected_grad = torch.tensor([2.0, 2.0], dtype=torch.float32, device=device)
+    torch.testing.assert_close(linear.bias.grad, expected_grad, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_wide_nvfp4_repair_skips_trainable_weight_scale(monkeypatch):
+    device = _FUSED_DEVICE
+    linear = _trainable_operand_fixture(device, dtype=torch.float32)
+    linear.weight_scale_2.requires_grad_(True)
+    x = torch.ones((2, 16), dtype=torch.float32, device=device)
+
+    calls = []
+    native = nvfp4_module.nvfp4_repair_portable_range
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_repair_portable_range", record)
+
+    with torch.no_grad():
+        linear(x)
+    assert calls == [1]
+
+    calls.clear()
+    output = linear(x)
+    assert output.requires_grad
+    assert calls == []
+    output.sum().backward()
+    torch.testing.assert_close(
+        linear.weight_scale_2.grad,
+        torch.tensor(2.0, dtype=torch.float32, device=device),
+        rtol=0,
+        atol=0,
+    )
+
+
+def test_empty_nvfp4_batch_keeps_trainable_operands_in_graph():
+    linear = _trainable_operand_fixture(torch.device("cpu"))
+    linear.bias.requires_grad_(True)
+    linear.weight_scale_2.requires_grad_(True)
+    x = torch.empty((0, 16), dtype=torch.bfloat16)
+
+    output = linear(x)
+    assert output.shape == (0, 1)
+    assert output.requires_grad
+    output.sum().backward()
+
+    assert linear.bias.grad is not None
+    assert torch.count_nonzero(linear.bias.grad) == 0
+    assert linear.weight_scale_2.grad is not None
+    assert torch.count_nonzero(linear.weight_scale_2.grad) == 0
+    assert x.grad is None
+
+
 @pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
 def test_portable_forward_remains_available(monkeypatch):
     _, result = _quantized(seed=12)

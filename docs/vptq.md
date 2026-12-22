@@ -435,22 +435,31 @@ selectable.
 | Availability check | `validate_once` only rejected ROCm and a missing CUDA device, so a raised rank would have selected a kernel whose JIT extension never built | `validate_once` also probes `vptq_cuda_runtime_available()` and returns that build error, so AUTO falls back to `VPTQLinear`. |
 | Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script and `VPTQCudaLinear.forward` pass canonical FP32 bias directly to the native kernel. |
 
-CUDA linear inference preserves finite FP16 codebook sums even when they
-cannot be represented by one FP16 coefficient. The ordinary kernel still
-rounds each in-range value to the checkpoint precision. Previously both the
-packed GEMV and the native prefill reconstruction rounded every coefficient
-back to the codebook dtype before applying the activation.
+The dense path chooses its rounding target with
+`codebook_rounding_dtype(activation, codebook)`. A BF16 activation over an
+FP16 codebook dequantizes the FP32 reconstruction directly to BF16. When an
+FP16 target or activation cannot hold the codebook bound, dense GEMM uses an
+FP32 weight tensor. Each coefficient follows codebook rounding, with finite
+FP16 overflows kept in FP32 as in packed GEMV. The wide epilogue adds the
+stored bias before rounding the result to the activation dtype.
+
+The native dequantizer accepts an explicit `out_dtype` for direct rounding.
+Omitting it returns the codebook dtype by default. With
+`preserve_half_range=True` and no explicit target, it returns the FP32
+representation used by the wide GEMM path.
 
 ```mermaid
 flowchart TD
     A["VPTQCudaLinear.forward"] --> B{"Fused CUDA decode selected"}
-    B -->|yes| C["Round ordinary coefficients; keep exceptional finite FP16 sums wide"]
-    B -->|no| D{"Codebook range fits the FP16 operand"}
-    D -->|yes| E["Native dequantization and existing GEMM"]
-    D -->|no| F["Native dequantization preserves the FP32 weight and wide bias epilogue"]
-    C --> G["Round only the completed output to the activation dtype"]
-    E --> G
-    F --> G
+    B -->|yes| C["Packed reduction; keep exceptional finite FP16 sums wide"]
+    B -->|no| D["rounding_dtype = codebook_rounding_dtype(activation, codebook)"]
+    D --> E{"FP16 target or activation, and codebook bound exceeds FP16 range?"}
+    E -->|yes| F["Keep codebook rounding and finite FP16 overflows in an FP32 weight"]
+    E -->|no| G["Dequantize directly to rounding_dtype then GEMM"]
+    C --> H["Round only the completed output to the activation dtype"]
+    F --> I["Wide GEMM and bias epilogue"]
+    I --> H
+    G --> H
 ```
 
 The prefill range verdict follows the live checkpoint payload. Its FP32
@@ -604,24 +613,32 @@ needed. To use multiple GPUs, launch one configuration per visible device with
 `results.json` into the PR table. Do not commit generated checkpoints or result
 files.
 
-## CPU inference when codebook sums exceed the reduction range
+## Portable inference when codebook sums exceed the rounding range
 
-The CPU Torch wrapper previously reconstructed every checkpoint in FP32.
-If adding the main and residual centroids overflowed that intermediate,
-normalization or small activations could not recover the representable answer.
-A finite FP32 reconstruction can also overflow when it is downcast to BF16
-before the dot product.
+The portable Torch wrapper previously reconstructed every checkpoint in FP32
+and then rounded the result to the codebook rounding dtype. If adding the main
+and residual centroids overflowed that intermediate, normalization or small
+activations could not recover the representable answer. A finite FP16 codebook
+sum such as `32768 + 32768 = 65536` could also become `inf` after that rounding
+even though an FP32 activation can represent it, and a finite FP32
+reconstruction can overflow when it is downcast to BF16 before the dot product.
 
-The wrapper now computes a conservative magnitude bound from packed codebooks
-and affine normalization data. Ordinary layers still reconstruct in FP32.
-When the bound exceeds the FP32 reconstruction range or the BF16 activation
-range, the CPU path reconstructs and multiplies in FP64, adds bias before
-rounding to the input dtype, and releases the reconstructed weight after
-the forward.
+The wrapper caches one conservative magnitude bound derived from the packed
+codebooks and affine normalization data. It accounts for FP32 rounding at
+each decode stage, including the centroid sum before normalization. A forward
+compares the bound with the overflow thresholds for the codebook rounding
+dtype and the activation dtype. This preserves ordinary FP32 reconstruction
+and historical codebook rounding when the bound fits.
+
+When the bound reaches an overflow threshold, the portable path reconstructs
+and multiplies in FP64 and adds bias before rounding to the input dtype.
+Accelerators where FP64 is unavailable or optional use CPU for this fallback.
+The packed operands move before reconstruction, and the result returns to the
+activation device. The reconstructed weight is released after the forward.
 
 ```mermaid
 flowchart LR
-    A[Packed centroids and normalization] --> B{Fits reconstruction and activation range}
+    A[Packed centroids and normalization] --> B{Fits FP32 arithmetic and rounding chain}
     B -->|Fits| C[Ordinary FP32 reconstruction]
     B -->|Exceeds range| D[FP64 reconstruction and linear reduction]
     C --> E[Result in input dtype]
