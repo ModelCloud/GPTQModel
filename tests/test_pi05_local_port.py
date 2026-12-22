@@ -14,6 +14,7 @@ from transformers import PI05Processor as ReferenceProcessor
 
 from gptqmodel.models.ports.pi05 import PI05Config, PI05ForConditionalGeneration, PI05Processor
 from gptqmodel.models.ports.pi05.processing_pi05 import PI05ImageProcessor
+from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
 def tiny_config():
@@ -62,7 +63,10 @@ def test_action_velocity_loss_and_euler_trajectory(implementation, masked):
         # Adaptive residual gates start at zero. Exercise the learned cross-modal path.
         for parameter in oracle.parameters():
             parameter.uniform_(-0.25, 0.25)
-    local.load_state_dict(oracle.state_dict(), strict=True)
+    local.load_state_dict(
+        {canonicalize_checkpoint_key(key): value for key, value in oracle.state_dict().items()},
+        strict=True,
+    )
     ids = torch.tensor([[32] * 4 + [2, 20] + [0] * 4, [32] * 8 + [2, 9]])
     camera_mask = torch.tensor([[False, True], [True, True]])
     inputs = {
@@ -93,7 +97,7 @@ def test_action_velocity_loss_and_euler_trajectory(implementation, masked):
 
 
 def release_key(key):
-    if key == "model.vlm.language_model.embed_tokens.weight":
+    if key == "model.vlm.language_model.token_embedding.weight":
         return "paligemma_with_expert.paligemma.lm_head.weight"
     return (
         key.removeprefix("embed_action_time.")
@@ -130,7 +134,7 @@ def test_base_policy_meta_inventory_matches_published_checkpoint():
     actual = {key: list(tensor.shape) for key, tensor in policy.state_dict().items()}
     assert len(actual) == 811
     payload = json.dumps(actual, sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(payload).hexdigest() == "1ae074704f30ec50cd67cf074105b061da33479bf9dff35aa23e26845855ddf4"
+    assert hashlib.sha256(payload).hexdigest() == "96deac9eb78440fcb2a548a4ebffec41a71b99c60185508d0cf8558a4c6d03ce"
 
 
 def test_processor_camera_padding_state_bins_action_scaling_and_reload(tmp_path):
@@ -215,7 +219,10 @@ def test_base_and_action_factories_accept_instantiated_subconfigs(tmp_path):
     base = NativeModel._from_config(config).eval()
     assert type(base) is PI05Model
     oracle = ReferenceBase(reference_config).eval()
-    base.load_state_dict(oracle.state_dict(), strict=True)
+    base.load_state_dict(
+        {canonicalize_checkpoint_key(key): value for key, value in oracle.state_dict().items()},
+        strict=True,
+    )
     with torch.no_grad():
         kwargs = {
             "input_ids": torch.tensor([[4, 7]]),

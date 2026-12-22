@@ -44,7 +44,7 @@ pytestmark = [
     pytest.mark.skipif(_SKIP_REASON is not None, reason=_SKIP_REASON or ""),
 ]
 
-PROJECTION = "model.layers.0.mlp.down_proj"
+PROJECTION = "model.layers.0.mlp.down"
 
 
 @pytest.fixture(scope="module")

@@ -257,8 +257,8 @@ def test_mixed_expert_block_does_not_duplicate_non_expert_specs():
 
     flat = {name for block in blocks for name in block}
     # The non-expert entries still have to survive the expansion.
-    assert "mlp.shared_experts.gate_proj" in flat
-    assert "mlp.gate_proj" in flat
-    assert "mlp.down_proj" in flat
+    assert "mlp.shared_experts.gate" in flat
+    assert "mlp.gate" in flat
+    assert "mlp.down" in flat
     # ... and the placeholder still expands for every expert.
-    assert {f"mlp.experts.{expert}.gate_proj" for expert in range(8)} <= flat
+    assert {f"mlp.experts.{expert}.gate" for expert in range(8)} <= flat

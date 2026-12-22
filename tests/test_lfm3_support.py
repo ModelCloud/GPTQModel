@@ -123,7 +123,7 @@ class _LanguageModel(nn.Module):
     def __init__(self):
         super().__init__()
         self.layers = nn.ModuleList([nn.Identity()])
-        self.embed_tokens = nn.Embedding(4, 4)
+        self.token_embedding = nn.Embedding(4, 4)
         self.rotary_emb = nn.Identity()
         self.embedding_norm = nn.LayerNorm(4)
 
@@ -163,7 +163,7 @@ def test_lfm3_vl_base_modules_include_vision_children():
 
     assert "model.vision_tower" in base_modules
     assert "model.multi_modal_projector" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.rotary_emb" in base_modules
     assert "model.language_model.embedding_norm" in base_modules
 
@@ -173,7 +173,7 @@ def test_lfm3_omni_base_modules_include_audio_and_vision_children():
 
     for name in LFM3OmniQModel._NON_TEXT_MODULES:
         assert f"model.{name}" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.embedding_norm" in base_modules
 
 

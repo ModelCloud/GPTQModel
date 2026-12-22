@@ -68,7 +68,7 @@ def test_zamba_base_modules_include_embeddings_and_final_norm():
     model = ZambaForCausalLM(_tiny_zamba_config())
     base_modules = set(ZambaQModel.get_base_modules(model))
 
-    assert "model.embed_tokens" in base_modules
+    assert "model.token_embedding" in base_modules
     assert "model.final_layernorm" in base_modules
     assert "model.layers" not in base_modules
 

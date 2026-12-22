@@ -33,7 +33,7 @@ class _DummyHrmModel(nn.Module):
     def __init__(self):
         super().__init__()
         self.model = nn.Module()
-        self.model.embed_tokens = nn.Embedding(8, 4)
+        self.model.token_embedding = nn.Embedding(8, 4)
         self.model.rotary_emb = nn.Identity()
         self.model.L_module = _DummyStack(2)
         self.model.H_module = _DummyStack(3)
@@ -68,7 +68,7 @@ def test_hrm_text_module_tree_expands_layer_and_base_paths():
         "model.H_module.layers",
     ]
     assert HrmTextQModel.get_base_modules(model) == [
-        "model.embed_tokens",
+        "model.token_embedding",
         "model.rotary_emb",
         "model.L_module.final_norm",
         "model.H_module.final_norm",

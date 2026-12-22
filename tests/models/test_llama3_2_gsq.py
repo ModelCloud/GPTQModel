@@ -134,8 +134,8 @@ class TestLlama3_2GSQ(ModelTest):
         if self._model_test_mode() == self.MODEL_TEST_MODE_FAST:
             layer_count = self._resolve_fast_model_layer_count_config(16)["resolved"]
             for suffix in (
-                "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+                "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                "mlp.gate", "mlp.up", "mlp.down",
             ):
                 self.assertEqual(
                     sum(name.endswith(suffix) for name in selected_modules), layer_count,

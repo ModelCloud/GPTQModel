@@ -4,8 +4,8 @@
 
 """One starved MoE expert must not send its whole gate/up group to RTN (#4675).
 
-AWQ builds one scaling group per MoE block's routed-expert ``gate_proj`` and
-``up_proj``. The group shares one scale vector, so the fallback predicate was
+AWQ builds one scaling group per MoE block's routed-expert ``gate`` and
+``up``. The group shares one scale vector, so the fallback predicate was
 all-or-nothing: one expert below ``Fallback.threshold``, one expert native
 routing never selects, or one ``dynamic``-excluded expert moved every expert in
 the layer to plain quantization. On Qwen3-30B-A3B that silently RTNs all 256
@@ -267,7 +267,7 @@ def _starve_expert(model: torch.nn.Module, expert_index: int) -> None:
     the top-k. Quantization capture and the AWQ replay both call this forward.
     """
 
-    gate = model.model.layers[0].mlp.gate
+    gate = model.model.layers[0].mlp.router
 
     def forward(hidden_states):
         hidden_states = hidden_states.reshape(-1, gate.hidden_dim)
@@ -320,7 +320,7 @@ def test_starved_expert_keeps_awq_for_its_group(tmp_path: Path, caplog):
 
     rows = {str(row["module"]): row for row in model.quant_log}
     for expert_index in range(config.num_experts):
-        for suffix in ("gate_proj", "up_proj"):
+        for suffix in ("gate", "up"):
             name = f"mlp.experts.{expert_index}.{suffix}"
             assert name in rows, name
             if expert_index == starved:

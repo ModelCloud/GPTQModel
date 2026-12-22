@@ -65,7 +65,7 @@ def test_minimax_m3_multimodal_base_modules_include_non_language_children():
         def __init__(self):
             super().__init__()
             self.layers = nn.ModuleList([nn.Identity()])
-            self.embed_tokens = nn.Embedding(4, 4)
+            self.token_embedding = nn.Embedding(4, 4)
             self.norm = nn.LayerNorm(4)
             self.rotary_emb = nn.Identity()
 
@@ -87,7 +87,7 @@ def test_minimax_m3_multimodal_base_modules_include_non_language_children():
     assert MiniMaxM3VLGPTQ.extract_layers_node() == ["model.language_model.layers"]
     assert "model.vision_tower" in base_modules
     assert "model.multi_modal_projector" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.norm" in base_modules
     assert "model.language_model.rotary_emb" in base_modules
 

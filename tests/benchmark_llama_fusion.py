@@ -259,7 +259,7 @@ def benchmark(method, path, args):
     assert model.quantize_config.bits == 4 and model.quantize_config.group_size == 128
     assert model.quantize_config.sym and not model.quantize_config.desc_act
     expected_kernel = "MarlinLinear" if method == "gptq" else "AwqMarlinLinear"
-    assert type(model.model.model.layers[0].self_attn.q_proj).__name__ == expected_kernel
+    assert type(model.model.model.layers[0].self_attn.q).__name__ == expected_kernel
     text = "The capital of France is Paris. A small language model explains science and mathematics. "
     ids = model.tokenizer(text * args.prefill_tokens, return_tensors="pt").input_ids[:, :args.prefill_tokens].cuda()
     forced = torch.full((1, args.decode_steps), 42, dtype=torch.long, device="cuda:0")

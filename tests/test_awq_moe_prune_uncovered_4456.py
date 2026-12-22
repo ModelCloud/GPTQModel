@@ -318,7 +318,7 @@ def test_tiny_qwen3_moe_awq_fallback_none_keeps_uncovered_experts_dense(tmp_path
     assert dense_experts == excluded
     expected_linears = config.num_hidden_layers * (4 + 3 * config.num_experts)
     assert len(quantized) + len(dense_experts) == expected_linears
-    assert any(".self_attn.q_proj" in name for name in quantized)
+    assert any(".self_attn.q" in name for name in quantized)
 
     output_dir = tmp_path / "awq"
     model.save(output_dir)

@@ -23,7 +23,7 @@ from gptqmodel.utils.model import find_modules
 
 
 _EXPERTS_PLAN = ModulePlan.from_tree(
-    ["layers", "#", {"mlp:moe": {"experts": {"#": ("gate_proj:0", "up_proj:0", "down_proj:1")}}}]
+    ["layers", "#", {"mlp:moe": {"experts": {"#": ("gate:0", "up:0", "down:1")}}}]
 )
 
 
@@ -41,6 +41,9 @@ def _text_config(**overrides) -> Inkling2LoopTextConfig:
         "vocab_size": 64,
         "unpadded_vocab_size": 64,
         "n_layers_per_attn_res_block": 3,
+        "loop_layer_index_start": 0,
+        "loop_layer_index_end": 0,
+        "loop_num_passes": 1,
         "d_rel": 2,
         "rel_extent": 4,
         "sliding_window_size": 4,
@@ -147,8 +150,8 @@ def test_released_expert_gate_up_rows_follow_checkpoint_pair_order(fmt):
     assert exported.fused_gate_up[0, [0, 1, 32, 33], 0].tolist() == [1.0, -1.0, 2.0, 4.0]
     container.defuse()
     leaf = getattr(container, "0")
-    assert leaf.gate_proj.dequantize_weight()[:2, 0].tolist() == [1.0, -1.0]
-    assert leaf.up_proj.dequantize_weight()[:2, 0].tolist() == [2.0, 4.0]
+    assert leaf.gate.dequantize_weight()[:2, 0].tolist() == [1.0, -1.0]
+    assert leaf.up.dequantize_weight()[:2, 0].tolist() == [2.0, 4.0]
     torch.testing.assert_close(container(x, expert, gamma), expected, rtol=0, atol=0)
     container.refuse()
     for name, tensor in container.named_parameters():
@@ -173,9 +176,9 @@ def test_packed_experts_defuse_into_linear_leaves_without_decoding():
     for index in range(config.n_routed_experts):
         expert = getattr(container, str(index))
         for projection, (out_features, in_features) in (
-            ("gate_proj", (config.moe_intermediate_size, config.hidden_size)),
-            ("up_proj", (config.moe_intermediate_size, config.hidden_size)),
-            ("down_proj", (config.hidden_size, config.moe_intermediate_size)),
+            ("gate", (config.moe_intermediate_size, config.hidden_size)),
+            ("up", (config.moe_intermediate_size, config.hidden_size)),
+            ("down", (config.hidden_size, config.moe_intermediate_size)),
         ):
             leaf = getattr(expert, projection)
             assert isinstance(leaf, nn.Linear), projection
@@ -251,7 +254,7 @@ def test_packed_experts_bypass_runs_every_expert_with_softcapped_activation():
     subset = {}
     for index in range(config.n_routed_experts):
         expert = getattr(container, str(index))
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             subset[f"mlp.experts.{index}.{projection}"] = getattr(expert, projection)
     names = list(subset)
     hidden = torch.randn(2, 5, config.hidden_size)
@@ -283,9 +286,9 @@ def test_packed_experts_bypass_runs_every_expert_with_softcapped_activation():
 
     for index in range(config.n_routed_experts):
         expert = getattr(container, str(index))
-        handles.append(expert.gate_proj.register_forward_hook(record_gate(index)))
-        handles.append(expert.up_proj.register_forward_hook(record_up(index)))
-        handles.append(expert.down_proj.register_forward_pre_hook(record_down(index)))
+        handles.append(expert.gate.register_forward_hook(record_gate(index)))
+        handles.append(expert.up.register_forward_hook(record_up(index)))
+        handles.append(expert.down.register_forward_pre_hook(record_down(index)))
 
     class _Processor:
         def record_moe_root_input_feature(self, *args, **kwargs):
@@ -340,7 +343,7 @@ def test_moe_bypass_warns_when_the_experts_container_cannot_be_iterated(monkeypa
     block.experts = nn.Module()
     subset = {
         f"mlp.experts.0.{projection}": nn.Identity()
-        for projection in ("gate_proj", "up_proj", "down_proj")
+        for projection in ("gate", "up", "down")
     }
 
     warnings = []
@@ -438,14 +441,14 @@ def test_defused_packed_layers_resolve_quantizable_specs():
 
     resolved = set(find_modules(layers[0]))
     for index in range(config.n_routed_experts):
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             path = f"mlp.experts.{index}.{projection}"
             assert path in resolved, path
 
     blocks = definition.build_layer_modules(definition.module_tree, include_capture_only=True)
     expert_blocks = [block for block in blocks if any("mlp.experts." in name for name in block)]
     assert expert_blocks, "expert projections must stay in the quantization plan"
-    assert any("mlp.experts.{expert_index}.down_proj" in block for block in expert_blocks)
+    assert any("mlp.experts.{expert_index}.down" in block for block in expert_blocks)
 
 
 def test_packed_experts_refuse_restores_the_fused_checkpoint_storage():
@@ -498,9 +501,9 @@ def test_after_quantize_declares_the_storage_a_reload_will_build():
     for index in range(config.n_routed_experts):
         expert = getattr(model.layers[0].mlp.experts, str(index))
         for projection, (out_features, in_features) in (
-            ("gate_proj", (config.moe_intermediate_size, config.hidden_size)),
-            ("up_proj", (config.moe_intermediate_size, config.hidden_size)),
-            ("down_proj", (config.hidden_size, config.moe_intermediate_size)),
+            ("gate", (config.moe_intermediate_size, config.hidden_size)),
+            ("up", (config.moe_intermediate_size, config.hidden_size)),
+            ("down", (config.hidden_size, config.moe_intermediate_size)),
         ):
             setattr(
                 expert,
@@ -528,7 +531,7 @@ def test_partially_quantized_expert_layer_is_reported_not_saved_mixed():
 
     E.defuse_packed_experts(model.layers[0])
     expert = getattr(model.layers[0].mlp.experts, "0")
-    expert.gate_proj = nn.Linear(config.hidden_size, config.moe_intermediate_size, bias=False, device="meta")
+    expert.gate = nn.Linear(config.hidden_size, config.moe_intermediate_size, bias=False, device="meta")
 
     with pytest.raises(RuntimeError) as error:
         declare_expert_storage(model)
@@ -563,7 +566,7 @@ def test_refusion_signature_separates_packed_dense_and_kernel_modules():
     container = E.build_experts(config, 0)
     _fill_nvfp4(container)
     container.defuse()
-    packed = quantization_signature(getattr(container, "0").gate_proj)
+    packed = quantization_signature(getattr(container, "0").gate)
     assert (packed.kind, packed.format, packed.bits) == ("packed", "nvfp4", 4)
     assert packed.values_per_scale == 16
 
@@ -592,7 +595,7 @@ def test_refusion_rejects_a_leaf_with_a_different_quantization():
 
     # One leaf that reports a different block-scaled format (8-bit instead of
     # 4-bit): the fused container cannot describe both.
-    getattr(container, "1").up_proj.fmt = "mxfp8"
+    getattr(container, "1").up.fmt = "mxfp8"
 
     with pytest.raises(RefusionContractError) as error:
         container.refuse("model.language_model.layers.0.mlp.experts")
@@ -601,14 +604,14 @@ def test_refusion_rejects_a_leaf_with_a_different_quantization():
     assert "different quantization" in message
     assert "contracts/model/refusion.md" in message
     assert "nvfp4" in message and "mxfp8" in message
-    assert "expert 1.up_proj" in message
+    assert "expert 1.up" in message
 
     # Nothing was mutated: the layer stays defused and unsavable as packed.
     assert container.defused
     assert not hasattr(container, "gate_up_weight")
     for index in range(config.n_routed_experts):
         expert = getattr(container, str(index))
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             assert getattr(expert, projection) is not None
 
 
@@ -623,7 +626,7 @@ def test_refusion_rejects_leaves_that_disagree_with_the_container_declaration():
     container.defuse()
     for index in range(config.n_routed_experts):
         expert = getattr(container, str(index))
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             getattr(expert, projection).fmt = "mxfp8"
 
     with pytest.raises(RefusionContractError) as error:
@@ -644,14 +647,14 @@ def test_refusion_rejects_a_quantized_leaf():
     container = E.build_experts(config, 0)
     _fill_nvfp4(container)
     container.defuse()
-    getattr(container, "0").gate_proj = _KernelStub()
+    getattr(container, "0").gate = _KernelStub()
 
     with pytest.raises(RefusionContractError) as error:
         container.refuse("layers.0.mlp.experts")
 
     message = str(error.value)
     assert "layers.0.mlp.experts cannot be re-fused" in message
-    assert "expert 0.gate_proj already holds _KernelStub" in message
+    assert "expert 0.gate already holds _KernelStub" in message
     assert "bits=4" in message
     assert "contracts/model/refusion.md" in message
     assert container.defused
@@ -665,7 +668,7 @@ def test_checkpoint_conversion_reverses_into_clean_save_keys():
 
     mapping = build_checkpoint_mapping()
     cases = {
-        "model.llm.embed.weight": "model.language_model.embed_tokens.weight",
+        "model.llm.embed.weight": "model.language_model.token_embedding.weight",
         "model.llm.unembed.weight": "lm_head.weight",
         "model.llm.layers.0.mlp.experts.w13_weight": (
             "model.language_model.layers.0.mlp.experts.gate_up_weight"
@@ -734,6 +737,9 @@ def test_defuser_leaves_a_packed_checkpoint_payload_untouched():
             "vocab_size": 64,
             "unpadded_vocab_size": 64,
             "n_layers_per_attn_res_block": 3,
+            "loop_layer_index_start": 0,
+            "loop_layer_index_end": 0,
+            "loop_num_passes": 1,
             "d_rel": 2,
             "rel_extent": 4,
             "sliding_window_size": 4,
@@ -774,13 +780,13 @@ def test_defuser_leaves_a_packed_checkpoint_payload_untouched():
     # Dense container: Defuser expands it into per-expert linears.
     assert host.model.language_model.layers[1].mlp.experts is dense
     assert getattr(dense, "fused_gate_up", None) is None
-    assert getattr(dense, "down_proj", None) is None
+    assert getattr(dense, "down", None) is None
     for index in range(text_config.n_routed_experts):
         expert = getattr(dense, str(index))
         for projection, (out_features, in_features) in (
-            ("gate_proj", (text_config.moe_intermediate_size, text_config.hidden_size)),
-            ("up_proj", (text_config.moe_intermediate_size, text_config.hidden_size)),
-            ("down_proj", (text_config.hidden_size, text_config.moe_intermediate_size)),
+            ("gate", (text_config.moe_intermediate_size, text_config.hidden_size)),
+            ("up", (text_config.moe_intermediate_size, text_config.hidden_size)),
+            ("down", (text_config.hidden_size, text_config.moe_intermediate_size)),
         ):
             leaf = getattr(expert, projection)
             assert (leaf.out_features, leaf.in_features) == (out_features, in_features), projection

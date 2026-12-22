@@ -141,7 +141,7 @@ def test_cohere2_moe_parallel_norm_group_keeps_awq(tmp_path: Path, caplog):
 
     rows = {(int(row["layer"]), str(row["module"])): row for row in model.quant_log}
     for layer in range(config.num_hidden_layers):
-        for module in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"):
+        for module in ("self_attn.q", "self_attn.k", "self_attn.v"):
             key = (layer, module)
             assert key in rows, sorted(rows)
             assert rows[key]["loss"] != "not applicable", rows[key]
@@ -151,7 +151,7 @@ def test_cohere2_moe_parallel_norm_group_keeps_awq(tmp_path: Path, caplog):
             for (row_layer, module), row in rows.items()
             if row_layer == layer
             and module.startswith("mlp.experts.")
-            and module.endswith(("gate_proj", "up_proj"))
+            and module.endswith((".gate", ".up"))
         ]
         assert expert_gate_up, sorted(rows)
         assert any(

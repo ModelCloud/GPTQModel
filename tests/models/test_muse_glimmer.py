@@ -60,10 +60,10 @@ def test_muse_glimmer_module_tree_matches_text_decoder_order():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.gate_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
     assert MuseGlimmerQModel.extract_layers_node() == ["model.language_model.layers"]
     assert MuseGlimmerQModel.pre_lm_head_norm_module == "model.language_model.norm"

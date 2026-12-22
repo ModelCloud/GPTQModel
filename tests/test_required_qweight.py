@@ -21,6 +21,7 @@ from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
 QWEIGHT_KEY = "model.layers.0.self_attn.q_proj.qweight"
+RUNTIME_QWEIGHT_KEY = "model.layers.0.self_attn.q.qweight"
 
 
 def _save_checkpoint(path, format, sharded, missing=None, tied=False, stale_index=False):
@@ -113,9 +114,9 @@ def test_complete_or_derived_checkpoint_weights_load(tmp_path, format, sharded, 
 
     model = _load_checkpoint(tmp_path)
 
-    torch.testing.assert_close(model.state_dict()[QWEIGHT_KEY], state[QWEIGHT_KEY])
+    torch.testing.assert_close(model.state_dict()[RUNTIME_QWEIGHT_KEY], state[QWEIGHT_KEY])
     if missing == "lm_head.weight":
-        assert model.lm_head.weight is model.model.embed_tokens.weight
+        assert model.lm_head.weight is model.model.token_embedding.weight
     with torch.inference_mode():
         logits = model(input_ids=torch.tensor([[1, 3, 4]]), use_cache=False).logits
     assert torch.isfinite(logits).all()
@@ -129,7 +130,7 @@ def test_missing_qweight_is_rejected(tmp_path, format, sharded, stale_index):
     with pytest.raises(ValueError, match="Missing required quantized weights") as exc:
         _load_checkpoint(tmp_path)
 
-    assert QWEIGHT_KEY in str(exc.value)
+    assert RUNTIME_QWEIGHT_KEY in str(exc.value)
 
 
 def test_wrong_qweight_dtype_is_rejected(tmp_path):

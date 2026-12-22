@@ -66,7 +66,7 @@ def test_lfm2_vl_base_modules_include_non_language_children():
         def __init__(self):
             super().__init__()
             self.layers = nn.ModuleList([nn.Identity()])
-            self.embed_tokens = nn.Embedding(4, 4)
+            self.token_embedding = nn.Embedding(4, 4)
             self.rotary_emb = nn.Identity()
             self.embedding_norm = nn.LayerNorm(4)
 
@@ -87,7 +87,7 @@ def test_lfm2_vl_base_modules_include_non_language_children():
 
     assert "model.vision_tower" in base_modules
     assert "model.multi_modal_projector" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.rotary_emb" in base_modules
     assert "model.language_model.embedding_norm" in base_modules
 

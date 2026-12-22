@@ -71,7 +71,7 @@ def test_zamba2_base_modules_include_embeddings_and_final_norm():
     model = Zamba2ForCausalLM(_tiny_zamba2_config())
     base_modules = set(Zamba2QModel.get_base_modules(model))
 
-    assert "model.embed_tokens" in base_modules
+    assert "model.token_embedding" in base_modules
     assert "model.final_layernorm" in base_modules
     assert "model.layers" not in base_modules
 
@@ -142,7 +142,7 @@ def test_zamba2_tied_shared_blocks_retie_split_gate_up_after_meta():
     """Defuser's fused-MLP split must not leave a tied shared block on meta.
 
     ``all_tied_weights_keys`` is expanded at construction time, before Defuser
-    replaces ``gate_up_proj`` with ``gate_proj``/``up_proj``. A snapshot taken
+    replaces ``gate_up_proj`` with ``gate``/``up``. A snapshot taken
     from that cache names a module the live model no longer owns, so the lazy
     shell cannot re-tie the shared blocks after materialization.
     """
@@ -166,8 +166,8 @@ def test_zamba2_tied_shared_blocks_retie_split_gate_up_after_meta():
     snapshot = snapshot_tied_weights_keys(model)
     target = "model.layers.3.shared_transformer.mlp."
     source = "model.layers.1.shared_transformer.mlp."
-    assert snapshot[target + "gate_proj.weight"] == source + "gate_proj.weight"
-    assert snapshot[target + "up_proj.weight"] == source + "up_proj.weight"
+    assert snapshot[target + "gate.weight"] == source + "gate.weight"
+    assert snapshot[target + "up.weight"] == source + "up.weight"
     assert not any(key.endswith(".gate_up_proj.weight") for key in snapshot)
 
     source_module = model.model.layers[1].shared_transformer
@@ -183,9 +183,9 @@ def test_zamba2_tied_shared_blocks_retie_split_gate_up_after_meta():
     qmodel.shell_direct_meta_materialize = lambda **_: None
 
     assert materialize_remaining_meta_modules(qmodel, device=torch.device("cpu")) == []
-    assert target_module.mlp.gate_proj.weight is source_module.mlp.gate_proj.weight
-    assert target_module.mlp.up_proj.weight is source_module.mlp.up_proj.weight
-    assert not target_module.mlp.gate_proj.weight.is_meta
+    assert target_module.mlp.gate.weight is source_module.mlp.gate.weight
+    assert target_module.mlp.up.weight is source_module.mlp.up.weight
+    assert not target_module.mlp.gate.weight.is_meta
 
 
 def test_recurrent_geometry_round_trips_grouped_and_flat_inputs(tmp_path):

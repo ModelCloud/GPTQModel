@@ -135,7 +135,18 @@ def test_transformers_checkpoint_loads_bit_exactly_into_vendored_class(tmp_path,
         loaded = NemotronHQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
         assert type(loaded) is NemotronHForCausalLM
         torch.testing.assert_close(loaded(ids).logits, expected, atol=0, rtol=0)
-        assert oracle.state_dict().keys() == loaded.state_dict().keys()
+        expected_keys = {
+            key.replace(".q_proj.", ".q.")
+                .replace(".k_proj.", ".k.")
+                .replace(".v_proj.", ".v.")
+                .replace(".o_proj.", ".out.")
+                .replace(".up_proj", ".up")
+                .replace(".down_proj", ".down")
+                .replace(".gate.", ".router.")
+                .replace("norm_f", "final_layernorm")
+            for key in oracle.state_dict()
+        }
+        assert expected_keys == set(loaded.state_dict())
 
 
 def test_native_checkpoint_load_ignores_only_mtp_namespace(tmp_path):
@@ -308,18 +319,18 @@ def source_oracle(model, ids):
         x = rms(hidden, w[f"model.layers.{index}.norm.weight"])
         if kind == "full_attention":
             q, k, v = [linear(x, prefix + "." + name).reshape(ids.shape[0], ids.shape[1], -1, c.head_dim).transpose(1, 2)
-                       for name in ("q_proj", "k_proj", "v_proj")]
+                       for name in ("q", "k", "v")]
             k = k.repeat_interleave(c.num_attention_heads // c.num_key_value_heads, 1)
             v = v.repeat_interleave(c.num_attention_heads // c.num_key_value_heads, 1)
             score = q @ k.transpose(-1, -2) / c.head_dim ** 0.5
             score.masked_fill_(torch.ones(ids.shape[1], ids.shape[1], dtype=torch.bool).triu(1), -torch.inf)
-            y = linear((score.softmax(-1) @ v).transpose(1, 2).reshape_as(x), prefix + ".o_proj")
+            y = linear((score.softmax(-1) @ v).transpose(1, 2).reshape_as(x), prefix + ".out")
         elif kind == "mlp":
-            y = linear(F.relu(linear(x, prefix + ".up_proj")).square(), prefix + ".down_proj")
+            y = linear(F.relu(linear(x, prefix + ".up")).square(), prefix + ".down")
         elif kind == "moe":
             flat = x.reshape(-1, c.hidden_size)
-            score = F.linear(flat, w[prefix + ".gate.weight"]).sigmoid()
-            choice = score + w[prefix + ".gate.e_score_correction_bias"]
+            score = F.linear(flat, w[prefix + ".router.weight"]).sigmoid()
+            choice = score + w[prefix + ".router.e_score_correction_bias"]
             groups = choice.reshape(-1, c.n_group, c.n_routed_experts // c.n_group)
             selected = groups.topk(2, dim=-1).values.sum(-1).topk(c.topk_group, dim=-1).indices
             mask = torch.zeros_like(groups, dtype=torch.bool)
@@ -334,12 +345,12 @@ def source_oracle(model, ids):
             for row in range(flat.shape[0]):
                 for slot, expert in enumerate(experts[row].tolist()):
                     root = prefix + f".experts.{expert}"
-                    value = linear(F.relu(linear(latent[row], root + ".up_proj")).square(), root + ".down_proj")
+                    value = linear(F.relu(linear(latent[row], root + ".up")).square(), root + ".down")
                     routed[row] += gains[row, slot] * value
             if c.moe_latent_size:
                 routed = linear(routed, prefix + ".fc2_latent_proj")
-            shared = linear(F.relu(linear(flat, prefix + ".shared_experts.up_proj")).square(),
-                            prefix + ".shared_experts.down_proj")
+            shared = linear(F.relu(linear(flat, prefix + ".shared_experts.up")).square(),
+                            prefix + ".shared_experts.down")
             y = (routed + shared).reshape_as(x)
         else:
             heads, dim, groups, state_size = c.mamba_num_heads, c.mamba_head_dim, c.n_groups, c.ssm_state_size
@@ -365,7 +376,7 @@ def source_oracle(model, ids):
             y = y * torch.rsqrt(y.square().mean(-1, keepdim=True) + c.layer_norm_epsilon)
             y = linear(y.reshape_as(z) * w[prefix + ".norm.weight"], prefix + ".out_proj")
         hidden = hidden + y
-    return linear(rms(hidden, w["model.norm_f.weight"]), "lm_head")
+    return linear(rms(hidden, w["model.final_layernorm.weight"]), "lm_head")
 
 
 @pytest.mark.parametrize("kv_heads", [1, 4])
@@ -484,9 +495,9 @@ def test_half_load_restores_the_declared_fp32_router_tensors(tmp_path):
 
     assert type(loaded.model) is NemotronHForCausalLM
     moe = loaded.model.model.layers[3].mixer
-    assert moe.gate.weight.dtype is torch.float32
-    assert moe.gate.e_score_correction_bias.dtype is torch.float32
-    assert moe.experts.up_proj.dtype is torch.float16
+    assert moe.router.weight.dtype is torch.float32
+    assert moe.router.e_score_correction_bias.dtype is torch.float32
+    assert moe.experts.up.dtype is torch.float16
     assert loaded.model.model.embeddings.weight.dtype is torch.float16
 
 
@@ -504,7 +515,7 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
                            mamba_num_heads=8, mamba_head_dim=4, bias_scale=0.001, mtp=layout == "latent")
     expected_linears = {name for name, module in source.named_modules()
                         if isinstance(module, torch.nn.Linear) and name.startswith("model.layers.")
-                        and not name.endswith(".gate")}
+                        and not name.endswith(".router")}
     # AWQ folds a dense mixer's block norm into its consumers, so those norms
     # are intentionally no longer bit-identical to the source checkpoint.
     # Every other non-quantized tensor must still be copied verbatim.
@@ -516,7 +527,7 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
         name for name in source.state_dict()
         if name.endswith(".norm.weight") and name.rsplit(".", 2)[0] in dense_layers
     }
-    dense = {name: value.clone() if name.endswith((".gate.weight", ".e_score_correction_bias")) else value.half() for name, value in source.state_dict().items()
+    dense = {name: value.clone() if name.endswith((".router.weight", ".e_score_correction_bias")) else value.half() for name, value in source.state_dict().items()
              if not any(name.startswith(root + ".") for root in expected_linears)
              and name not in fold_sources}
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,

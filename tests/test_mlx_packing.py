@@ -729,7 +729,7 @@ def test_mlx_export_transfers_packed_dynamic_layout_without_requantization(tmp_p
 
     # Decode the exported 8-bit group-32 words independently and compare with
     # the source layer's own quantized weight (exact packed transfer).
-    module = source.model.get_submodule("model.layers.0.self_attn.o_proj")
+    module = source.model.get_submodule("model.layers.0.self_attn.out")
     expected = module.dequantize_weight().detach().float().numpy().T
     words = params["model.layers.0.self_attn.o_proj.linear.weight"].astype(np.uint64)
     scales = params["model.layers.0.self_attn.o_proj.linear.scales"].astype(np.float32)

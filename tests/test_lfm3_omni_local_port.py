@@ -173,7 +173,7 @@ def test_public_rejects_foreign_nested_architecture_then_retries(tmp_path, compo
 def reference_text_forward(model, ids, positions, keep):
     """Independent tensor equations of pinned upstream text, no port mask/cache/RoPE helpers."""
     weights, config = model.state_dict(), model.config.text_config
-    hidden = F.embedding(ids, weights["model.language_model.embed_tokens.weight"])
+    hidden = F.embedding(ids, weights["model.language_model.token_embedding.weight"])
 
     def norm(x, name):
         return weights[name + ".weight"] * (x.float() * (x.float().square().mean(-1, keepdim=True)
@@ -200,11 +200,11 @@ def reference_text_forward(model, ids, positions, keep):
             convolved = convolved + weights.get(prefix + "conv.conv.bias", 0)
             operated = linear(c * convolved.to(c.dtype), prefix + "conv.out_proj")
         else:
-            q = norm(linear(normalized, prefix + "self_attn.q_proj").view(batch, length, heads, dim),
+            q = norm(linear(normalized, prefix + "self_attn.q").view(batch, length, heads, dim),
                      prefix + "self_attn.q_norm")
-            k = norm(linear(normalized, prefix + "self_attn.k_proj").view(batch, length, kv_heads, dim),
+            k = norm(linear(normalized, prefix + "self_attn.k").view(batch, length, kv_heads, dim),
                      prefix + "self_attn.k_norm")
-            v = linear(normalized, prefix + "self_attn.v_proj").view(batch, length, kv_heads, dim)
+            v = linear(normalized, prefix + "self_attn.v").view(batch, length, kv_heads, dim)
             rope = config.rope_parameters[kind]
             rotated = int(rope.get("partial_rotary_factor", 1.0) * dim) // 2
             inverse = torch.zeros(dim // 2)
@@ -224,8 +224,8 @@ def reference_text_forward(model, ids, positions, keep):
             allowed = allowed[None, None] & keep[:, None, None].bool()
             scores = scores.masked_fill(~allowed, torch.finfo(scores.dtype).min)
             attended = (scores.float().softmax(-1).to(q.dtype) @ v).transpose(1, 2)
-            gates = linear(normalized, prefix + "self_attn.gate_proj").sigmoid()
-            operated = linear((attended * gates[..., None]).flatten(2), prefix + "self_attn.o_proj")
+            gates = linear(normalized, prefix + "self_attn.gate").sigmoid()
+            operated = linear((attended * gates[..., None]).flatten(2), prefix + "self_attn.out")
         if config.use_sandwich_norm:
             operated = norm(operated, prefix + "post_operator_norm")
         hidden = hidden + operated
@@ -468,7 +468,7 @@ def test_public_awq_scales_and_quantizes_only_text_linears_and_reloads(tmp_path,
     folded = ("ffn_norm", "operator_norm")
     before = {key: value.clone() for key, value in source.state_dict().items()
               if not key.startswith("model.language_model.layers.")
-              or (any(tag in key for tag in ("norm", "gate_proj", "conv.conv"))
+              or (any(tag in key for tag in ("norm", "self_attn.gate", "conv.conv"))
                   and not any(f".{tag}." in key for tag in folded))}
     norms = {key: value.clone() for key, value in source.state_dict().items()
              if key.startswith("model.language_model.layers.") and ".ffn_norm." in key}

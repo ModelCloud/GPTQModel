@@ -80,7 +80,7 @@ def test_uncorrupted_native_checkpoint_loads(awq_native_checkpoint):
     model = GPTQModel.load(
         str(awq_native_checkpoint), device="cpu", dtype=torch.float16, backend=BACKEND.TORCH
     )
-    module = model.model.model.layers[1].self_attn.q_proj
+    module = model.model.model.layers[1].self_attn.q
 
     assert module.group_size == module.in_features == _HIDDEN
     assert tuple(module.qzeros.shape) == (1, 16)
@@ -93,11 +93,11 @@ def test_wrong_shape_native_packed_buffer_is_rejected(awq_native_checkpoint, tmp
     shutil.copytree(awq_native_checkpoint, corrupted)
     shard = corrupted / "model.safetensors"
     tensors = load_file(str(shard))
-    key = f"model.layers.1.self_attn.q_proj.{buffer}"
+    key = f"model.layers.1.self_attn.q.{buffer}"
     tensors[key] = tensors[key].repeat(4, 1)
     save_file(tensors, str(shard), metadata={"format": "pt"})
 
-    with pytest.raises(ValueError, match=rf'"{buffer}" .*has shape'):
+    with pytest.raises(ValueError, match=rf"{buffer}.*shape"):
         GPTQModel.load(
             str(corrupted), device="cpu", dtype=torch.float16, backend=BACKEND.TORCH
         )

@@ -154,7 +154,7 @@ def test_onevision_calibration_uses_prepared_image_and_video_activations(tmp_pat
         "input_ids": ids, "attention_mask": torch.ones_like(ids), **media,
         "mm_token_type_ids": (ids == 97).long() + 2 * (ids == 98),
     }
-    projection = reference.model.language_model.layers[0].self_attn.q_proj
+    projection = reference.model.language_model.layers[0].self_attn.q
     observed = []
     with projection.register_forward_pre_hook(lambda module, args: observed.append(args[0].flatten(0, 1))):
         reference(torch.tensor(text), use_cache=False)
@@ -175,7 +175,7 @@ def test_onevision_calibration_uses_prepared_image_and_video_activations(tmp_pat
         source, path, group_size=16, checkpoint_format="gptq_v2", calibration_data=iter((text, row)), desc_act=True,
     )
     weights = dict(checkpoint_tensors(path))
-    assert weights["model.language_model.layers.0.self_attn.q_proj.g_idx"].equal(expected)
+    assert weights["model.language_model.layers.0.self_attn.q.g_idx"].equal(expected)
     assert sum(name.endswith(".qweight") for name in weights) == 14
     for name, tensor in reference.state_dict().items():
         if name.startswith("model.visual."):

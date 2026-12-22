@@ -183,7 +183,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
     head = model.model.thinker.lm_head
     assert isinstance(head, TorchLinear)
     assert head.bits == head_bits
-    assert isinstance(thinker_text_model(model.model).layers[0].self_attn.q_proj, TorchLinear)
+    assert isinstance(thinker_text_model(model.model).layers[0].self_attn.q, TorchLinear)
     assert not any(isinstance(module, TorchLinear) for module in thinker_multimodal_model(model.model).visual.modules())
     output = tmp_path / "quantized"
     model.save(str(output))
@@ -194,7 +194,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
     reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device=device, dtype=torch.float16)
     assert isinstance(reloaded.model.thinker.lm_head, TorchLinear)
     assert reloaded.model.thinker.lm_head.bits == head_bits
-    assert isinstance(thinker_text_model(reloaded.model).layers[0].self_attn.q_proj, TorchLinear)
+    assert isinstance(thinker_text_model(reloaded.model).layers[0].self_attn.q, TorchLinear)
     assert not any(
         isinstance(module, TorchLinear)
         for module in thinker_multimodal_model(reloaded.model).visual.modules()

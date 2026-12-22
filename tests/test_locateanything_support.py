@@ -112,7 +112,7 @@ def test_locateanything_remote_compat_cannot_override_owned_config(
 
 def _fake_model_tree():
     text_model = nn.Module()
-    text_model.embed_tokens = nn.Embedding(8, 4)
+    text_model.token_embedding = nn.Embedding(8, 4)
     text_model.layers = nn.ModuleList([nn.Linear(4, 4)])
     text_model.norm = nn.LayerNorm(4)
 
@@ -132,7 +132,7 @@ def test_locateanything_keeps_multimodal_modules_in_base_dtype():
 
     assert set(LocateAnythingQModel.get_base_modules(model)) == {
         "language_model.lm_head",
-        "language_model.model.embed_tokens",
+        "language_model.model.token_embedding",
         "language_model.model.norm",
         "vision_model",
         "mlp1",

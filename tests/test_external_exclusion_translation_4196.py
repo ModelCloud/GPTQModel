@@ -248,12 +248,12 @@ def test_non_awq_regex_dynamic_exclusion_keeps_no_awq_mirror():
 def test_awq_regex_dynamic_exclusion_resolves_to_dense_modules_on_save(tmp_path):
     source = _tiny_llama_checkpoint(tmp_path)
     pattern = r"-:.*\.1\.self_attn\..*"
-    positive = "+:model.layers.0.mlp.up_proj"
+    positive = "+:model.layers.0.mlp.up"
     excluded = [
-        "model.layers.1.self_attn.q_proj",
-        "model.layers.1.self_attn.k_proj",
-        "model.layers.1.self_attn.v_proj",
-        "model.layers.1.self_attn.o_proj",
+        "model.layers.1.self_attn.q",
+        "model.layers.1.self_attn.k",
+        "model.layers.1.self_attn.v",
+        "model.layers.1.self_attn.out",
     ]
     qcfg = AWQConfig(
         bits=4,
@@ -273,7 +273,7 @@ def test_awq_regex_dynamic_exclusion_resolves_to_dense_modules_on_save(tmp_path)
     for name in excluded:
         assert not isinstance(model.model.get_submodule(name), BaseQuantLinear)
     assert isinstance(
-        model.model.get_submodule("model.layers.0.mlp.up_proj"), BaseQuantLinear
+        model.model.get_submodule("model.layers.0.mlp.up"), BaseQuantLinear
     )
 
     destination = tmp_path / "quantized"
@@ -289,7 +289,7 @@ def test_awq_regex_dynamic_exclusion_resolves_to_dense_modules_on_save(tmp_path)
         assert saved["dynamic"][pattern] == {}
         assert saved["dynamic"][positive] == {}
         assert all(_vllm_skips(name, exported) for name in excluded)
-        assert not _vllm_skips("model.layers.0.mlp.up_proj", exported)
+        assert not _vllm_skips("model.layers.0.mlp.up", exported)
 
     restored = GPTQModel.load(
         str(destination),
@@ -300,7 +300,7 @@ def test_awq_regex_dynamic_exclusion_resolves_to_dense_modules_on_save(tmp_path)
     for name in excluded:
         assert not isinstance(restored.model.get_submodule(name), BaseQuantLinear)
     assert isinstance(
-        restored.model.get_submodule("model.layers.0.mlp.up_proj"), BaseQuantLinear
+        restored.model.get_submodule("model.layers.0.mlp.up"), BaseQuantLinear
     )
     with torch.inference_mode():
         logits = restored.model(input_ids=torch.tensor([[4, 5, 6, 7]])).logits

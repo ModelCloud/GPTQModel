@@ -115,9 +115,9 @@ def test_solar_open2_replay_rebuilds_full_and_linear_attention_masks():
 def test_solar_open2_lazy_turtle_materializes_released_expert_weights(tmp_path):
     source = _tiny_model()
     source_expert = source.model.layers[0].mlp.experts[0]
-    expected_gate = source_expert.gate_proj.weight.detach().clone()
-    expected_up = source_expert.up_proj.weight.detach().clone()
-    expected_down = source_expert.down_proj.weight.detach().clone()
+    expected_gate = source_expert.gate.weight.detach().clone()
+    expected_up = source_expert.up.weight.detach().clone()
+    expected_down = source_expert.down.weight.detach().clone()
     source.save_pretrained(tmp_path, safe_serialization=True)
 
     shell = build_shell_model(
@@ -144,9 +144,9 @@ def test_solar_open2_lazy_turtle_materializes_released_expert_weights(tmp_path):
         device=torch.device("cpu"),
     )
 
-    torch.testing.assert_close(expert.gate_proj.weight, expected_gate)
-    torch.testing.assert_close(expert.up_proj.weight, expected_up)
-    torch.testing.assert_close(expert.down_proj.weight, expected_down)
+    torch.testing.assert_close(expert.gate.weight, expected_gate)
+    torch.testing.assert_close(expert.up.weight, expected_up)
+    torch.testing.assert_close(expert.down.weight, expected_down)
 
 
 class TestSolarOpen2(ModelTest):

@@ -120,7 +120,7 @@ def test_awq_moe_quantization_is_bit_identical_across_cuda_runs(tmp_path: Path):
 
     reference = _quantize(model_dir, tmp_path / "run-0")
     expert_down = [
-        name for name in reference if ".mlp.experts." in name and "down_proj.qweight" in name
+        name for name in reference if ".mlp.experts." in name and "down.qweight" in name
     ]
     assert len(expert_down) == 2 * _NUM_EXPERTS
 

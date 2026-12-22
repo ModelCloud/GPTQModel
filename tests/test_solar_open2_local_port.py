@@ -96,13 +96,13 @@ def norm(x, module):
 
 
 def mlp_oracle(x, module):
-    return linear(F.silu(linear(x, module.gate_proj)) * linear(x, module.up_proj), module.down_proj)
+    return linear(F.silu(linear(x, module.gate)) * linear(x, module.up), module.down)
 
 
 def moe_oracle(x, module):
     shape = x.shape
     x = x.reshape(-1, shape[-1])
-    gate = module.gate
+    gate = module.router
     scores = F.linear(x, gate.weight.double()).sigmoid()
     choice = scores + gate.e_score_correction_bias.double()
     grouped = choice.reshape(-1, gate.num_group, gate.num_experts // gate.num_group)
@@ -129,9 +129,9 @@ def moe_oracle(x, module):
 def attention_oracle(x, module, positions, padding):
     batch, seq, _ = x.shape
     cfg = module.config
-    q = linear(x, module.q_proj).reshape(batch, seq, cfg.num_attention_heads, cfg.head_dim)
-    k = linear(x, module.k_proj).reshape(batch, seq, cfg.num_key_value_heads, cfg.head_dim)
-    v = linear(x, module.v_proj).reshape_as(k)
+    q = linear(x, module.q).reshape(batch, seq, cfg.num_attention_heads, cfg.head_dim)
+    k = linear(x, module.k).reshape(batch, seq, cfg.num_key_value_heads, cfg.head_dim)
+    v = linear(x, module.v).reshape_as(k)
     if cfg.use_qk_norm:
         q, k = norm(q, module.q_norm), norm(k, module.k_norm)
     if cfg.use_rope:
@@ -155,7 +155,7 @@ def attention_oracle(x, module, positions, padding):
     result = torch.einsum("bhts,bshd->bthd", probs, v).reshape(batch, seq, -1)
     if cfg.use_gqa_gate:
         result *= linear(x, module.g_proj).sigmoid()
-    return linear(result, module.o_proj)
+    return linear(result, module.out)
 
 
 def kda_oracle(x, module, padding):
@@ -163,9 +163,9 @@ def kda_oracle(x, module, padding):
     batch, seq, _ = x.shape
     tensors = []
     for projection, convolution, heads in [
-        (module.q_proj, module.q_conv1d, module.num_heads),
-        (module.k_proj, module.k_conv1d, module.num_kv_heads),
-        (module.v_proj, module.v_conv1d, module.num_kv_heads),
+        (module.q, module.q_conv1d, module.num_heads),
+        (module.k, module.k_conv1d, module.num_kv_heads),
+        (module.v, module.v_conv1d, module.num_kv_heads),
     ]:
         raw = linear(x, projection)
         convolved = torch.zeros_like(raw)
@@ -199,7 +199,7 @@ def kda_oracle(x, module, padding):
         linear(x, module.g_proj) if module.use_full_proj else linear(linear(x, module.g_a_proj), module.g_b_proj)
     )
     result = norm(result, module.o_norm) * output_gate.reshape_as(result).sigmoid()
-    return linear(result.reshape(batch, seq, -1), module.o_proj), state
+    return linear(result.reshape(batch, seq, -1), module.out), state
 
 
 @pytest.mark.parametrize("kv_heads,full_proj,bias", [(1, False, False), (2, True, True), (4, False, True), (4, True, False)])
@@ -223,11 +223,11 @@ def test_independent_float64_full_decoder(kv_heads, full_proj, bias):
             if "norm.weight" not in name:
                 parameter.copy_(torch.randn(parameter.shape, generator=gen).double() * 0.21)
         for layer in model.model.layers:
-            layer.mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.04, -0.1, 0.08, -0.02]))
+            layer.mlp.router.e_score_correction_bias.copy_(torch.tensor([0.04, -0.1, 0.08, -0.02]))
         ids = torch.tensor([[1, 5, 7, 8, 9], [1, 6, 4, 3, 10]])
         padding = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 1, 0]])
         positions = torch.arange(65531, 65536)[None]
-        expected = model.model.embed_tokens(ids).double()
+        expected = model.model.token_embedding(ids).double()
         for layer in model.model.layers:
             normalized = norm(expected, layer.input_layernorm)
             if layer.is_linear_attn:
@@ -312,7 +312,7 @@ def test_dense_safetensors_two_cycles_assignment_and_repair(tmp_path, dtype, ass
             SolarOpen2QModel.loader.from_pretrained(path, dtype=dtype)
         tensors.write_bytes(original)
         clone = SolarOpen2QModel.loader.from_pretrained(path, dtype=dtype).eval()
-        assert clone.model.layers[0].mlp.gate.e_score_correction_bias.dtype == torch.float32
+        assert clone.model.layers[0].mlp.router.e_score_correction_bias.dtype == torch.float32
         assert set(clone.state_dict()) == set(source.state_dict())
         for key, value in source.state_dict().items():
             assert torch.equal(clone.state_dict()[key], value), key
@@ -619,7 +619,7 @@ def test_tuple_hidden_states_attentions_and_partial_rope():
         assert len(output.attentions) == 1
         assert output.attentions[0].shape == (1, 4, 4, 4)
         torch.testing.assert_close(output.logits, as_tuple[0], atol=0, rtol=0)
-        embed = norm(model.model.embed_tokens(ids).double(), model.model.layers[0].input_layernorm)
+        embed = norm(model.model.token_embedding(ids).double(), model.model.layers[0].input_layernorm)
         positions = torch.arange(4)[None]
         cos, sin = model.model.rotary_emb(embed, positions)
         actual, _ = model.model.layers[0].self_attn(
