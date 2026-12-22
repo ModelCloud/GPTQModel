@@ -396,7 +396,7 @@ def tensors_equal_in_chunks(slice_a, slice_b) -> bool:
     if shape_a != tuple(slice_b.get_shape()):
         return False
     if not shape_a:
-        return bool(torch.equal(slice_a[:], slice_b[:]))
+        return bool(torch.equal(slice_a[()], slice_b[()]))
     rows = shape_a[0]
     if rows == 0:
         return True
