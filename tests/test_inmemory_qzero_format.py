@@ -33,7 +33,7 @@ _CALIBRATION_TEXTS = [
     "another synthetic calibration example deliberately verbose so filtering keeps it",
 ] * 3
 
-_MODULE = "model.layers.0.self_attn.q_proj"
+_MODULE = "model.layers.0.self_attn.q"
 
 
 def _build_tokenizer(model_dir) -> PreTrainedTokenizerFast:
