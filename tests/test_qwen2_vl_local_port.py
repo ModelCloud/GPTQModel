@@ -214,8 +214,11 @@ def test_vendored_classes_match_transformers_oracle(text, implementation):
     oracle_class = oracle_modeling.Qwen2VLTextModel if text else oracle_modeling.Qwen2VLForConditionalGeneration
     oracle = oracle_class._from_config(oracle_config, attn_implementation=implementation).eval()
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.qwen2_vl.")
-    assert {k: v.shape for k, v in model.state_dict().items()} == {k: v.shape for k, v in oracle.state_dict().items()}
-    oracle.load_state_dict(model.state_dict())
+    from tests.test_standalone_llama import released_state_dict
+
+    state = released_state_dict(oracle, model.state_dict())
+    assert {k: v.shape for k, v in state.items()} == {k: v.shape for k, v in oracle.state_dict().items()}
+    oracle.load_state_dict(state)
     ids = torch.tensor([[1, 7, 4, 17, 8, 12]])
     with torch.no_grad():
         if text:
@@ -607,7 +610,10 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
     for name, value in reference.state_dict().items():
         if name in wrapper.model.state_dict():
             actual = wrapper.model.state_dict()[name]
-            expect_fold = name.endswith((".input_layernorm.weight", ".post_attention_layernorm.weight"))
+            in_decoder = name.startswith("layers.") or ".layers." in name
+            expect_fold = in_decoder and name.endswith(
+                (".input_layernorm.weight", ".post_attention_layernorm.weight")
+            )
             assert torch.equal(actual, value) is not expect_fold, name
     ids = calibration[0]["input_ids"]
     with torch.no_grad():
