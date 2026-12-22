@@ -122,6 +122,22 @@ def _iter_stored_rows(payload, scales, lut, rate, fine_delta, padded_cols, bands
         row = end
 
 
+def _linear_columns(activation, stored_rows, columns):
+    """Project decoded row chunks into one logical-width output tensor."""
+    output = activation.new_empty((*activation.shape[:-1], columns))
+    offset = 0
+    for rows in stored_rows:
+        if offset >= columns:
+            break
+        chunk = F.linear(activation, rows)
+        take = min(chunk.shape[-1], columns - offset)
+        output[..., offset : offset + take].copy_(chunk[..., :take])
+        offset += take
+    if offset != columns:
+        raise RuntimeError("FTQ packed rows did not cover the logical output width")
+    return output
+
+
 class _FTQExecution:
     @property
     def scales(self) -> torch.Tensor:
@@ -182,12 +198,15 @@ class _FTQExecution:
                     return output
             else:
                 activation = F.pad(activation.float(), (0, self._padded_cols - activation.shape[-1]))
-                output = torch.cat([F.linear(activation, rows) for rows in self._stored_rows()], dim=-1)
+                columns = self._padded_rows if self.signs_out is not None else self.out_features
+                output = _linear_columns(activation, self._stored_rows(), columns)
             if self.signs_out is not None:
                 output = hadamard_blocks(output, 128) * _signs(self.signs_out)
             output = output[..., : self.out_features]
             if self.bias is not None:
                 output = output + self.bias.float()
+            elif output.dtype == x.dtype:
+                output = output.contiguous()
         return output.to(x.dtype)
 
 
@@ -634,21 +653,18 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
     def _project_fallback(self, bank, tokens, scales, lut):
         with fp32_epilogue_context(tokens.device.type):
             activation = F.pad(tokens, (0, self._padded_cols - tokens.shape[-1]))
-            output = torch.cat(
-                [
-                    F.linear(activation, rows)
-                    for rows in _iter_stored_rows(
-                        self.payload[bank],
-                        scales[bank],
-                        lut[bank],
-                        self._rate,
-                        self._effective_fine_delta,
-                        self._padded_cols,
-                    )
-                ],
-                dim=-1,
+            output = _linear_columns(
+                activation,
+                _iter_stored_rows(
+                    self.payload[bank],
+                    scales[bank],
+                    lut[bank],
+                    self._rate,
+                    self._effective_fine_delta,
+                    self._padded_cols,
+                ),
+                self.out_features,
             )
-            output = output[..., : self.out_features]
             if self.bias is not None:
                 output = output + self.bias[bank].float()
         return output

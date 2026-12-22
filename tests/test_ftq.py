@@ -10,7 +10,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from gptqmodel import FTQGroupedLinear, FTQLinear
-from gptqmodel.nn_modules.qlinear.ftq import FTQModelLinear
+from gptqmodel.nn_modules.qlinear.ftq import _ROT_IN, _ROT_OUT, FTQModelLinear
 from gptqmodel.quantization.ftq import _decode_tiles, _encode_tiles
 from gptqmodel.weight_loader import safe_open
 
@@ -559,3 +559,101 @@ def test_ftq_encode_tiles_are_batch_invariant(device, rate):
         ]
     )
     assert torch.equal(actual, expected)
+
+
+def _portable_ftq_layer(out_features, in_features, *, flags=0, device="cpu", bias=False):
+    generator = torch.Generator().manual_seed(10502)
+    row_align = 128 if flags & _ROT_OUT else 16
+    col_align = 128 if flags & _ROT_IN else 16
+    padded_rows = (out_features + row_align - 1) // row_align * row_align
+    padded_cols = (in_features + col_align - 1) // col_align * col_align
+    tile_rows = padded_rows // 16
+    tile_cols = padded_cols // 16
+    payload = torch.randint(0, 256, (tile_rows * tile_cols * 64,), generator=generator).to(torch.uint8)
+    scales = torch.linspace(0.5, 1.5, padded_rows, dtype=torch.float32)
+    signs_in = (
+        torch.randint(0, 256, (padded_cols // 8,), generator=generator).to(torch.uint8)
+        if flags & _ROT_IN
+        else None
+    )
+    signs_out = (
+        torch.randint(0, 256, (padded_rows // 8,), generator=generator).to(torch.uint8)
+        if flags & _ROT_OUT
+        else None
+    )
+    bias_tensor = (
+        (torch.randn(out_features, generator=generator) * 0.1).to(torch.float32) if bias else None
+    )
+    return FTQLinear(
+        shape=(out_features, in_features),
+        rate_q3=16,
+        payload=payload.to(device),
+        scales=scales.to(device),
+        lut_kind=0,
+        fine_delta=0,
+        flags=flags,
+        signs_in=None if signs_in is None else signs_in.to(device),
+        signs_out=None if signs_out is None else signs_out.to(device),
+        bias=None if bias_tensor is None else bias_tensor.to(device),
+        backend="torch",
+    )
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("bias", [False, True])
+@pytest.mark.parametrize(
+    ("out_features", "flags"),
+    [
+        (1, 0),
+        (17, 0),
+        (16, 0),
+        (17, _ROT_OUT),
+        (128, _ROT_OUT),
+        (17, _ROT_IN | _ROT_OUT),
+    ],
+)
+def test_ftq_forward_owns_logical_output_storage(device, dtype, bias, out_features, flags):
+    layer = _portable_ftq_layer(out_features, 64, flags=flags, device=device, bias=bias)
+    generator = torch.Generator().manual_seed(10502)
+    x = torch.randn((5, 64), generator=generator).to(device=device, dtype=dtype)
+
+    weight = layer.dequantize_weight().double()
+    expected_bias = None if layer.bias is None else layer.bias.double()
+    expected = F.linear(x.double(), weight, expected_bias).to(dtype)
+
+    y = layer(x)
+    torch.testing.assert_close(y, expected, rtol=2e-3, atol=2e-3)
+    assert y.shape == (5, out_features)
+    assert y.dtype == dtype
+    assert y.untyped_storage().nbytes() == y.numel() * y.element_size()
+
+
+def test_ftq_forward_peak_does_not_hold_padded_columns():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA device unavailable")
+    if torch.version.hip is not None:
+        pytest.skip("HIP matmul workspace dominates absolute peak allocation")
+    device = "cuda"
+    out_features = 8192
+    layer = _portable_ftq_layer(out_features, 128, device=device)
+    x = torch.ones(4096, 128, dtype=torch.float32, device=device)
+
+    layer(x)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    baseline = torch.cuda.memory_allocated()
+    y = layer(x)
+    peak = torch.cuda.max_memory_allocated() - baseline
+
+    assert y.shape == (4096, out_features)
+    assert y.untyped_storage().nbytes() == y.numel() * y.element_size()
+    assert peak < y.nbytes * 3 // 2
