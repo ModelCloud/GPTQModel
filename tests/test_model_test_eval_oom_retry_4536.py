@@ -163,3 +163,25 @@ def test_retry_state_is_reset_between_top_level_calls(monkeypatch):
     attempts.clear()
     harness.evaluate_model(model="fake-model")
     assert attempts == [64, 32, 16, 8]
+
+
+def test_cuda_driver_oom_runtime_error_is_retried(monkeypatch):
+    attempts = []
+
+    def fake_evaluate(*, batch_size, **_kwargs):
+        attempts.append(batch_size)
+        if len(attempts) == 1:
+            raise RuntimeError(
+                "CUDA driver error: out of memory\n"
+                "Returning 2 (CUDA_ERROR_OUT_OF_MEMORY) from cuMemSetAccess"
+            )
+        return _RESULT
+
+    monkeypatch.setattr(model_test_module, "evaluate", fake_evaluate)
+    _patch_resolve(monkeypatch)
+    harness = _make_harness("auto")
+
+    results = harness.evaluate_model(model="fake-model")
+
+    assert attempts == [64, 32]
+    assert results == {_TASK: {"acc": 0.5}}

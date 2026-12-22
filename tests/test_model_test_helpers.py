@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import model_test as model_test_module
+import pytest
 import torch
 from model_test import ModelTest
 
@@ -587,3 +588,125 @@ def test_awq_post_quant_validation_on_nvidia_keeps_native_backends(monkeypatch):
     backends = _awq_post_quant_backends(monkeypatch, cuda_available=True, hip_version=None)
 
     assert backends == [BACKEND.MARLIN, BACKEND.GEMM]
+
+
+def _write_sparse_checkpoint(tmp_path, size_bytes):
+    checkpoint = tmp_path / "model.safetensors"
+    with open(checkpoint, "wb") as handle:
+        handle.truncate(size_bytes)
+    return tmp_path
+
+
+def _patch_cuda_topology(monkeypatch, *, device_count=2, free_bytes=40 * 1024**3):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: device_count)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _index=0: (free_bytes, 48 * 1024**3))
+
+
+def _capture_quant_model_load(monkeypatch, model_dir, *, single_gpu):
+    _patch_cuda_topology(monkeypatch)
+
+    captured = {}
+
+    class _StopLoad(Exception):
+        pass
+
+    def fake_load(*args, **kwargs):
+        captured.update(kwargs)
+        raise _StopLoad()
+
+    class _Harness(ModelTest):
+        USE_FLASH_ATTN = False
+        EVAL_SINGLE_GPU = single_gpu
+
+    helper = _Harness(methodName="runTest")
+    monkeypatch.setattr(model_test_module, "_checkpoint_is_prequantized", lambda *args, **kwargs: False)
+    monkeypatch.setattr(model_test_module.GPTQModel, "load", staticmethod(fake_load))
+
+    with pytest.raises(_StopLoad):
+        helper.quantModel(str(model_dir), trust_remote_code=False, dtype="bfloat16")
+    return captured
+
+
+def test_quant_model_pins_single_gpu_when_checkpoint_fits(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 2 * 1024**3)
+    # Quantization artifacts in nested directories are not part of the loaded
+    # checkpoint and must not inflate its memory estimate.
+    nested = tmp_path / "quant"
+    nested.mkdir()
+    with open(nested / "model.safetensors", "wb") as handle:
+        handle.truncate(100 * 1024**3)
+
+    captured = _capture_quant_model_load(monkeypatch, model_dir, single_gpu=True)
+
+    assert captured["placement"] == "cuda:0"
+    device_filter = captured["quantize_config"].compute_device_filter
+    assert device_filter is not None
+    assert device_filter([torch.device("cuda:0"), torch.device("cuda:1")]) == [torch.device("cuda:0")]
+
+
+def test_quant_model_keeps_multi_gpu_when_checkpoint_does_not_fit(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 100 * 1024**3)
+    captured = _capture_quant_model_load(monkeypatch, model_dir, single_gpu=True)
+
+    assert captured["placement"] == "accel"
+    assert captured["quantize_config"].compute_device_filter is None
+
+
+def test_quant_model_keeps_multi_gpu_when_single_gpu_disabled(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 1 * 1024**3)
+    captured = _capture_quant_model_load(monkeypatch, model_dir, single_gpu=False)
+
+    assert captured["placement"] == "accel"
+    assert captured["quantize_config"].compute_device_filter is None
+
+
+def _run_eval_model_args(monkeypatch, model_dir, *, single_gpu):
+    captured = {}
+
+    class _Harness(ModelTest):
+        EVAL_TASKS = ("arc_challenge",)
+        LOAD_BACKEND = BACKEND.AUTO
+        QUANT_BACKEND = BACKEND.AUTO
+
+    harness = _Harness(methodName="runTest")
+    harness.EVAL_SINGLE_GPU = single_gpu
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _index=0: (40 * 1024**3, 48 * 1024**3))
+
+    def fake_evaluate(**kwargs):
+        captured.update(kwargs)
+        return {"tests": [{"name": "arc_challenge", "metrics": {"accuracy,loglikelihood": 1.0}}]}
+
+    monkeypatch.setattr(model_test_module, "evaluate", fake_evaluate)
+    monkeypatch.setattr(harness, "_cleanup_quantized_model", lambda model, enabled=False: None)
+    monkeypatch.setattr(harness, "_normalize_task_list", lambda: ["arc_challenge"])
+    monkeypatch.setattr(harness, "_current_load_backend", lambda: SimpleNamespace(name="AUTO"))
+
+    harness.evaluate_model(str(model_dir), extra_args={"device": "cuda"})
+    return captured["model_args"]
+
+
+def test_eval_model_args_pin_cuda_when_single_gpu_eval_fits(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 1 * 1024**3)
+
+    model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=True)
+
+    assert model_args["device"] == "cuda:0"
+
+
+def test_eval_model_args_keep_cuda_sharding_when_disabled(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 1 * 1024**3)
+
+    model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=False)
+
+    assert model_args["device"] == "cuda"
+
+
+def test_eval_model_args_keep_cuda_sharding_when_checkpoint_does_not_fit(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 100 * 1024**3)
+
+    model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=True)
+
+    assert model_args["device"] == "cuda"

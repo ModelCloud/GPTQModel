@@ -343,3 +343,59 @@ def test_build_evalution_runtime_drops_removed_gptqmodel_path_for_strict_engine_
         "padding_side": "left",
         "backend": "auto",
     }
+
+
+def test_build_evalution_runtime_forwards_continuous_batching_options():
+    captured = {}
+
+    class FakeGPTQModel:
+        def __init__(self, **kwargs):
+            captured["engine_kwargs"] = kwargs
+
+        def build(self, model_config):
+            captured["model_kwargs"] = dict(model_config.kwargs["model_kwargs"])
+            return "session"
+
+    class FakeModel:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def to_dict(self):
+            return dict(self.kwargs)
+
+    fake_evalution = SimpleNamespace(
+        GPTQModel=FakeGPTQModel,
+        Model=FakeModel,
+    )
+
+    continuous_batching_options = {
+        "max_batch_tokens": 2048,
+        "max_blocks_per_request": 16,
+        "use_async_batching": False,
+        "q_padding_interval_size": 64,
+        "kv_padding_interval_size": 16384,
+        "max_cached_graphs": 2,
+        "allow_block_sharing": False,
+        "manual_eviction": True,
+    }
+
+    engine, model_config, session = eval_module._build_evalution_runtime(
+        evalution=fake_evalution,
+        model_or_id_or_path="/tmp/model",
+        llm_backend="gptqmodel",
+        backend=BACKEND.AUTO,
+        batch_size=8,
+        trust_remote_code=False,
+        model_args={
+            "dtype": "bfloat16",
+            "device": "cuda:0",
+            **continuous_batching_options,
+        },
+        tokenizer=None,
+    )
+
+    assert session == "session"
+    assert engine is not None
+    assert model_config.kwargs["model_kwargs"] == {}
+    for key, value in continuous_batching_options.items():
+        assert captured["engine_kwargs"][key] == value

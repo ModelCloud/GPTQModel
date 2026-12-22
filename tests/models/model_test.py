@@ -209,6 +209,73 @@ def resolve_attn_implementation(
     return preferred.replace("flash_attention_2", "sdpa")
 
 
+_SINGLE_GPU_QUANTIZE_MEMORY_FACTOR = 2.5
+_SINGLE_GPU_QUANTIZE_OVERHEAD_BYTES = 4 * 1024**3
+_SINGLE_GPU_EVAL_MEMORY_FACTOR = 1.5
+_SINGLE_GPU_EVAL_OVERHEAD_BYTES = 2 * 1024**3
+
+
+def _local_checkpoint_weight_bytes(model_id_or_path: Any) -> Optional[int]:
+    """Return the total size of local weight files, or None when unknown."""
+    if not isinstance(model_id_or_path, (str, os.PathLike)):
+        return None
+    path = Path(model_id_or_path)
+    try:
+        if path.is_file():
+            return path.stat().st_size
+        if not path.is_dir():
+            return None
+        total = 0
+        for pattern in ("*.safetensors", "*.bin", "*.gguf"):
+            for weight_file in path.glob(pattern):
+                try:
+                    total += weight_file.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    return total or None
+
+
+def _first_cuda_device_filter(devices: Iterable[torch.device]) -> List[torch.device]:
+    """Keep only the first CUDA device from a candidate pool."""
+    devices = list(devices)
+    for device in devices:
+        if device.type == "cuda":
+            return [device]
+    return devices[:1]
+
+
+def _checkpoint_fits_single_gpu(
+    model_id_or_path: Any,
+    *,
+    memory_factor: float,
+    overhead_bytes: int,
+) -> bool:
+    """Whether a local checkpoint fits on the first visible accelerator."""
+    if not torch.cuda.is_available() or torch.cuda.device_count() <= 1:
+        return False
+    weight_bytes = _local_checkpoint_weight_bytes(model_id_or_path)
+    if weight_bytes is None:
+        return False
+    try:
+        free_bytes, _total_bytes = torch.cuda.mem_get_info(0)
+    except Exception:
+        return False
+    required_bytes = int(weight_bytes * memory_factor) + overhead_bytes
+    return required_bytes <= int(free_bytes * 0.9)
+
+
+def _is_eval_oom_error(exc: BaseException) -> bool:
+    """Detect torch and CUDA driver OOM errors raised during evaluation."""
+    if isinstance(exc, torch.OutOfMemoryError):
+        return True
+    if isinstance(exc, RuntimeError):
+        message = str(exc).lower()
+        return "out of memory" in message and ("cuda" in message or "hip" in message)
+    return False
+
+
 def _checkpoint_is_prequantized(
     model_id_or_path,
     *,
@@ -1767,13 +1834,30 @@ class ModelTest(unittest.TestCase):
 
         log.info(f"args: {args}")
         torch_fused_backend = self._torch_fused_backend()
+        pin_single_gpu = (
+            self.EVAL_SINGLE_GPU
+            and getattr(quantize_config, "compute_device_filter", None) is None
+            and "placement" not in args
+            and "device" not in args
+            and _checkpoint_fits_single_gpu(
+                model_id_or_path,
+                memory_factor=_SINGLE_GPU_QUANTIZE_MEMORY_FACTOR,
+                overhead_bytes=_SINGLE_GPU_QUANTIZE_OVERHEAD_BYTES,
+            )
+        )
+        if pin_single_gpu:
+            # Multi-GPU quantization enables PyTorch peer access. On devices
+            # with a peer-mapping allocation ceiling, that ceiling can sit
+            # below the continuous-batching cache budget used during
+            # evaluation, so keep small models on one device end to end.
+            quantize_config.compute_device_filter = _first_cuda_device_filter
         load_kwargs = dict(
             trust_remote_code=trust_remote_code,
             dtype=dtype,
             placement=(
                 "cpu"
                 if self.LOAD_BACKEND == torch_fused_backend
-                else "accel"
+                else ("cuda:0" if pin_single_gpu else "accel")
             ),
             **args,
         )
@@ -2074,6 +2158,17 @@ class ModelTest(unittest.TestCase):
                     if eval_target is None:
                         raise ValueError("Model evaluation target could not be determined.")
 
+                    if (
+                        self.EVAL_SINGLE_GPU
+                        and task_model_args.get("device") == "cuda"
+                        and _checkpoint_fits_single_gpu(
+                            eval_target,
+                            memory_factor=_SINGLE_GPU_EVAL_MEMORY_FACTOR,
+                            overhead_bytes=_SINGLE_GPU_EVAL_OVERHEAD_BYTES,
+                        )
+                    ):
+                        task_model_args["device"] = "cuda:0"
+
                     resolved_batch_size = resolve_eval_batch_size(
                         task_batch_size,
                         model_or_id_or_path=eval_target,
@@ -2113,7 +2208,7 @@ class ModelTest(unittest.TestCase):
                 self._cleanup_quantized_model(model, enabled=delete_quantized_model)
                 return aggregated_results
         except BaseException as e:
-            if isinstance(e, torch.OutOfMemoryError):
+            if _is_eval_oom_error(e):
                 # The auto chooser can already return a value below the old
                 # fixed retry size, so halve whatever was actually attempted
                 # instead of jumping to 8 and possibly increasing the batch.
