@@ -123,6 +123,7 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
     main_input_name = "input_ids"
     input_modalities = "text"
     _input_embed_layer = "token_embedding"
+    _INPUT_EMBEDDING_LEGACY_NAMES = ("embeddings",)
     generation_config_class = GenerationConfig
     _supports_sdpa = False
     _supports_flash_attn = False
@@ -637,6 +638,34 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             loss_type = "ForCausalLM"
         return LOSS_MAPPING[loss_type]
 
+    @staticmethod
+    def _is_input_embedding_leaf(module) -> bool:
+        """Whether a legacy ``embeddings`` attribute is a token table, not a container.
+
+        Composite encoders store position and token tables under ``embeddings``;
+        a direct ``nn.Embedding`` or a quantized replacement is a leaf module.
+        """
+
+        if not isinstance(module, nn.Module):
+            return False
+        if isinstance(module, nn.Embedding):
+            return True
+        if any(True for _ in module.children()):
+            return False
+        return any(True for _ in module.parameters()) or any(True for _ in module.buffers())
+
+    def _legacy_input_embedding_slot(self):
+        candidates = [self]
+        for attribute in ("model", "language_model", "base_model"):
+            owner = getattr(self, attribute, None)
+            if isinstance(owner, nn.Module) and owner is not self:
+                candidates.append(owner)
+        for owner in candidates:
+            for name in self._INPUT_EMBEDDING_LEGACY_NAMES:
+                if self._is_input_embedding_leaf(getattr(owner, name, None)):
+                    return owner, name
+        return None
+
     def get_input_embeddings(self) -> nn.Module:
         name = self._input_embed_layer
         if (embedding := getattr(self, name, None)) is not None:
@@ -649,6 +678,9 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             return language_model.get_input_embeddings()
         if (base_model := getattr(self, "base_model", None)) is not None and base_model is not self:
             return base_model.get_input_embeddings()
+        if (slot := self._legacy_input_embedding_slot()) is not None:
+            owner, name = slot
+            return getattr(owner, name)
         raise NotImplementedError(f"{type(self).__name__} does not expose input embeddings")
 
     def set_input_embeddings(self, value: nn.Module) -> None:
@@ -663,6 +695,9 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             language_model.set_input_embeddings(value)
         elif (base_model := getattr(self, "base_model", None)) is not None and base_model is not self:
             base_model.set_input_embeddings(value)
+        elif (slot := self._legacy_input_embedding_slot()) is not None:
+            owner, name = slot
+            setattr(owner, name, value)
         else:
             raise NotImplementedError(f"{type(self).__name__} does not expose input embeddings")
 
