@@ -139,6 +139,12 @@ and link any corresponding repository issues.
   follow one packed projection and one excluded neighbor through the shards,
   module selection metadata and receiving loader. Check whether the expected
   paths came from the same mapping under review.
+- For [dense export](../gptqmodel-regression-test-design/SKILL.md#dense-export-to-a-stock-model),
+  check whether the receiving model initialized a missing projection and
+  whether a shape-preserving transpose or expert swap would fail the test.
+- For [KV cache measurements](../gptqmodel-regression-test-design/SKILL.md#kv-cache-retention-and-calibration),
+  trace each reported byte count to a view, backing allocation or packed
+  payload. Check which caches are live during the next forward.
 - Choose the smallest coherent fix at the owning layer. Reuse an existing
   contract or implementation where it fits and avoid duplicating conversions,
   guards, or state across consumers. Check the scope of a shared fix before

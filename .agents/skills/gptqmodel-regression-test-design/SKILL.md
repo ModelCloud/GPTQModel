@@ -267,7 +267,38 @@ For an optional child, compare the live attribute by
 identity with its entry in `dict(model.named_modules())` when enabled.
 Check the disabled branch separately as in the [Granite hybrid fixture](../../../tests/test_standalone_granitemoehybrid.py).
 
+#### Dense export to a stock model
+
+A stock loader can initialize a missing weight and still return finite
+logits. Export a tiny packed checkpoint through `dequantize_model`. Load the
+**same export** twice through Transformers `from_pretrained` with different
+initialization seeds. For a complete fixture, request `output_loading_info=True`
+and assert empty `missing_keys` and `unexpected_keys`. Compare fixed-token
+logits in evaluation mode. Seed agreement alone misses a deterministic
+layout error. Compare the saved and reloaded tensors with independently
+arranged decoded values, as in the [VPTQ fixtures](../../../tests/test_vptq_dense_export.py).
+
+- For Conv1D, use a non-symmetric square weight so a missed or repeated
+  transpose preserves shape. Check the published matrix for both a linear
+  decoder and a sidecar that already specifies its orientation.
+- For a fused target, give gate, up and each expert distinct values. Verify
+  in the source index that fragments span shards. Check the receiving key,
+  gate/up order and expert order, and reject leftover split keys. Repeat with
+  `resume=True`. Drop a required fragment and require an error before the
+  exporter publishes a complete index. See the [sharded export tests](../../../tests/test_model_dequant_dense.py).
+
 #### Native port checkpoint fixtures
+
+**Constructor-owned buffers.** An allocated tensor can still contain
+uninitialized data. Start fresh meta shells for eager, recursive lazy and
+direct lazy materialization. Omit a non-persistent position buffer from the
+checkpoint and give a persistent sibling sharing its initial storage a
+distinct saved value. Check the exact position sequence and compare the first
+forward with a CPU instance populated with the same saved weights. Check
+that the sibling loads independently and derived views retain shared
+storage, strides and offsets. Force a rebuild
+shape mismatch and require the error to name the slot with all pending
+aliases still on meta. See the [loader fixtures](../../../tests/test_non_persistent_buffer_contract_10407.py).
 
 **Strict FP32 slots.** A backbone rewrite can preserve keys, shapes and FP32
 logits while losing the policy that protects a router bias or SSM transition
@@ -398,6 +429,25 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   test the same values at dataset ingestion and decoder replay.
 - For [ByteLevel tokenizers](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
   decode before and after extending the vocabulary on the same instance.
+
+#### KV cache retention and calibration
+
+- Prefill beyond sliding windows 1 and 2, then decode twice. Compare each
+  decode's K/V with the previous `window - 1` tokens plus the new token and
+  check the mask length and offset. For window 1, require zero retained
+  tokens and bytes between ordinary updates. A `-0:` slice keeps everything
+  and a `:0` view can still pin the allocation. With
+  past recording enabled, check retention after [crop and rollback](../../../tests/test_runtime_cache.py).
+- For [dense accounting](../../../tests/test_kv_cache_calibration_storage.py),
+  share a short tail of one large allocation across layers. Count logical
+  bytes per view and backing bytes once at the first owner. Use compact,
+  independent tensors as the equality control. For [packed caches](../../../tests/test_kv_cache_calibration_10403.py),
+  interleave dummy and populated layers. Check zeroes at the original
+  dummy indices and reconcile the per-layer sum with `cache.storage_bytes()`.
+- Run [two calibration lengths](../../../tests/test_kv_cache_calibration_cache_lifetime_10405.py).
+  Keep only weak references in the probe. Inside the second forward,
+  require the previous cache to be gone and the current one to be live.
+  Checking after the loop misses a result reference held across rows.
 
 ### Measurement windows, batching and logit capture
 

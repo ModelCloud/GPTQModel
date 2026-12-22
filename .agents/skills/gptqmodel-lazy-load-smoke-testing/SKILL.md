@@ -16,6 +16,9 @@ CPU Llama must lazy-load, pass the dotted `model.layers.0` path to
 `shell_module_materialize`, materialize real parameters/buffers rather than
 `meta`, quantize, save, reload and generate without NaNs or `AttributeError`.
 For path-resolution changes, run the [input-capture tests](../../../tests/test_stage_inputs_capture.py).
+For [constructor-owned buffers](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures),
+compare values and alias layout across eager and both lazy paths. A check
+for remaining meta tensors passes even when a loader leaves values uninitialized.
 
 ## Environment prerequisites
 
