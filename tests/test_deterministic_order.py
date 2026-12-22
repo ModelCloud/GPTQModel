@@ -59,6 +59,31 @@ def test_topk_matches_a_stable_sort(device, kind, largest, shape, dim, k):
     torch.testing.assert_close(picked.cpu(), ref_values, rtol=0, atol=0, equal_nan=True)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_topk_above_direct_limit_matches_a_stable_sort(device):
+    values = torch.zeros(2, 300_000, dtype=torch.float32, device=device)
+    values[:, ::7] = 1.0
+    values[:, ::11] = 2.0
+
+    picked, indices = deterministic_topk(values, 16, largest=False)
+    ref_values, ref_indices = _stable_reference(values, 16, -1, False)
+
+    assert torch.equal(indices.cpu(), ref_indices)
+    torch.testing.assert_close(picked.cpu(), ref_values, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the host-sync path")
+def test_small_gpu_topk_does_not_dispatch_nonzero():
+    values = torch.rand(1024, 256, device="cuda")
+    deterministic_topk(values, 16, largest=False)
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        deterministic_topk(values, 16, largest=False)
+
+    nonzero = [event.key for event in profile.key_averages() if "nonzero" in event.key]
+    assert not nonzero
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize("device", DEVICES)
 def test_lower_precision_inputs_keep_their_order(dtype, device):

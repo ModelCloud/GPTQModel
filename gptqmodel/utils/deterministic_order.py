@@ -17,6 +17,11 @@ import torch
 _FLOAT_SIGN = -0x80000000
 _FLOAT_MAGNITUDE = 0x7FFFFFFF
 _CANONICAL_NAN_BITS = 0x7FC00000
+# Small GPU selections use one fixed-size int64-key topk instead of the
+# native probe plus a host-sized nonzero() for tied rows. 262,144 elements
+# covers a full 1,024-tile FTQ rate-16 beam batch while keeping the widened
+# key tensor to a few MiB.
+_DIRECT_TOPK_MAX_ELEMENTS = 1 << 18
 
 
 def ordered_float_key(values: torch.Tensor) -> torch.Tensor:
@@ -74,6 +79,8 @@ def deterministic_topk(
     entries equal to the k-th value were kept: only rows where some of those
     entries were left out are redone with unique int64 keys over the full row.
     That redo is exact but several times slower, so it runs only on those rows.
+    On GPU, small selections skip the probe and its host-sized ``nonzero()``
+    entirely by using the exact unique-key path directly.
     """
 
     if values.dim() == 0:
@@ -88,6 +95,12 @@ def deterministic_topk(
     moved = values.movedim(dim, -1)
     lead = moved.shape[:-1]
     rows = moved.reshape(-1, size)
+
+    if rows.is_cuda and rows.numel() <= _DIRECT_TOPK_MAX_ELEMENTS:
+        picked, indices = _topk_by_unique_keys(rows, k, largest)
+        picked = picked.reshape(*lead, k).movedim(-1, dim)
+        indices = indices.reshape(*lead, k).movedim(-1, dim)
+        return picked, indices
 
     # One extra candidate shows whether ties straddle the k-th position: if the
     # (k+1)-th value equals the k-th, some entry equal to the boundary was left

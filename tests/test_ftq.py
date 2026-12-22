@@ -11,7 +11,7 @@ from torch.nn import functional as F
 
 from gptqmodel import FTQGroupedLinear, FTQLinear
 from gptqmodel.nn_modules.qlinear.ftq import _ROT_IN, _ROT_OUT, FTQModelLinear
-from gptqmodel.quantization.ftq import _decode_tiles, _encode_tiles
+from gptqmodel.quantization.ftq import _builtin_lut, _decode_tiles, _emission_table, _encode_tiles, _search_closed_path
 from gptqmodel.weight_loader import safe_open
 
 
@@ -559,6 +559,20 @@ def test_ftq_encode_tiles_are_batch_invariant(device, rate):
         ]
     )
     assert torch.equal(actual, expected)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+def test_ftq_beam_batch_avoids_host_sized_nonzero():
+    lut = _builtin_lut(0, torch.device("cuda"))
+    emissions = _emission_table(lut)
+    targets = torch.randn(1024, 128, 2, device="cuda")
+    _search_closed_path(targets, 16, 0, lut, emissions=emissions)
+
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        _search_closed_path(targets, 16, 0, lut, emissions=emissions)
+
+    nonzero = [event.key for event in profile.key_averages() if "nonzero" in event.key]
+    assert not nonzero
 
 
 def _portable_ftq_layer(out_features, in_features, *, flags=0, device="cpu", bias=False):
