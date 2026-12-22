@@ -82,7 +82,7 @@ def test_tiny_llama_quantize_save_reload(tmp_path, activation, recipe, backend, 
         if activation == "w4a_nvfp4":
             torch.testing.assert_close(restored.activation_global_scale.cpu(), original.activation_global_scale.cpu(), rtol=0, atol=0)
         assert not any(key.startswith("_weight_") for key in restored.state_dict())
-    down_projections = [module for name, module in loaded_selected if name.endswith("mlp.down_proj")]
+    down_projections = [module for name, module in loaded_selected if name.endswith("mlp.down")]
     assert len(down_projections) == 2
     assert all(module.online_full_had is (rotation is not None) for module in down_projections)
     with pytest.raises(TypeError, match="requires encoded"):
@@ -175,8 +175,8 @@ def test_tiny_llama_mixed_fp8_attention_nvfp4_mlp(tmp_path):
         seen.setdefault("gate", args[0].mode)
 
     handles = [
-        layer.self_attn.q_proj.register_forward_pre_hook(_record_q),
-        layer.mlp.gate_proj.register_forward_pre_hook(_record_gate),
+        layer.self_attn.q.register_forward_pre_hook(_record_q),
+        layer.mlp.gate.register_forward_pre_hook(_record_gate),
     ]
     ids = tokenizer("A fox runs", return_tensors="pt").input_ids.cuda()
     with torch.inference_mode():
@@ -241,8 +241,8 @@ def test_tiny_llama_per_layer_mlp_fp8_override(tmp_path):
 
     handles = []
     for index, layer in enumerate(loaded.model.model.layers):
-        handles.append(layer.mlp.gate_proj.register_forward_pre_hook(_record(index, "gate")))
-        handles.append(layer.self_attn.q_proj.register_forward_pre_hook(_record(index, "q")))
+        handles.append(layer.mlp.gate.register_forward_pre_hook(_record(index, "gate")))
+        handles.append(layer.self_attn.q.register_forward_pre_hook(_record(index, "q")))
     ids = tokenizer("A fox runs", return_tensors="pt").input_ids.cuda()
     with torch.inference_mode():
         logits = loaded.model(input_ids=ids).logits
@@ -334,7 +334,14 @@ def test_fixed_producer_scales_installed_during_fresh_quantization(tmp_path):
     )
     LlamaForCausalLM(config).save_pretrained(source)
     tokenizer.save_pretrained(source)
-    probe = LlamaForCausalLM(config)
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig as PortLlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM as PortLlamaForCausalLM
+
+    probe = PortLlamaForCausalLM(PortLlamaConfig(
+        vocab_size=32, hidden_size=128, intermediate_size=256,
+        num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=4,
+        max_position_embeddings=256, bos_token_id=2, eos_token_id=3, pad_token_id=1,
+    ))
     keys = [key for _, _, key in llama_nvfp4_boundaries(probe.model.layers, [True, True])]
     # 0.01171875 = 3 * 2**-8 is exactly representable in FP32.
     fixed = dict.fromkeys(keys, 0.01171875)
