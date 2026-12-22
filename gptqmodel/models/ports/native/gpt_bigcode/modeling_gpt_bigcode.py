@@ -23,6 +23,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..auto import NativePreTrainedModel
 from ..gpt2.modeling_gpt2 import GPT2Block, GPT2LMHeadModel
 from .configuration_gpt_bigcode import GPTBigCodeConfig
@@ -145,7 +146,7 @@ class GPTBigCodePreTrainedModel(NativePreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, (GPTBigCodeAttention, GPTBigCodeMLP)):
             residual = module.out if isinstance(module, GPTBigCodeAttention) else module.down
-            nn.init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
+            init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 
 class GPTBigCodeModel(GPTBigCodePreTrainedModel):

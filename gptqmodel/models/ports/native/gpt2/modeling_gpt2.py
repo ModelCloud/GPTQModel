@@ -31,6 +31,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ...runtime import initialization as init
 from ..auto import NativePreTrainedModel
 from .configuration_gpt2 import GPT2Config
 
@@ -158,7 +159,7 @@ class GPT2PreTrainedModel(NativePreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, (GPT2Attention, GPT2MLP)):
             residual = module.out if isinstance(module, GPT2Attention) else module.down
-            nn.init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
+            init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 
 class GPT2Model(GPT2PreTrainedModel):

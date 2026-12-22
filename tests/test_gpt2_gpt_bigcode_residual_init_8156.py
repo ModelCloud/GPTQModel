@@ -6,7 +6,6 @@ import math
 
 import pytest
 import torch
-from transformers import initialization as hf_init
 
 from gptqmodel import GPTQModel, QuantizeConfig
 from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config as NativeGPT2Config
@@ -17,6 +16,7 @@ from gptqmodel.models.ports.native.gpt_bigcode.configuration_gpt_bigcode import 
 from gptqmodel.models.ports.native.gpt_bigcode.modeling_gpt_bigcode import (
     GPTBigCodeForCausalLM as NativeGPTBigCodeForCausalLM,
 )
+from gptqmodel.models.ports.runtime import initialization as runtime_init
 
 
 @pytest.mark.parametrize(
@@ -31,13 +31,18 @@ from gptqmodel.models.ports.native.gpt_bigcode.modeling_gpt_bigcode import (
 )
 def test_fresh_constructor_scales_attention_out_and_mlp_down(monkeypatch, config_cls, model_cls, extra_kwargs):
     recorded: list[tuple[int, float]] = []
-    real_normal_ = hf_init.normal_
+    real_torch_normal_ = torch.nn.init.normal_
+    real_runtime_normal_ = runtime_init.normal_
 
-    def spy_normal_(tensor, mean=0.0, std=1.0, generator=None):
-        recorded.append((tensor.data_ptr(), float(std)))
-        return real_normal_(tensor, mean=mean, std=std, generator=generator)
+    def spy(real_normal_):
+        def spy_normal_(tensor, mean=0.0, std=1.0, generator=None):
+            recorded.append((tensor.data_ptr(), float(std)))
+            return real_normal_(tensor, mean=mean, std=std, generator=generator)
 
-    monkeypatch.setattr(hf_init, "normal_", spy_normal_)
+        return spy_normal_
+
+    monkeypatch.setattr(torch.nn.init, "normal_", spy(real_torch_normal_))
+    monkeypatch.setattr(runtime_init, "normal_", spy(real_runtime_normal_))
 
     config = config_cls(
         n_layer=2,
@@ -58,17 +63,14 @@ def test_fresh_constructor_scales_attention_out_and_mlp_down(monkeypatch, config
     for block in model.transformer.h:
         assert last_std_by_ptr[block.self_attn.out.weight.data_ptr()] == pytest.approx(expected_std)
         assert last_std_by_ptr[block.mlp.down.weight.data_ptr()] == pytest.approx(expected_std)
-        assert last_std_by_ptr.get(block.self_attn.fused_qkv.weight.data_ptr()) != pytest.approx(expected_std)
-        assert last_std_by_ptr.get(block.mlp.up.weight.data_ptr()) != pytest.approx(expected_std)
+        assert last_std_by_ptr[block.self_attn.fused_qkv.weight.data_ptr()] != pytest.approx(expected_std)
+        assert last_std_by_ptr[block.mlp.up.weight.data_ptr()] != pytest.approx(expected_std)
         if extra_kwargs.get("add_cross_attention"):
             assert last_std_by_ptr[block.crossattention.out.weight.data_ptr()] == pytest.approx(expected_std)
 
 
-@pytest.mark.parametrize("variant", ["gpt2", "gpt_bigcode_mqa", "gpt_bigcode_mha"])
-def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parity(tmp_path, variant):
+def _stock_model(variant):
     from transformers import GPT2Config, GPT2LMHeadModel, GPTBigCodeConfig, GPTBigCodeForCausalLM
-
-    from tests.tiny_tokenizer import write_tiny_tokenizer
 
     torch.manual_seed(7)
     if variant == "gpt2":
@@ -106,6 +108,15 @@ def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parit
             block.attn.c_proj.bias.fill_(0.02 * (idx + 1))
             block.mlp.c_proj.weight.fill_(-0.07 * (idx + 1))
             block.mlp.c_proj.bias.fill_(-0.03 * (idx + 1))
+
+    return stock_config, stock_model
+
+
+@pytest.mark.parametrize("variant", ["gpt2", "gpt_bigcode_mqa", "gpt_bigcode_mha"])
+def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parity(tmp_path, variant):
+    from tests.tiny_tokenizer import write_tiny_tokenizer
+
+    stock_config, stock_model = _stock_model(variant)
 
     stock_model.save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
@@ -156,3 +167,54 @@ def test_stock_checkpoint_load_preserves_independent_projections_and_cache_parit
         ):
             torch.testing.assert_close(vendored_layer.keys, stock_layer.keys, atol=1e-5, rtol=1e-5)
             torch.testing.assert_close(vendored_layer.values, stock_layer.values, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("variant", ["gpt2", "gpt_bigcode_mqa", "gpt_bigcode_mha"])
+def test_missing_residual_projection_is_scaled_without_overwriting_loaded_peers(
+    tmp_path, monkeypatch, variant
+):
+    from safetensors.torch import load_file, save_file
+
+    from tests.tiny_tokenizer import write_tiny_tokenizer
+
+    stock_config, stock_model = _stock_model(variant)
+    stock_model.save_pretrained(tmp_path)
+    write_tiny_tokenizer(tmp_path, vocab_size=64)
+
+    missing_key = "transformer.h.0.attn.c_proj.weight"
+    weights_path = tmp_path / "model.safetensors"
+    weights = load_file(weights_path)
+    removed = weights.pop(missing_key)
+    save_file(weights, weights_path, metadata={"format": "pt"})
+
+    initialized: list[tuple[int, float]] = []
+    real_runtime_normal_ = runtime_init.normal_
+
+    def spy_runtime_normal_(tensor, mean=0.0, std=1.0, generator=None):
+        if not getattr(tensor, "_is_hf_initialized", False):
+            initialized.append((tensor.data_ptr(), float(std)))
+        return real_runtime_normal_(tensor, mean=mean, std=std, generator=generator)
+
+    monkeypatch.setattr(runtime_init, "normal_", spy_runtime_normal_)
+
+    loaded = GPTQModel.load(
+        str(tmp_path),
+        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False, device="cpu"),
+        dtype=torch.float32,
+    )
+    vendored = loaded.model.eval()
+
+    expected_std = stock_config.initializer_range / math.sqrt(2 * stock_config.n_layer)
+    for idx, (stock_block, vendored_block) in enumerate(
+        zip(stock_model.transformer.h, vendored.transformer.h, strict=True)
+    ):
+        missing_param = vendored_block.self_attn.out.weight
+        if idx == 0:
+            stds = [std for ptr, std in initialized if ptr == missing_param.data_ptr()]
+            assert stds and stds[-1] == pytest.approx(expected_std)
+            assert not torch.equal(missing_param, removed)
+        else:
+            torch.testing.assert_close(missing_param, stock_block.attn.c_proj.weight, atol=0, rtol=0)
+        torch.testing.assert_close(vendored_block.self_attn.out.bias, stock_block.attn.c_proj.bias, atol=0, rtol=0)
+        torch.testing.assert_close(vendored_block.mlp.down.weight, stock_block.mlp.c_proj.weight, atol=0, rtol=0)
+        torch.testing.assert_close(vendored_block.mlp.down.bias, stock_block.mlp.c_proj.bias, atol=0, rtol=0)
