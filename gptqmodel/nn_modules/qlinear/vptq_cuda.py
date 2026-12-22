@@ -184,8 +184,9 @@ class VPTQCudaLinear(VPTQLinear):
         return fits
 
     @torch.no_grad()
-    def _dequantize_cuda(self, *, out_dtype: torch.dtype | None = None) -> torch.Tensor:
-        """Reconstruct weights once into ``out_dtype`` (or the codebook dtype)."""
+    def _dequantize_cuda(
+        self, *, out_dtype: torch.dtype | None = None, preserve_half_range: bool = False
+    ) -> torch.Tensor:
         from ...utils.vptq_cuda import vptq_cuda_dequantize
 
         return vptq_cuda_dequantize(
@@ -208,6 +209,7 @@ class VPTQCudaLinear(VPTQLinear):
             index_bits=self.index_bits,
             res_bits=self.res_index_bits,
             norm_dim=self.norm_dim,
+            preserve_half_range=preserve_half_range,
             validate_on_device=self._can_validate_native_bounds_on_device(),
             out_dtype=out_dtype,
         )
@@ -265,7 +267,9 @@ class VPTQCudaLinear(VPTQLinear):
                 and not self._cuda_half_range_fits()
             )
             if needs_wide:
-                weight = self._dequantize_cuda(out_dtype=torch.float32)
+                # Match packed GEMV: keep finite FP16 overflows wide while
+                # retaining codebook rounding for the other coefficients.
+                weight = self._dequantize_cuda(preserve_half_range=True)
                 out = linear_wide_bias(x, weight, bias)
             else:
                 weight = self._dequantize_cuda(out_dtype=rounding_dtype)

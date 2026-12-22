@@ -435,14 +435,18 @@ selectable.
 | Availability check | `validate_once` only rejected ROCm and a missing CUDA device, so a raised rank would have selected a kernel whose JIT extension never built | `validate_once` also probes `vptq_cuda_runtime_available()` and returns that build error, so AUTO falls back to `VPTQLinear`. |
 | Benchmark script bias | `scripts/benchmark_vptq_cuda.py` passed the stored FP32 `module.bias` straight to the native op, which `RuntimeError`s on the dtype mismatch | The script and `VPTQCudaLinear.forward` pass canonical FP32 bias directly to the native kernel. |
 
-CUDA linear inference preserves finite FP16 codebook sums even when they
-cannot be represented by one FP16 coefficient. The dense prefill path chooses
-its rounding target with `codebook_rounding_dtype(activation, codebook)`: a
-BF16 activation over an FP16 codebook now dequantizes directly to BF16 instead
-of rounding through FP16 and casting again. When an FP16 target or activation
-cannot hold the codebook bound, the reconstruction stays in FP32 and the wide
-bias epilogue rounds the output once. The packed GEMV path keeps its existing
-per-coefficient FP16 handling and preserves exceptional finite sums.
+The dense path chooses its rounding target with
+`codebook_rounding_dtype(activation, codebook)`. A BF16 activation over an
+FP16 codebook dequantizes the FP32 reconstruction directly to BF16. When an
+FP16 target or activation cannot hold the codebook bound, dense GEMM uses an
+FP32 weight tensor. Each coefficient follows codebook rounding, with finite
+FP16 overflows kept in FP32 as in packed GEMV. The wide epilogue adds the
+stored bias before rounding the result to the activation dtype.
+
+The native dequantizer accepts an explicit `out_dtype` for direct rounding.
+Omitting it returns the codebook dtype by default. With
+`preserve_half_range=True` and no explicit target, it returns the FP32
+representation used by the wide GEMM path.
 
 ```mermaid
 flowchart TD
@@ -450,10 +454,11 @@ flowchart TD
     B -->|yes| C["Packed reduction; keep exceptional finite FP16 sums wide"]
     B -->|no| D["rounding_dtype = codebook_rounding_dtype(activation, codebook)"]
     D --> E{"FP16 target or activation, and codebook bound exceeds FP16 range?"}
-    E -->|yes| F["Dequantize to FP32 and use the wide bias epilogue"]
+    E -->|yes| F["Keep codebook rounding and finite FP16 overflows in an FP32 weight"]
     E -->|no| G["Dequantize directly to rounding_dtype then GEMM"]
     C --> H["Round only the completed output to the activation dtype"]
-    F --> H
+    F --> I["Wide GEMM and bias epilogue"]
+    I --> H
     G --> H
 ```
 

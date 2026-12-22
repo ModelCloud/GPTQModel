@@ -43,16 +43,16 @@ __device__ __forceinline__ scalar_t rounded(float v) {
   return static_cast<scalar_t>(v);
 }
 
-template <typename T, bool PreserveHalfRange>
+template <typename T>
 __device__ __forceinline__ float reconstructed_rounding(float value) {
   float narrow = static_cast<float>(rounded<T>(value));
-  if constexpr (PreserveHalfRange && std::is_same_v<T, c10::Half>) {
+  if constexpr (std::is_same_v<T, c10::Half>) {
     if (isfinite(value) && !isfinite(narrow)) return value;
   }
   return narrow;
 }
 
-template <typename weight_t, bool PreserveHalfRange, bool RoundToWeight = true>
+template <typename weight_t>
 __device__ __forceinline__ float reconstructed_weight(
     int row,
     int channel,
@@ -126,13 +126,10 @@ __device__ __forceinline__ float reconstructed_weight(
     value = value * scale;
     value = value + bias;
   }
-  if constexpr (RoundToWeight) {
-    return reconstructed_rounding<weight_t, PreserveHalfRange>(value);
-  }
   return value;
 }
 
-template <typename scalar_t, typename weight_t>
+template <typename scalar_t, typename weight_t, bool PreserveHalfRange>
 __global__ void vptq_dequantize_kernel(
     scalar_t* output,
     const int32_t* indices,
@@ -167,13 +164,16 @@ __global__ void vptq_dequantize_kernel(
        linear += static_cast<int64_t>(blockDim.x) * gridDim.x) {
     const int row = linear / in_features;
     const int channel = linear - static_cast<int64_t>(row) * in_features;
-    const float w = reconstructed_weight<weight_t, false, false>(
+    float w = reconstructed_weight<weight_t>(
         row, channel, indices, centroids, res_centroids, outlier_indices,
         outlier_centroids, inverse_perm, weight_scale, weight_bias,
         group_size, in_features, out_features, vector_len, outlier_size,
         outlier_vector_len, num_centroids, num_res_centroids, index_bits,
         res_bits, norm_dim, packed_words, outlier_num_indices, num_indices,
         has_residual, has_outlier, has_perm, has_norm);
+    if constexpr (PreserveHalfRange) {
+      w = reconstructed_rounding<weight_t>(w);
+    }
     output[linear] = rounded<scalar_t>(w);
   }
 }
@@ -220,13 +220,14 @@ __global__ void vptq_linear_kernel(
   using acc_t = std::conditional_t<std::is_same_v<scalar_t, c10::BFloat16>, double, float>;
   acc_t sum = 0.0;
   for (int channel = threadIdx.x; channel < in_features; channel += blockDim.x) {
-      const float w = reconstructed_weight<weight_t, true>(
+      const float decoded = reconstructed_weight<weight_t>(
           row, channel, indices, centroids, res_centroids, outlier_indices,
           outlier_centroids, inverse_perm, weight_scale, weight_bias,
           group_size, in_features, out_features, vector_len, outlier_size,
           outlier_vector_len, num_centroids, num_res_centroids, index_bits,
           res_bits, norm_dim, packed_words, outlier_num_indices, num_indices,
           has_residual, has_outlier, has_perm, has_norm);
+      const float w = reconstructed_rounding<weight_t>(decoded);
       if constexpr (std::is_same_v<acc_t, double>) {
         sum = fma(
             static_cast<double>(load_float(x, static_cast<int64_t>(b) * in_features + channel)),
@@ -338,7 +339,7 @@ __global__ void vptq_linear_vec4_kernel(
         weight = weight * load_float(weight_scale, norm_index);
         weight = weight + load_float(weight_bias, norm_index);
       }
-      weight = reconstructed_rounding<weight_t, true>(weight);
+      weight = reconstructed_rounding<weight_t>(weight);
       if constexpr (std::is_same_v<acc_t, double>) {
         sums[component] = fma(
             static_cast<double>(activation), static_cast<double>(weight), sums[component]);
@@ -376,7 +377,7 @@ __global__ void vptq_linear_vec4_kernel(
   }
 }
 
-template <typename scalar_t, typename weight_t>
+template <typename scalar_t, typename weight_t, bool PreserveHalfRange = false>
 void launch_dequantize(
     at::Tensor& output, const at::Tensor& indices, const at::Tensor& centroids,
     const c10::optional<at::Tensor>& res_centroids,
@@ -391,7 +392,8 @@ void launch_dequantize(
     int64_t res_bits, int64_t norm_dim) {
   const int64_t n = in_features * out_features;
   const int blocks = static_cast<int>((n + kThreads - 1) / kThreads);
-  vptq_dequantize_kernel<scalar_t, weight_t><<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
+  vptq_dequantize_kernel<scalar_t, weight_t, PreserveHalfRange>
+      <<<blocks, kThreads, 0, at::cuda::getCurrentCUDAStream()>>>(
       output.data_ptr<scalar_t>(), indices.data_ptr<int32_t>(),
       centroids.data_ptr<weight_t>(), res_centroids.has_value() ? res_centroids->data_ptr<weight_t>() : nullptr,
       outlier_indices.has_value() ? outlier_indices->data_ptr<int32_t>() : nullptr,
@@ -771,9 +773,12 @@ at::Tensor vptq_dequantize_cuda(
       out_features, vector_len, outlier_size, outlier_vector_len, num_centroids,
       num_res_centroids, index_bits, res_bits, norm_dim, validate_on_device);
 
+  // An explicit target requests one direct conversion. The legacy FP32
+  // carrier keeps the codebook rounding, including its FP16 overflow escape.
+  const bool preserve_codebook_rounding = preserve_half_range && !out_dtype.has_value();
   const auto target_dtype = out_dtype.has_value()
       ? *out_dtype
-      : (preserve_half_range ? at::kFloat : centroids.scalar_type());
+      : (preserve_codebook_rounding ? at::kFloat : centroids.scalar_type());
   TORCH_CHECK(
       target_dtype == at::kFloat || target_dtype == at::kHalf ||
           target_dtype == at::kBFloat16 || target_dtype == at::kDouble,
@@ -781,6 +786,15 @@ at::Tensor vptq_dequantize_cuda(
   auto out = at::empty({out_features, in_features}, centroids.options().dtype(target_dtype));
   AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, centroids.scalar_type(), "vptq_dequantize", [&] {
     using weight_t = scalar_t;
+    if constexpr (std::is_same_v<weight_t, c10::Half> || std::is_same_v<weight_t, c10::BFloat16>) {
+      if (preserve_codebook_rounding) {
+        launch_dequantize<float, weight_t, true>(out, indices, centroids, res_centroids,
+            outlier_indices, outlier_centroids, inverse_perm, weight_scale, weight_bias,
+            group_size, in_features, out_features, vector_len, outlier_size,
+            outlier_vector_len, num_centroids, num_res_centroids, index_bits, res_bits, norm_dim);
+        return;
+      }
+    }
     AT_DISPATCH_FLOATING_TYPES_AND2(at::kHalf, at::kBFloat16, out.scalar_type(), "vptq_dequantize_out", [&] {
       launch_dequantize<scalar_t, weight_t>(out, indices, centroids, res_centroids,
           outlier_indices, outlier_centroids, inverse_perm, weight_scale, weight_bias,
