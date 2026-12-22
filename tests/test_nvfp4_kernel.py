@@ -12,6 +12,7 @@ import torch
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
+    NVFP4QuantResult,
     _e2m1_levels,
     decode_e4m3_codes,
     dequantize_nvfp4,
@@ -522,17 +523,27 @@ def test_bias_is_added_once_after_the_fp32_reduction():
     assert torch.equal(module.bias, bias)
 
 
-def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
+@pytest.mark.parametrize(
+    ("bias_dtype", "bias_value", "expected"),
+    [(torch.float32, -1537.0, -1.0), (torch.float64, -1536.0 + 2.0**-25, 2.0**-25)],
+)
+def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path, bias_dtype, bias_value, expected):
     from safetensors.torch import save_file
 
     from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
 
     weight = torch.zeros(1, NVFP4_BLOCK)
     weight[0, 0] = 6.0
-    result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), selector="max")
+    result = NVFP4QuantResult(
+        weight=weight,
+        packed=torch.tensor([[7] + [0] * 7], dtype=torch.uint8),
+        scale_codes=torch.tensor([[56]], dtype=torch.uint8),
+        global_scale=torch.tensor(1.0),
+        stats=None,
+    )
     source = nvfp4_module.NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
-    linear = torch.nn.Linear(NVFP4_BLOCK, 1)
-    linear.bias.data.fill_(-1537.0)
+    linear = torch.nn.Linear(NVFP4_BLOCK, 1, dtype=bias_dtype)
+    linear.bias.data.fill_(bias_value)
     source.pack(linear=linear, nvfp4_result=result)
 
     class CheckpointModel(torch.nn.Sequential):
@@ -549,10 +560,10 @@ def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
     x = torch.zeros(1, NVFP4_BLOCK, dtype=torch.bfloat16)
     x[0, 0] = 256.0
 
-    assert target.bias.dtype == torch.float32
+    assert target.bias.dtype == bias_dtype
     assert torch.equal(target.bias, linear.bias)
     assert torch.equal(target.weight_scale_2, result.global_scale)
-    torch.testing.assert_close(target(x), torch.tensor([[-1.0]], dtype=x.dtype), rtol=0, atol=0)
+    torch.testing.assert_close(target(x), torch.tensor([[expected]], dtype=x.dtype), rtol=0, atol=0)
 
 
 def _fp64_cancellation_state(device: torch.device) -> dict[str, torch.Tensor]:
@@ -624,6 +635,44 @@ def test_portable_nvfp4_preserves_fp64_product_residue(device_name):
         rtol=0,
         atol=0,
     )
+
+
+@pytest.mark.parametrize("device_name", ["cpu", "cuda"])
+@pytest.mark.parametrize(("dtype", "fraction_bits"), [(torch.float16, 10), (torch.bfloat16, 7)])
+def test_portable_nvfp4_rounds_fp64_epilogue_once(device_name, dtype, fraction_bits):
+    if device_name == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    device = torch.device(device_name)
+    midpoint = 2.0 ** (-fraction_bits - 1)
+    residue = 2.0**-30
+    bias = torch.tensor(
+        [midpoint - residue, midpoint, midpoint + residue],
+        dtype=torch.float64,
+        device=device,
+    )
+    state = _fp64_cancellation_state(device)
+    state["weight"] = state["weight"].expand(3, -1).clone()
+    state["weight_scale"] = state["weight_scale"].expand(3, -1).clone()
+    state["bias"] = bias
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=3, bias=True, dtype=dtype
+    ).to(device)
+    module.load_state_dict(state, strict=True)
+    module.post_init()
+    x = torch.ones((1, 16), dtype=dtype, device=device, requires_grad=True)
+
+    with mock.patch.object(module, "_fused_forward", side_effect=AssertionError("expected the portable path")):
+        output = module(x)
+
+    # Each dot product is exactly 1. The midpoint rounds to even, and its
+    # upper neighbor must round up even though both round to the same FP32.
+    expected = torch.tensor([[1.0, 1.0, 1.0 + 2 * midpoint]], dtype=dtype, device=device)
+    torch.testing.assert_close(output, expected, atol=0, rtol=0)
+
+    output.sum().backward()
+    expected_gradient = torch.zeros_like(x)
+    expected_gradient[0, 0] = 3
+    torch.testing.assert_close(x.grad, expected_gradient, atol=0, rtol=0)
 
 
 @pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")

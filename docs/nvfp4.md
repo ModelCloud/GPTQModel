@@ -184,8 +184,10 @@ the FP32 result after the bias is nonfinite, it re-decodes those tiles and
 recomputes the product and bias in FP64 before the output cast. CUDA and ROCm
 can dispatch this correction on the device through
 `nvfp4_repair_portable_range`. A stored FP64 bias selects the FP64 tile path
-for the whole call, so a cancelling bias never passes through FP32. CPU and
-other eager executions check the result in Torch.
+for the whole reduction and bias add. For FP16 and BF16 output, the portable
+path uses an FP32 round-to-odd intermediate so the final conversion gives
+the same result as rounding the FP64 sum directly. CPU and other eager
+executions check the FP32 result in Torch before retrying in FP64.
 
 ```mermaid
 flowchart LR
