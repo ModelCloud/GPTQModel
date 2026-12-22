@@ -2,6 +2,8 @@
 
 [Flexible Trellis Quantization](https://github.com/lifeiteng/FTQ) by Feiteng Li defines a split-trellis weight format from 1 to 8 bits per weight in increments of 0.125. GPT-QModel implements the encoder and decoder from the [published v1 format](https://github.com/lifeiteng/FTQ/blob/main/docs/FORMAT.md). The encoder uses a bounded beam search with deterministic tie ordering.
 
+New encodings use the canonical `(nc, fine_bits)` fine step from the FTQ format. `FTQConfig.fine_delta_mode` records that selection in model checkpoints: `"canonical"` is the default, while `"legacy"` keeps the earlier `1 / 2**fine_bits` step. Checkpoints that omit the field are read with the legacy step so existing payloads decode unchanged. Stand-alone Safetensors files always store the exact step.
+
 ## Quantize and reload a model
 
 ```python
