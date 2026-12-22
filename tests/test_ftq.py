@@ -449,6 +449,37 @@ def test_ftq_from_linear_accepts_representable_extreme_weight(device):
         ),
     ],
 )
+@pytest.mark.parametrize("overflow", [False, True], ids=["representable", "overflow"])
+def test_ftq_fine_reconstruction_uses_fp32_with_float64_default(device, overflow):
+    source = nn.Linear(16, 16, bias=False, device=device, dtype=torch.float32)
+    with torch.no_grad():
+        source.weight.fill_(3.38e38 if overflow else 2e38)
+    identity = torch.eye(16, device=device, dtype=torch.float32)
+    default_dtype = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        if overflow:
+            with pytest.raises(ValueError, match="reconstructed weights exceed FP32 range"):
+                FTQLinear.from_linear(source, bits=4, backend="torch")
+        else:
+            layer = FTQLinear.from_linear(source, bits=4, backend="torch")
+            weight = layer.dequantize_weight()
+            assert weight.dtype == torch.float32
+            assert torch.isfinite(weight).all()
+            torch.testing.assert_close(layer(identity), weight.T, rtol=0, atol=0)
+    finally:
+        torch.set_default_dtype(default_dtype)
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA device unavailable")
+        ),
+    ],
+)
 def test_ftq_from_linear_checks_extreme_row_in_later_chunk(device):
     source = nn.Linear(16, 129, bias=False, device=device)
     with torch.no_grad():
