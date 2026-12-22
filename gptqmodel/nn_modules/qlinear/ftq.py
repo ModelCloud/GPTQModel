@@ -87,6 +87,34 @@ def _validate_backend(backend: str) -> None:
         raise ValueError("FTQ backend must be auto, torch or gb10")
 
 
+def _validate_reconstructed_finite(payload, scales, lut, rate, delta, padded_cols):
+    """Reject encodings whose selected codes overflow FP32 on reconstruction."""
+    _, fine_bits = _rate_layout(rate)
+    lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
+    max_decoded = lut_values.abs().max() + delta * ((1 << fine_bits) - 1) / 2
+    safe_limit = torch.finfo(torch.float32).max / max_decoded * (1 - 2**-20)
+    at_risk = scales.double() > safe_limit
+    if not at_risk.any():
+        return
+
+    row_chunk = _BANDS_PER_CHUNK * 16
+    tile_cols = padded_cols // 16
+    tiles_per_chunk = _BANDS_PER_CHUNK * tile_cols
+    packed_tiles = payload.reshape(-1, 4 * rate)
+    chunks = torch.unique(torch.div(at_risk.nonzero().flatten(), row_chunk, rounding_mode="floor"))
+    invalid = torch.zeros((), dtype=torch.bool, device=payload.device)
+    for chunk in chunks.tolist():
+        start = chunk * tiles_per_chunk
+        tiles = packed_tiles[start : start + tiles_per_chunk]
+        decoded = _decode_tiles(tiles, rate, delta, lut)
+        decoded = decoded.reshape(-1, tile_cols, 16, 16).transpose(1, 2).reshape(-1, padded_cols)
+        row = chunk * row_chunk
+        reconstructed = decoded * scales[row : row + decoded.shape[0], None].float()
+        invalid = invalid | (~torch.isfinite(reconstructed).all())
+    if invalid.item():
+        raise ValueError("FTQ reconstructed weights exceed FP32 range")
+
+
 def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
     _, fine_bits = _rate_layout(rate)
     kind = 2 if fine_bits else 0
@@ -114,7 +142,10 @@ def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
             for batch in tiles.split(batch_size)
         ]
     ).flatten()
-    return payload, F.pad(scales, (0, -rows % 16)), kind, delta
+    padded_scales = F.pad(scales, (0, -rows % 16))
+    padded_cols = _align(cols, 16)
+    _validate_reconstructed_finite(payload, padded_scales, lut, rate, delta, padded_cols)
+    return payload, padded_scales, kind, delta
 
 
 def _iter_stored_rows(payload, scales, lut, rate, fine_delta, padded_cols, bands=None):
