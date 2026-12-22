@@ -93,6 +93,10 @@ def _steady_state_biased_layer():
     return gptqmodel_post_init(layer, use_act_order=False).eval()
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="ExLlamaV2 GPTQ requires NVIDIA CUDA",
+)
 def test_bias_epilogue_does_not_copy_the_bias_to_fp32_each_forward():
     """The wide output already makes the bias add FP32; no copy is needed.
 
