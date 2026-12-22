@@ -8442,6 +8442,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         normalized = _drop_unapplied_smoothers(normalized, target_cls)
         normalized = _drop_unapplied_options(normalized, target_cls)
         normalized = _normalize_quantize_config_payload_for_target_cls(target_cls, normalized)
+        if issubclass(target_cls, FTQConfig) and "fine_delta_mode" not in normalized:
+            # Checkpoints written before the step selection was recorded used
+            # the old 1 / 2**fine_bits encoder step.
+            normalized["fine_delta_mode"] = "legacy"
         if issubclass(target_cls, CPTCConfig):
             # Checkpoints that predate fitted codebooks use E2M5.
             legacy_format = normalized.pop("codebook_format", CPTC_CODEBOOK_E2M5)
@@ -11423,18 +11427,24 @@ class FTQConfig(PreProcessorConfig):
     format: FORMAT = field(default=FORMAT.FTQ)
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
+    fine_delta_mode: str = field(
+        default="canonical",
+        metadata={"choices": ["canonical", "legacy"]},
+    )
 
     _METHOD = METHOD.FTQ
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
     _EXPORT_FORMATS = (FORMAT.FTQ,)
     _FACTORY_FORMATS = (FORMAT.FTQ,)
-    _OUTPUT_FIELDS = ("sym",)
+    _OUTPUT_FIELDS = ("sym", "fine_delta_mode")
 
     def __post_init__(self):
         super().__post_init__()
         if self.group_size != -1 or self.desc_act or not self.sym:
             raise ValueError("FTQConfig requires group_size=-1, desc_act=False and sym=True")
+        if self.fine_delta_mode not in ("canonical", "legacy"):
+            raise ValueError("FTQConfig: `fine_delta_mode` must be `canonical` or `legacy`")
 
     def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
         return normalize_ftq_bits(bits_value, field=field)
@@ -11446,6 +11456,10 @@ class FTQConfig(PreProcessorConfig):
         if "bits" in layer_dict:
             layer_dict["bits"] = normalize_ftq_bits(layer_dict["bits"])
 
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        kwargs = super().quant_linear_init_kwargs()
+        kwargs["fine_delta_mode"] = self.fine_delta_mode
+        return kwargs
 
     def calculate_bits_per_weight(self):
         log.info("FTQ payload rate: %s bpw plus row scales, padding and rotation signs.", self.bits)
@@ -12839,7 +12853,8 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
+    TetraConfig, LLVQConfig, FITQConfig, FTQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 

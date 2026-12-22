@@ -122,10 +122,10 @@ def _validate_reconstructed_finite(payload, scales, lut, rate, delta, padded_col
         raise ValueError("FTQ reconstructed weights exceed FP32 range")
 
 
-def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
+def _encode_weight(weight: torch.Tensor, rate: int, backend: str, *, fine_delta: float | None = None):
     _, fine_bits = _rate_layout(rate)
     kind = 2 if fine_bits else 0
-    delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+    delta = _resolve_fine_delta(rate, 0.0 if fine_delta is None else fine_delta)
     native = _native_backend(weight.device, backend)
     rows, cols = weight.shape
     if not rows or not cols:
@@ -598,8 +598,11 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         pack_dtype=torch.int32,
         backend=BACKEND.FTQ,
         name=None,
+        fine_delta_mode="canonical",
         **kwargs,
     ):
+        if fine_delta_mode not in ("canonical", "legacy"):
+            raise ValueError("FTQ fine_delta_mode must be `canonical` or `legacy`")
         super().__init__(
             bits=bits,
             in_features=in_features,
@@ -618,7 +621,10 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         self._padded_cols = _align(in_features, 128)
         _, fine_bits = _rate_layout(self._rate)
         self._lut_kind = 2 if fine_bits else 0
-        self._fine_delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+        if fine_delta_mode == "legacy":
+            self._fine_delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+        else:
+            self._fine_delta = _resolve_fine_delta(self._rate, 0.0)
         self._effective_fine_delta = _resolve_fine_delta(self._rate, self._fine_delta)
         self._ftq_backend = "torch" if self.backend == BACKEND.FTQ_TORCH else "auto"
         if register_buffers:
@@ -679,7 +685,12 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         signs = torch.randint(256, (self._padded_cols // 8,), generator=generator, dtype=torch.uint8, device="cpu")
         rotated = F.pad(weight.float(), (0, self._padded_cols - self.in_features))
         rotated = hadamard_blocks(rotated * _signs(signs.to(weight.device)), 128)
-        payload, scales, _, _ = _encode_weight(rotated, self._rate, self._ftq_backend)
+        payload, scales, _, _ = _encode_weight(
+            rotated,
+            self._rate,
+            self._ftq_backend,
+            fine_delta=self._fine_delta,
+        )
         self.register_buffer("ftq_signs_in", signs)
         self.register_buffer("ftq_payload", payload.cpu())
         self.register_buffer("ftq_scales", scales.cpu().view(torch.int32))

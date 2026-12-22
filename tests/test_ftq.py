@@ -11,7 +11,15 @@ from torch.nn import functional as F
 
 from gptqmodel import FTQGroupedLinear, FTQLinear
 from gptqmodel.nn_modules.qlinear.ftq import _ROT_IN, _ROT_OUT, FTQModelLinear
-from gptqmodel.quantization.ftq import _builtin_lut, _decode_tiles, _emission_table, _encode_tiles, _search_closed_path
+from gptqmodel.quantization.ftq import (
+    _builtin_lut,
+    _canonical_fine_delta,
+    _decode_tiles,
+    _emission_table,
+    _encode_tiles,
+    _rate_layout,
+    _search_closed_path,
+)
 from gptqmodel.weight_loader import safe_open
 
 
@@ -213,6 +221,96 @@ def test_ftq_safetensors_zero_fine_delta_uses_canonical_default(tmp_path):
     torch.testing.assert_close(reloaded.dequantize_weight(), expected, rtol=1e-3, atol=1e-3)
     x = torch.ones(2, 16, dtype=torch.float16)
     torch.testing.assert_close(reloaded(x), layer(x), rtol=0, atol=0)
+
+
+def test_ftq_safetensors_preserves_legacy_fine_delta(tmp_path):
+    rate = 33
+    legacy_delta = 0.25
+    layer = _zero_delta_layer(rate, fine_delta=legacy_delta)
+    path = tmp_path / "legacy.safetensors"
+    layer.save_safetensors(path, "projection.weight")
+
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight")
+    assert reloaded._fine_delta == pytest.approx(legacy_delta)
+    torch.testing.assert_close(reloaded.dequantize_weight(), layer.dequantize_weight(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("rate", [32, 48, 64])
+def test_ftq_from_linear_encodes_with_canonical_fine_step(tmp_path, rate):
+    generator = torch.Generator().manual_seed(3)
+    source = nn.Linear(64, 64, bias=False)
+    with torch.no_grad():
+        source.weight.copy_(torch.randn(source.weight.shape, generator=generator))
+
+    layer = FTQLinear.from_linear(source, bits=rate / 8, backend="torch")
+    canonical = _canonical_fine_delta(*_rate_layout(rate))
+    assert layer._fine_delta == pytest.approx(canonical)
+
+    tiles = (source.weight.detach() / layer.scales[:, None]).reshape(4, 16, 4, 16).transpose(1, 2).reshape(-1, 16, 16)
+    legacy_delta = 1 / (1 << _rate_layout(rate)[1])
+    legacy_payload = _encode_tiles(tiles, rate, legacy_delta, layer.lut).flatten()
+    legacy = FTQLinear(
+        shape=(64, 64),
+        rate_q3=rate,
+        payload=legacy_payload,
+        scales=layer.scales,
+        lut_kind=2,
+        fine_delta=legacy_delta,
+        backend="torch",
+    )
+    x = torch.randn(32, 64, generator=generator)
+    reference = x @ source.weight.detach().T
+    canonical_error = (layer(x) - reference).norm() / reference.norm()
+    legacy_error = (legacy(x) - reference).norm() / reference.norm()
+    assert canonical_error < legacy_error
+
+    path = tmp_path / "canonical.safetensors"
+    layer.save_safetensors(path, "projection.weight")
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight", backend="torch")
+    assert reloaded._fine_delta == pytest.approx(canonical)
+    torch.testing.assert_close(reloaded(x), layer(x), rtol=0, atol=0)
+
+
+def test_ftq_model_linear_uses_canonical_and_legacy_fine_steps():
+    generator = torch.Generator().manual_seed(3)
+    source = nn.Linear(64, 64, bias=False)
+    with torch.no_grad():
+        source.weight.copy_(torch.randn(source.weight.shape, generator=generator))
+
+    canonical = FTQModelLinear(8, 64, 64, bias=False, register_buffers=False)
+    legacy = FTQModelLinear(8, 64, 64, bias=False, register_buffers=False, fine_delta_mode="legacy")
+    with pytest.raises(ValueError, match="fine_delta_mode"):
+        FTQModelLinear(8, 64, 64, bias=False, register_buffers=False, fine_delta_mode="unknown")
+    assert canonical._fine_delta == pytest.approx(_canonical_fine_delta(*_rate_layout(64)))
+    assert legacy._fine_delta == pytest.approx(1 / 64)
+
+    canonical.pack_original(source)
+    legacy.pack_original(source)
+    reference = source.weight.detach()
+    canonical_error = (canonical.effective_weight() - reference).square().mean()
+    legacy_error = (legacy.effective_weight() - reference).square().mean()
+    assert canonical_error < legacy_error
+
+
+def test_ftq_config_roundtrip_and_legacy_fine_delta_mode(tmp_path):
+    from gptqmodel.quantization.config import FTQConfig, QuantizeConfig
+
+    config = FTQConfig(bits=4)
+    assert config.fine_delta_mode == "canonical"
+    with pytest.raises(ValueError, match="fine_delta_mode"):
+        FTQConfig(bits=4, fine_delta_mode="unknown")
+    config.save_pretrained(tmp_path)
+    reloaded = QuantizeConfig.from_pretrained(tmp_path)
+    assert isinstance(reloaded, FTQConfig)
+    assert reloaded.fine_delta_mode == "canonical"
+
+    payload_path = tmp_path / "quantize_config.json"
+    payload = json.loads(payload_path.read_text())
+    del payload["fine_delta_mode"]
+    payload_path.write_text(json.dumps(payload))
+    legacy = QuantizeConfig.from_pretrained(tmp_path)
+    assert isinstance(legacy, FTQConfig)
+    assert legacy.fine_delta_mode == "legacy"
 
 
 @pytest.mark.parametrize("rate", [9, 24, 35, 46, 53, 63, 64])
@@ -732,7 +830,7 @@ def test_ftq_encode_reuses_emission_table_across_batches(monkeypatch, device):
     assert payload.numel() == 128 * 4 * rate
     assert scales.shape == (128,)
     assert kind == 2
-    assert delta == 0.5
+    assert delta == 0.95
 
 
 @pytest.mark.parametrize(
@@ -951,7 +1049,7 @@ def test_ftq_encode_matches_dense_tile_reference(monkeypatch, dtype, rate, tile_
 
     fine_bits = _rate_layout(rate)[1]
     expected_kind = 2 if fine_bits else 0
-    expected_delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+    expected_delta = _canonical_fine_delta(*_rate_layout(rate))
     fp32 = weight.float()
     lut = _builtin_lut(expected_kind, weight.device)
     lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
