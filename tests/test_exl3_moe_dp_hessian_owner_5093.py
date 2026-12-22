@@ -23,7 +23,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -397,20 +396,14 @@ def test_balanced_placement_keeps_expert_modulo_owner(model_type):
 
 
 @pytest.fixture(scope="module")
-def native_model_dir():
+def native_model_dir(tmp_path_factory):
     import torch
 
     if not torch.cuda.is_available() or torch.cuda.device_count() < 2:
         pytest.skip("requires two CUDA devices for the data-parallel forward")
-    work_dir = Path(tempfile.mkdtemp(prefix="exl3-moe-owner-5093-"))
-    model_dir = work_dir / "native"
+    model_dir = tmp_path_factory.mktemp("exl3-moe-owner") / "native"
     _run_in_subprocess(model_dir, mode="build")
-    try:
-        yield model_dir
-    finally:
-        import shutil
-
-        shutil.rmtree(work_dir, ignore_errors=True)
+    return model_dir
 
 
 @pytest.mark.gpu

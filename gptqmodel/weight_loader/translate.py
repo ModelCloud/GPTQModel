@@ -1364,19 +1364,19 @@ class CheckpointTranslator:
         module_path: str,
         rel_name: str,
     ) -> tuple[Optional[str], Optional[int], Optional[int], Optional[int]]:
+        if not self._runtime_to_checkpoint_converters:
+            return None, None, None, None
+
         combined_name = self._join_tensor_name(module_path, rel_name)
 
-        # Converter patterns may reference fused runtime names (e.g. `experts.gate_up_proj`)
-        # while the shell path is already defused (`experts.<idx>.gate_proj.weight`).
-        # Build both candidates so reversed conversion rules can still resolve to
-        # checkpoint keys such as `experts.*.w1.weight / w3.weight / w2.weight`.
+        # Match both canonical and released names before applying any converter
+        # so the matched operation retains its transpose or slice metadata.
         runtime_candidates: list[tuple[str, Optional[int], Optional[int], Optional[int]]] = [
-            (combined_name, None, None, None)
+            (name, None, None, None)
+            for name in self._runtime_to_checkpoint_alias_candidates(combined_name)
         ]
-        for aliased_name in self._all_runtime_to_checkpoint_candidates(combined_name):
-            candidate = (aliased_name, None, None, None)
-            if candidate not in runtime_candidates:
-                runtime_candidates.append(candidate)
+        # Converter patterns may reference a fused name even when the shell is
+        # defused. Keep the expert and split indices with the fused candidate.
         for fused_rel_name, expert_index, split_index, split_dim in self._fused_checkpoint_requests(rel_name):
             fused_name = self._join_tensor_name(module_path, fused_rel_name)
             fused_candidate = (fused_name, expert_index, split_index, split_dim)

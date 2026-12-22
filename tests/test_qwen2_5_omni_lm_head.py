@@ -379,12 +379,7 @@ def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, met
 
 
 def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint, tmp_path):
-    """A checkpoint written in the runtime layout must not load silently.
-
-    Reloading one leaves the towers and embeddings on ``torch.empty`` storage;
-    the loader must name the parameters instead of returning a model that runs
-    on random values (issue #4758).
-    """
+    """Restore a legacy runtime key and reject a genuinely unmapped replacement."""
 
     qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
     model = GPTQModel.load(
@@ -397,9 +392,14 @@ def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint
 
     checkpoint = output / "model.safetensors"
     state = load_file(str(checkpoint))
-    # The runtime name a checkpoint written by an older release would carry.
-    state["thinker.model.audio_tower.conv1.weight"] = state.pop("thinker.audio_tower.conv1.weight")
+    runtime_key = "thinker.model.audio_tower.conv1.weight"
+    weight = state.pop("thinker.audio_tower.conv1.weight")
+    state[runtime_key] = weight
     save_file(state, str(checkpoint))
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    torch.testing.assert_close(reloaded.model.get_parameter(runtime_key), weight, rtol=0, atol=0)
 
+    state["thinker.audio_tower.unmapped_conv.weight"] = state.pop(runtime_key)
+    save_file(state, str(checkpoint))
     with pytest.raises(RuntimeError, match=r"non-quantized parameter\(s\).*thinker\.model\.audio_tower\.conv1\.weight"):
         GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
