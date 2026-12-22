@@ -439,16 +439,32 @@ def test_ftq_variable_rate_load_rejects_weight_replacement_after_forward(assign)
 
 
 @pytest.mark.parametrize("assign", [False, True])
-def test_ftq_model_linear_load_rejects_invalid_scales(assign):
+@pytest.mark.parametrize(
+    ("scale_dtype", "error"),
+    [
+        pytest.param(torch.int32, "FTQ scales must be finite and nonnegative", id="nan"),
+        pytest.param(torch.int64, "dtype torch.int32", id="wrong-dtype"),
+    ],
+)
+def test_ftq_model_linear_load_rejects_invalid_scales(assign, scale_dtype, error):
     source = FTQModelLinear(4, 65, 35, bias=False, register_buffers=False)
     source.pack_original(nn.Linear(65, 35, bias=False))
     state = source.state_dict()
-    state["ftq_scales"] = state["ftq_scales"].clone()
-    state["ftq_scales"].view(torch.float32)[0] = float("nan")
+    invalid_scales = state["ftq_scales"].clone()
+    invalid_scales.view(torch.float32)[0] = float("nan")
+    invalid_state = {**state, "ftq_scales": invalid_scales.to(scale_dtype)}
 
     target = FTQModelLinear(4, 65, 35, bias=False, register_buffers=True)
-    with pytest.raises(RuntimeError, match="FTQ scales must be finite and nonnegative"):
-        target.load_state_dict(state, assign=assign)
+    before = {name: tensor.clone() for name, tensor in target.state_dict().items()}
+    with pytest.raises(RuntimeError) as exc:
+        target.load_state_dict(invalid_state, assign=assign)
+    assert "ftq_scales" in str(exc.value)
+    assert error in str(exc.value)
+    for name, tensor in target.state_dict().items():
+        torch.testing.assert_close(tensor, before[name], rtol=0, atol=0)
+
+    target.load_state_dict(state, assign=assign)
+    torch.testing.assert_close(target.ftq_scales, source.ftq_scales, rtol=0, atol=0)
 
 
 def _build_ftq_grouped_banks(device, *, rotated, gated):

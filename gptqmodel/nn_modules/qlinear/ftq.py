@@ -606,12 +606,16 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
     def _load_from_state_dict(
         self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
     ):
-        scales = state_dict.get(prefix + "ftq_scales")
-        if isinstance(scales, torch.Tensor) and scales.dtype == torch.int32 and scales.device.type != "meta":
+        scale_key = prefix + "ftq_scales"
+        if scale_key in state_dict:
+            scales = state_dict[scale_key]
             try:
-                _validate_scales(scales.view(torch.float32))
+                # PyTorch can cast on copy or replace the dtype on assignment.
+                _check_tensor(scales, (self._padded_rows,), torch.int32, "ftq_scales")
+                if not scales.is_meta:
+                    _validate_scales(scales.view(torch.float32))
             except ValueError as exc:
-                error_msgs.append(f"{prefix}ftq_scales: {exc}")
+                error_msgs.append(f"{scale_key}: {exc}")
                 return
         super()._load_from_state_dict(
             state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
