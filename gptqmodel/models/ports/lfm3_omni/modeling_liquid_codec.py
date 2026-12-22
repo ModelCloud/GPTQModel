@@ -246,6 +246,7 @@ class LiquidCodecModel(PreTrainedAudioTokenizerBase):
         return super().from_pretrained(*args, **kwargs)
 
     config: LiquidCodecConfig
+    config_class = LiquidCodecConfig
     base_model_prefix = "codec"
     main_input_name = "input_values"
     # the analysis window is a non-persistent buffer cast in the forward; only the synthesis window is a weight
