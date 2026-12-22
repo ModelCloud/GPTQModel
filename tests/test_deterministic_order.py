@@ -14,6 +14,7 @@ from gptqmodel.utils.deterministic_order import deterministic_topk, ordered_floa
 
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+ORDERING_PATHS = [(device, False) for device in DEVICES] + ([("cuda", True)] if "cuda" in DEVICES else [])
 
 
 def _stable_reference(values, k, dim, largest):
@@ -44,15 +45,15 @@ def _inputs(kind, shape, generator):
     raise ValueError(kind)
 
 
-@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("device,prefer_direct", ORDERING_PATHS)
 @pytest.mark.parametrize("kind", ["random", "few_levels", "signed_zeros", "inf_mask", "nan"])
 @pytest.mark.parametrize("largest", [True, False])
-@pytest.mark.parametrize("shape,dim,k", [((7, 300), -1, 37), ((300,), 0, 300), ((5, 64, 3), 1, 16)])
-def test_topk_matches_a_stable_sort(device, kind, largest, shape, dim, k):
+@pytest.mark.parametrize("shape,dim,k", [((7, 256), -1, 37), ((256,), 0, 256), ((5, 64, 3), 1, 16)])
+def test_topk_matches_a_stable_sort(device, prefer_direct, kind, largest, shape, dim, k):
     generator = torch.Generator().manual_seed(6817 + len(shape) * 31 + k)
     values = _inputs(kind, shape, generator)
 
-    picked, indices = deterministic_topk(values.to(device), k, dim=dim, largest=largest)
+    picked, indices = deterministic_topk(values.to(device), k, dim=dim, largest=largest, prefer_direct=prefer_direct)
     ref_values, ref_indices = _stable_reference(values, k, dim, largest)
 
     assert torch.equal(indices.cpu(), ref_indices)
@@ -72,24 +73,42 @@ def test_topk_above_direct_limit_matches_a_stable_sort(device):
     torch.testing.assert_close(picked.cpu(), ref_values, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required for the host-sync path")
-def test_small_gpu_topk_does_not_dispatch_nonzero():
-    values = torch.rand(1024, 256, device="cuda")
-    deterministic_topk(values, 16, largest=False)
-
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required for the top-k dispatch check")
+@pytest.mark.parametrize("shape,k", [((1024, 256), 16), ((2, 131_072), 1000)])
+def test_default_gpu_topk_keeps_the_float_probe(shape, k):
+    values = torch.randint(0, 4, shape, device="cuda").float()
     with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
-        deterministic_topk(values, 16, largest=False)
+        picked, indices = deterministic_topk(values, k, largest=False)
 
-    nonzero = [event.key for event in profile.key_averages() if "nonzero" in event.key]
-    assert not nonzero
+    assert "aten::nonzero" in {event.key for event in profile.key_averages()}
+    ref_values, ref_indices = _stable_reference(values, k, -1, False)
+    assert torch.equal(indices.cpu(), ref_indices)
+    assert torch.equal(picked.cpu(), ref_values)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU required for the top-k dispatch check")
+@pytest.mark.parametrize(
+    "shape,uses_probe",
+    [((1024, 256), False), ((1025, 256), True), ((512, 512), True)],
+)
+def test_preferred_direct_gpu_topk_stays_within_bounds(shape, uses_probe):
+    values = torch.randint(0, 4, shape, device="cuda").float()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]) as profile:
+        picked, indices = deterministic_topk(values, 16, largest=False, prefer_direct=True)
+
+    dispatched = {event.key for event in profile.key_averages()}
+    assert ("aten::nonzero" in dispatched) == uses_probe
+    ref_values, ref_indices = _stable_reference(values, 16, -1, False)
+    assert torch.equal(indices.cpu(), ref_indices)
+    assert torch.equal(picked.cpu(), ref_values)
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
-@pytest.mark.parametrize("device", DEVICES)
-def test_lower_precision_inputs_keep_their_order(dtype, device):
+@pytest.mark.parametrize("device,prefer_direct", ORDERING_PATHS)
+def test_lower_precision_inputs_keep_their_order(dtype, device, prefer_direct):
     values = torch.tensor([0.5, -0.0, 0.0, 0.5, -1.0, float("inf"), 0.5], dtype=dtype, device=device)
 
-    _, indices = deterministic_topk(values, 5, largest=True)
+    _, indices = deterministic_topk(values, 5, largest=True, prefer_direct=prefer_direct)
 
     assert indices.tolist() == [5, 0, 3, 6, 1]
 

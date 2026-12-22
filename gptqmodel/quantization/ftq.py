@@ -169,7 +169,7 @@ def _search_closed_path(
             if fine_bits:
                 error = error - delta * (_fine_codes(pair, coarse, delta, levels) - levels / 2)
             cost = (scores.unsqueeze(-1) + error.square().sum(-1)).flatten(1)
-            scores, choice = deterministic_topk(cost, min(16, cost.shape[-1]), largest=False)
+            scores, choice = deterministic_topk(cost, min(16, cost.shape[-1]), largest=False, prefer_direct=True)
             states = candidates.flatten(1).gather(1, choice)
             if close:
                 parents.append((choice // symbols.shape[-1], states & ((1 << width) - 1)))

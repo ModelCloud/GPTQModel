@@ -17,10 +17,9 @@ import torch
 _FLOAT_SIGN = -0x80000000
 _FLOAT_MAGNITUDE = 0x7FFFFFFF
 _CANONICAL_NAN_BITS = 0x7FC00000
-# Small GPU selections use one fixed-size int64-key topk instead of the
-# native probe plus a host-sized nonzero() for tied rows. 262,144 elements
-# covers a full 1,024-tile FTQ rate-16 beam batch while keeping the widened
-# key tensor to a few MiB.
+# Bound the widened key tensor and the row width for the opt-in GPU path.
+# A full 1,024-tile FTQ rate-16 beam batch reaches both limits.
+_DIRECT_TOPK_MAX_ROW_SIZE = 256
 _DIRECT_TOPK_MAX_ELEMENTS = 1 << 18
 
 
@@ -67,6 +66,7 @@ def deterministic_topk(
     *,
     dim: int = -1,
     largest: bool = True,
+    prefer_direct: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``torch.topk(sorted=True)`` with ties resolved by the lower index.
 
@@ -79,8 +79,10 @@ def deterministic_topk(
     entries equal to the k-th value were kept: only rows where some of those
     entries were left out are redone with unique int64 keys over the full row.
     That redo is exact but several times slower, so it runs only on those rows.
-    On GPU, small selections skip the probe and its host-sized ``nonzero()``
-    entirely by using the exact unique-key path directly.
+    With ``prefer_direct=True``, bounded CUDA/ROCm selections use the exact
+    unique-key path to avoid the host-sized ``nonzero()``. This is useful in a
+    hot loop over small candidate sets. The float probe is cheaper for many
+    wide or tie-free selections and remains the default.
     """
 
     if values.dim() == 0:
@@ -96,7 +98,12 @@ def deterministic_topk(
     lead = moved.shape[:-1]
     rows = moved.reshape(-1, size)
 
-    if rows.is_cuda and rows.numel() <= _DIRECT_TOPK_MAX_ELEMENTS:
+    if (
+        prefer_direct
+        and rows.is_cuda
+        and size <= _DIRECT_TOPK_MAX_ROW_SIZE
+        and rows.numel() <= _DIRECT_TOPK_MAX_ELEMENTS
+    ):
         picked, indices = _topk_by_unique_keys(rows, k, largest)
         picked = picked.reshape(*lead, k).movedim(-1, dim)
         indices = indices.reshape(*lead, k).movedim(-1, dim)
