@@ -8,7 +8,8 @@ import torch
 from gptqmodel.models.ports.runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from ...utils.attn_mask import normalize_seq_mask
-from ...utils.model import MODALITY
+from ...utils.device import get_device
+from ...utils.model import MODALITY, nested_move_to
 from ..base import BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
 from ..local import LocalModelLoader
@@ -103,14 +104,24 @@ class MuseGlimmerQModel(BaseQModel):
             config=layer_config,
             inputs_embeds=hidden_states,
             attention_mask=attention_mask,
-            past_key_values=None,
+            cache=None,
             position_ids=position_ids,
             layer_idx=layer_index,
         )
 
         layer_rope_theta = getattr(layer_config, "layer_rope_theta", None)
-        if layer_rope_theta is not None and layer_index is not None and not layer_rope_theta[layer_index]:
-            additional_inputs["position_embeddings"] = None
+        if layer_rope_theta is not None and layer_index is not None:
+            if not layer_rope_theta[layer_index]:
+                additional_inputs["position_embeddings"] = None
+            elif additional_inputs.get("position_embeddings") is None:
+                rotary = self._resolve_layer_type_replay_rotary()
+                if rotary is not None:
+                    rotary_device = get_device(rotary)
+                    position_embeddings = rotary(
+                        hidden_states.to(device=rotary_device),
+                        position_ids.to(device=rotary_device),
+                    )
+                    additional_inputs["position_embeddings"] = nested_move_to(position_embeddings, target_device)
 
         return additional_inputs
 
