@@ -900,7 +900,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             # kept the original unpermuted fp32 Hessian alive across
             # `g.quantize()` and its peak (#5026).
             if getattr(g, "H", None) is not None:
-                assert torch.device(g.H.device) == expected_device, (
+                cpu_retry = (
+                    expected_device.type == "cuda" and g.H.device.type == "cpu"
+                    and getattr(g, "hessian_on_cpu_after_oom", False)
+                )
+                assert torch.device(g.H.device) == expected_device or cpu_retry, (
                     f"GPTQ Hessian tensor for '{module.full_name}' lives on {g.H.device}, expected {expected_device}."
                 )
                 # No local may be bound here. GPTAQ/FOEM release the task

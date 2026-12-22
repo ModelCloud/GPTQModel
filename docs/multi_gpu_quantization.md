@@ -683,6 +683,32 @@ override), two GPUs, default `auto_forward_data_parallel=True`:
 
 Introduced in PR #5144.
 
+## Shared GPTQ Hessians under CUDA memory pressure
+
+For plain GPTQ without GSQ, the final dense Hessian allocation, the copy of an
+earlier Hessian or a partial into it, and each follower copy can independently fall back to CPU. The
+module stays on its assigned device. Other solvers still require the Hessian on
+their target device.
+
+```mermaid
+flowchart TD
+    A["materialize_global_hessian or adopt_hessian_from"] --> B{"CUDA allocation or copy"}
+    B -->|success| C["Use the assigned device"]
+    B -->|out of memory| D["Wait for sources and finish an independent CPU result"]
+    B -->|other error| G["Propagate the error"]
+    D -->|CPU failure| G
+    D --> E["GPTQProcessor.process allows this CPU result"]
+    E --> F{"finalize_hessian retries the move"}
+    F -->|success| C
+    F -->|out of memory| H["Solve on CPU and return weights to the module"]
+    F -->|other error| G
+    style G fill:#fff1f0,stroke:#d4380d
+```
+
+An allocation failure previously stopped the cohort. The placement exception
+belongs to the recovered tensor and expires when the task replaces it. A
+different CPU tensor still fails the normal device check.
+
 ## GPU peer access (P2P)
 
 PyTorch already enables peer access lazily inside its own copy path

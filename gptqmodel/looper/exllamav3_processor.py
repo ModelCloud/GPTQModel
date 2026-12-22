@@ -317,6 +317,10 @@ def prepare_exl3_hessian(
         raise RuntimeError(
             f"EXL3 failed to capture Hessian for module `{module_full_name}`."
         )
+    if capture.hessian_on_cpu_after_oom:
+        # GPTQ can solve on CPU after an allocation failure. EXL3 needs its
+        # Hessian on the target device, so an unavailable target raises here.
+        hessian = capture.H = hessian.to(target_device)
     if capture.nsamples <= 0:
         raise RuntimeError(
             f"EXL3 captured no calibration activations for module `{module_full_name}`."
