@@ -533,7 +533,11 @@ def test_ftq_encode_batches_tiles(monkeypatch):
     ],
 )
 @pytest.mark.parametrize("bits", [2.0, 2.5, 3.0])
-def test_ftq_from_linear_preserves_tiny_nonzero_rows(device, bits):
+def test_ftq_from_linear_preserves_tiny_nonzero_rows(device, bits, monkeypatch, tmp_path):
+    from gptqmodel.nn_modules.qlinear import ftq as linear_ftq
+
+    # Put the positive and negative rows in separate scale chunks.
+    monkeypatch.setattr(linear_ftq, "_ENCODE_CHUNK_BYTES", 2 * 16 * 12)
     tiny = torch.tensor(2.0**-149, dtype=torch.float32, device=device)
     source = nn.Linear(16, 4, bias=False, device=device, dtype=torch.float32)
     with torch.no_grad():
@@ -545,12 +549,15 @@ def test_ftq_from_linear_preserves_tiny_nonzero_rows(device, bits):
     layer = FTQLinear.from_linear(source, bits=bits, backend="torch")
 
     assert layer.scales[0] == 0
-    assert layer.scales[1] > 0
-    assert layer.scales[2] > 0
+    torch.testing.assert_close(layer.scales[1:3], tiny.expand(2), rtol=0, atol=0)
     assert layer.scales[3] > 0.1
     assert torch.equal(layer.scales[4:], torch.zeros_like(layer.scales[4:]))
 
-    decoded = layer.dequantize_weight()
+    path = tmp_path / "tiny-rows.safetensors"
+    layer.save_safetensors(path, "projection.weight")
+    reloaded = FTQLinear.from_safetensors(path, "projection.weight", device=device, backend="torch")
+    assert torch.equal(reloaded.scales.view(torch.int32), layer.scales.view(torch.int32))
+    decoded = reloaded.dequantize_weight()
     assert torch.equal(decoded[0], torch.zeros_like(decoded[0]))
     assert decoded[1, 0] == tiny
     assert decoded[2, 0] == -tiny
