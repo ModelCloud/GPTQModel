@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The package-owned guarded initializers used by port ``_init_weights``."""
 
+import tempfile
+
 import pytest
 import torch
 import transformers.initialization as framework_init
@@ -9,6 +11,7 @@ from torch import nn
 
 from gptqmodel.models.ports.native.minimax.configuration_minimax import MiniMaxConfig
 from gptqmodel.models.ports.native.minimax.modeling_minimax import MiniMaxForCausalLM
+from gptqmodel.models.ports.native.radio.modeling_radio import RadioConfig, RadioModel
 from gptqmodel.models.ports.runtime import initialization as init
 from gptqmodel.models.ports.runtime.model_base import PreTrainedModel
 
@@ -121,3 +124,37 @@ def test_minimax_partial_load_rebuilds_decay_from_checkpoint_slope(missing_buffe
     input_ids = torch.tensor([[3, 4, 5, 6, 7]])
     with torch.inference_mode():
         torch.testing.assert_close(partial(input_ids, use_cache=False).logits, full(input_ids, use_cache=False).logits)
+
+
+@pytest.mark.parametrize(
+    "missing_key",
+    [
+        None,
+        "embeddings.position_embedding",
+        "embeddings.cls_register_token",
+    ],
+)
+def test_radio_partial_load_preserves_supplied_patch_embeddings(missing_key):
+    torch.manual_seed(41)
+    model = RadioModel(
+        RadioConfig(
+            hidden_size=32,
+            num_attention_heads=4,
+            num_hidden_layers=2,
+            image_size=32,
+            patch_size=8,
+            max_img_size=32,
+        )
+    )
+    state_dict = model.state_dict()
+    if missing_key is not None:
+        state_dict.pop(missing_key)
+
+    with tempfile.TemporaryDirectory() as checkpoint_dir:
+        model.save_pretrained(checkpoint_dir, state_dict=state_dict, save_original_format=False)
+        reloaded = RadioModel.from_pretrained(checkpoint_dir).state_dict()
+
+    for key, tensor in state_dict.items():
+        assert torch.equal(reloaded[key], tensor), key
+    if missing_key is not None:
+        assert missing_key in reloaded
