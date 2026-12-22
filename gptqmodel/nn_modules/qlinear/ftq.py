@@ -603,6 +603,14 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
 
     @torch.no_grad()
     def pack_original(self, linear, scales=None, zeros=None, g_idx=None, *, device=None, **kwargs):
+        bias = None
+        if linear.bias is not None:
+            source = linear.bias.detach().to(device="cpu")
+            bias = source.to(dtype=torch.float32, copy=True)
+            if not torch.equal(bias.to(torch.float64), source.to(torch.float64)):
+                raise ValueError(
+                    f"FTQModelLinear `{self.name}`: bias values cannot be stored exactly as float32."
+                )
         weight = self._weight_to_matrix(linear)
         if device is not None:
             weight = weight.to(device=device)
@@ -614,9 +622,6 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         self.register_buffer("ftq_signs_in", signs)
         self.register_buffer("ftq_payload", payload.cpu())
         self.register_buffer("ftq_scales", scales.cpu().view(torch.int32))
-        bias = (
-            linear.bias.detach().to(device="cpu", dtype=torch.float32, copy=True) if linear.bias is not None else None
-        )
         self.register_buffer("bias", bias)
 
     pack = pack_original
