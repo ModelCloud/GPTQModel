@@ -666,6 +666,37 @@ def _checkpoint_tensors_equal(
         return None
 
 
+_TIED_LOAD_COMPARE_WINDOW_BYTES = 2 * 1024**2
+
+
+def _loaded_tensors_equal(first: torch.Tensor, second: torch.Tensor) -> bool:
+    """Compare materialized tensors in bounded slices.
+
+    A full ``torch.equal`` allocates a temporary mask for the whole tensor.
+    Tied embedding and head tables are among the largest model tensors, so a
+    single comparison can spike device memory by one byte per element.
+    """
+
+    if first.dim() == 0:
+        return bool(torch.equal(first, second))
+    if first.numel() == 0:
+        return True
+    if first.dim() == 1:
+        step = max(1, _TIED_LOAD_COMPARE_WINDOW_BYTES // max(1, first.element_size()))
+        for start in range(0, first.shape[0], step):
+            end = min(start + step, first.shape[0])
+            if not torch.equal(first[start:end], second[start:end]):
+                return False
+        return True
+    row_bytes = max(1, first[0].numel() * first.element_size())
+    step = max(1, _TIED_LOAD_COMPARE_WINDOW_BYTES // row_bytes)
+    for start in range(0, first.shape[0], step):
+        end = min(start + step, first.shape[0])
+        if not torch.equal(first[start:end], second[start:end]):
+            return False
+    return True
+
+
 def _loaded_tied_values_equal(model: nn.Module, names: List[str]) -> Optional[bool]:
     """Compare loaded slots directly when they are materialized on one device."""
 
@@ -680,7 +711,7 @@ def _loaded_tied_values_equal(model: nn.Module, names: List[str]) -> Optional[bo
             or tuple(value.shape) != tuple(first.shape)
         ):
             return None
-        if not torch.equal(first, value):
+        if not _loaded_tensors_equal(first, value):
             return False
     return True
 
@@ -701,6 +732,26 @@ def _separate_tied_group(model: nn.Module, group: List[str]) -> None:
         set_module_tensor_to_device(model, name, replacement.device, value=replacement)
 
 
+def _loaded_tie_source(
+    name: str,
+    declared: Dict[str, str],
+    loaded: Set[str],
+) -> Optional[str]:
+    """Follow declared ties from an omitted member to a loaded member."""
+
+    seen = set()
+    current = name
+    while current not in seen:
+        if current in loaded:
+            return current
+        seen.add(current)
+        source = declared.get(current)
+        if source is None:
+            return None
+        current = source
+    return None
+
+
 def _retie_loaded_groups(
     model: nn.Module,
     tied: List[List[str]],
@@ -714,6 +765,8 @@ def _retie_loaded_groups(
     already separated materialized slots; re-tying here would overwrite the
     embedding with the head and hide the difference from the post-load tie
     check. Disk-offloaded meta slots also need to be separated explicitly.
+    Members omitted by the checkpoint follow the declared source so a partial
+    duplicate set does not leave them on meta or a stale shared placeholder.
     """
 
     retie: List[List[str]] = []
@@ -740,6 +793,16 @@ def _retie_loaded_groups(
                         break
         if equal is False:
             _separate_tied_group(model, loaded_members)
+            unloaded_members = [name for name in group if name not in loaded]
+            if unloaded_members:
+                from ..utils.tied_weights import resolve_tied_weights_keys
+
+                declared = resolve_tied_weights_keys(model)
+                loaded_set = set(loaded_members)
+                fallback = loaded_members[0]
+                for name in unloaded_members:
+                    source_name = _loaded_tie_source(name, declared, loaded_set) or fallback
+                    _retie(model, [[source_name, name]], {source_name})
             continue
         retie.append(group)
     _retie(model, retie, loaded)
