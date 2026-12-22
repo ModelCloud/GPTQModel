@@ -51,6 +51,11 @@ def _check_tensor(tensor, shape, dtype, name):
         raise ValueError(f"FTQ {name} must have shape {shape} and dtype {dtype}")
 
 
+def _validate_scales(scales: torch.Tensor, *, prefix: str = "FTQ") -> None:
+    if not torch.isfinite(scales).all() or (scales < 0).any():
+        raise ValueError(f"{prefix} scales must be finite and nonnegative")
+
+
 def _parse_row_bands(row_meta: torch.Tensor, padded_cols: int) -> tuple[tuple[tuple[int, int, int, float], ...], int]:
     bands = []
     offset = 0
@@ -272,8 +277,7 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         if payload.ndim != 1 or payload.dtype != torch.uint8:
             raise ValueError("FTQ payload must be a one-dimensional U8 tensor")
         _check_tensor(scales, (self._padded_rows,), (torch.float16, torch.float32)[self._scale_kind], "scales")
-        if not torch.isfinite(scales).all() or (scales < 0).any():
-            raise ValueError("FTQ scales must be finite and nonnegative")
+        _validate_scales(scales)
 
         tile_rows = self._padded_rows // 16
         self._bands = None
@@ -596,6 +600,27 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self._forward(x)
 
+    def _validate_loaded_state(self) -> None:
+        _validate_scales(self.ftq_scales.view(torch.float32))
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+    ):
+        scales = state_dict.get(prefix + "ftq_scales")
+        if isinstance(scales, torch.Tensor) and scales.dtype == torch.int32 and scales.device.type != "meta":
+            try:
+                _validate_scales(scales.view(torch.float32))
+            except ValueError as exc:
+                error_msgs.append(f"{prefix}ftq_scales: {exc}")
+                return
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+
+    def post_init(self):
+        self._validate_loaded_state()
+        super().post_init()
+
 
 @functools.lru_cache(maxsize=None)
 def _model_lut(kind, device):
@@ -678,8 +703,7 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
         scales = self._scales_wire.view((torch.float16, torch.float32)[self._scale_kind])
         if scales.shape != (count, self._padded_rows):
             raise ValueError("FTQ grouped scales must match the expert rows and scale width")
-        if not torch.isfinite(scales).all() or (scales < 0).any():
-            raise ValueError("FTQ grouped scales must be finite and nonnegative")
+        _validate_scales(scales, prefix="FTQ grouped")
         lut = self._lut_wire.view(torch.float16) if self._lut_kind >= 2 else self._lut_wire
         expected_lut_shape = (count, 512 if self._lut_kind & 1 else 1024, 2)
         if lut.shape != expected_lut_shape:

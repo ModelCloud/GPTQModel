@@ -438,6 +438,19 @@ def test_ftq_variable_rate_load_rejects_weight_replacement_after_forward(assign)
     torch.testing.assert_close(target(x), expected, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("assign", [False, True])
+def test_ftq_model_linear_load_rejects_invalid_scales(assign):
+    source = FTQModelLinear(4, 65, 35, bias=False, register_buffers=False)
+    source.pack_original(nn.Linear(65, 35, bias=False))
+    state = source.state_dict()
+    state["ftq_scales"] = state["ftq_scales"].clone()
+    state["ftq_scales"].view(torch.float32)[0] = float("nan")
+
+    target = FTQModelLinear(4, 65, 35, bias=False, register_buffers=True)
+    with pytest.raises(RuntimeError, match="FTQ scales must be finite and nonnegative"):
+        target.load_state_dict(state, assign=assign)
+
+
 def _build_ftq_grouped_banks(device, *, rotated, gated):
     banks = []
     for _ in range(2 if gated else 1):
