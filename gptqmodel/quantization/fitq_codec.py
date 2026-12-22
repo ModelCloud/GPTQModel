@@ -16,6 +16,7 @@ bit and are tested against it.
 from __future__ import annotations
 
 import math
+import struct
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
@@ -91,7 +92,11 @@ class FITQCode:
 
 
 def _f32(bits: int) -> float:
-    return float(torch.tensor([bits], dtype=torch.int32).view(torch.float32).item())
+    # ``CODES`` calls this at import. Transformers' AWQ load imports the qlinear
+    # kernels, and with them this module, inside ``with torch.device('meta'):``,
+    # where a tensor-based ``.item()`` raises. Decode the IEEE-754 binary32
+    # pattern on the host instead; the value is bit-identical.
+    return float(struct.unpack("<f", struct.pack("<I", int(bits) & _U32))[0])
 
 
 CODES: Dict[str, FITQCode] = {
