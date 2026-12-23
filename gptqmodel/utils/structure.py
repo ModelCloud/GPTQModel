@@ -521,19 +521,36 @@ def print_module_tree(
     print("Trainable:", human_count(trainable), " | Frozen:", human_count(frozen))
 
 
+def _nearest_ancestor_config(
+    owner_module: nn.Module,
+    target_model: Optional[nn.Module],
+    owner_path: str,
+) -> Any:
+    """Find the closest config along the caller's registered owner path."""
+
+    if target_model is None or not owner_path:
+        return None
+    module = target_model
+    nearest_config = None
+    try:
+        for child_name in owner_path.split("."):
+            config = getattr(module, "config", None)
+            if config is not None:
+                nearest_config = config
+            module = module.get_submodule(child_name)
+    except AttributeError:
+        return None
+    return nearest_config if module is owner_module else None
+
+
 def _build_module_init_template(
     owner_module: nn.Module,
     *,
+    owner_path: str,
     fallback_config: Any = None,
     target_model: Optional[nn.Module] = None,
 ) -> Optional[nn.Module]:
     """Construct a CPU template module for init-only buffers missing from checkpoints."""
-
-    config_source = getattr(owner_module, "config", None)
-    if config_source is None and target_model is not None:
-        config_source = getattr(target_model, "config", None)
-    if config_source is None:
-        config_source = fallback_config
 
     module_type = type(owner_module)
     try:
@@ -553,6 +570,13 @@ def _build_module_init_template(
             continue
 
         if param.name == "config":
+            config_source = getattr(owner_module, "config", None)
+            if config_source is None:
+                config_source = _nearest_ancestor_config(owner_module, target_model, owner_path)
+            if config_source is None:
+                config_source = getattr(target_model, "config", None)
+            if config_source is None:
+                config_source = fallback_config
             if config_source is None:
                 return None
             value = copy.deepcopy(config_source)
@@ -736,6 +760,7 @@ def _resolve_owner_non_persistent_sources(
     with torch.device("cpu"):
         template = _build_module_init_template(
             owner_module,
+            owner_path=owner_path,
             fallback_config=fallback_config,
             target_model=target_model,
         )
@@ -1160,7 +1185,7 @@ def restore_init_owned_rotary_buffers(model: nn.Module) -> int:
     fallback_config = getattr(model, "config", None)
     restored = 0
 
-    for module in model.modules():
+    for module_path, module in model.named_modules():
         if not isinstance(getattr(module, "inv_freq", None), torch.Tensor):
             continue
         if uses_default_init_weights and hasattr(module, "original_inv_freq"):
@@ -1175,7 +1200,9 @@ def restore_init_owned_rotary_buffers(model: nn.Module) -> int:
             continue
         template = _build_module_init_template(
             module,
+            owner_path=module_path,
             fallback_config=fallback_config,
+            target_model=model,
         )
         if template is None:
             continue
