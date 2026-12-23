@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers import NemotronHForCausalLM, PreTrainedTokenizerFast
+from transformers import NemotronHConfig, NemotronHForCausalLM, PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.nemotron_omni import NemotronOmniQModel
@@ -138,8 +138,17 @@ def test_native_parameter_owners_and_text_parity(kv, bias):
     model = tiny_model(kv=kv, bias=bias)
     assert type(model.language_model) is VendoredNemotronHForCausalLM
     # Transformers' own class is the numerical oracle for the vendored decoder.
-    reference = NemotronHForCausalLM(model.config.text_config).eval()
-    reference.load_state_dict(model.language_model.state_dict(), strict=True)
+    config = NemotronHConfig(**model.config.text_config.to_dict(), attn_implementation="eager")
+    reference = NemotronHForCausalLM(config).eval()
+    upstream_names = {
+        "q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj",
+        "up": "up_proj", "down": "down_proj", "router": "gate", "final_layernorm": "norm_f",
+    }
+    state = {
+        ".".join(upstream_names.get(part, part) for part in key.split(".")): value
+        for key, value in model.language_model.state_dict().items()
+    }
+    reference.load_state_dict(state, strict=True)
     ids = torch.tensor([[1, 4, 7, 9, 3]])
     with torch.inference_mode():
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=0, rtol=0)

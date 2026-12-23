@@ -1061,24 +1061,6 @@ class CheckpointTranslator:
                 if entry not in aliased_candidates:
                     aliased_candidates.append(entry)
 
-        # Canonical containers (`mlp`, `self_attn`, `cross_attn`) renamed from a
-        # published spelling must still resolve against the released keys.
-        # Feed them through the same conversion chain as definition aliases:
-        # families such as Nemotron Omni map ``attention.o_proj`` to
-        # ``attn.proj``, which only matches after the container alias expands.
-        from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
-
-        for candidate in tuple(candidates):
-            applied = applied_renamings.get(candidate, frozenset())
-            for aliased in checkpoint_container_candidates(candidate):
-                if aliased in seen:
-                    continue
-                add(aliased)
-                applied_renamings.setdefault(aliased, applied)
-                entry = (aliased, applied)
-                if entry not in aliased_candidates:
-                    aliased_candidates.append(entry)
-
         # A definition may rename a runtime container (e.g. Granite's
         # ``mlp`` -> ``block_sparse_moe``) before the framework conversion map
         # applies. Feed those rewritten names back through the chain so
@@ -1087,6 +1069,27 @@ class CheckpointTranslator:
         # candidate are skipped so a self-overlapping rule (e.g.
         # ``language_model`` -> ``language_model.model``) is not re-applied.
         for candidate, applied in aliased_candidates:
+            apply_chain(candidate, forward_chain, applied)
+            apply_chain(candidate, reverse_chain, applied)
+
+        # Definition-specific conversions take precedence over generic aliases.
+        # Keep the unconverted container aliases ahead of their new conversion
+        # results so existing checkpoint key selection stays stable.
+        from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
+
+        container_aliases: list[tuple[str, frozenset[int]]] = []
+        for candidate in tuple(candidates):
+            applied = applied_renamings.get(candidate, frozenset())
+            for aliased in checkpoint_container_candidates(candidate):
+                if aliased in seen:
+                    continue
+                add(aliased)
+                applied_renamings[aliased] = applied
+                container_aliases.append((aliased, applied))
+
+        # Nemotron Omni's `attention.o_proj` -> `attn.proj` is one conversion
+        # that only matches once the released container spelling is available.
+        for candidate, applied in container_aliases:
             apply_chain(candidate, forward_chain, applied)
             apply_chain(candidate, reverse_chain, applied)
         return candidates
