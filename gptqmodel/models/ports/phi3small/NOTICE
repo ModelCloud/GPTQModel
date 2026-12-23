@@ -1,0 +1,15 @@
+ModelCloud independently implemented this Phi-3-small port from the pinned
+checkpoint specification and behavioral observations at revision
+188b876e997ee4055df01afe46274c14c400fe40 of
+https://huggingface.co/microsoft/Phi-3-small-8k-instruct
+and the upstream SGLang registration at commit
+8c280cee550980edb842ff692e2cacee75b2641f.
+
+No upstream modeling, configuration, or tokenizer source was copied or
+translated into this package. The implementation follows the repository's
+Transformers 5.26 ABI and package-owned runtime primitives. The tokenizer uses
+GPT-QModel's dependency-free tiktoken BPE engine with the published cl100k
+pattern and Phi-3-small special-token table.
+
+The published Microsoft weights and tokenizer assets retain their original
+licenses; no model weights are distributed in this repository.

@@ -247,6 +247,7 @@
     "ovis2_6_next": "Ovis2_6_NextQModel",
     "phi": "PhiQModel",
     "phi3": "Phi3QModel",
+    "phi3small": "Phi3SmallQModel",
     "phi4mm": "Phi4MMGPTQ",
     "phimoe": "PhiMoEGPTQForCausalLM",
     "plamo3": "Plamo3QModel",
@@ -2782,6 +2783,17 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Phi3SmallQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
     },
