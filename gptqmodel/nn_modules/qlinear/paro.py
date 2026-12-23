@@ -1264,7 +1264,10 @@ class ParoLinear(AwqTorchLinear):
         if self.input_rows(x) == 0:
             # Rotation and AWQ GEMM both require a positive row count; keep the
             # empty batch on the shared shape-preserving path instead.
-            return self.empty_linear_output(x)
+            return self.empty_linear_output(
+                x,
+                operands=(self.scales, self.bias, self.theta, self.channel_scales),
+            )
         # The fused rotation op requires a densely packed operand and rejects
         # a strided `reshape` view (for example `hidden_states[:, -1:, :]`).
         x_flat = x.reshape(-1, x.shape[-1]).contiguous()

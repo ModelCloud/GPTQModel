@@ -103,22 +103,58 @@ Introduced by issue #3984.
 
 ## AWQ Triton GEMM with wide checkpoint scales
 
-The packed AWQ affine tile contains integer differences between codes and
-zero points. Each scheduled K tile stays inside one scale group. On NVIDIA,
-the wide-scale kernel reduces those unscaled integers against the FP16
-activation, applies the original group scale once to the tile result, and
-accumulates the scaled partials in FP64. This keeps the scale and the final
-bias out of the FP16 operands. Schedules requiring an unfused decode use
-the original scale with the shared wide epilogue.
+AWQ Triton computes the activation times the packed affine weight
+`(code - zero) * scale` and adds the checkpoint bias before the output cast.
+The fused kernel reduces each K tile within a single scale group. FP16 input
+with FP16 scales uses the existing tile arithmetic. With BF16 input or wider
+scales, the kernel applies the original scale in FP64 and keeps the scaled
+partials in FP64. A BF16 tile uses an FP64 dot if its unscaled FP32 reduction
+could overflow or its inputs contain subnormals.
+
+The scheduler's dense plan decodes temporary input-row tiles. Wide dense calls
+use FP32 GEMM for ordinary operands and evaluate a range check on the same
+stream. For extreme inputs or scales, the packed FP64 path replaces the
+intermediate product before the bias add. A requested dense plan that cannot
+use the packed repair uses FP64 decoded tiles directly. Wide input gradients
+multiply by each decoded tile's transpose in FP64. Scratch holds at most
+32 MiB of decoded weights or one row if that row alone exceeds the target.
 
 ```mermaid
 flowchart TD
-    A["AwqGEMMTritonLinear.forward"] --> B{"Scale metadata"}
-    B -->|FP16| C["Existing FP16 tile path"]
-    B -->|Wider| D{"Fused NVIDIA schedule?"}
-    D -->|Yes| E["Reduce unscaled codes in FP32"]
-    E --> F["Apply scale and sum tile partials in FP64"]
-    D -->|No| G["Decode original scales and use wide GEMM"]
-    F --> H["Add bias and round to output dtype"]
-    G --> H
+    A["AwqGEMMTritonLinear.forward"] --> B["select_awq_triton_plan"]
+    B -->|Fused| C{"Activation and scales"}
+    B -->|Dense| D["_dense_awq_forward decodes row tiles"]
+    C -->|FP16 pair| E["Existing FP16 tile arithmetic"]
+    C -->|Wide| F["awq_gemm_kernel reduces codes and applies scales in FP64"]
+    F --> G["Add bias and cast to the input dtype"]
+    E --> G
+    D -->|Wide, compatible geometry| H{"awq_dense_range_flag"}
+    D -->|Other wide calls| I["FP64 tiled GEMM"]
+    D -->|FP16 pair| G
+    H -->|Ordinary operands| G
+    H -->|Range risk| J["repair_awq_dense_output recomputes the product"]
+    J --> G
+    I --> G
 ```
+
+### Old and new dispatch
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Plan selection | The module bypassed the scheduler for non-FP16 scales on ROCm. | `AwqGemmTritonFn.forward` selects a plan for every nonempty forward. |
+| Fused math | `awq_gemm_triton` accepted FP16 activations and FP16 or FP32 scales. | Accepts FP16/BF16 activations and FP16/BF16/FP32 scales. Wide tiles use an FP64 epilogue and range-safe FP64 arithmetic when a BF16 unscaled dot requires it. |
+| Dense plan and gradients | The full weight was decoded for GEMM or the input gradient. | `_dense_awq_forward` and `_dense_awq_grad_input` release each decoded row tile after use. A device-side predicate selects range repair on wide dense forwards. |
+| Dtype declaration | The class declared FP16 activation support. | `AwqGEMMTritonLinear` declares FP16 and BF16. BF16 AUTO keeps the portable reader on ROCm. |
+
+### Kernel contract
+
+| Field | Contract |
+| --- | --- |
+| Dispatch | `BACKEND.AWQ_GEMM_TRITON` serves W4 AWQ `FORMAT.GEMM` on CUDA and ROCm. K is a multiple of 32, N is a multiple of 8, and the group size is 32, 64, 128, or K (`-1`). BF16 Triton is opt-in through the explicit backend. The existing FP16 AUTO ranking is retained. |
+| Regimes | Fused decode and dense prefill. The generic plan switches to dense for M above 128. A warmed device-specific plan or explicit schedule can select a different legal tile. A module handles M=0 before launch. MoE expert selection is outside this kernel. |
+| Layout | Contiguous INT32 `qweight[K, N/8]`, INT32 `qzeros[K/G, N/8]`, and FP16, BF16, or FP32 `scales[K/G, N]`. There is no `g_idx` or automatic padding. Output preserves the input batch axes and replaces K with N. |
+| Numerics | FP16/BF16 input and matching output dtype. Bias enters the wide sum once. Wide-path oracle tests compare to FP64 on both runtimes, including overflow, cancellation, and graph replay. |
+| Determinism | The generic scheduler uses one K split under Torch deterministic algorithms. Explicit or legacy split-K plans may sum atomic partials in different orders. |
+| Resources | Fused work uses output-sized accumulation storage. Dense work adds one decoded tile and activation/GEMM scratch. Packed storage is retained across calls. Register and shared-memory use depend on the selected tile. |
+| Runtime | Eager execution and graph capture after warming the exact plan. Range selection stays on the input device's current stream. CPU offload materializes packed tensors before forward. |
+| Selectability | Use `BACKEND.AWQ_GEMM_TRITON` to select this reader or `BACKEND.AWQ_TORCH` for the portable reader. |
