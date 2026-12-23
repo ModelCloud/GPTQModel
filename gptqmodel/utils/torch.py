@@ -1173,7 +1173,13 @@ def release_compile_trace_garbage() -> int:
     return GC.collect()
 
 
-def torch_compile(module: Union[torch.nn.Module, Callable], backend:str ="inductor", mode: str = None, fullgraph=False):
+def torch_compile(
+    module: Union[torch.nn.Module, Callable],
+    backend: str = "inductor",
+    mode: str | None = None,
+    fullgraph: bool = False,
+    dynamic: bool | None = None,
+):
     # requires torch >2.8 for proper torch.compile + Python 3.13.3t (freethreading)
     if has_gil_disabled() and not gte_python_3_13_3():
         log_gil_requirements_for("Torch Compile")
@@ -1196,7 +1202,9 @@ def torch_compile(module: Union[torch.nn.Module, Callable], backend:str ="induct
             torch._dynamo.config.suppress_errors = True
         return module
     try:
-        compiled = torch.compile(module, backend=backend, mode=mode, fullgraph=fullgraph)
+        compiled = torch.compile(
+            module, backend=backend, mode=mode, fullgraph=fullgraph, dynamic=dynamic
+        )
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception as e:
