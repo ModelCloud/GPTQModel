@@ -603,7 +603,7 @@ def _patch_cuda_topology(monkeypatch, *, device_count=2, free_bytes=40 * 1024**3
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _index=0: (free_bytes, 48 * 1024**3))
 
 
-def _capture_quant_model_load(monkeypatch, model_dir, *, single_gpu):
+def _capture_quant_model_load(monkeypatch, model_dir, *, single_gpu, **load_options):
     _patch_cuda_topology(monkeypatch)
 
     captured = {}
@@ -624,7 +624,7 @@ def _capture_quant_model_load(monkeypatch, model_dir, *, single_gpu):
     monkeypatch.setattr(model_test_module.GPTQModel, "load", staticmethod(fake_load))
 
     with pytest.raises(_StopLoad):
-        helper.quantModel(str(model_dir), trust_remote_code=False, dtype="bfloat16")
+        helper.quantModel(str(model_dir), trust_remote_code=False, dtype="bfloat16", **load_options)
     return captured
 
 
@@ -661,7 +661,19 @@ def test_quant_model_keeps_multi_gpu_when_single_gpu_disabled(monkeypatch, tmp_p
     assert captured["quantize_config"].compute_device_filter is None
 
 
-def _run_eval_model_args(monkeypatch, model_dir, *, single_gpu):
+@pytest.mark.parametrize("option", ["placement", "device"])
+def test_quant_model_preserves_explicit_placement(monkeypatch, option):
+    captured = _capture_quant_model_load(
+        monkeypatch, "unused-model", single_gpu=True, **{option: "cuda:1"}
+    )
+
+    assert captured[option] == "cuda:1"
+    assert captured["quantize_config"].compute_device_filter is None
+    if option == "device":
+        assert "placement" not in captured
+
+
+def _run_eval_model_args(monkeypatch, model_dir, *, single_gpu, **model_args):
     captured = {}
 
     class _Harness(ModelTest):
@@ -684,7 +696,7 @@ def _run_eval_model_args(monkeypatch, model_dir, *, single_gpu):
     monkeypatch.setattr(harness, "_normalize_task_list", lambda: ["arc_challenge"])
     monkeypatch.setattr(harness, "_current_load_backend", lambda: SimpleNamespace(name="AUTO"))
 
-    harness.evaluate_model(str(model_dir), extra_args={"device": "cuda"})
+    harness.evaluate_model(str(model_dir), extra_args={"device": "cuda", **model_args})
     return captured["model_args"]
 
 
@@ -710,3 +722,11 @@ def test_eval_model_args_keep_cuda_sharding_when_checkpoint_does_not_fit(monkeyp
     model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=True)
 
     assert model_args["device"] == "cuda"
+
+
+def test_eval_model_args_preserve_explicit_device_map(monkeypatch, tmp_path):
+    model_dir = _write_sparse_checkpoint(tmp_path, 1 * 1024**3)
+    model_args = _run_eval_model_args(monkeypatch, model_dir, single_gpu=True, device_map="auto")
+
+    assert model_args["device"] == "cuda"
+    assert model_args["device_map"] == "auto"

@@ -71,6 +71,7 @@ class TestLlama3_2DynamicSkipLayerReplay(ModelTest):
                 "dtype": "bfloat16",
                 "attn_implementation": resolve_attn_implementation(),
                 "device": "cuda",
+                "max_batch_tokens": 2048,
             },
             "evalution_suite_kwargs": {
                 "batch_size": 24,

@@ -1851,16 +1851,12 @@ class ModelTest(unittest.TestCase):
             # below the continuous-batching cache budget used during
             # evaluation, so keep small models on one device end to end.
             quantize_config.compute_device_filter = _first_cuda_device_filter
-        load_kwargs = dict(
-            trust_remote_code=trust_remote_code,
-            dtype=dtype,
-            placement=(
-                "cpu"
-                if self.LOAD_BACKEND == torch_fused_backend
-                else ("cuda:0" if pin_single_gpu else "accel")
-            ),
-            **args,
-        )
+        load_kwargs = dict(trust_remote_code=trust_remote_code, dtype=dtype, **args)
+        if "placement" not in load_kwargs and "device" not in load_kwargs:
+            if self.LOAD_BACKEND == torch_fused_backend:
+                load_kwargs["placement"] = "cpu"
+            else:
+                load_kwargs["placement"] = "cuda:0" if pin_single_gpu else "accel"
         # A pre-quantized checkpoint carries its own quantization settings and
         # rejects a caller config by design. Probe the checkpoint metadata
         # before loading so ``quantize_config`` is never passed for it; the
@@ -2104,9 +2100,11 @@ class ModelTest(unittest.TestCase):
             # an earlier call on this instance.
             _oom_retries_left = int(self.EVAL_OOM_MAX_RETRIES)
             self._eval_batch_size_overrides = {}
-            self._last_eval_batch_size = None
-            self._last_eval_task_name = None
+            self._eval_max_batch_tokens_overrides = {}
 
+        last_batch = None
+        last_max_batch_tokens = None
+        failing_task = None
         try:
             task_names = self._normalize_task_list()
             aggregated_results = {}
@@ -2141,7 +2139,8 @@ class ModelTest(unittest.TestCase):
                     # into sampling or an engine backend introduces RNG-sensitive paths.
                     task_model_args.setdefault("seed", RAND_SEED)
                     task_suite_kwargs = dict(suite_kwargs_lookup.get(normalized_name, {}) or {})
-                    task_batch_size = (getattr(self, "_eval_batch_size_overrides", None) or {}).get(normalized_name)
+                    batch_size_override = self._eval_batch_size_overrides.get(normalized_name)
+                    task_batch_size = batch_size_override
                     if task_batch_size is None:
                         task_batch_size = eval_batch_size_lookup.get(normalized_name)
                     if task_batch_size is None:
@@ -2161,6 +2160,8 @@ class ModelTest(unittest.TestCase):
                     if (
                         self.EVAL_SINGLE_GPU
                         and task_model_args.get("device") == "cuda"
+                        and task_model_args.get("device_map") is None
+                        and task_model_args.get("placement") is None
                         and _checkpoint_fits_single_gpu(
                             eval_target,
                             memory_factor=_SINGLE_GPU_EVAL_MEMORY_FACTOR,
@@ -2175,8 +2176,21 @@ class ModelTest(unittest.TestCase):
                         model_args=task_model_args,
                         suite_kwargs=task_suite_kwargs,
                     )
-                    self._last_eval_batch_size = resolved_batch_size
-                    self._last_eval_task_name = normalized_name
+                    suite_batch_size = task_suite_kwargs.get("batch_size")
+                    last_batch = resolved_batch_size
+                    if suite_batch_size is not None:
+                        last_batch = min(int(suite_batch_size), int(resolved_batch_size))
+                        if batch_size_override is not None:
+                            task_suite_kwargs["batch_size"] = last_batch
+
+                    # The paged cache sizes its static buffers from this token
+                    # budget independently of the number of requests in a batch.
+                    if normalized_name in self._eval_max_batch_tokens_overrides:
+                        task_model_args["max_batch_tokens"] = self._eval_max_batch_tokens_overrides[normalized_name]
+                    last_max_batch_tokens = (
+                        task_model_args.get("max_batch_tokens") if isinstance(eval_target, str) else None
+                    )
+                    failing_task = normalized_name
 
                     results = evaluate(
                         model_or_id_or_path=eval_target,
@@ -2207,61 +2221,52 @@ class ModelTest(unittest.TestCase):
 
                 self._cleanup_quantized_model(model, enabled=delete_quantized_model)
                 return aggregated_results
-        except BaseException as e:
-            if _is_eval_oom_error(e):
-                # The auto chooser can already return a value below the old
-                # fixed retry size, so halve whatever was actually attempted
-                # instead of jumping to 8 and possibly increasing the batch.
-                last_batch = getattr(self, "_last_eval_batch_size", None)
-                old_batch = self.EVAL_BATCH_SIZE if last_batch is None else last_batch
-                if last_batch is not None:
-                    next_batch = int(last_batch) // 2
-                    if self.EVAL_BATCH_SIZE != "auto":
-                        self.MODEL_MAX_LEN = max(1024, self.MODEL_MAX_LEN - 1024)
-                elif self.EVAL_BATCH_SIZE == "auto":
-                    next_batch = 8
-                else:
-                    next_batch = int(int(self.EVAL_BATCH_SIZE) / 2)
-                    self.MODEL_MAX_LEN = max(1024, self.MODEL_MAX_LEN - 1024)
+        except RuntimeError as exc:
+            if not _is_eval_oom_error(exc):
+                raise
 
-                # A retry must strictly shrink the batch that just OOMed. When a
-                # task pins `evalution_batch_size` to "auto", re-resolving it
-                # would return the same size and the recursion would never end
-                # (#4536). Also cap the number of retries so a task that OOMs at
-                # every size fails with a clear message instead of recursing.
-                no_progress = last_batch is not None and next_batch >= int(last_batch)
-                if next_batch <= 0 or no_progress or _oom_retries_left <= 0:
-                    self.EVAL_BATCH_SIZE = str(max(0, next_batch))
-                    print(
-                        f"batch {old_batch} OOM; eval batch size cannot be reduced further "
-                        f"(next={max(0, next_batch)}, retries_left={max(0, _oom_retries_left)}), giving up"
-                    )
-                    raise
-
-                # The halved size must win over a per-task batch config (which
-                # may be "auto") on the next attempt, so record it for the task
-                # that just failed.
-                failing_task = getattr(self, "_last_eval_task_name", None)
-                if failing_task is not None:
-                    overrides = getattr(self, "_eval_batch_size_overrides", None)
-                    if overrides is None:
-                        overrides = {}
-                        self._eval_batch_size_overrides = overrides
-                    overrides[failing_task] = next_batch
-
-                self.EVAL_BATCH_SIZE = str(next_batch)
-
-                print(f"batch {old_batch} OOM, retrying with batch {self.EVAL_BATCH_SIZE}")
-
-                results = self.evaluate_model(model=model,
-                                       trust_remote_code=trust_remote_code,
-                                       delete_quantized_model=delete_quantized_model,
-                                       extra_args=extra_args,
-                                       _oom_retries_left=_oom_retries_left - 1)
-                print(f"set batch size to {self.EVAL_BATCH_SIZE}, passed")
-                return results
+            # Record the last attempted batch so task-specific options cannot
+            # restore the original batch on the next attempt.
+            old_batch = self.EVAL_BATCH_SIZE if last_batch is None else last_batch
+            if last_batch is None and self.EVAL_BATCH_SIZE == "auto":
+                next_batch = 8
             else:
-                raise e
+                next_batch = int(old_batch) // 2
+            if self.EVAL_BATCH_SIZE != "auto":
+                self.MODEL_MAX_LEN = max(1024, self.MODEL_MAX_LEN - 1024)
+
+            next_max_batch_tokens = None
+            if last_max_batch_tokens is not None and last_max_batch_tokens > 1:
+                next_max_batch_tokens = last_max_batch_tokens // 2
+                next_batch = max(1, next_batch)
+
+            if next_batch <= 0 or _oom_retries_left <= 0:
+                self.EVAL_BATCH_SIZE = str(max(0, next_batch))
+                print(
+                    f"batch {old_batch} OOM; eval batch size cannot be reduced further "
+                    f"(next={max(0, next_batch)}, retries_left={max(0, _oom_retries_left)}), giving up"
+                )
+                raise
+
+            if failing_task is not None:
+                self._eval_batch_size_overrides[failing_task] = next_batch
+                if next_max_batch_tokens is not None:
+                    self._eval_max_batch_tokens_overrides[failing_task] = next_max_batch_tokens
+
+            self.EVAL_BATCH_SIZE = str(next_batch)
+            print(f"batch {old_batch} OOM, retrying with batch {self.EVAL_BATCH_SIZE}")
+
+        # Exit the exception handler before retrying so the old traceback cannot
+        # hold the failed session and its buffers alive through the next attempt.
+        results = self.evaluate_model(
+            model=model,
+            trust_remote_code=trust_remote_code,
+            delete_quantized_model=delete_quantized_model,
+            extra_args=extra_args,
+            _oom_retries_left=_oom_retries_left - 1,
+        )
+        print(f"set batch size to {self.EVAL_BATCH_SIZE}, passed")
+        return results
 
     def calculatorPer(self, task_name, metric_name, value, expected):
         diff_pct = (value / expected) * 100
