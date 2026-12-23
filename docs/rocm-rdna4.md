@@ -601,8 +601,8 @@ table is FP16-only because only the FP16 tiles were measured; `_builtin_plan`
 enforces the dtype triple, so a BF16 activation or BF16/FP32 scale call keeps
 the generic plan. The kernel accepts FP16 and BF16 activations and FP16, BF16
 or FP32 scales; a BF16 activation or wide scale widens to FP32 and accumulates
-its scaled partials in FP64. An unfused dense plan decodes bounded 32 MiB
-input-row tiles instead of materializing the full layer. Independently checked
+its scaled partials in FP64. Use `BACKEND.AWQ_GEMM_TRITON` to opt in to BF16.
+The dense plan uses [temporary row tiles and a range-safe reduction](fp8-dequant-scaling.md#awq-triton-gemm-with-wide-checkpoint-scales). Independently checked
 against an FP64 Torch oracle that unpacks the packed
 `qweight`/`qzeros` itself: max relative error 3.8e-04..4.6e-04 (budget 2e-3),
 output dtype preserved, repeated forwards bit-identical, and no dense

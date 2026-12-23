@@ -16,18 +16,20 @@ import torch
 
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear.gemm_awq_triton import AwqGEMMTritonLinear
+from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization import FORMAT, METHOD
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.importer import clear_validation_cache, select_quant_linear
 
 
+HAS_ACCELERATOR = torch.cuda.is_available()
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(),
+    not HAS_ACCELERATOR,
     reason="AWQ Triton GEMM requires a CUDA or ROCm accelerator",
 )
 
 IS_ROCM = torch.version.hip is not None
-_DEVICE = torch.device("cuda", torch.cuda.current_device())
+_DEVICE = torch.device("cuda", torch.cuda.current_device() if HAS_ACCELERATOR else None)
 _DEVICE_FAMILY = DEVICE.ROCM if IS_ROCM else DEVICE.CUDA
 
 # The classic AWQ INT4 lane order; the oracle and the packed fixture below
@@ -167,25 +169,29 @@ def test_awq_triton_declares_and_validates_bfloat16():
 
 
 @pytest.mark.skipif(not IS_ROCM, reason="ROCm AUTO selection regression")
-def test_rocm_auto_selects_awq_triton_for_bfloat16():
-    for dtype in (torch.float16, torch.bfloat16):
-        clear_validation_cache()
-        selected = select_quant_linear(
-            bits=4,
-            group_size=128,
-            desc_act=False,
-            sym=True,
-            device=DEVICE.ROCM,
-            backend=BACKEND.AUTO,
-            format=FORMAT.GEMM,
-            quant_method=METHOD.AWQ,
-            dtype=dtype,
-            in_features=4096,
-            out_features=4096,
-        )
-        assert selected is AwqGEMMTritonLinear, (
-            f"AUTO selected {selected.__name__} for {dtype} on ROCm"
-        )
+@pytest.mark.parametrize("dtype,backend,expected", [
+    (torch.float16, BACKEND.AUTO, AwqGEMMTritonLinear),
+    (torch.bfloat16, BACKEND.AUTO, AwqTorchLinear),
+    (torch.bfloat16, BACKEND.AWQ_GEMM_TRITON, AwqGEMMTritonLinear),
+])
+def test_rocm_awq_triton_bfloat16_is_opt_in(dtype, backend, expected):
+    clear_validation_cache()
+    selected = select_quant_linear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        device=DEVICE.ROCM,
+        backend=backend,
+        format=FORMAT.GEMM,
+        quant_method=METHOD.AWQ,
+        dtype=dtype,
+        in_features=4096,
+        out_features=4096,
+    )
+    assert selected is expected, (
+        f"{backend} selected {selected.__name__} for {dtype} on ROCm"
+    )
 
 
 @pytest.mark.parametrize("rows", [1, 16, 129])
@@ -329,8 +335,8 @@ def test_awq_triton_large_layer_peak_memory_is_bounded(rows, act_dtype, scale_dt
     _assert_within_ulp(actual, expected)
 
 
-@pytest.mark.skipif(not IS_ROCM, reason="ROCm BF16 AUTO decode regression")
-def test_rocm_auto_bfloat16_decode_peak_memory_is_bounded():
+@pytest.mark.skipif(not IS_ROCM, reason="ROCm BF16 Triton decode regression")
+def test_rocm_explicit_bfloat16_decode_peak_memory_is_bounded():
     in_features, out_features, group_size = 4096, 4096, 128
     clear_validation_cache()
     selected = select_quant_linear(
@@ -339,14 +345,14 @@ def test_rocm_auto_bfloat16_decode_peak_memory_is_bounded():
         desc_act=False,
         sym=True,
         device=DEVICE.ROCM,
-        backend=BACKEND.AUTO,
+        backend=BACKEND.AWQ_GEMM_TRITON,
         format=FORMAT.GEMM,
         quant_method=METHOD.AWQ,
         dtype=torch.bfloat16,
         in_features=in_features,
         out_features=out_features,
     )
-    assert selected is AwqGEMMTritonLinear, f"AUTO selected {selected.__name__}"
+    assert selected is AwqGEMMTritonLinear, f"Explicit Triton selected {selected.__name__}"
 
     _, _, scales, qweight, qzeros = _fixture(
         in_features=in_features,
@@ -485,3 +491,188 @@ def test_awq_triton_multichunk_dense_matches_oracle(act_dtype, scale_dtype):
 
     assert actual.dtype == act_dtype
     _assert_within_ulp(actual, expected)
+
+
+@pytest.mark.parametrize("act_dtype,scale_dtype", [
+    (torch.float16, torch.bfloat16),
+    (torch.bfloat16, torch.float16),
+    (torch.bfloat16, torch.float32),
+])
+def test_awq_triton_wide_input_gradient(act_dtype, scale_dtype):
+    k, n, group = 64, 24, 32
+    codes, zeros, scales, qweight, qzeros = _fixture(
+        in_features=k, out_features=n, group_size=group,
+        scale_dtype=scale_dtype, device=_DEVICE,
+    )
+    bias = torch.zeros(n, device=_DEVICE, dtype=torch.float32)
+    module = _module(
+        in_features=k, out_features=n, group_size=group, qweight=qweight,
+        qzeros=qzeros, scales=scales, bias=bias,
+    )
+    module.bias.requires_grad_(True)
+    x = torch.ones(2, 3, k, device=_DEVICE, dtype=act_dtype, requires_grad=True)
+    grad = torch.arange(n, device=_DEVICE, dtype=act_dtype).expand(2, 3, n)
+    module(x).backward(grad)
+
+    weight = _oracle_weight(codes, zeros, scales, group)
+    expected = grad.double() @ weight.T
+    torch.testing.assert_close(x.grad, expected.to(act_dtype), rtol=0, atol=0)
+    torch.testing.assert_close(module.bias.grad, grad.float().sum((0, 1)), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("path", ["fused", "dense"])
+def test_awq_triton_bf16_range_before_scale_and_bias(path):
+    from gptqmodel.quantization.awq.modules.triton.scheduler import AwqTritonPlan
+
+    k, n, group = 64, 24, 32
+    codes = torch.zeros(k, n, dtype=torch.int32, device=_DEVICE)
+    codes[0, :8] = 15
+    codes[0, 8:16] = 8
+    codes[1, 16:] = 1
+    zeros = torch.zeros(k // group, n, dtype=torch.int32, device=_DEVICE)
+    scales = torch.ones_like(zeros, dtype=torch.float16)
+    scales[:, :8] = 2**-10
+    scales[:, 8:16] = 0.25
+    bias = torch.zeros(n, dtype=torch.float32, device=_DEVICE)
+    bias[8:16] = -(2.0**127)
+    module = _module(
+        in_features=k, out_features=n, group_size=group,
+        qweight=_pack_codes(codes), qzeros=_pack_codes(zeros), scales=scales, bias=bias,
+    )
+    module.awq_triton_schedule = AwqTritonPlan(path, split_k_iters=1)
+    x = torch.zeros(2, k, device=_DEVICE, dtype=torch.bfloat16)
+    x[0, 0] = 2.0**127
+    x[0, 1] = 1
+    x[1, :2] = 2
+    expected = x.double() @ _oracle_weight(codes, zeros, scales, group) + bias.double()
+    torch.testing.assert_close(module(x), expected.bfloat16(), rtol=0, atol=0)
+
+
+def test_awq_triton_dense_bf16_preserves_fp16_scale_bits():
+    from gptqmodel.quantization.awq.modules.triton.scheduler import AwqTritonPlan
+
+    k, n, group = 64, 24, 32
+    codes = torch.ones(k, n, dtype=torch.int32, device=_DEVICE)
+    zeros = torch.zeros(k // group, n, dtype=torch.int32, device=_DEVICE)
+    scales = torch.ones_like(zeros, dtype=torch.float16)
+    scales[0] = 1 + 2**-10
+    module = _module(
+        in_features=k, out_features=n, group_size=group,
+        qweight=_pack_codes(codes), qzeros=_pack_codes(zeros), scales=scales,
+    )
+    module.awq_triton_schedule = AwqTritonPlan("dense")
+    x = torch.zeros(1, k, device=_DEVICE, dtype=torch.bfloat16)
+    x[0, 0], x[0, group] = 1, -1
+    expected = x.double() @ _oracle_weight(codes, zeros, scales, group)
+    torch.testing.assert_close(module(x), expected.bfloat16(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("path", ["fused", "dense"])
+def test_awq_triton_bf16_graph_replay_rechecks_range(path):
+    from gptqmodel.quantization.awq.modules.triton.scheduler import AwqTritonPlan
+
+    k, n, group = 64, 24, 32
+    codes, zeros, scales, qweight, qzeros = _fixture(
+        in_features=k, out_features=n, group_size=group,
+        scale_dtype=torch.float32, device=_DEVICE, uniform_codes=(8, 0),
+        scale_range=(0.25, 0.25),
+    )
+    module = _module(
+        in_features=k, out_features=n, group_size=group, qweight=qweight,
+        qzeros=qzeros, scales=scales,
+    )
+    module.awq_triton_schedule = AwqTritonPlan(path, split_k_iters=1)
+    x = torch.zeros(2, k, device=_DEVICE, dtype=torch.bfloat16)
+    x[0, 0] = 1
+    weight = _oracle_weight(codes, zeros, scales, group)
+    with torch.inference_mode():
+        torch.testing.assert_close(module(x), (x.double() @ weight).bfloat16(), rtol=0, atol=0)
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            captured = module(x)
+
+        # The same graph must switch to the wide arithmetic when its static
+        # input buffer receives an extreme value after the initial capture.
+        x[0, 0] = 2.0**125
+        graph.replay()
+        torch.testing.assert_close(captured, (x.double() @ weight).bfloat16(), rtol=0, atol=0)
+        x[0, 0] = 2
+        graph.replay()
+        torch.testing.assert_close(captured, (x.double() @ weight).bfloat16(), rtol=0, atol=0)
+
+
+def test_awq_triton_dense_single_group_respects_tile_budget(monkeypatch):
+    from gptqmodel.nn_modules.qlinear import gemm_awq_triton
+    from gptqmodel.quantization.awq.modules.triton import gemm
+    from gptqmodel.quantization.awq.modules.triton.scheduler import AwqTritonPlan
+
+    k, n = 96, 24
+    codes, zeros, scales, qweight, qzeros = _fixture(
+        in_features=k, out_features=n, group_size=k,
+        scale_dtype=torch.float16, device=_DEVICE,
+    )
+    module = _module(
+        in_features=k, out_features=n, group_size=-1, qweight=qweight,
+        qzeros=qzeros, scales=scales,
+    )
+    module.awq_triton_schedule = AwqTritonPlan("dense")
+    budget_rows = 40
+    budget = budget_rows * n * torch.float32.itemsize
+    monkeypatch.setattr(gemm_awq_triton, "_AWQ_DENSE_TILE_BYTES", budget)
+    original_decode = gemm.awq_dequantize_triton
+    decoded_rows = []
+
+    def track_decode(*args, **kwargs):
+        weight = original_decode(*args, **kwargs)
+        decoded_rows.append(weight.shape[0])
+        assert weight.nbytes <= budget
+        return weight
+
+    monkeypatch.setattr(gemm, "awq_dequantize_triton", track_decode)
+    x = torch.ones(1, k, device=_DEVICE, dtype=torch.bfloat16)
+    expected = x.double() @ _oracle_weight(codes, zeros, scales, k)
+    torch.testing.assert_close(module(x), expected.bfloat16(), rtol=0, atol=0)
+    assert decoded_rows == [40, 40, 16]
+
+
+@pytest.mark.parametrize("path", ["fused", "dense"])
+def test_awq_triton_fp32_scale_decode_overflow(path):
+    from gptqmodel.quantization.awq.modules.triton.scheduler import AwqTritonPlan
+
+    k, n, group = 64, 24, 32
+    codes = torch.full((k, n), 8, dtype=torch.int32, device=_DEVICE)
+    zeros = torch.zeros(k // group, n, dtype=torch.int32, device=_DEVICE)
+    scales = torch.ones_like(zeros, dtype=torch.float32)
+    scales[0, :8] = 2.0**127
+    module = _module(
+        in_features=k, out_features=n, group_size=group,
+        qweight=_pack_codes(codes), qzeros=_pack_codes(zeros), scales=scales,
+    )
+    module.awq_triton_schedule = AwqTritonPlan(path, split_k_iters=1)
+    x = torch.zeros(3, k, device=_DEVICE, dtype=torch.bfloat16)
+    x[0, 0] = 2.0**-12
+    x[2, 0] = 2.0**-133
+    expected = x.double() @ _oracle_weight(codes, zeros, scales, group)
+    torch.testing.assert_close(module(x), expected.bfloat16(), rtol=0, atol=0)
+
+
+def test_awq_triton_bf16_empty_bias_gradient_and_width():
+    k, n, group = 64, 24, 32
+    _, _, scales, qweight, qzeros = _fixture(
+        in_features=k, out_features=n, group_size=group,
+        scale_dtype=torch.bfloat16, device=_DEVICE,
+    )
+    module = _module(
+        in_features=k, out_features=n, group_size=group,
+        qweight=qweight, qzeros=qzeros, scales=scales, bias=scales[0],
+    )
+    module.bias.requires_grad_(True)
+    empty = torch.empty(2, 0, k, device=_DEVICE, dtype=torch.bfloat16)
+    output = module(empty)
+    assert output.shape == (2, 0, n) and output.dtype == empty.dtype
+    output.sum().backward()
+    torch.testing.assert_close(module.bias.grad, torch.zeros_like(module.bias), rtol=0, atol=0)
+
+    with pytest.raises(ValueError, match="qweight.shape"):
+        module(empty[..., :-1])

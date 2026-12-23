@@ -708,7 +708,7 @@ def test_auto_keeps_the_native_optimized_kernel(family, method, fmt, dtype, reco
         (DEVICE.CUDA, METHOD.GPTQ): ("MarlinLinear", "MarlinLinear"),
         (DEVICE.CUDA, METHOD.AWQ): ("AwqMarlinLinear", "AwqMarlinLinear"),
         (DEVICE.ROCM, METHOD.GPTQ): ("TorchLinear", "TorchLinear"),
-        (DEVICE.ROCM, METHOD.AWQ): ("AwqGEMMTritonLinear", "AwqGEMMTritonLinear"),
+        (DEVICE.ROCM, METHOD.AWQ): ("AwqGEMMTritonLinear", "AwqTorchLinear"),
     }[family, method][dtype == torch.bfloat16]
     # AVX512-BF16 is hardware-specific; AUTO must preserve its native selection when available.
     assert selected.__name__ == expected

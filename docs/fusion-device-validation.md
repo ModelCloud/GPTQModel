@@ -83,11 +83,9 @@ native contracts, not substitutes for symmetric INT4/g128.
 
 Portable AWQ GQA QKV is an explicit rejection case; gate/up and MHA QKV are
 qualified. AWQ fast kernels declare FP16 only and CPU AVX512 declares BF16 only; AWQ
-Triton accepts FP16 and BF16 activations with FP16/BF16/FP32 scales. The ROCm
-AWQ BF16 row records the updated AUTO class; its projection oracle and
-invalidation checks live in `tests/kernels/test_awq_bf16_wide_10600.py` and
-`tests/module_tree/test_fusion_kernel_backends.py`, while the older full-model
-metrics in that row were measured on `AwqTorchLinear`. ExLlamaV2 requires canonical input order; W4AFP8 encoded activation
+Triton accepts FP16 and BF16 activations with FP16/BF16/FP32 scales. Use
+`BACKEND.AWQ_GEMM_TRITON` to opt in to BF16 Triton. The ROCm BF16 AUTO row
+reports `AwqTorchLinear` full-model measurements. ExLlamaV2 requires canonical input order; W4AFP8 encoded activation
 streams remain ineligible. Those limits are not skipped positive qualifications.
 
 ## Shape, workspace, descriptor and storage contracts
@@ -134,7 +132,7 @@ than correctness.
 | cuda | GPTQ | bfloat16 | `MarlinLinear` | 32 | 0.265625 | 0.0173433311 | 0 | 0 |
 | cuda | AWQ | float16 | `AwqMarlinLinear` | 32 | 0.0361328125 | 0.00252606976 | 0 | 0 |
 | cuda | GPTQ | float16 | `MarlinLinear` | 32 | 0.02734375 | 0.00217597047 | 0 | 0 |
-| rocm | AWQ | bfloat16 | `AwqGEMMTritonLinear` | 16 | — | — | — | — |
+| rocm | AWQ | bfloat16 | `AwqTorchLinear` | 16 | 0 | 0 | 0 | 0 |
 | rocm | GPTQ | bfloat16 | `TorchLinear` | 32 | 0 | 0 | 0 | 0 |
 | rocm | AWQ | float16 | `AwqGEMMTritonLinear` | 32 | 0.056640625 | 0.00340095116 | 0.0375976562 | 0.044921875 |
 | rocm | GPTQ | float16 | `TorchLinear` | 32 | 0 | 0 | 0 | 0 |

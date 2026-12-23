@@ -13,7 +13,7 @@ from ...models._const import DEVICE, PLATFORM
 from ...nn_modules.qlinear import AWQuantLinear, empty_linear_output, input_rows
 from ...nn_modules.qlinear._numerics import (
     fp32_bias_operand,
-    linear_wide_bias,
+    fp32_epilogue_context,
     matmul_fp32_reduce,
 )
 from ...quantization import FORMAT, METHOD
@@ -48,138 +48,102 @@ def _cuda_graph_capturing(device: torch.device) -> bool:
 _AWQ_DENSE_TILE_BYTES = 32 * 1024 * 1024
 
 
-def _dense_chunk_rows(
-    in_features: int, out_features: int, group_size: int | None, element_bytes: int
-) -> tuple[int, int]:
-    """Return a group-aligned input-row chunk and the effective group size.
-
-    The decoded weight tile is ``chunk_rows * out_features * element_bytes``.
-    Chunks are aligned to whole quantization groups so per-group scales and
-    zeros stay contiguous and the Triton decoder sees a valid group size.
-    """
-
-    group = (
-        in_features
-        if group_size is None or int(group_size) <= 0
-        else min(int(group_size), in_features)
-    )
-    budget_rows = _AWQ_DENSE_TILE_BYTES // max(out_features * element_bytes, 1)
+def _dense_chunk_rows(in_features, out_features, group, element_bytes):
+    budget_rows = max(1, _AWQ_DENSE_TILE_BYTES // (out_features * element_bytes))
     if budget_rows >= in_features:
-        return in_features, group
-    rows = max(group, (budget_rows // group) * group)
-    return min(rows, in_features), group
+        return in_features
+    if budget_rows >= group:
+        return (budget_rows // group) * group
+    # A single group can exceed the budget. Each such slice uses only that
+    # group's scale and zero point. Multi-group AWQ group sizes are powers of 2.
+    return budget_rows if group == in_features else 1 << (budget_rows.bit_length() - 1)
 
 
-def _dense_awq_forward(x_2d, qweight, qzeros, scales, bias, w_bit, group_size):
-    """Dequantize-to-GEMM fallback with a bounded input-row tile.
-
-    The legacy dense plan is kept for its scheduling contract, but it no
-    longer materializes the whole layer weight. Each chunk decodes only
-    ``[chunk_rows, N]`` and accumulates into one wide output, so the
-    transient weight footprint stays within ``_AWQ_DENSE_TILE_BYTES``
-    regardless of M or the layer shape.
-    """
-
+def _decode_awq_tile(qweight, qzeros, scales, start, stop, group, dtype):
     from ...quantization.awq.modules.triton.gemm import awq_dequantize_triton
 
-    rows, in_features = x_2d.shape
-    out_features = scales.shape[-1]
-    fast_half = scales.dtype == torch.float16 and x_2d.dtype in (
-        torch.float16,
-        torch.bfloat16,
+    groups = slice(start // group, (stop + group - 1) // group)
+    return awq_dequantize_triton(
+        qweight[start:stop], scales[groups], qzeros[groups], output_dtype=dtype
     )
-    chunk_rows, group = _dense_chunk_rows(
-        in_features,
-        out_features,
-        group_size,
-        2 if fast_half else 4,
+
+
+def _dense_awq_forward(x, qweight, qzeros, scales, bias, group):
+    """Decode one input-row tile at a time and add bias before rounding."""
+
+    rows, in_features = x.shape
+    out_features = scales.shape[1]
+    fast_half = x.dtype == scales.dtype == torch.float16
+    # The repair's 32-row K tile may not straddle a quantization group.
+    bias_addend = None if bias is None else fp32_bias_operand(bias, x.device)
+    can_repair = (
+        not fast_half
+        and group % 32 == 0
+        and (bias_addend is None or (bias_addend.shape == (out_features,) and bias_addend.dtype != torch.float64))
+        and max(x.numel(), rows * out_features, qweight.numel(), scales.numel()) < 2**31
     )
-    if chunk_rows >= in_features:
-        if fast_half:
-            if x_2d.dtype == torch.bfloat16:
-                weight = awq_dequantize_triton(
-                    qweight, scales, qzeros, output_dtype=torch.bfloat16
-                )
+    if fast_half:
+        decode_dtype = torch.float16
+    else:
+        decode_dtype = torch.float32 if can_repair else torch.float64
+    compute_dtype = torch.promote_types(decode_dtype, torch.float32)
+    if can_repair:
+        from ...quantization.awq.modules.triton.gemm import awq_dense_range_flag
+
+        range_flag = awq_dense_range_flag(x, scales)
+    if fast_half and bias_addend is not None:
+        compute_dtype = torch.promote_types(compute_dtype, bias_addend.dtype)
+    chunk_rows = _dense_chunk_rows(
+        in_features, out_features, group, decode_dtype.itemsize
+    )
+
+    if fast_half and chunk_rows == in_features:
+        weight = _decode_awq_tile(qweight, qzeros, scales, 0, in_features, group, decode_dtype)
+        if bias is not None:
+            return matmul_fp32_reduce(x, weight, bias)
+        with fp32_epilogue_context(x.device.type):
+            return torch.mm(x, weight)
+
+    out = torch.zeros((rows, out_features), dtype=compute_dtype, device=x.device)
+    with fp32_epilogue_context(x.device.type):
+        for start in range(0, in_features, chunk_rows):
+            stop = min(start + chunk_rows, in_features)
+            weight = _decode_awq_tile(qweight, qzeros, scales, start, stop, group, decode_dtype)
+            x_chunk = x[:, start:stop]
+            if fast_half and compute_dtype == torch.float32:
+                out.add_(torch.mm(x_chunk, weight, out_dtype=torch.float32))
             else:
-                weight = awq_dequantize_triton(qweight, scales, qzeros)
-            if bias is None:
-                return torch.matmul(x_2d, weight)
-            return matmul_fp32_reduce(x_2d, weight, bias)
-        # Non-FP16 scales or a wide decode keep the stored scale precision:
-        # decode in FP32 and round once after the wide bias epilogue.
-        weight = awq_dequantize_triton(
-            qweight, scales, qzeros, output_dtype=torch.float32
-        )
-        return linear_wide_bias(x_2d, weight.t(), bias)
+                out.addmm_(x_chunk.to(compute_dtype), weight.to(compute_dtype))
+            del weight
+    if can_repair:
+        from ...quantization.awq.modules.triton.gemm import repair_awq_dense_output
 
-    compute_dtype = torch.promote_types(x_2d.dtype, torch.float32)
-    if not fast_half:
-        compute_dtype = torch.promote_types(compute_dtype, scales.dtype)
-    if bias is not None:
-        compute_dtype = torch.promote_types(compute_dtype, bias.dtype)
-    out = torch.zeros(
-        (rows, out_features), dtype=compute_dtype, device=x_2d.device
-    )
-    for start in range(0, in_features, chunk_rows):
-        stop = min(start + chunk_rows, in_features)
-        group_start, group_stop = start // group, stop // group
-        qweight_chunk = qweight[start:stop].contiguous()
-        qzeros_chunk = qzeros[group_start:group_stop].contiguous()
-        scales_chunk = scales[group_start:group_stop].contiguous()
-        x_chunk = x_2d[:, start:stop]
-        if fast_half:
-            if x_2d.dtype == torch.bfloat16:
-                weight_chunk = awq_dequantize_triton(
-                    qweight_chunk,
-                    scales_chunk,
-                    qzeros_chunk,
-                    output_dtype=torch.bfloat16,
-                )
-            else:
-                weight_chunk = awq_dequantize_triton(
-                    qweight_chunk, scales_chunk, qzeros_chunk
-                )
-            partial = torch.mm(x_chunk, weight_chunk, out_dtype=torch.float32)
-            out.add_(partial)
-        else:
-            weight_chunk = awq_dequantize_triton(
-                qweight_chunk,
-                scales_chunk,
-                qzeros_chunk,
-                output_dtype=torch.float32,
-            )
-            out.addmm_(x_chunk.to(compute_dtype), weight_chunk.to(compute_dtype))
-    if bias is not None:
-        out.add_(fp32_bias_operand(bias, device=x_2d.device))
-    return out.to(x_2d.dtype)
+        return repair_awq_dense_output(x, qweight, scales, qzeros, group, out, range_flag, bias_addend)
+    if bias_addend is not None:
+        out.add_(bias_addend)
+    return out.to(x.dtype)
 
 
-def _dense_awq_grad_input(grad_output_2d, qweight, qzeros, scales, w_bit, group_size):
-    """Input gradient for the non-fused plan without materializing the layer."""
+def _dense_awq_grad_input(grad_output, qweight, qzeros, scales):
+    """Multiply [M, N] by the transpose of each decoded [tile_K, N] tile."""
 
-    from ...quantization.awq.modules.triton.gemm import awq_dequantize_triton
-
-    rows, out_features = grad_output_2d.shape
+    rows, out_features = grad_output.shape
     in_features = qweight.shape[0]
-    chunk_rows, group = _dense_chunk_rows(
-        in_features, out_features, group_size, 4
+    group = in_features // scales.shape[0]
+    fast_half = grad_output.dtype == scales.dtype == torch.float16
+    decode_dtype = torch.float16 if fast_half else torch.float64
+    chunk_rows = _dense_chunk_rows(
+        in_features, out_features, group, decode_dtype.itemsize
     )
-    grad_input = torch.zeros(
-        (rows, in_features), dtype=torch.float32, device=grad_output_2d.device
-    )
-    for start in range(0, in_features, chunk_rows):
-        stop = min(start + chunk_rows, in_features)
-        group_start, group_stop = start // group, stop // group
-        weight_chunk = awq_dequantize_triton(
-            qweight[start:stop].contiguous(),
-            scales[group_start:group_stop].contiguous(),
-            qzeros[group_start:group_stop].contiguous(),
-            output_dtype=torch.float32,
-        )
-        grad_input[:, start:stop] = torch.mm(
-            grad_output_2d.to(torch.float32), weight_chunk
-        )
-    return grad_input.to(dtype=grad_output_2d.dtype)
+    grad_input = grad_output.new_empty((rows, in_features))
+    with fp32_epilogue_context(grad_output.device.type):
+        grad = grad_output.to(decode_dtype)
+        for start in range(0, in_features, chunk_rows):
+            stop = min(start + chunk_rows, in_features)
+            weight = _decode_awq_tile(qweight, qzeros, scales, start, stop, group, decode_dtype)
+            grad_input[:, start:stop] = torch.mm(grad, weight.T)
+            del weight
+    return grad_input
 
 
 class AwqGemmTritonFn(torch.autograd.Function):
@@ -201,11 +165,14 @@ class AwqGemmTritonFn(torch.autograd.Function):
         qweight, qzeros, scales = qweight.contiguous(), qzeros.contiguous(), scales.contiguous()
         ctx.save_for_backward(qweight, qzeros, scales)
         ctx.input_shape = tuple(x.shape)
-        ctx.out_features = out_features
-        ctx.w_bit = w_bit
         ctx.bias_shape = None if bias is None else bias.shape
         ctx.bias_dtype = None if bias is None else bias.dtype
 
+        rows = input_rows(x)
+        K = x.shape[-1]
+        if qweight.ndim != 2 or qweight.shape[0] != K or qweight.shape[1] <= 0:
+            raise ValueError("AWQ Triton qweight must be rank-2 with qweight.shape[0] == K")
+        N = qweight.shape[1] * 8
         out_shape = x.shape[:-1] + (out_features,)
         function_input_dtype = x.dtype
         compute_dtype = (
@@ -215,7 +182,6 @@ class AwqGemmTritonFn(torch.autograd.Function):
         )
         if x.dtype != compute_dtype:
             x = x.to(compute_dtype)
-        rows = input_rows(x)
         ctx.input_rows = rows
         if rows == 0:
             # Triton also requires a positive M dimension, so use the shared
@@ -224,11 +190,7 @@ class AwqGemmTritonFn(torch.autograd.Function):
 
         from ...quantization.awq.modules.triton.gemm import awq_gemm_triton
         # Triton consumes [rows, features]; restore leading dimensions later.
-        x_2d = x.reshape(rows, x.shape[-1])
-        K = x_2d.shape[1]
-        if qweight.ndim != 2 or qweight.shape[0] != K or qweight.shape[1] <= 0:
-            raise ValueError("AWQ Triton qweight must be rank-2 with qweight.shape[0] == K")
-        N = qweight.shape[1] * 8
+        x_2d = x.reshape(rows, x.shape[-1]).contiguous()
         request = prefer_backend if isinstance(prefer_backend, dict) else {}
         # Keep the biased sum wide even when low-precision accumulation was
         # requested: rounding the GEMM first can turn a finite sum into inf.
@@ -268,7 +230,7 @@ class AwqGemmTritonFn(torch.autograd.Function):
         )
         if not plan.fused:
             out = _dense_awq_forward(
-                x_2d, qweight, qzeros, scales, bias, w_bit, group_size
+                x_2d, qweight, qzeros, scales, bias, actual_group_size
             )
         else:
             output_dtype = torch.float32 if bias is not None else x.dtype
@@ -276,7 +238,7 @@ class AwqGemmTritonFn(torch.autograd.Function):
             out = awq_gemm_triton(
                 x_2d,
                 qweight,
-                scales.float() if wide_scales else scales,
+                scales,
                 qzeros,
                 fp32_accum=fp32_accum,
                 output_dtype=product_dtype,
@@ -328,36 +290,18 @@ class AwqGemmTritonFn(torch.autograd.Function):
         grad_input = None
         grad_bias = None
         if ctx.needs_input_grad[6]:
-            grad_bias = grad_output.float().sum_to_size(ctx.bias_shape).to(ctx.bias_dtype)
+            reduce_dtype = (
+                torch.float64
+                if torch.bfloat16 == grad_output.dtype or ctx.bias_dtype == torch.float64
+                else torch.float32
+            )
+            grad_bias = grad_output.to(reduce_dtype).sum_to_size(ctx.bias_shape).to(ctx.bias_dtype)
         if ctx.needs_input_grad[0]:
             if ctx.input_rows == 0:
                 grad_input = grad_output.new_empty(ctx.input_shape)
                 return grad_input, None, None, None, None, None, grad_bias, None, None
-            from ...quantization.awq.modules.triton.gemm import awq_dequantize_triton
-
-            if scales.dtype != torch.float16 or grad_output.dtype == torch.bfloat16:
-                # Replay the same affine grid in FP32 tiles for the input
-                # gradient; never materialize the full weight.
-                group_size = qweight.shape[0] // scales.shape[0]
-                grad_output_2d = grad_output.reshape(-1, grad_output.shape[-1])
-                grad_input = _dense_awq_grad_input(
-                    grad_output_2d,
-                    qweight,
-                    qzeros,
-                    scales,
-                    ctx.w_bit,
-                    group_size,
-                )
-                grad_input = grad_input.reshape(ctx.input_shape)
-                return grad_input, None, None, None, None, None, grad_bias, None, None
-            else:
-                weights = awq_dequantize_triton(qweight, scales, qzeros).to(grad_output.dtype)
-            # Mirror forward's flatten/restore so backward supports every rank.
             grad_output_2d = grad_output.reshape(-1, grad_output.shape[-1])
-            if weights.dtype != grad_output.dtype:
-                grad_input = linear_wide_bias(grad_output_2d, weights)
-            else:
-                grad_input = torch.matmul(grad_output_2d, weights.transpose(-1, -2))
+            grad_input = _dense_awq_grad_input(grad_output_2d, qweight, qzeros, scales)
             grad_input = grad_input.reshape(ctx.input_shape)
 
         return grad_input, None, None, None, None, None, grad_bias, None, None
@@ -403,6 +347,14 @@ class AwqGEMMTritonLinear(AWQuantLinear):
     # but an explicit eager CUDA-graph capture succeeds with matching output.
     SUPPORTS_COMPILE_LEVEL = COMPILE_LEVEL.EAGER
     SUPPORTS_GRAPH_CAPTURE = True
+
+    @classmethod
+    def auto_select_priority(cls, fmt, dtype=None):
+        # BF16 decode is faster on some shapes, while large prefill can still
+        # favor the portable Torch reader. Keep BF16 available explicitly.
+        if dtype == torch.bfloat16:
+            return 0
+        return super().auto_select_priority(fmt, dtype)
 
     @classmethod
     def validate_once(cls) -> Tuple[bool, Optional[Exception]]:
