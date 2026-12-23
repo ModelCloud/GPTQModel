@@ -384,6 +384,10 @@ class AwqGEMMLinear(AWQuantLinear):
         super().post_init()
 
     def forward(self, x: torch.Tensor):
+        out = self.empty_linear_output(x, operands=(self.bias,))
+        if out is not None:
+            return out
+
         out_shape = x.shape[:-1] + (self.out_features,)
 
         # The extension dereferences these pointers directly; fail early with
