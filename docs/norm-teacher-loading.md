@@ -24,7 +24,7 @@ gate. Even native teacher families could be replaced when trust was true.
 | Teacher configuration | Implicit HF discovery | `load_model_config` selects package-owned/native config |
 | Teacher implementation | Always `AutoModelForCausalLM` | Teacher's package-owned `LocalModelLoader`; unsupported types raise |
 | Native/package-owned trust | Raw student flag | `resolve_trust_remote_code` overrides to false |
-| Unsupported checkpoint Python | HF trust flag alone | Explicit stored trust **and** existing safety bypass |
+| Unsupported model port | HF trust flag alone | Rejected before checkpoint Python; package-owned port required |
 | Model load config | Read again implicitly | Selected config supplied explicitly |
 | Placement | Student input-embedding device | Unchanged |
 | Serving dtype | Student model dtype | Unchanged |
@@ -57,12 +57,9 @@ flowchart TD
 
 For package-owned and exact native teachers, checkpoint Python never overrides
 the selected implementation, including when both consent flags are present.
-For unsupported remote teachers, checkpoint configuration Python may run only
-when `GPTQ_BYPASS_SAFETY_CHECKS=1` is set and the existing explicit
-`trust_remote_code` policy is true. Neither permission is inherited from the
-teacher's `auto_map`. The model itself still requires a package-owned model
-port: there is no `AutoModelForCausalLM` fallback and no implicit
-student-family fallback.
+Unsupported teacher model types are rejected before checkpoint configuration
+Python can run. The teacher still requires a package-owned model port: there is
+no `AutoModelForCausalLM` fallback and no implicit student-family fallback.
 
 ## Combined embedding and norm updates
 
@@ -169,8 +166,8 @@ safetensors checkpoint before using public `requantize(norm=...)` calls.
 | `test_public_norm_teacher_uses_own_config_and_matches_supplied_dense_teacher` | Actual InternLM/package and GPT-2/native teachers, hostile maps, all six trust/bypass combinations; exact student state matches directly supplied dense teacher |
 | `test_teacher_requested_bfloat16_device_and_supplied_module_control` | BF16 loading on CPU; supplied FP32 teacher remains caller-owned and unchanged |
 | `test_teacher_missing_payload_failure_leaves_student_unchanged_and_retries` | Missing owned-teacher payload is transactional; repaired source really tunes |
-| `test_unknown_teacher_remote_code_requires_both_consents` | Unknown-family teacher executes only with both consents, using inspected test-only remote code |
-| `test_teacher_permission_is_rechecked_after_failed_and_successful_attempts` | Permission revocation rejects even cached remote teacher code |
+| `test_unknown_teacher_rejects_unsupported_model_port` | Unsupported teacher model types fail closed for every trust/bypass combination without executing checkpoint code |
+| `test_unknown_teacher_rejection_is_repeatable_and_preserves_student` | Repeated rejection keeps student state and replacement prefixes unchanged across permission changes |
 
 Before the fix: **14 failed, 8 passed in 27.96 seconds**. Failures included actual
 test checkpoint Python execution without the bypass, hostile native model-code

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import copy
 import json
 
 import pytest
@@ -12,9 +13,11 @@ from gptqmodel.utils.hf import load_hf_tokenizer
 
 @pytest.fixture(params=[BioGptConfig(), XLMConfig(causal=True)], ids=["biogpt", "xlm"])
 def provider(tmp_path, request):
-    config = request.param
+    pytest.importorskip("sacremoses")
+    config = copy.deepcopy(request.param)
     vocab = {"<s>": 0, "<pad>": 1, "</s>": 2, "<unk>": 3, "a": 4, "</": 5, "w": 6, ">": 7, "b</w>": 8}
     vocab.update({f"<special{i}>": 9 + i for i in range(10)})
+    config.vocab_size = len(vocab)
     (tmp_path / "config.json").write_text(json.dumps({"model_type": config.model_type}), encoding="utf-8")
     (tmp_path / "vocab.json").write_text(json.dumps(vocab), encoding="utf-8")
     (tmp_path / "merges.txt").write_text("#version: 0.2\n", encoding="utf-8")
