@@ -37,10 +37,12 @@ from functools import lru_cache
 from typing import Dict, Optional, Sequence, Tuple
 
 import torch
+import torch.nn as nn
 
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
+from .config import QuantizeConfig
 from .gptq import GPTQ
 from .quantizer import _neutralize_dead_columns
 
@@ -61,15 +63,14 @@ _KOTMS_CHECK_INTERVAL = 2
 #: Gaussian normalizer shared by every TriGMM component.
 _LOG_2PI = math.log(2.0 * math.pi)
 
+#: Maximum accepted larger KOTMS factor.  TWLA stores each factor as a dense
+#: FP32 square matrix per layer: ``dim_l x dim_l`` and ``dim_r x dim_r``.  A
+#: large prime factor in the width (for example 65584 = 16 * 4099) otherwise
+#: makes ``dim_l`` approach the width and allocates O(dim_l^2) per layer.
+TWLA_MAX_ROTATION_DIM = 1024
 
-def kotms_factorize(dim: int) -> Tuple[int, int]:
-    """Return ``(dim_l, dim_r)`` with ``dim_l * dim_r == dim`` and balanced sizes.
 
-    This is Algorithm 1 of the paper: start at ``floor(sqrt(dim))`` and walk
-    down to the closest divisor.  Unlike the reference code's budget rule, the
-    factors stay comparable so the two matrix products are both small.
-    """
-
+def _kotms_factorize_unchecked(dim: int) -> Tuple[int, int]:
     if dim < 1:
         raise ValueError("kotms_factorize requires a positive dimension")
     if dim == 1:
@@ -80,6 +81,51 @@ def kotms_factorize(dim: int) -> Tuple[int, int]:
     if lower <= 1:
         return dim, 1
     return dim // lower, lower
+
+
+def _kotms_rotation_width_message(width: int, dim_l: int, dim_r: int, context: str) -> str:
+    return (
+        f"{context}: in_features={width} needs a dense rotation factor "
+        f"{dim_l} x {dim_l} (with {dim_r} x {dim_r}), above the supported maximum "
+        f"{TWLA_MAX_ROTATION_DIM}. TWLA stores both KOTMS factors as dense FP32 "
+        f"matrices per layer, so building them costs O(dim_l^3) and the checkpoint "
+        f"payload costs O(dim_l^2 + dim_r^2). Quantize a width whose larger KOTMS "
+        f"factor is at most {TWLA_MAX_ROTATION_DIM}."
+    )
+
+
+def kotms_rotation_width_error(width: int, *, context: str = "TWLA") -> Optional[str]:
+    """Return why ``width`` cannot use the dense KOTMS rotation, or ``None``."""
+
+    try:
+        dim_l, dim_r = _kotms_factorize_unchecked(int(width))
+    except ValueError as exc:
+        return f"{context}: {exc}."
+    if dim_l <= TWLA_MAX_ROTATION_DIM:
+        return None
+    return _kotms_rotation_width_message(int(width), dim_l, dim_r, context)
+
+
+def validate_kotms_rotation_width(width: int, *, context: str = "TWLA") -> Tuple[int, int]:
+    """Return ``(dim_l, dim_r)``, rejecting an oversized dense KOTMS factor."""
+
+    dim_l, dim_r = _kotms_factorize_unchecked(int(width))
+    if dim_l > TWLA_MAX_ROTATION_DIM:
+        raise ValueError(_kotms_rotation_width_message(int(width), dim_l, dim_r, context))
+    return dim_l, dim_r
+
+
+def kotms_factorize(dim: int) -> Tuple[int, int]:
+    """Return ``(dim_l, dim_r)`` with ``dim_l * dim_r == dim`` and balanced sizes.
+
+    This is Algorithm 1 of the paper: start at ``floor(sqrt(dim))`` and walk
+    down to the closest divisor.  Unlike the reference code's budget rule, the
+    factors stay comparable so the two matrix products are both small.
+    Widths whose larger factor exceeds ``TWLA_MAX_ROTATION_DIM`` are rejected
+    before a dense rotation matrix can be allocated.
+    """
+
+    return validate_kotms_rotation_width(dim, context="TWLA KOTMS")
 
 
 def _cayley(skew: torch.Tensor) -> torch.Tensor:
@@ -302,6 +348,11 @@ def learn_kotms_rotation(
         if dim_l * dim_r != cols:
             raise ValueError(
                 f"KOTMS factors {dim_l}x{dim_r} do not multiply to in_features={cols}"
+            )
+        if max(dim_l, dim_r) > TWLA_MAX_ROTATION_DIM:
+            larger, smaller = sorted((dim_l, dim_r), reverse=True)
+            raise ValueError(
+                _kotms_rotation_width_message(cols, larger, smaller, "KOTMS rotation")
             )
     w3 = w.reshape(rows, dim_l, dim_r)
 
@@ -946,6 +997,12 @@ class TWLA(GPTQ):
     payload that the TWLA kernel actually consumes.
     """
 
+    def __init__(self, module: nn.Module, qcfg: Optional[QuantizeConfig] = None, region_timer=None):
+        super().__init__(module=module, qcfg=qcfg, region_timer=region_timer)
+        # KOTMS allocates two dense factors once per layer during quantization.
+        # Reject an oversized width here instead of after calibration.
+        validate_kotms_rotation_width(self.columns, context=f"TWLA: `{self.name}`")
+
     @torch.inference_mode()
     def _quantize_impl(self, blocksize=128):
         if isinstance(self.module, torch.nn.Embedding):
@@ -1197,6 +1254,7 @@ class TWLA(GPTQ):
 
 __all__ = [
     "TWLA",
+    "TWLA_MAX_ROTATION_DIM",
     "TRITS_PER_WORD",
     "TERNARY_OFFSET",
     "apply_kronecker",
@@ -1205,6 +1263,7 @@ __all__ = [
     "e2m_weighted_result",
     "ila_amp_dp",
     "kotms_factorize",
+    "kotms_rotation_width_error",
     "learn_kotms_rotation",
     "pack_trits",
     "quantize_activation",
@@ -1212,4 +1271,5 @@ __all__ = [
     "trigmm_loss",
     "twla_block_quantize",
     "unpack_trits",
+    "validate_kotms_rotation_width",
 ]

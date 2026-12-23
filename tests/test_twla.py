@@ -28,6 +28,7 @@ from gptqmodel.quantization.twla import (
     TERNARY_OFFSET,
     TRITS_PER_WORD,
     TWLA,
+    TWLA_MAX_ROTATION_DIM,
     _cayley,
     apply_kronecker,
     e2m_atq,
@@ -220,6 +221,74 @@ def test_kotms_factorize_is_balanced(dim):
 def test_kotms_factorize_rejects_non_positive():
     with pytest.raises(ValueError):
         kotms_factorize(0)
+
+
+def test_kotms_factorize_bounds_the_dense_rotation_factor():
+    assert TWLA_MAX_ROTATION_DIM == 1024
+    # 4112 = 257 * 16 stays inside the bound; the two larger examples from
+    # the memory report must be rejected before a dense factor is allocated.
+    assert kotms_factorize(4112) == (257, 16)
+    assert kotms_factorize(1048576) == (1024, 1024)
+    for width, dim_l in ((1049600, 1025), (65584, 4099), (1048592, 65537)):
+        with pytest.raises(
+            ValueError,
+            match=rf"in_features={width}.*dense rotation factor {dim_l}.*maximum {TWLA_MAX_ROTATION_DIM}",
+        ):
+            kotms_factorize(width)
+
+
+def test_kernel_validate_rejects_an_oversized_rotation_factor():
+    ok, error = TwlaTorchLinear.validate(
+        bits=2,
+        in_features=1049600,
+        out_features=2,
+        pack_dtype=torch.int32,
+        sym=False,
+        desc_act=False,
+    )
+    assert not ok
+    assert isinstance(error, NotImplementedError)
+    assert "dense rotation factor" in str(error)
+
+    ok, error = TwlaTorchLinear.validate(
+        bits=2,
+        in_features=1048576,
+        out_features=2,
+        pack_dtype=torch.int32,
+        sym=False,
+        desc_act=False,
+    )
+    assert ok, error
+
+
+def test_kernel_rejects_an_oversized_rotation_before_allocating(monkeypatch):
+    kernel = _make_kernel(
+        in_features=4112, out_features=4, group_size=-1, dtype=torch.float16
+    )
+    assert (kernel.dim_l, kernel.dim_r) == (257, 16)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("TwlaTorchLinear allocated a rotation buffer for a rejected width")
+
+    monkeypatch.setattr(torch, "eye", fail)
+    with pytest.raises(NotImplementedError, match="dense rotation factor"):
+        TwlaTorchLinear(
+            bits=2,
+            in_features=1049600,
+            out_features=2,
+            bias=False,
+            group_size=-1,
+            sym=False,
+            desc_act=False,
+            register_buffers=True,
+        )
+
+
+def test_checkpoint_layout_rejects_an_oversized_rotation_factor():
+    with pytest.raises(ValueError, match="dense rotation factor"):
+        TwlaTorchLinear.checkpoint_tensor_rules(
+            {"in_features": 1049600, "out_features": 4, "group_size": -1}
+        )
 
 
 def test_apply_kronecker_preserves_inner_product():
@@ -1645,6 +1714,12 @@ def test_solver_rejects_metadata_underflow():
 
     with pytest.raises(ValueError, match="underflow"):
         task.quantize()
+
+
+def test_solver_rejects_an_oversized_rotation_before_calibration():
+    layer = nn.Linear(65584, 4, bias=False)
+    with pytest.raises(ValueError, match=r"TWLA: .*dense rotation factor"):
+        TWLA(layer, TWLAConfig(offload_to_disk=False))
 
 
 def test_solver_replay_matches_deployed_kernel():
