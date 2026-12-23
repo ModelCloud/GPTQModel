@@ -628,6 +628,7 @@ flowchart LR
 | Dense attention weights requested under SDPA | The SDPA mask could be implicit during the eager fallback. | The eager computation receives an explicit causal mask. |
 | Long prefill with padding | The decoder allocated a batch-wide causal mask before sparse dispatch. | Sparse dispatch uses the padding mask. Short rows build their own dense causal scores. |
 | Masked single-token input | The recurrent-mask helper skipped the padding check. | The Lightning cache preserves the masked row's recurrent state. |
+| Hybrid cache reset | Zeroing Lightning state retained the old batch shape and could fail outside inference mode. | Reset releases the recurrent state along with the dense and compressed keys. The next prefill determines the batch size. |
 | K1/K2 cache update | Each rolling tail could share the backing storage of the full prefill. | The update mean-pools completed windows and stores each tail in compact storage. |
 
 Validation uses randomly initialized models at the released sparse cutoff.

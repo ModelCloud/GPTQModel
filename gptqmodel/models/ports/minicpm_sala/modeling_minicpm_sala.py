@@ -362,18 +362,6 @@ class MiniCPMSALALightningAttention(nn.Module):
         self.slope = lightning_head_rates(self.num_heads)
 
     @staticmethod
-    def _read_recurrent_state(cache: Cache | None, layer_idx: int) -> torch.Tensor | None:
-        if cache is None:
-            return None
-        state = cache.get_recurrent_state(layer_idx)
-        if state is not None:
-            return state
-        layer = cache.layers[layer_idx]
-        if isinstance(layer, LinearAttentionLayer) and layer.is_recurrent_states_initialized[0]:
-            return layer.recurrent_states[0]
-        return None
-
-    @staticmethod
     def _write_recurrent_state(
         cache: Cache | None, state: torch.Tensor, layer_idx: int, num_new_tokens: int
     ) -> None:
@@ -420,7 +408,7 @@ class MiniCPMSALALightningAttention(nn.Module):
         key_f32 = key.to(torch.float32)
         value_f32 = value.to(torch.float32)
         slope = self.slope.to(device=query.device, dtype=torch.float32)[:, None, None]
-        state = self._read_recurrent_state(cache, self.layer_idx)
+        state = cache.get_recurrent_state(self.layer_idx) if cache is not None else None
 
         mask = attention_mask
         if mask is not None:
@@ -503,7 +491,11 @@ class MiniCPMSALALightningLayer(LinearAttentionLayer):
         return self.cumulative_length + query_length, 0
 
     def reset(self) -> None:
-        super().reset()
+        # Dynamic state belongs to the previous batch and may be an inference
+        # tensor. Release it instead of zeroing it in place.
+        self.recurrent_states[0] = None
+        self.is_recurrent_states_initialized[0] = False
+        self.has_previous_state[0] = False
         self.cumulative_length = 0
 
     def reorder_cache(self, beam_idx: torch.LongTensor) -> None:

@@ -617,6 +617,33 @@ def test_decode_crosses_sparse_threshold_and_initializes_compressed_state():
         torch.testing.assert_close(layer.compressed_k2[0], expected_k2)
 
 
+@pytest.mark.parametrize("reset_in_inference_mode", [True, False])
+def test_cache_reset_allows_a_different_batch_size(reset_in_inference_mode):
+    model = tiny_model(
+        sparse_config=dict(kernel_size=4, kernel_stride=2, block_size=4, window_size=4, topk=3, dense_len=8)
+    )
+    ids = torch.tensor([[1, 7, 12]])
+    with torch.inference_mode():
+        cache = model(torch.arange(20).reshape(2, 10), use_cache=True).cache
+        assert cache.layers[0].compressed_k1[0] is not None
+        assert cache.get_recurrent_state(1).size(0) == 2
+
+    with torch.inference_mode(reset_in_inference_mode):
+        cache.reset()
+        assert all(layer.get_seq_length() == 0 for layer in cache.layers)
+        assert cache.layers[0].compressed_k1 == []
+        assert cache.get_recurrent_state(1) is None
+        cache.reorder_cache(torch.tensor([0]))
+        cache.reset()
+
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits
+        model(ids[:, :2], cache=cache)
+        actual = model(ids[:, 2:], cache=cache).logits
+    torch.testing.assert_close(actual, expected[:, -1:], atol=3e-5, rtol=3e-5)
+    assert cache.get_recurrent_state(1).size(0) == 1
+
+
 def test_cache_batch_operations_and_crop_rejection():
     sparse_config = {
         "kernel_size": 4,

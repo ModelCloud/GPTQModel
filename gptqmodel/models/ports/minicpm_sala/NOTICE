@@ -8,10 +8,12 @@ snapshot:
   revision 9180fe1db74f71fb81bc7105efe88f6b19c959b0
   https://huggingface.co/openbmb/MiniCPM-SALA/tree/9180fe1db74f71fb81bc7105efe88f6b19c959b0
 
-Original file headers and model metadata identify the OpenBMB Team and
-Apache-2.0 licensing. The upstream configuration/modeling files were inspected
-as behavioral references; checkpoint Python is not imported or executed at
-runtime.
+  configuration_minicpm_sala.py and modeling_minicpm_sala.py
+  Copyright 2025 The OpenBMB Team. All rights reserved.
+  Apache License, Version 2.0 (see LICENSE at the repository root).
+
+The release files serve as behavioral references for this independent
+implementation. The port does not import or execute checkpoint Python.
 
 Additional pinned behavioral references:
   MiniCPM-SALA technical report:
