@@ -117,13 +117,38 @@ def triton_mxfp4_available(device=None) -> bool:
         return False
 
 
+def _resolve_hadamard_device(device) -> torch.device:
+    return torch.empty(0, dtype=torch.float32, device=device).device
+
+
+def _build_hadamard(block: int, device: torch.device) -> torch.Tensor:
+    matrix = torch.ones((1, 1), dtype=torch.float32, device=device)
+    while matrix.shape[0] < block:
+        matrix = torch.cat(
+            (
+                torch.cat((matrix, matrix), dim=1),
+                torch.cat((matrix, -matrix), dim=1),
+            ),
+            dim=0,
+        )
+    return matrix / math.sqrt(block)
+
+
+@lru_cache(maxsize=16)
+def _cached_hadamard(block: int, device: torch.device) -> torch.Tensor:
+    return _build_hadamard(block, device)
+
+
 def make_hadamard(block: int, device="cpu") -> torch.Tensor:
-    """Normalized ``block x block`` Sylvester Hadamard matrix."""
+    """Normalized ``block x block`` Sylvester Hadamard matrix.
+
+    Matrices are cached by size and concrete device. Treat the returned
+    tensor as read-only; callers that mutate a matrix must clone it.
+    """
 
     if block <= 0 or block & (block - 1):
         raise ValueError(f"MACaQ: Hadamard size must be a positive power of two, got {block}.")
-    rows = [[(-1.0) ** (i & j).bit_count() for j in range(block)] for i in range(block)]
-    return torch.tensor(rows, dtype=torch.float32, device=device) / math.sqrt(block)
+    return _cached_hadamard(block, _resolve_hadamard_device(device))
 
 
 def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:

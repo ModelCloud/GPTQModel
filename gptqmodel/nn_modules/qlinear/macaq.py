@@ -263,8 +263,13 @@ class MacaqLinear(WeightOnlyQuantLinear):
             else torch.get_default_device()
         )
         if self.rotation == "hadamard":
+            # `make_hadamard` returns a cached template. Copy it so pack/load
+            # mutations on this module's buffer cannot change other modules.
             self.register_buffer(
-                "BH", macaq_core.make_hadamard(self.had_block, device=device, dtype=self.compute_dtype)
+                "BH",
+                macaq_core.make_hadamard(
+                    self.had_block, device=device, dtype=self.compute_dtype
+                ).clone(),
             )
         else:
             self.BH = None
