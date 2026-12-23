@@ -534,12 +534,33 @@ from that configuration, so the pre-quantization shell, checkpoint and
 calibration agree. Standalone MPT retains its existing fourfold admission
 requirement.
 
+## PLaMo 3 rotary placement
+
+`Plamo3Model.forward` prepares a rotary table for each active attention
+pattern. A cached forward uses the visible key length from
+`cache.get_mask_sizes`. A sliding layer sees the retained window and the
+current chunk. Each layer receives its mask and rotary table through the
+same placement and replay hooks as its activations.
+
+| Step | Before | After |
+| --- | --- | --- |
+| Cached prefill and continuation | Attention could recompute the phase from backbone buffers on a separate device | The backbone builds each table before the decoder layers run |
+| Uncached calibration replay | Layers consume captured tables when available | Layers receive the same rotary input as a regular forward |
+
+```mermaid
+flowchart LR
+    F["Plamo3Model.forward"] --> G["Read the visible key length per pattern"]
+    G --> R["Build masks and local rotary tables"]
+    R --> D["Place decoder inputs"]
+    D --> A["Plamo3Attention updates the cache and rotates Q and K"]
+```
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
 | --- | --- | --- |
 | `Raon1MiniQModel` / `raon1_mini` | Owned RDA/MLA, mHC and SiTU-MoE | Persistent byte weights/scales only; no trained quality, GPU, native MXFP8 GEMM, extended context, fusion or performance qualification |
-| `Plamo3QModel` / `plamo3` | Owned offset-norm hybrid sliding/full decoder and suffix-trie tokenizer | CPU and single-GPU CUDA/ROCm smoke verified; real-checkpoint Torch AWQ/GPTQ, native CUDA AWQ/GPTQ kernels, dual-GPU BALANCED quantization and concurrent greedy generation verified; no benchmarked translation quality, 262144 context, FlashAttention/flex or fusion executor (fail-closed refusal verified) |
+| `Plamo3QModel` / `plamo3` | Offset-norm hybrid sliding/full decoder and unigram tokenizer | Dense cached generation across split placement and Torch AWQ/GPTQ checkpoint round trips verified. Extended-context limits, translation quality benchmarks, FlashAttention, flex attention and fusion remain unqualified. |
 | `Spark2_5QModel` / `spark2_5` | Owned packed-QKV/head-gated hybrid decoder | No trained quality, GPU, model disk placement, extended context, fusion or concurrent-execution qualification |
 | `RwgQModel`, `FalconQModel` | Native Falcon, historical RW config adapter and local ALiBi repair | RW1B source/meta only; 180B config inaccessible. No trained quality, GPU/FlashAttention, extended context or fusion qualification |
 | `TeleChat2QModel` / `telechat` | Owned TeleChat/TeleChat2 decoder and source tokenizer dialects | Apache code notices do not grant model-artifact commercial rights; later model cards reference community terms. Original requested 7B endpoint inaccessible; no trained/GPU/fusion qualification |

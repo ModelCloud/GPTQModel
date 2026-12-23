@@ -9,7 +9,6 @@ _TOP_LEVEL_TO_RUNTIME = (
     ("model.embed_tokens", "model.token_embedding"),
     ("model.norm", "model.final_layernorm"),
 )
-_TOP_LEVEL_TO_CHECKPOINT = tuple((runtime, released) for released, runtime in _TOP_LEVEL_TO_RUNTIME)
 
 _LAYER_TO_RUNTIME = (
     ("mixer.qkv_proj", "self_attn.fused_qkv"),
@@ -23,7 +22,6 @@ _LAYER_TO_RUNTIME = (
     ("mlp.gate_up_proj", "mlp.fused_gate_up"),
     ("mlp.down_proj", "mlp.down"),
 )
-_LAYER_TO_CHECKPOINT = tuple((runtime, released) for released, runtime in _LAYER_TO_RUNTIME)
 
 
 def _replace_prefix(name, replacements):
@@ -56,19 +54,6 @@ def checkpoint_key_for_load(name):
     return f"model.layers.{index}.{tail}"
 
 
-def checkpoint_key_for_save(name):
-    """Translate a canonical runtime key back to the released checkpoint spelling."""
-    mapped = _replace_prefix(name, _TOP_LEVEL_TO_CHECKPOINT)
-    if mapped != name:
-        return mapped
-    layer = _split_layer(name, "model.layers.")
-    if layer is None:
-        return name
-    index, tail = layer
-    tail = _replace_prefix(tail, _LAYER_TO_CHECKPOINT)
-    return f"model.layers.layers.{index}.{tail}"
-
-
 def _top_level_entry(runtime_prefix, released_prefix):
     escaped = runtime_prefix.replace(".", r"\.")
     return SimpleNamespace(
@@ -94,7 +79,7 @@ def conversion_map():
     ]
     entries.extend(
         _layer_entry(runtime, released)
-        for runtime, released in _LAYER_TO_CHECKPOINT
+        for released, runtime in _LAYER_TO_RUNTIME
     )
     return tuple(entries)
 
@@ -105,6 +90,5 @@ HF_CONVERSION_MAP_REVERSED = conversion_map()
 __all__ = [
     "HF_CONVERSION_MAP_REVERSED",
     "checkpoint_key_for_load",
-    "checkpoint_key_for_save",
     "conversion_map",
 ]

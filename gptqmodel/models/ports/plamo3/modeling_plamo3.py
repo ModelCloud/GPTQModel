@@ -36,6 +36,12 @@ from ..runtime import initialization as init
 from .configuration_plamo3 import Plamo3Config
 
 
+_CAUSAL_MASKS = {
+    "full_attention": create_causal_mask,
+    "sliding_attention": create_sliding_window_causal_mask,
+}
+
+
 class Plamo3RMSNorm(nn.Module):
     """PLaMo RMSNorm with a forward-only additive offset."""
 
@@ -71,7 +77,7 @@ class Plamo3RotaryEmbedding(PatternRotaryEmbedding):
 
 
 class Plamo3Attention(nn.Module):
-    def __init__(self, config: Plamo3Config, layer_idx: int, rotary_emb):
+    def __init__(self, config: Plamo3Config, layer_idx: int):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
@@ -92,65 +98,52 @@ class Plamo3Attention(nn.Module):
         self.out = nn.Linear(self.q_dim, config.hidden_size, bias=False)
         self.q_norm = Plamo3RMSNorm(self.head_dim, eps=config.rms_norm_eps, offset=1.0)
         self.k_norm = Plamo3RMSNorm(self.head_dim, eps=config.rms_norm_eps, offset=1.0)
-        # Shared non-registered reference to the model-owned rotary module.
-        object.__setattr__(self, "_rotary", rotary_emb)
 
     def forward(
         self,
         hidden_states,
+        *,
+        position_embeddings,
         attention_mask=None,
         cache=None,
-        position_embeddings=None,
         **kwargs,
     ):
         batch, length, _ = hidden_states.shape
         qkv = self.fused_qkv(hidden_states)
-        query, key, value = qkv.split([self.q_dim, self.kv_dim, self.kv_dim], dim=-1)
-        query = self.q_norm(query.view(batch, length, self.num_heads, self.head_dim)).transpose(1, 2)
-        key = self.k_norm(
-            key.view(batch, length, self.num_key_value_heads, self.head_dim)
+        q, k, v = qkv.split([self.q_dim, self.kv_dim, self.kv_dim], dim=-1)
+        q = self.q_norm(q.view(batch, length, self.num_heads, self.head_dim)).transpose(1, 2)
+        k = self.k_norm(
+            k.view(batch, length, self.num_key_value_heads, self.head_dim)
         ).transpose(1, 2)
-        value = value.view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
+        v = v.view(batch, length, self.num_key_value_heads, self.head_dim).transpose(1, 2)
 
         if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
+            k, v = cache.update(k, v, self.layer_idx)
 
-        key_length = key.shape[-2]
-        cache_empty = cache is None or cache.get_seq_length() == 0
-        if (
-            position_embeddings is not None
-            and cache_empty
-            and position_embeddings[0].shape[-2] == key_length
-        ):
-            cos, sin = position_embeddings
-        else:
-            local_positions = torch.arange(
-                key_length, device=key.device, dtype=torch.long
-            ).unsqueeze(0)
-            cos, sin = self._rotary(key, local_positions, self.layer_type)
+        cos, sin = position_embeddings
         cos = cos.unsqueeze(1)
         sin = sin.unsqueeze(1)
         query_cos = cos[:, :, -length:, :]
         query_sin = sin[:, :, -length:, :]
-        query = query * query_cos + rotate_half(query) * query_sin
-        key = key * cos + rotate_half(key) * sin
+        q = q * query_cos + rotate_half(q) * query_sin
+        k = k * cos + rotate_half(k) * sin
 
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
-        attended, weights = attention(
+        context, weights = attention(
             self,
-            query,
-            key,
-            value,
+            q,
+            k,
+            v,
             attention_mask,
             scaling=self.scaling,
             dropout=0.0,
             sliding_window=self.sliding_window,
             **kwargs,
         )
-        attended = attended.reshape(batch, length, self.q_dim)
-        return self.out(attended), weights
+        context = context.reshape(batch, length, self.q_dim)
+        return self.out(context), weights
 
 
 def eager_attention_forward(
@@ -170,9 +163,17 @@ def eager_attention_forward(
     weights = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
         causal_mask = attention_mask[:, :, :, : key.shape[-2]]
-        weights = weights + causal_mask
+        if causal_mask.dtype == torch.bool:
+            visible = causal_mask
+        else:
+            visible = causal_mask > torch.finfo(causal_mask.dtype).min
+            weights = weights + causal_mask
+        empty_rows = ~visible.any(dim=-1, keepdim=True)
+        weights = weights.masked_fill(~visible, -torch.inf).masked_fill(empty_rows, 0)
     weights = weights - weights.max(dim=-1, keepdim=True).values
     weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
+    if attention_mask is not None:
+        weights = weights.masked_fill(empty_rows, 0)
     weights = F.dropout(weights, p=dropout, training=module.training)
     output = torch.matmul(weights, value).transpose(1, 2).contiguous()
     return output, weights
@@ -189,10 +190,10 @@ class Plamo3MLP(FusedSwiGLU):
 
 
 class Plamo3DecoderLayer(GradientCheckpointingLayer):
-    def __init__(self, config: Plamo3Config, layer_idx: int, rotary_emb):
+    def __init__(self, config: Plamo3Config, layer_idx: int):
         super().__init__()
         self.hidden_size = config.hidden_size
-        self.self_attn = Plamo3Attention(config, layer_idx, rotary_emb)
+        self.self_attn = Plamo3Attention(config, layer_idx)
         self.mlp = Plamo3MLP(config)
         self.input_layernorm = Plamo3RMSNorm(
             config.hidden_size, eps=config.rms_norm_eps, offset=1.0
@@ -210,9 +211,10 @@ class Plamo3DecoderLayer(GradientCheckpointingLayer):
     def forward(
         self,
         hidden_states,
+        *,
+        position_embeddings,
         attention_mask=None,
         cache=None,
-        position_embeddings=None,
         **kwargs,
     ):
         residual = hidden_states
@@ -263,6 +265,9 @@ class Plamo3Model(Plamo3PreTrainedModel):
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.rotary_emb = Plamo3RotaryEmbedding(config)
+        self.layer_type_indices = {
+            kind: config.layer_types.index(kind) for kind in self.rotary_emb.layer_types
+        }
         if config.scale_embedding:
             self.token_embedding = Plamo3Embedding(
                 config.vocab, config.hidden_size, self.padding_idx
@@ -272,7 +277,7 @@ class Plamo3Model(Plamo3PreTrainedModel):
                 config.vocab, config.hidden_size, self.padding_idx
             )
         self.layers = nn.ModuleList(
-            Plamo3DecoderLayer(config, layer_idx, self.rotary_emb)
+            Plamo3DecoderLayer(config, layer_idx)
             for layer_idx in range(config.layers_hidden)
         )
         self.final_layernorm = Plamo3RMSNorm(
@@ -305,40 +310,37 @@ class Plamo3Model(Plamo3PreTrainedModel):
             raise TypeError("PLaMo3 supports package DynamicCache only")
         if inputs_embeds is None:
             inputs_embeds = self.token_embedding(input_ids)
+        if self.gradient_checkpointing and self.training and torch.is_grad_enabled():
+            cache = None
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
 
-        past_length = cache.get_seq_length() if cache is not None else 0
-        cache_positions = torch.arange(
-            past_length, past_length + inputs_embeds.shape[1], device=inputs_embeds.device
-        )
-        mask_position_ids = cache_positions.unsqueeze(0)
-
-        if not isinstance(attention_mask, dict):
-            mask_kwargs = {
-                "config": self.config,
-                "inputs_embeds": inputs_embeds,
-                "attention_mask": attention_mask,
-                "cache": cache,
-                "position_ids": mask_position_ids,
-            }
-            causal_mask_mapping = {"full_attention": create_causal_mask(**mask_kwargs)}
-            if "sliding_attention" in set(self.config.layer_types):
-                causal_mask_mapping["sliding_attention"] = create_sliding_window_causal_mask(**mask_kwargs)
-        else:
+        if isinstance(attention_mask, dict):
             causal_mask_mapping = attention_mask
+        else:
+            causal_mask_mapping = {
+                kind: _CAUSAL_MASKS[kind](
+                    self.config, inputs_embeds, attention_mask, cache=cache,
+                    position_ids=position_ids, layer_idx=layer_idx,
+                )
+                for kind, layer_idx in self.layer_type_indices.items()
+            }
 
-        position_embeddings = {
-            layer_type: self.rotary_emb(inputs_embeds, mask_position_ids, layer_type)
-            for layer_type in set(self.config.layer_types)
-        }
+        # Each pattern uses positions local to the keys it will read after the update.
+        # Placement hooks move these tensors along with the layer inputs.
+        query_length = inputs_embeds.shape[1]
+        position_embeddings = {}
+        for kind, layer_idx in self.layer_type_indices.items():
+            key_length = query_length if cache is None else cache.get_mask_sizes(query_length, layer_idx)[0]
+            local_positions = torch.arange(key_length, device=inputs_embeds.device).unsqueeze(0)
+            position_embeddings[kind] = self.rotary_emb(inputs_embeds, local_positions, kind)
         hidden_states = inputs_embeds
         for layer, layer_type in zip(self.layers, self.config.layer_types, strict=True):
             hidden_states = layer(
                 hidden_states,
-                attention_mask=causal_mask_mapping.get(layer_type),
+                attention_mask=causal_mask_mapping[layer_type],
                 cache=cache,
-                position_embeddings=position_embeddings.get(layer_type),
+                position_embeddings=position_embeddings[layer_type],
                 **kwargs,
             )
         hidden_states = self.final_layernorm(hidden_states)
@@ -405,11 +407,7 @@ class Plamo3ForCausalLM(Plamo3PreTrainedModel, GenerationMixin):
             hidden_states = hidden_states[:, slice(-logits_to_keep, None), :]
         else:
             hidden_states = hidden_states[:, logits_to_keep, :]
-        if self.config.tie_word_embeddings:
-            logits = F.linear(hidden_states, self.model.token_embedding.weight)
-        else:
-            logits = self.lm_head(hidden_states)
-        logits = logits[..., : self.config.vocab]
+        logits = self.lm_head(hidden_states)[..., : self.config.vocab]
         loss = None
         if labels is not None:
             loss = self.loss_function(

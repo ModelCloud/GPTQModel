@@ -5,6 +5,8 @@
 import copy
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,7 +17,7 @@ from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.plamo3.configuration_plamo3 import Plamo3Config
 from gptqmodel.models.ports.plamo3.modeling_plamo3 import Plamo3ForCausalLM
-from gptqmodel.models.ports.plamo3.tokenization_plamo3 import Plamo3Tokenizer
+from gptqmodel_torch.tokenization.plamo3 import Plamo3Tokenizer
 from tests.port_assets import read_port_asset, read_port_json
 
 
@@ -336,6 +338,73 @@ def test_inputs_embeds_labels_and_logits_to_keep(tie_word_embeddings):
     assert output.loss.isfinite()
 
 
+def test_tied_model_calls_replaced_output_head():
+    model = tiny_model(tie_word_embeddings=True)
+    assert model.lm_head.weight is model.model.token_embedding.weight
+    ids = torch.tensor([[3, 4, 5, 6]])
+    with torch.inference_mode():
+        baseline = model(ids, use_cache=False).logits
+    assert torch.count_nonzero(baseline) > 0
+    head = torch.nn.Linear(model.config.hidden_size, model.config.vocab, bias=False)
+    torch.nn.init.zeros_(head.weight)
+    model.set_output_embeddings(head)
+    assert model.get_output_embeddings() is head
+    assert head.node_path == ".text.lm_head"
+    with torch.inference_mode():
+        torch.testing.assert_close(model(ids, use_cache=False).logits, torch.zeros_like(baseline))
+
+
+def test_gradient_checkpointing_disables_cache():
+    model = tiny_model()
+    ids = torch.tensor([[3, 4, 5, 6]])
+    with torch.no_grad():
+        prefix = model(ids[:, :2], use_cache=True).cache
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    expected = model(ids, use_cache=False).logits
+    output = model(ids, labels=ids, cache=prefix, use_cache=True)
+    assert output.cache is None
+    assert prefix.get_seq_length() == 2
+    torch.testing.assert_close(output.logits, expected, atol=0, rtol=0)
+    output.loss.backward()
+    assert model.model.layers[0].self_attn.fused_qkv.weight.grad.isfinite().all()
+
+
+@pytest.mark.parametrize("mask_dtype", [torch.bool, torch.float32])
+def test_eager_custom_attention_mask_matches_sdpa(mask_dtype):
+    eager = tiny_model(attn_implementation="eager")
+    sdpa = tiny_model(attn_implementation="sdpa")
+    ids = torch.tensor([[0, 0, 5, 6, 7, 8]])
+    positions = torch.arange(ids.size(1))
+    distance = positions[:, None] - positions[None, :]
+    causal = (distance >= 0) & (positions >= 2)
+    masks = {
+        "full_attention": causal[None, None],
+        "sliding_attention": (causal & (distance < eager.config.window_size))[None, None],
+    }
+    if mask_dtype == torch.float32:
+        masks = {kind: torch.where(mask, 0.0, -torch.inf) for kind, mask in masks.items()}
+    with torch.inference_mode():
+        expected = sdpa(ids, attention_mask=masks, use_cache=False).logits
+        actual = eager(ids, attention_mask=masks, use_cache=False).logits
+    assert actual.isfinite().all()
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+def test_packed_positions_keep_documents_independent(implementation):
+    model = tiny_model(attn_implementation=implementation)
+    first = torch.tensor([[3, 4, 5]])
+    second = torch.tensor([[6, 7, 8, 9]])
+    positions = torch.tensor([[0, 1, 2, 0, 1, 2, 3]])
+    with torch.inference_mode():
+        packed = model(torch.cat((first, second), dim=1), position_ids=positions, use_cache=False).logits
+        separate = torch.cat(
+            (model(first, use_cache=False).logits, model(second, use_cache=False).logits), dim=1
+        )
+    torch.testing.assert_close(packed, separate, atol=2e-5, rtol=2e-5)
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
 @pytest.mark.parametrize(
@@ -378,15 +447,12 @@ def test_attention_uses_supplied_position_embeddings():
     positions = torch.arange(5).unsqueeze(0)
     position_embeddings = model.model.rotary_emb(hidden, positions, attention.layer_type)
     with torch.inference_mode():
-        expected, _ = attention(hidden, position_embeddings=position_embeddings)
-
-        class ExplodingRotary:
-            def __call__(self, *args, **kwargs):
-                raise AssertionError("attention must use supplied position_embeddings")
-
-        object.__setattr__(attention, "_rotary", ExplodingRotary())
-        actual, _ = attention(hidden, position_embeddings=position_embeddings)
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+        _, baseline = attention(hidden, position_embeddings=position_embeddings)
+        zero_phase = tuple(torch.zeros_like(table) for table in position_embeddings)
+        _, weights = attention(hidden, position_embeddings=zero_phase)
+    uniform = torch.full_like(weights, 1.0 / hidden.size(1))
+    assert not torch.allclose(baseline, uniform)
+    torch.testing.assert_close(weights, uniform)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
@@ -438,6 +504,36 @@ def test_tokenizer_fixture_cases_decode_and_roundtrip(tmp_path):
         loaded = Tokenicer.load(str(saved), trust_remote_code=False, model_config=tiny_config())
         assert loaded("hello world", add_special_tokens=False)["input_ids"] == cases[0]["ids"]
         assert loaded.decode(cases[1]["ids"], skip_special_tokens=False) == cases[1]["decoded"]
+
+
+def test_tokenizer_decodes_added_literals_between_byte_runs():
+    from gptqmodel_torch.tokenization import Tokenicer
+
+    tokenizer = Tokenicer.load(str(PORT_FIXTURES), trust_remote_code=False, model_config=tiny_config())
+    byte_ids = tokenizer.convert_tokens_to_ids(["<0xC3>", "<0xA9>"])
+    assert tokenizer.decode(byte_ids) == "é"
+    literals = ["<0x41>literal", "<0xvalue>"]
+    assert tokenizer.add_tokens(literals) == len(literals)
+    for literal in literals:
+        token_id = tokenizer.convert_tokens_to_ids(literal)
+        assert tokenizer.decode([*byte_ids, token_id, *byte_ids]) == f"é{literal}é"
+
+
+def test_standalone_tokenizer_resolves_before_importing_model_ports():
+    source = """
+import sys
+from gptqmodel_torch.tokenization import Tokenicer
+
+assert "gptqmodel" not in sys.modules
+tokenizer = Tokenicer.load(
+    sys.argv[1], trust_remote_code=False, add_bos_token=False, add_eos_token=True
+)
+assert tokenizer("hello world")["input_ids"] == [273, 270, 274, 1]
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", source, str(PORT_FIXTURES)], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_released_checkpoint_rename_roundtrip_and_sentinel_values(tmp_path):

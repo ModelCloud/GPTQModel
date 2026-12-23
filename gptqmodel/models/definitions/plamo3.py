@@ -7,7 +7,6 @@ from ..local import LocalModelLoader
 from ..ports.plamo3.checkpoint import (
     HF_CONVERSION_MAP_REVERSED,
     checkpoint_key_for_load,
-    checkpoint_key_for_save,
 )
 
 
@@ -24,7 +23,6 @@ class Plamo3QModel(BaseQModel):
     pre_lm_head_norm_module = "model.final_layernorm"
     rotary_embedding = "model.rotary_emb"
     checkpoint_key_for_load = staticmethod(checkpoint_key_for_load)
-    checkpoint_key_for_save = staticmethod(checkpoint_key_for_save)
     HF_CONVERSION_MAP_REVERSED = HF_CONVERSION_MAP_REVERSED
 
     module_tree = [

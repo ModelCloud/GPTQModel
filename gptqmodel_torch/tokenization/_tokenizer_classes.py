@@ -25,6 +25,7 @@ _LEAF_TOKENIZER_CLASSES = {
     "GPT2Tokenizer": ("gptqmodel_torch.tokenization.legacy_gpt2", "GPT2Tokenizer"),
     "RobertaTokenizer": ("gptqmodel_torch.tokenization.legacy_roberta", "RobertaTokenizer"),
     "RobertaTokenizerFast": ("gptqmodel_torch.tokenization.legacy_roberta", "RobertaTokenizer"),
+    "Plamo3Tokenizer": ("gptqmodel_torch.tokenization.plamo3", "Plamo3Tokenizer"),
 }
 
 

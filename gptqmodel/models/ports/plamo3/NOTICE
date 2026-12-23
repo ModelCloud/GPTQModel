@@ -3,8 +3,8 @@ PLaMo 3 independent port notice
 This package implements the architecture described by pfnet/plamo-3-translate-0.8b
 at revision 81cf269eda669a128657aae7337fe6518eda772a. The released model card
 declares the PLaMo Community License (license: other, license_name:
-plamo-community-license). This port does not redistribute model weights and is
-not licensed under Apache-2.0 merely because GPT-QModel source is Apache-2.0.
+plamo-community-license) for the released model. GPT-QModel ships the
+implementation without the released model weights.
 
 Behavioral reference revisions consulted during implementation:
 
@@ -12,7 +12,5 @@ Behavioral reference revisions consulted during implementation:
   (config.json, modeling_plamo.py, tokenization_plamo.py, tokenizer.jsonl)
 - vllm-project/vllm @ aeb679f1 (plamo3 model implementation)
 
-The configuration, decoder, attention, rotary embedding, checkpoint mapping,
-and tokenizer in this directory were written independently for the GPT-QModel
-Transformers 5.26 runtime ABI. No upstream implementation file was copied or
-translated mechanically.
+GPT-QModel provides the configuration, decoder, attention, rotary embedding,
+checkpoint mapping, and unigram tokenizer for the Transformers 5.26 runtime ABI.

@@ -11,6 +11,7 @@ from safetensors.torch import save_file
 
 from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from gptqmodel.weight_loader import Placement, safe_open
 from tests.test_plamo3_local_port import runtime_to_reference_name, tiny_model
 
 
@@ -29,6 +30,29 @@ def save_released(path):
     for asset in ["tokenizer.jsonl", "tokenizer_config.json", "special_tokens_map.json"]:
         (path / asset).write_bytes((PORT_FIXTURES / asset).read_bytes())
     return model
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Two accelerators required for split placement")
+def test_cached_forward_with_split_layer_placement(tmp_path):
+    source = tmp_path / "source"
+    dense = save_released(source)
+    model = GPTQModel.load(
+        str(source),
+        placement=Placement({"": "accel:0", "model.layers.[2:]": "accel:1"}),
+        dtype=torch.float32,
+        attn_implementation="eager",
+    ).model
+    assert model.model.rotary_emb.full_attention_inv_freq.device == torch.device("cuda:0")
+    assert model.model.layers[2].self_attn.fused_qkv.weight.device == torch.device("cuda:1")
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9]])
+    with torch.inference_mode():
+        expected = dense(ids, use_cache=False).logits
+        uncached = model(ids, use_cache=False).logits
+        prefix = model(ids[:, :5], use_cache=True)
+        suffix = model(ids[:, 5:], cache=prefix.cache, use_cache=True)
+    torch.testing.assert_close(uncached.cpu(), expected, atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(prefix.logits.cpu(), expected[:, :5], atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(suffix.logits.cpu(), expected[:, 5:], atol=2e-5, rtol=2e-5)
 
 
 @pytest.mark.parametrize("offload", [False, True])
@@ -93,10 +117,20 @@ def test_public_dense_load_and_plain_awq_roundtrip(tmp_path, offload):
         logits = loaded.model(**calibration[0], use_cache=False).logits
     assert logits.isfinite().all()
     state = {key: value.clone() for key, value in loaded.model.state_dict().items()}
+    stored_keys = {name for name in state if not name.endswith(".qzeros_format")}
     for cycle in range(2):
         destination = tmp_path / f"packed{cycle}"
         loaded.save_quantized(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
+        checkpoint = destination / "model.safetensors"
+        with safe_open(str(checkpoint), framework="pt", device="cpu") as reader:
+            assert "model.layers.0.self_attn.fused_qkv.qweight" in reader.keys()
+            assert "model.layers.0.input_layernorm.weight" in reader.keys()
+            assert set(reader.keys()) == stored_keys
+            metadata = reader.metadata()
+        if offload and cycle == 0:
+            released = {runtime_to_reference_name(name): state[name].contiguous() for name in stored_keys}
+            save_file(released, checkpoint, metadata=metadata)
         loaded = GPTQModel.load(
             str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
         )
