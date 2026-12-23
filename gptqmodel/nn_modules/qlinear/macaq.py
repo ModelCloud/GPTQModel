@@ -528,6 +528,38 @@ class MacaqLinear(WeightOnlyQuantLinear):
             dtype=self.compute_dtype if dtype is None else dtype,
         )
 
+    @torch.no_grad()
+    def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Decode the packed weight into the model's original frame.
+
+        The checkpoint stores the rotated, pre-scaled frame.  Decode and fold
+        that transform in FP64, then narrow once to the requested dtype so a
+        large finite weight cannot overflow an intermediate FP32 value.
+        """
+
+        target_dtype = torch.float32 if dtype is None else dtype
+        weight = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=target_dtype,
+            device=self.W_packed.device,
+        )
+        if self.out_features == 0:
+            return weight
+        tile_rows = max(1, (1024 * 1024) // max(1, self.in_features))
+        for start in range(0, self.out_features, tile_rows):
+            stop = min(self.out_features, start + tile_rows)
+            decoded = macaq_core.dequantize_mxfp4(
+                self.W_packed[start:stop],
+                self.W_scales[start:stop],
+                self.in_features,
+                dtype=torch.float64,
+            )
+            restored = macaq_core.restore_weight_frame(
+                decoded, self.BH, self.pre_scale, dtype=torch.float64
+            )
+            weight[start:stop].copy_(restored)
+        return weight
+
     def _forward_dtype(self, x: torch.Tensor) -> torch.dtype:
         """Follow the activation dtype so a later ``.to()`` cannot go stale.
 

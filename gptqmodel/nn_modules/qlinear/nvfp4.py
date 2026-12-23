@@ -396,6 +396,27 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             clamp_zero_block_scales=True,
         )
 
+    @torch.no_grad()
+    def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Decode the packed NVFP4 weight into a dense model-frame matrix."""
+
+        target_dtype = torch.float32 if dtype is None else dtype
+        if self.out_features == 0:
+            return self.weight.new_empty((0, self.in_features), dtype=target_dtype)
+        element_size = 8 if target_dtype == torch.float64 else 4
+        tile_rows = max(1, _DECODE_TILE_BYTES // max(1, self.in_features * element_size))
+        if tile_rows >= self.out_features:
+            return self._decode_tile(0, self.out_features, target_dtype)
+        weight = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=target_dtype,
+            device=self.weight.device,
+        )
+        for start in range(0, self.out_features, tile_rows):
+            stop = min(self.out_features, start + tile_rows)
+            weight[start:stop].copy_(self._decode_tile(start, stop, target_dtype))
+        return weight
+
     def post_init(self, **kwargs):
         """Validate the packed geometry after a checkpoint load."""
 

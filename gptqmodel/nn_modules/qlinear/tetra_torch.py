@@ -41,6 +41,28 @@ def _wht(x: torch.Tensor) -> torch.Tensor:
     return x / math.sqrt(n)
 
 
+def _safe_wht(x: torch.Tensor) -> torch.Tensor:
+    """Scaled Walsh-Hadamard transform that stays finite for extreme inputs."""
+
+    n = x.shape[-1]
+    if n == 1 or not x.numel() or x.dtype != torch.float32:
+        return _wht(x)
+    if x.device.type in ("cpu", "cuda"):
+        low, high = torch.aminmax(x, dim=-1)
+        peak = torch.maximum(-low, high)
+    else:
+        peak = x.abs().amax(dim=-1)
+    # The unnormalized butterfly can grow by n before the final divide.
+    wide = peak >= torch.finfo(x.dtype).max / n
+    result = _wht(x)
+    if bool(wide.any()):
+        wide_device = x.device if x.device.type in ("cpu", "cuda") else torch.device("cpu")
+        selected = wide.nonzero(as_tuple=True)
+        precise = _wht(x[selected].to(device=wide_device, dtype=torch.float64))
+        result[selected] = precise.to(device=x.device, dtype=x.dtype)
+    return result
+
+
 class TetraLinear(WeightOnlyQuantLinear):
     """Tetra linear layer with the portable Torch decode and GEMM."""
 
@@ -451,6 +473,29 @@ class TetraLinear(WeightOnlyQuantLinear):
             self._get_tables(),
         )
         return weights.reshape(self.out_features, self.nblocks * DIM)
+
+    def _unrotate_weight_rows(self, weight: torch.Tensor) -> torch.Tensor:
+        """Apply the inverse activation rotation to decoded weight rows."""
+
+        shape = weight.shape
+        x = weight.reshape(-1, self.in_features)
+        x = x.reshape(x.shape[0], self.rotation_k, self.rotation_m)
+        if self.rotation_k > 1:
+            x = x.transpose(1, 2) @ self.rotation_small
+            x = x.transpose(1, 2)
+        x = _safe_wht(x)
+        x = x.reshape(x.shape[0], self.in_features) * self.rotation_signs
+        return x.reshape(shape)
+
+    @torch.no_grad()
+    def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Decode the packed weight into the model's original feature frame."""
+
+        weight = self._decode_weights()
+        if self.tail_len:
+            weight = torch.cat((weight, self.tail.float()), dim=1)
+        weight = self._unrotate_weight_rows(weight)
+        return weight if dtype is None else weight.to(dtype)
 
     def _rotate_activations(self, x: torch.Tensor) -> torch.Tensor:
         shape = x.shape
