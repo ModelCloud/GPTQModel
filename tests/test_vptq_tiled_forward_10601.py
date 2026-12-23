@@ -22,6 +22,7 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+import gptqmodel.nn_modules.qlinear.vptq_torch as vptq_torch_module
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 from gptqmodel.utils.vptq import pack_vptq_indices
 from tests.test_torch_weight_storage import state_tensors
@@ -29,6 +30,11 @@ from tests.test_torch_weight_storage import state_tensors
 
 DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
 DTYPES = [torch.float16, torch.bfloat16]
+
+
+@pytest.fixture
+def small_tiles(monkeypatch):
+    monkeypatch.setattr(vptq_torch_module, "_VPTQ_FORWARD_TILE_MAX_ROWS", 1024)
 
 
 def _iter_tensors(value):
@@ -113,10 +119,8 @@ def _packed_module(
                 (torch.randn(module.outlier_centroids.weight.shape, generator=generator) * 0.2).to(dtype)
             )
         if module.enable_norm:
-            size = in_features if norm_dim == 0 else out_features
             module.weight_scale.fill_(1.0)
             module.weight_bias.fill_(0.05)
-            del size
         if module.enable_perm:
             perm = torch.randperm(in_features, generator=generator, dtype=torch.int32)
             module.perm.copy_(perm)
@@ -213,7 +217,7 @@ def _oracle_weight(
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_vptq_tiled_decode_bounds_transient_allocation(device, dtype):
+def test_vptq_tiled_decode_bounds_transient_allocation(device, dtype, small_tiles):
     """Each tile's decode scratch must stay below one dense weight."""
 
     in_features, out_features = 2048, 4096
@@ -221,6 +225,7 @@ def test_vptq_tiled_decode_bounds_transient_allocation(device, dtype):
         in_features=in_features,
         out_features=out_features,
         dtype=dtype,
+        num_res_centroids=(-1, 4),
     )
     module = module.to(device).eval()
     bounds = module._forward_tile_bounds()
@@ -249,16 +254,15 @@ def test_vptq_tiled_decode_bounds_transient_allocation(device, dtype):
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_vptq_tiled_forward_bounds_transient_allocation(device, dtype, monkeypatch):
+def test_vptq_tiled_forward_bounds_transient_allocation(device, dtype, monkeypatch, small_tiles):
     """The forward loop itself must not materialize the full dense weight."""
-
-    import gptqmodel.nn_modules.qlinear.vptq_torch as vptq_torch_module
 
     in_features, out_features = 2048, 4096
     module, *_ = _packed_module(
         in_features=in_features,
         out_features=out_features,
         dtype=dtype,
+        num_res_centroids=(-1, 4),
     )
     module = module.to(device).eval()
     x = torch.randn(1, in_features, generator=torch.Generator().manual_seed(7)).to(
@@ -296,7 +300,7 @@ def test_vptq_tiled_forward_bounds_transient_allocation(device, dtype, monkeypat
 
 
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_vptq_tiled_forward_dispatches_bounded_tiles(dtype):
+def test_vptq_tiled_forward_dispatches_bounded_tiles(dtype, small_tiles):
     """The big layer must actually be decoded in bounded chunks."""
 
     module, *_ = _packed_module(
@@ -334,12 +338,40 @@ def test_vptq_tiled_forward_dispatches_bounded_tiles(dtype):
     assert all(end - start < module.num_indices for start, end in ranges)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_vptq_empty_decode_range_at_padded_end(device):
+    """An empty index range stays empty even beyond the last unpadded row."""
+
+    module, main_codes, res_codes, outlier_codes = _packed_module(
+        in_features=64,
+        out_features=17,
+        dtype=torch.float16,
+        vector_lens=(2, 8),
+        num_centroids=(8, 16),
+        npercent=25.0,
+        group_size=16,
+    )
+    expected = _oracle_weight(
+        module, main_codes, res_codes, outlier_codes, dtype=torch.float32
+    )
+    module = module.to(device)
+    end = module.num_indices
+    with torch.inference_mode():
+        tail = module.dequantize(torch.float32, index_start=end - 1, index_end=end)
+        empty = module.dequantize(torch.float32, index_start=end, index_end=end)
+
+    torch.testing.assert_close(tail, expected[-1:].to(device), rtol=0, atol=0)
+    assert empty.shape == (0, module.in_features)
+    assert empty.dtype == tail.dtype
+    assert empty.device == tail.device
+
+
 @pytest.mark.parametrize("norm_dim", [0, 1])
 @pytest.mark.parametrize("vector_lens", [(4, 8), (12, 8)])
-def test_vptq_tiled_forward_matches_all_feature_branches(norm_dim, vector_lens):
+def test_vptq_tiled_forward_matches_all_feature_branches(norm_dim, vector_lens, small_tiles):
     """Residual, outlier, permutation and both norm axes match the oracle."""
 
-    in_features, out_features = 512, 4096
+    in_features, out_features = 512, 2065
     module, main_codes, res_codes, outlier_codes = _packed_module(
         in_features=in_features,
         out_features=out_features,
@@ -370,15 +402,16 @@ def test_vptq_tiled_forward_matches_all_feature_branches(norm_dim, vector_lens):
     torch.testing.assert_close(actual, oracle, rtol=2e-3, atol=2e-3)
 
 
-def test_vptq_tiled_forward_wide_codebook_sum_keeps_finite_output():
+def test_vptq_tiled_forward_wide_codebook_sum_keeps_finite_output(monkeypatch):
     """Tiled layers must keep the wide FP64 fallback for overflowing sums."""
 
-    in_features = out_features = 512
+    monkeypatch.setattr(vptq_torch_module, "_VPTQ_FORWARD_TILE_MAX_ROWS", 128)
+    in_features, out_features = 128, 257
     module = VPTQLinear(
         bits=4,
         in_features=in_features,
         out_features=out_features,
-        bias=False,
+        bias=True,
         vector_lens=(-1, 4),
         num_centroids=(-1, 16),
         num_res_centroids=(-1, 2),
@@ -389,6 +422,7 @@ def test_vptq_tiled_forward_wide_codebook_sum_keeps_finite_output():
         module.indices.zero_()
         module.centroids.weight.fill_(32768.0)
         module.res_centroids.weight.fill_(32768.0)
+        module.bias[128:256].fill_(-32768.0)
     module._refresh_codebook_bound()
     module.optimized = True
     module = module.eval()
@@ -401,7 +435,78 @@ def test_vptq_tiled_forward_wide_codebook_sum_keeps_finite_output():
 
     assert actual.dtype is torch.float16
     assert torch.isfinite(actual).all()
-    expected = torch.zeros_like(x[:, :out_features])
-    expected[0] = 16384.0
-    expected[1] = -16384.0
+    expected = (x[:, :1].double() * 65536.0 + module.bias.double()).to(x.dtype)
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_vptq_prefill_uses_one_reduction(device, monkeypatch):
+    """Cross the token threshold with identical rows and compare both paths."""
+
+    monkeypatch.setattr(vptq_torch_module, "_VPTQ_FORWARD_TILE_MAX_ROWS", 32)
+    layer, main_codes, res_codes, outlier_codes = _packed_module(
+        in_features=64,
+        out_features=65,
+        dtype=torch.bfloat16,
+        num_res_centroids=(-1, 4),
+        group_size=16,
+    )
+    weight = _oracle_weight(
+        layer, main_codes, res_codes, outlier_codes, dtype=torch.bfloat16
+    )
+    layer = layer.to(device)
+    tile_rows = []
+    real_reduce = vptq_torch_module.linear_fp32_reduce
+
+    def record_reduce(x, weight, bias):
+        tile_rows.append(weight.shape[0])
+        return real_reduce(x, weight, bias)
+
+    monkeypatch.setattr(vptq_torch_module, "linear_fp32_reduce", record_reduce)
+    row = torch.zeros(1, 64, dtype=torch.bfloat16, device=device)
+    row[0, 7] = 2.0
+    expected = (2.0 * weight[:, 7]).to(device)
+    with torch.inference_mode():
+        short = layer(row.expand(16, -1))
+        assert tile_rows == [32, 32, 1]
+        tile_rows.clear()
+        long = layer(row.expand(17, -1))
+        assert tile_rows == [65]
+
+    torch.testing.assert_close(short, expected.expand_as(short), rtol=0, atol=0)
+    torch.testing.assert_close(long, expected.expand_as(long), rtol=0, atol=0)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="requires NVIDIA CUDA for the group-major dispatch",
+)
+def test_vptq_cuda_gather_only_keeps_single_reduction(monkeypatch):
+    monkeypatch.setattr(vptq_torch_module, "_VPTQ_FORWARD_TILE_MAX_ROWS", 32)
+    layer, main_codes, res_codes, outlier_codes = _packed_module(
+        in_features=64,
+        out_features=65,
+        dtype=torch.bfloat16,
+        group_size=16,
+    )
+    expected = _oracle_weight(
+        layer, main_codes, res_codes, outlier_codes, dtype=torch.bfloat16
+    ).cuda()
+    layer = layer.cuda()
+    tile_rows = []
+    real_reduce = vptq_torch_module.linear_fp32_reduce
+
+    def record_reduce(x, weight, bias):
+        tile_rows.append(weight.shape[0])
+        return real_reduce(x, weight, bias)
+
+    monkeypatch.setattr(vptq_torch_module, "linear_fp32_reduce", record_reduce)
+    x = torch.zeros(1, 64, dtype=torch.bfloat16, device="cuda")
+    x[0, 7] = 2.0
+    with torch.inference_mode():
+        actual = layer(x)
+        tail = layer.dequantize(index_start=layer.num_indices - 1)
+
+    assert tile_rows == [65]
+    torch.testing.assert_close(actual[0], 2.0 * expected[:, 7], rtol=0, atol=0)
+    torch.testing.assert_close(tail, expected[-1:], rtol=0, atol=0)
