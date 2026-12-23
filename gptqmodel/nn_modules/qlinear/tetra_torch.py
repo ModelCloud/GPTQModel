@@ -204,7 +204,7 @@ class TetraLinear(WeightOnlyQuantLinear):
             self.bias = None
 
     def _allocate_buffers(self, *, bias: bool) -> None:
-        device = torch.device("cpu")
+        device = torch.get_default_device()
         with torch.inference_mode(False):
             self.register_buffer(
                 self.CODE_BUFFER,

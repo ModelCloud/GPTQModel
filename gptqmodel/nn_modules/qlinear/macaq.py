@@ -257,7 +257,11 @@ class MacaqLinear(WeightOnlyQuantLinear):
         # When present they are small and materialized eagerly so the module
         # has a real device to allocate packed storage on later (the looper
         # moves the module to the quantization device before calling `pack`).
-        device = next(iter(self._parameters.values())).device if self._parameters else torch.device("cpu")
+        device = (
+            next(iter(self._parameters.values())).device
+            if self._parameters
+            else torch.get_default_device()
+        )
         if self.rotation == "hadamard":
             self.register_buffer(
                 "BH", macaq_core.make_hadamard(self.had_block, device=device, dtype=self.compute_dtype)
@@ -287,7 +291,7 @@ class MacaqLinear(WeightOnlyQuantLinear):
         for buffer in self._buffers.values():
             if buffer is not None:
                 return buffer.device
-        return torch.device("cpu")
+        return torch.get_default_device()
 
     def _allocate_buffers(self, *, bias: bool, device: Optional[torch.device] = None) -> None:
         """Allocate packed storage outside inference mode."""
