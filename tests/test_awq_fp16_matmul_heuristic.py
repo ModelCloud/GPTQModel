@@ -47,9 +47,9 @@ def _patch_backend(monkeypatch, backend: str, calls):
         monkeypatch.setattr(gemm_awq_triton, "tritonv2", triton_state, raising=False)
         monkeypatch.setattr(triton_state, "TRITON_AVAILABLE", True)
 
-        def fake_dequant(qweight, scales, qzeros):
+        def fake_dequant(qweight, scales, qzeros, *, output_dtype=torch.float16):
             calls["dequant"] += 1
-            return torch.ones(qweight.shape[0], qweight.shape[1] * 8, dtype=torch.float16)
+            return torch.ones(qweight.shape[0], qweight.shape[1] * 8, dtype=output_dtype)
 
         def fake_gemm(input, qweight, scales, qzeros, split_k_iters, **_):
             calls["gemm"] += 1

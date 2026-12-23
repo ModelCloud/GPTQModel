@@ -48,7 +48,7 @@ table instead of a single module-level constant set.
 |---|---|---|---|---|
 | GPTQ Torch (fused GEMV / small-M GEMM / dequant) | ✅ (family table) | ✅ measured | ✅ (family table) | Per-arch launch table: RDNA4 GEMV `block_n=16/num_warps=4`, GEMM `(32, 32)/num_warps=4`, base gate `(16, 17408)` with a [measured extension through M=32](#small-m-gptq-gemm-dispatch); `tl.dot` lowers to `v_wmma_f32_16x16x16_f16`; **fused small-M GEMM is FP16-only** (BF16 goes through dequantize + matmul), GEMV keeps both dtypes |
 | GPTQ Triton dequant (`triton_utils/dequant.py`) | ✅ (family table) | ✅ measured | ✅ (family table) | Per-arch launch table: RDNA4 `x_block=2048/num_warps=4/num_stages=1` (74.5 us geomean vs the CDNA tile's 81.7 us on gfx1201). Output is bit-identical to the CDNA tile; the tile only changes the launch shape |
-| AWQ Triton GEMM (`FORMAT.GEMM` → `AwqGEMMTritonLinear`) | ✅ | ✅ measured (per-device plan table) | ✅ (family table) | portable Triton; capability-based dispatch removed for ROCm. A HIP host reports a seven-field `device_identity` (the HIP arch is appended, `capability` is `None`), and the scheduler now has an exact-match RDNA4 rule set instead of always falling back to the generic tile. Measured 1.67x-10.01x faster than that generic policy at the 4090 rule shapes (`(M,N,K,G)` in the M<=128 band), FP16 only. See *AWQ GEMM scheduler on RDNA4* below |
+| AWQ Triton GEMM (`FORMAT.GEMM` → `AwqGEMMTritonLinear`) | ✅ | ✅ measured (per-device plan table) | ✅ (family table) | portable Triton; capability-based dispatch removed for ROCm. A HIP host reports a seven-field `device_identity` (the HIP arch is appended, `capability` is `None`), and the scheduler now has an exact-match RDNA4 rule set instead of always falling back to the generic tile. Measured 1.67x-10.01x faster than that generic policy at the 4090 rule shapes (`(M,N,K,G)` in the M<=128 band). The measured rule table is FP16-only; BF16 activations and BF16/FP32 scales are accepted by the kernel and use the generic wide-scale plan. See *AWQ GEMM scheduler on RDNA4* below |
 | AWQ `FORMAT.GEMV` / `GEMV_FAST` / `LLM_AWQ` | ❌ native / ✅ `FORMAT.GEMV` via `AWQ_GEMV_TRITON`, `GEMV_FAST`/`LLM_AWQ` via portable Torch | ❌ native / ✅ same split measured | ❌ native / ✅ same split (family table) | The native CUDA extension (`gemv_forward`/`gemmv2_forward`/`gemv_fast_forward_decode`) is still CUDA-only and hipcc rejects it (`cuda_fp16.h`, CUDA inline asm, 64-bit-only warp mask); the native classes keep `SUPPORTS_DEVICES=[DEVICE.CUDA]`. **`FORMAT.GEMV`**: `BACKEND.AWQ_GEMV_TRITON` runs the same packed layout with a portable Triton kernel (`quantization/awq/modules/triton/gemv.py`, FP32 accumulation, weights staying packed, output dtype == input dtype). AUTO quantize resolves it (`awq_gemv_pack_backend`), while the generic AUTO load order keeps its `SUPPORTS_FORMATS` priority `0`, so reload a GEMV checkpoint with `BACKEND.AWQ_GEMV_TRITON`; measured 6.6-30.7x faster than the split dequantize+matmul path, at parity (0.81-1.38x) with the `FORMAT.GEMM` Triton GEMM at M==1. **`FORMAT.GEMV_FAST`/`FORMAT.LLM_AWQ`** have no Triton kernel: `AwqGEMVFastTorchLinear`/`LLMAwqTorchLinear` read the identical interleaved INT16 layout in portable Torch, dequantizing a bounded FP32 tile per forward and retaining only the packed storage. AUTO quantize resolves them through `awq_gemv_fast_pack_backend` -> `BACKEND.AWQ_TORCH` (#5109), and an AUTO load resolves the same reader through `PORTABLE_FALLBACK`, so quantize -> save -> reload completes on ROCm. A CPU-only host resolves `FORMAT.GEMV` to `BACKEND.AWQ_TORCH` (`AwqGEMVTorchLinear`) and the other two to their Torch readers as well |
 | QQQ | ✅ `QQQ_TORCH` only | ✅ | ✅ | `QQQLinear` (Marlin-derived W4A8) is CUDA-only and there is **no** Triton port (see *QQQ* below); AUTO selects `QQQTorchLinear` |
 | Paro Triton | ✅ AUTO (family table) | ✅ AUTO measured (per-family tiles) | ✅ AUTO (family table) | portable Triton ops; AUTO selects `PARO_TRITON` on ROCm and keeps `ParoLinear` on CUDA. Per-family, row-banded launch table; the RDNA4 tiles are 1.31-1.72x faster than the historical CUDA tile (see *Paro Triton* below) |
@@ -597,9 +597,13 @@ before every timed call and CUDA events around each launch. "generic" is the
 
 Every swept shape won, so no shape is left to the generic policy;
 `split_k_iters=1` won everywhere and `num_warps=4` is 128 lanes on wave32. The
-table is FP16-only because `awq_gemm_triton` rejects non-FP16 input and scales;
-`_builtin_plan` enforces the dtype triple, so a BF16 call keeps the generic
-tile. Independently checked against an FP64 Torch oracle that unpacks the packed
+table is FP16-only because only the FP16 tiles were measured; `_builtin_plan`
+enforces the dtype triple, so a BF16 activation or BF16/FP32 scale call keeps
+the generic plan. The kernel accepts FP16 and BF16 activations and FP16, BF16
+or FP32 scales; a BF16 activation or wide scale widens to FP32 and accumulates
+its scaled partials in FP64. Use `BACKEND.AWQ_GEMM_TRITON` to opt in to BF16.
+The dense plan uses [temporary row tiles and a range-safe reduction](fp8-dequant-scaling.md#awq-triton-gemm-with-wide-checkpoint-scales). Independently checked
+against an FP64 Torch oracle that unpacks the packed
 `qweight`/`qzeros` itself: max relative error 3.8e-04..4.6e-04 (budget 2e-3),
 output dtype preserved, repeated forwards bit-identical, and no dense
 dequantized weight is materialized.
@@ -627,8 +631,9 @@ Qwen2.5-0.5B-AWQ is unchanged (37.0 vs 36.6 tok/s over 48 tokens, 4-bit
 speedup; the prefill / `M >= 16` band is where it also wins.
 
 `tests/kernels/test_awq_rdna4_plan.py` pins the guard without a GPU: the exact
-profile matches, a wrong arch/name/CU/memory does not, non-FP16 returns `None`,
-the CUDA 4090 profile still matches only a CUDA-shaped identity, and a
+profile matches, a wrong arch/name/CU/memory does not, non-FP16 does not match
+the measured table and falls back to the generic plan, the CUDA 4090 profile
+still matches only a CUDA-shaped identity, and a
 cross-shaped lookalike matches neither.
 
 

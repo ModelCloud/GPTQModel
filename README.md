@@ -203,6 +203,8 @@ EXL3 supports 1.5, 2.5, and 3.5 bits per weight with `mul1` and 2.5, 3.0, and 3.
   decode dtype from the stored scale range, so a wide or tiny checkpoint scale
   no longer becomes `inf`/`0` before the product; see
   [AWQ Torch forward decode range](https://github.com/ModelCloud/GPTQModel/blob/main/docs/awq-torch-decode-range.md).
+  The [AWQ Triton GEMM contract](docs/fp8-dequant-scaling.md#awq-triton-gemm-with-wide-checkpoint-scales)
+  describes wide scales, tiled decoding, and range repair.
 - **Keep the AWQ extraction table out of a capture.** A four-bit dequant that
   first runs inside `torch.cuda.graph(...)` records its offset table instead of
   computing it, so the table is published only from eager calls; an abandoned
