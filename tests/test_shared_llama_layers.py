@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from native_parity_naming import align_state
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
@@ -23,7 +24,17 @@ def test_integrated_llama_layers_load_dense_state_and_match_gradients(device, dt
     for actual, reference in [(LlamaMLP(config), ReferenceMLP(config)), (LlamaRMSNorm(32), ReferenceNorm(32))]:
         actual = actual.to(device, dtype)
         reference = reference.to(device, dtype)
-        actual.load_state_dict(reference.state_dict(), strict=True)
+        source_state = reference.state_dict()
+        pairs, missing, unexpected = align_state(
+            source_state,
+            actual.state_dict(),
+            aliases={"gate_proj": "gate", "up_proj": "up", "down_proj": "down"},
+        )
+        assert not missing and not unexpected
+        actual.load_state_dict(
+            {target: source_state[source] for source, target in pairs.items()},
+            strict=True,
+        )
         x = torch.randn(2, 7, 32, device=device, dtype=dtype, requires_grad=True)
         y = x.detach().clone().requires_grad_()
         weights = torch.randn_like(x)
@@ -32,8 +43,13 @@ def test_integrated_llama_layers_load_dense_state_and_match_gradients(device, dt
         (out * weights).sum().backward()
         (expected * weights).sum().backward()
         torch.testing.assert_close(x.grad, y.grad, rtol=0, atol=0)
-        for name, parameter in actual.named_parameters():
-            torch.testing.assert_close(parameter.grad, reference.get_parameter(name).grad, rtol=0, atol=0)
+        for source_name, target_name in pairs.items():
+            torch.testing.assert_close(
+                actual.get_parameter(target_name).grad,
+                reference.get_parameter(source_name).grad,
+                rtol=0,
+                atol=0,
+            )
 
 
 def test_shared_layers_run_with_model_frameworks_blocked():
@@ -51,7 +67,7 @@ config = {'hidden_size': 16, 'intermediate_size': 32,
           'quantization_config': {'quant_method': 'awq', 'bits': 4, 'group_size': 16}}
 block, norm = _MLP(config, 16), _RMSNorm(16, 1e-5)
 assert isinstance(block, GatedMLP) and isinstance(norm, LlamaRMSNorm)
-for module in (block.up_proj, block.gate_proj, block.down_proj):
+for module in (block.up, block.gate, block.down):
     module.qweight.fill_(0x11111111)
     module.qzeros.zero_()
     module.scales.fill_(1/16)
