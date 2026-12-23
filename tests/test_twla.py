@@ -1094,6 +1094,42 @@ def test_kernel_forward_repeats_and_keeps_no_dense_weight():
     torch.testing.assert_close(kernel.dequantize_weight(), weight, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("kotms_enabled", [True, False], ids=["rotated", "identity"])
+def test_kernel_effective_weight_matches_forward_with_kotms_rotation(kotms_enabled, device):
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 5, group_size=16, seed=18
+    )
+    kernel = _make_kernel(
+        in_features=32, out_features=5, group_size=16, dtype=torch.float32, bias=False
+    )
+    _pack_kernel(
+        kernel, linear, trits, scales, shifts, g_idx, left, right, kotms_enabled=kotms_enabled
+    )
+    kernel = kernel.to(device)
+
+    codes = unpack_trits(kernel.qweight, kernel.in_features).float()
+    rotated = codes * kernel.scales.float()[kernel.g_idx.long()].t() + kernel.shifts.float()[
+        kernel.g_idx.long()
+    ].t()
+    dim_l, dim_r = kotms_factorize(kernel.in_features)
+    model_frame = rotated
+    if kotms_enabled:
+        left = left.to(device)
+        right = right.to(device)
+        model_frame = (
+            left.T
+            @ rotated.reshape(kernel.out_features, dim_l, dim_r)
+            @ right.T
+        ).reshape(kernel.out_features, kernel.in_features)
+
+    x = torch.randn(4, 32, generator=torch.Generator().manual_seed(19)).to(device)
+    effective = kernel.effective_weight()
+    torch.testing.assert_close(effective, model_frame, rtol=0, atol=1e-6)
+    torch.testing.assert_close(kernel(x), x @ effective.T, rtol=0, atol=1e-6)
+    torch.testing.assert_close(kernel.dequantize_weight(), rotated, rtol=0, atol=0)
+
+
 def test_kernel_bias_is_added_once():
     trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
         32, 4, group_size=32, seed=21

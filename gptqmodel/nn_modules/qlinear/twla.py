@@ -415,8 +415,20 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         weight = codes.to(torch.float32) * scales[g_idx].t() + shifts[g_idx].t()
         return weight if dtype is None else weight.to(dtype)
 
-    def effective_weight(self, *args, **kwargs) -> torch.Tensor:
-        return self.dequantize_weight(*args, **kwargs)
+    @torch.no_grad()
+    def effective_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Return the decoded weight in the module's model coordinate frame."""
+        decode_dtype = (
+            dtype if dtype in (torch.float32, torch.float64) else torch.float32
+        )
+        weight = self.dequantize_weight(dtype=decode_dtype)
+        if self._kotms_enabled:
+            weight = weight.reshape(self.out_features, self.dim_l, self.dim_r)
+            left = self.twla_l.to(device=weight.device, dtype=weight.dtype)
+            right = self.twla_r.to(device=weight.device, dtype=weight.dtype)
+            weight = left.mT @ weight @ right.mT
+            weight = weight.reshape(self.out_features, self.in_features)
+        return weight if dtype is None else weight.to(dtype)
 
     def _can_use_fused(self, x: torch.Tensor) -> bool:
         """Whether the fused ternary GEMM serves this call.
