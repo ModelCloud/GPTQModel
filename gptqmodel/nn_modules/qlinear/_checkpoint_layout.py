@@ -367,17 +367,17 @@ def twla_tensor_rules(module_config) -> dict[str, TensorRule]:
     in_features = int(module_config["in_features"])
     out_features = int(module_config["out_features"])
     group_size = module_config.get("group_size")
-    groups = (
-        1
-        if group_size is None or int(group_size) <= 0
-        else math.ceil(in_features / int(group_size))
-    )
     if in_features % TRITS_PER_WORD:
         raise ValueError(
             f"TWLA checkpoint layout requires in_features divisible by {TRITS_PER_WORD}"
         )
     dim_l, dim_r = validate_kotms_rotation_width(
         in_features, context="TWLA checkpoint layout"
+    )
+    groups = (
+        1
+        if group_size is None or int(group_size) <= 0
+        else math.ceil(in_features / int(group_size))
     )
     rules = {
         "qweight": TensorRule.fixed((in_features // TRITS_PER_WORD, out_features), (torch.int32,)),

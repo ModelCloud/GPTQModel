@@ -27,7 +27,6 @@ from ...quantization.config import FORMAT, METHOD
 from ...quantization.twla import (
     TRITS_PER_WORD,
     apply_kronecker,
-    kotms_rotation_width_error,
     quantize_activation,
     unpack_trits,
     validate_kotms_rotation_width,
@@ -119,43 +118,23 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         return twla_tensor_rules(module_config)
 
     @classmethod
-    def validate(
+    def _validate_shape_constraints(
         cls,
-        bits: int,
-        group_size: int = -1,
-        desc_act: bool = False,
-        sym: bool = True,
-        in_features: int = None,
-        out_features: int = None,
-        pack_dtype: torch.dtype = None,
-        dtype: Optional[torch.dtype] = None,
-        dynamic: Optional[dict] = None,
-        device: Optional[DEVICE | torch.device] = None,
-        trainable: Optional[bool] = None,
-        adapter=None,
+        *,
+        in_features: int | None = None,
+        out_features: int | None = None,
     ):
         """Reject a width whose dense KOTMS rotation factor would be oversized."""
 
-        ok, error = super().validate(
-            bits=bits,
-            group_size=group_size,
-            desc_act=desc_act,
-            sym=sym,
-            in_features=in_features,
-            out_features=out_features,
-            pack_dtype=pack_dtype,
-            dtype=dtype,
-            dynamic=dynamic,
-            device=device,
-            trainable=trainable,
-            adapter=adapter,
+        ok, error = super()._validate_shape_constraints(
+            in_features=in_features, out_features=out_features
         )
-        if not ok:
+        if not ok or in_features is None:
             return ok, error
-        if in_features is not None:
-            error = kotms_rotation_width_error(in_features, context=cls.__name__)
-            if error is not None:
-                return False, NotImplementedError(error)
+        try:
+            validate_kotms_rotation_width(in_features, context=cls.__name__)
+        except ValueError as exc:
+            return False, NotImplementedError(str(exc))
         return True, None
 
     def __init__(

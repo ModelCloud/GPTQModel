@@ -62,6 +62,28 @@ orthogonal factors, `R = R1 (x) R2`, parameterized by the Cayley transform
 `R_k = (I + A_k)^-1 (I - A_k)` of a skew generator `A_k = S_k - S_k^T`, so both
 factors stay exactly orthogonal during optimization.
 
+Packed TWLA layers require both dense FP32 factors to be at most 1024 by 1024,
+including the identity factors stored when `kotms=False`. Widths greater than
+`1024 ** 2` fail before factorization. For smaller widths, the closest divisor
+to the square root gives the balanced pair. If even that pair exceeds the
+limit, quantization and packed checkpoint loading reject the width.
+
+| Projection | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Packed TWLA | Built and stored the balanced factors at any supported packed width | Checks the factor dimensions before calibration or buffer allocation |
+| Capture-only | Built a temporary packed payload and identity factors | Replays the dense weight and omits the unused packed payload |
+
+```mermaid
+flowchart TD
+    A["TWLA solver task"] --> B{"Capture-only projection?"}
+    B -->|Yes| C["Replay the dense weight"]
+    B -->|No| D["validate_kotms_rotation_width"]
+    E["TwlaTorchLinear and checkpoint tensor rules"] --> D
+    D --> F{"Width and balanced factors fit?"}
+    F -->|Yes| G["Use the existing balanced pair"]
+    F -->|No| H["Report the unsupported width"]
+```
+
 The shaping objective is a symmetric three-component Gaussian mixture over the
 rotated rows, with anchors `{-c_i, 0, +c_i}` and a zero-mass regularizer:
 

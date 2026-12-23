@@ -229,12 +229,24 @@ def test_kotms_factorize_bounds_the_dense_rotation_factor():
     # the memory report must be rejected before a dense factor is allocated.
     assert kotms_factorize(4112) == (257, 16)
     assert kotms_factorize(1048576) == (1024, 1024)
-    for width, dim_l in ((1049600, 1025), (65584, 4099), (1048592, 65537)):
+    for width, dim_l in ((16496, 1031), (65584, 4099)):
         with pytest.raises(
             ValueError,
             match=rf"in_features={width}.*dense rotation factor {dim_l}.*maximum {TWLA_MAX_ROTATION_DIM}",
         ):
             kotms_factorize(width)
+
+
+@pytest.mark.parametrize("width", [1049600, 1048592])
+def test_kotms_factorize_rejects_width_above_the_product_limit(width, monkeypatch):
+    def fail(*args, **kwargs):
+        raise AssertionError("TWLA searched for factors above the maximum input width")
+
+    monkeypatch.setattr(math, "isqrt", fail)
+    with pytest.raises(
+        ValueError, match=rf"in_features={width}.*maximum input width 1048576"
+    ):
+        kotms_factorize(width)
 
 
 def test_kernel_validate_rejects_an_oversized_rotation_factor():
@@ -334,6 +346,20 @@ def test_kotms_learns_orthogonal_factors_and_preserves_function():
 def test_kotms_rejects_bad_factors():
     with pytest.raises(ValueError):
         learn_kotms_rotation(torch.randn(4, 12), iters=0, factors=(5, 2))
+    with pytest.raises(ValueError, match="KOTMS factors must be positive"):
+        learn_kotms_rotation(torch.randn(4, 12), iters=0, factors=(-3, -4))
+
+
+@pytest.mark.parametrize("factors", [None, (1031, 16), (16, 1031)])
+def test_kotms_rejects_an_oversized_rotation_before_copying_weight(factors, monkeypatch):
+    weight = torch.zeros((1, 16496), dtype=torch.bfloat16)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("KOTMS cast the weight before checking the rotation width")
+
+    monkeypatch.setattr(torch.Tensor, "float", fail)
+    with pytest.raises(ValueError, match="dense rotation factor 1031"):
+        learn_kotms_rotation(weight, iters=0, factors=factors)
 
 
 def test_kotms_stops_early_when_objective_plateaus(monkeypatch):
@@ -1717,9 +1743,28 @@ def test_solver_rejects_metadata_underflow():
 
 
 def test_solver_rejects_an_oversized_rotation_before_calibration():
-    layer = nn.Linear(65584, 4, bias=False)
+    layer = nn.Linear(16496, 4, bias=False)
     with pytest.raises(ValueError, match=r"TWLA: .*dense rotation factor"):
         TWLA(layer, TWLAConfig(offload_to_disk=False))
+
+
+def test_solver_replays_an_oversized_capture_only_projection_without_rotation(monkeypatch):
+    layer = nn.Linear(16496, 4, bias=False)
+    named = NamedModule(layer, name="gate", full_name="layer.gate", layer_index=0)
+    named.state["capture_only"] = True
+    x = torch.linspace(-1.0, 1.0, layer.in_features).unsqueeze(0)
+    expected = layer(x).detach()
+
+    def fail(*args, **kwargs):
+        raise AssertionError("TWLA allocated a rotation for a capture-only projection")
+
+    monkeypatch.setattr(torch, "eye", fail)
+    task = TWLA(named, TWLAConfig(offload_to_disk=False))
+    replay, *_ = task.quantize()
+
+    assert task.take_replay_pack().replay is replay
+    assert "twla_result" not in named.state
+    torch.testing.assert_close(F.linear(x, replay), expected, rtol=0.0, atol=0.0)
 
 
 def test_solver_replay_matches_deployed_kernel():
