@@ -11,6 +11,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from gptqmodel_torch.mla import deepseek_v3_topk
+from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
 from gptqmodel_torch.qwen_delta import (
     torch_chunk_gated_delta_rule,
@@ -33,19 +34,13 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
     deprecate_kwarg,
+    maybe_autocast,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
 from .configuration_gigachat35 import GigaChat35Config
-
-
-def _repeat_kv(hidden_states: torch.Tensor, repeats: int) -> torch.Tensor:
-    if repeats == 1:
-        return hidden_states
-    return hidden_states.repeat_interleave(repeats, dim=1)
 
 
 def eager_attention_forward(
@@ -58,14 +53,12 @@ def eager_attention_forward(
     dropout: float = 0.0,
     **kwargs: Unpack[TransformersKwargs],
 ):
-    key_states = _repeat_kv(key, module.num_key_value_groups)
-    value_states = _repeat_kv(value, module.num_key_value_groups)
-    weights = torch.matmul(query, key_states.transpose(2, 3)) * scaling
+    weights = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
-        weights = weights + attention_mask[:, :, :, : key_states.shape[-2]]
+        weights = weights + attention_mask[:, :, :, : key.shape[-2]]
     weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
     weights = F.dropout(weights, p=dropout, training=module.training)
-    output = torch.matmul(weights, value_states).transpose(1, 2).contiguous()
+    output = torch.matmul(weights, value).transpose(1, 2).contiguous()
     return output, weights
 
 
@@ -94,16 +87,20 @@ class GigaChat35ZeroCenteredRMSNorm(nn.Module):
         return (normalized * (1.0 + self.weight.to(torch.float32))).to(hidden_states.dtype)
 
 
+class _GatedNormProjection(nn.Linear):
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        with maybe_autocast(device_type=hidden_states.device.type, enabled=False):
+            return F.linear(hidden_states, self.weight.float())
+
+
 class _GatedNormMixin:
     def _init_gate(self, hidden_size: int):
-        self.gate_up_projection = nn.Linear(hidden_size, 16, bias=False)
-        self.gate_down_projection = nn.Linear(16, hidden_size, bias=False)
+        self.gate_up_projection = _GatedNormProjection(hidden_size, 16, bias=False)
+        self.gate_down_projection = _GatedNormProjection(16, hidden_size, bias=False)
 
     def _gate(self, hidden_states: torch.Tensor) -> torch.Tensor:
         values = hidden_states.to(torch.float32)
-        gate = F.linear(values, self.gate_up_projection.weight.to(torch.float32))
-        gate = F.silu(gate)
-        gate = F.linear(gate, self.gate_down_projection.weight.to(torch.float32))
+        gate = self.gate_down_projection(F.silu(self.gate_up_projection(values)))
         return (values * self.layernorm_gating_weight * torch.sigmoid(gate)).to(
             hidden_states.dtype
         )
@@ -210,7 +207,8 @@ class GigaChat35TopkRouter(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
-        logits = F.linear(flat.to(torch.float32), self.weight.to(torch.float32))
+        with maybe_autocast(device_type=flat.device.type, enabled=False):
+            logits = F.linear(flat.float(), self.weight.float())
         weights, indices = deepseek_v3_topk(
             logits,
             self.e_score_correction_bias.to(torch.float32),
@@ -293,7 +291,7 @@ class GigaChat35Attention(nn.Module):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.num_key_value_groups = config.attention_heads // config.key_value_heads
+        self.num_key_value_groups = 1
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
         self.qk_head_dim = config.qk_head_dim
@@ -358,7 +356,7 @@ class GigaChat35Attention(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor | None,
-        past_key_values: Cache | None = None,
+        cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         batch_size, seq_len = hidden_states.shape[:-1]
@@ -401,10 +399,8 @@ class GigaChat35Attention(nn.Module):
 
         query_states = torch.cat((q_pass, q_rot), dim=-1)
         key_states = torch.cat((k_pass, k_rot), dim=-1)
-        if past_key_values is not None:
-            key_states, value_states = past_key_values.update(
-                key_states, value_states, self.layer_idx
-            )
+        if cache is not None:
+            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -454,7 +450,6 @@ class GigaChat35GatedDeltaNet(nn.Module):
             self.conv_dim,
             kernel_size=self.conv_kernel_size,
             groups=self.conv_dim,
-            padding=self.conv_kernel_size - 1,
             bias=False,
         )
         self.in_proj_qkvz = nn.Linear(
@@ -516,30 +511,19 @@ class GigaChat35GatedDeltaNet(nn.Module):
         a = a.reshape(batch, seq, self.num_v_heads)
         return query, key, value, z, b, a
 
-    def _conv(self, mixed: torch.Tensor, cache: Cache | None, history: bool) -> torch.Tensor:
-        if cache is not None and history:
-            full = cache.update_conv_state(
-                mixed,
-                self.layer_idx,
-                conv_kernel_size=self.conv_kernel_size,
-            )
-            convolved = F.conv1d(
-                full.to(self.conv1d.weight.dtype),
-                self.conv1d.weight,
-                self.conv1d.bias,
-                padding=0,
-                groups=self.conv_dim,
-            )
-            return F.silu(convolved[..., -mixed.shape[-1] :])
-
+    def _conv(self, mixed: torch.Tensor, cache: Cache | None) -> torch.Tensor:
+        context_length = mixed.shape[-1] + self.conv_kernel_size - 1
         if cache is not None:
-            cache.update_conv_state(
+            mixed = cache.update_conv_state(
                 mixed,
                 self.layer_idx,
                 conv_kernel_size=self.conv_kernel_size,
             )
-        convolved = self.conv1d(mixed)[..., : mixed.shape[-1]]
-        return F.silu(convolved)
+            mixed = mixed[..., -context_length:]
+        left_padding = context_length - mixed.shape[-1]
+        if left_padding:
+            mixed = F.pad(mixed, (left_padding, 0))
+        return F.silu(self.conv1d(mixed))
 
     def _apply_output_gate(
         self, core_attn_out: torch.Tensor, z: torch.Tensor
@@ -576,9 +560,8 @@ class GigaChat35GatedDeltaNet(nn.Module):
         **kwargs: Unpack[TransformersKwargs],
     ) -> torch.Tensor:
         if attention_mask is not None and attention_mask.ndim == 2:
-            hidden_states = hidden_states * attention_mask[:, -hidden_states.shape[1] :, None].to(
-                hidden_states.dtype
-            )
+            padding_mask = attention_mask[:, -hidden_states.shape[1] :, None].to(hidden_states)
+            hidden_states = hidden_states * padding_mask
         batch, seq, _ = hidden_states.shape
         history = cache is not None and cache.has_previous_state(self.layer_idx)
         recurrent_state = cache.get_recurrent_state(self.layer_idx) if history else None
@@ -594,7 +577,7 @@ class GigaChat35GatedDeltaNet(nn.Module):
             ),
             dim=-1,
         ).transpose(1, 2)
-        mixed = self._conv(mixed, cache, history).transpose(1, 2)
+        mixed = self._conv(mixed, cache).transpose(1, 2)
 
         query, key, value = mixed.split(
             [self.key_dim, self.key_dim, self.value_dim], dim=-1
@@ -695,7 +678,7 @@ class GigaChat35DecoderLayer(GradientCheckpointingLayer):
                 hidden_states=hidden_states,
                 attention_mask=attention_mask,
                 position_ids=position_ids,
-                past_key_values=cache,
+                cache=cache,
                 position_embeddings=position_embeddings,
                 **kwargs,
             )
@@ -777,12 +760,13 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
         self.gradient_checkpointing = False
         self._keys_to_ignore_on_load_unexpected = _mtp_ignore_patterns(config)
         self.post_init()
+        describe_text_model(self)
 
     def get_input_embeddings(self):
         return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.token_embedding = value
+        self.token_embedding = inherit_module_node(self.token_embedding, value)
 
     @merge_with_config_defaults
     @capture_outputs
@@ -818,19 +802,19 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
         if isinstance(attention_mask, dict):
             mask_mapping = attention_mask
         else:
-            mask_kwargs = {
-                "config": self.config,
-                "inputs_embeds": inputs_embeds,
-                "attention_mask": attention_mask,
-                "cache": cache,
-                "position_ids": position_ids,
-            }
-            mask_mapping = {
-                "full_attention": create_causal_mask(**mask_kwargs),
-                "linear_attention": create_recurrent_attention_mask(
-                    self.config, inputs_embeds, attention_mask, cache
-                ),
-            }
+            padding_mask = None
+            if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 2:
+                # A one-token prefill chunk can still be left padding.
+                padding_mask = attention_mask[:, -inputs_embeds.shape[1] :].contiguous()
+            mask_mapping = {"linear_attention": padding_mask}
+            if self.config.full_attention_layers:
+                mask_mapping["full_attention"] = create_causal_mask(
+                    config=self.config,
+                    inputs_embeds=inputs_embeds,
+                    attention_mask=attention_mask,
+                    cache=cache,
+                    position_ids=position_ids,
+                )
 
         hidden_states = inputs_embeds
         position_embeddings = self.rotary_emb(hidden_states, position_ids)
@@ -851,7 +835,7 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
 
 
 class GigaChat35ForCausalLM(GigaChat35PreTrainedModel, GenerationMixin):
-    _tied_weights_keys = {}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
 
@@ -862,6 +846,7 @@ class GigaChat35ForCausalLM(GigaChat35PreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
+        describe_text_model(self)
 
     @classmethod
     def _supports_default_dynamic_cache(cls):
@@ -871,13 +856,13 @@ class GigaChat35ForCausalLM(GigaChat35PreTrainedModel, GenerationMixin):
         return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.token_embedding = value
+        self.model.set_input_embeddings(value)
 
     def get_output_embeddings(self):
         return self.lm_head
 
     def set_output_embeddings(self, value):
-        self.lm_head = value
+        self.lm_head = inherit_module_node(self.lm_head, value)
 
     @can_return_tuple
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")

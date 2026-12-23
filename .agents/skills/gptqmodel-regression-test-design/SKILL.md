@@ -269,6 +269,11 @@ Check the disabled branch separately as in the [Granite hybrid fixture](../../..
 
 #### Native port checkpoint fixtures
 
+**Offloaded child modules.** When a block reads a descendant's weight directly,
+give that descendant its own disk placement. Compare prefill and cached decode
+with resident weights. Offloading a parent can materialize the whole subtree
+and hide a forward that skips the descendant's load hook.
+
 **Strict FP32 slots.** A backbone rewrite can preserve keys, shapes and FP32
 logits while losing the policy that protects a router bias or SSM transition
 on a half-precision load. Name the expected slot from the pinned reference
@@ -361,6 +366,9 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
 
 ### Stateful execution
 
+- For recurrent prefill, include a one-token chunk with a masked row and an
+  unmasked row. Compare valid logits after cache continuation with an
+  unchunked forward. A one-token prefill chunk can still contain padding.
 - A state-dict copy can bypass fitting and leave derived state stale.
   [Load into a quantizer with a different grid](../gptqmodel-quantization-quality/SKILL.md#quantizer-state-transfer)
   and check the first quantized output before any refit.

@@ -415,6 +415,10 @@ def test_config_normalization_and_validation():
         GigaChat35Config(**tiny_values(n_group=3))
     with pytest.raises(ValueError, match="full_attention_layers"):
         GigaChat35Config(**tiny_values(full_attention_layers=[4]))
+    with pytest.raises(ValueError, match="num_key_value_heads"):
+        GigaChat35Config(**tiny_values(num_key_value_heads=2))
+    with pytest.raises(ValueError, match="kv_lora_rank"):
+        GigaChat35Config(**tiny_values(kv_lora_rank=None))
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
@@ -515,6 +519,126 @@ def test_cache_continuation_chunked_generation_and_causality():
         torch.testing.assert_close(restarted, expected, atol=1e-4, rtol=1e-4)
 
 
+@pytest.mark.parametrize("full_attention_layers", [[], [1, 3]], ids=["linear", "hybrid"])
+def test_cached_prefill_with_single_left_padding_token(full_attention_layers):
+    model = tiny_model(full_attention_layers=full_attention_layers)
+    generator = torch.Generator().manual_seed(18)
+    ids = torch.tensor([[1, 5, 7], [11, 6, 4]])
+    mask = torch.tensor([[1, 1, 1], [0, 1, 1]])
+    with torch.no_grad():
+        for parameter in model.parameters():
+            if parameter.ndim == 2:
+                parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.19)
+        expected = model(ids, attention_mask=mask, use_cache=False).logits[:, 1:]
+        prefix = model(ids[:, :1], attention_mask=mask[:, :1], use_cache=True)
+        continued = model(ids[:, 1:], attention_mask=mask, cache=prefix.cache)
+
+    assert continued.cache.get_seq_length() == ids.shape[1]
+    torch.testing.assert_close(continued.logits, expected, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize(
+    "child_path",
+    [
+        "input_layernorm.gate_up_projection",
+        "input_layernorm.gate_down_projection",
+        "self_attn.conv1d",
+    ],
+)
+def test_offloaded_leaf_matches_resident_prefill_and_decode(tmp_path, child_path):
+    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.weight_loader import Placement
+
+    source = tiny_model(attn_implementation="eager")
+    path = tmp_path / "source"
+    leaf = f"model.layers.0.{child_path}"
+    with torch.no_grad():
+        torch.manual_seed(5123)
+        for parameter in source.parameters():
+            if parameter.ndim > 1:
+                parameter.copy_(torch.randn_like(parameter) * 0.15)
+    source.save_pretrained(path)
+    write_tokenizer(path)
+    loaded = GPTQModel.load(
+        str(path),
+        backend=BACKEND.TORCH,
+        dtype=torch.float32,
+        placement=Placement({"": "cpu", leaf: "disk>cpu"}),
+        offload_dir=tmp_path / "offload",
+    ).model
+    ids = torch.tensor([[1, 5, 7], [11, 6, 4]])
+    assert loaded.get_submodule(leaf).weight.is_meta
+    with torch.inference_mode():
+        expected = source(ids, use_cache=False).logits
+        prefill = loaded(ids[:, :2], use_cache=True)
+        decoded = loaded(ids[:, 2:], cache=prefill.cache)
+    torch.testing.assert_close(prefill.logits, expected[:, :2], atol=1e-4, rtol=1e-4)
+    torch.testing.assert_close(decoded.logits, expected[:, 2:], atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("module_name", ["model.layers.0.input_layernorm", "model.layers.1.mlp.router"])
+def test_norm_gate_and_router_keep_fp32_arithmetic_under_autocast(module_name):
+    model = tiny_model()
+    module = model.get_submodule(module_name)
+    with torch.no_grad():
+        generator = torch.Generator().manual_seed(29)
+        for parameter in module.parameters():
+            parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.3)
+        states = torch.randn((2, 3, model.config.hidden_size), generator=generator)
+        expected = module(states)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            actual = module(states)
+
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def test_tied_embedding_checkpoint_reloads_with_one_weight(tmp_path):
+    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.weight_loader import safe_open
+
+    model = tiny_model(tie_word_embeddings=True)
+    assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
+    assert {"lm_head.weight", "model.token_embedding.weight"} <= set(model.state_dict())
+
+    path = tmp_path / "tied"
+    model.save_pretrained(path)
+    write_tokenizer(path)
+    with safe_open(path / "model.safetensors", framework="pt") as tensors:
+        assert "model.token_embedding.weight" in tensors.keys()
+        assert "lm_head.weight" not in tensors.keys()
+    loaded = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32).model
+    assert loaded.get_input_embeddings().weight is loaded.get_output_embeddings().weight
+    ids = torch.tensor([[1, 5, 7]])
+    with torch.inference_mode():
+        torch.testing.assert_close(loaded(ids).logits, model(ids).logits)
+
+
+def test_embedding_replacement_keeps_module_identity_and_serves_token_ids():
+    model = tiny_model()
+    original = model.get_input_embeddings()
+    assert model.get_output_embeddings().weight is not original.weight
+    assert original.node_name == "token_embedding"
+    assert original.node_path == ".text.token_embedding"
+    assert model.model.layers[0].self_attn.conv1d.node_path == ".text.layer.0.attention.conv1d"
+
+    replacement = torch.nn.Embedding.from_pretrained(torch.ones_like(original.weight))
+    model.set_input_embeddings(replacement)
+    calls = []
+    hooks = [
+        table.register_forward_hook(lambda module, args, output: calls.append(module))
+        for table in (original, replacement)
+    ]
+    try:
+        with torch.inference_mode():
+            model(torch.tensor([[1, 5, 7]]), use_cache=False)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    assert calls == [replacement]
+    assert replacement.node_name == original.node_name
+    assert replacement.node_path == original.node_path
+
+
 def test_flex_attention_backend_matches_eager():
     from gptqmodel.models.ports.runtime.import_utils import is_torch_flex_attn_available
 
@@ -591,12 +715,9 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
     source.save_pretrained(path)
     write_tokenizer(path)
     original = {k: v.clone() for k, v in source.state_dict().items()}
-    samples = [
-        {
-            "input_ids": torch.tensor([[1, 7, 9, 5, 12, 17, 21, 32, 15, 24, 36, 42, 51, 61, 11, 8]]),
-            "attention_mask": torch.ones(1, 16, dtype=torch.long),
-        }
-    ]
+    generator = torch.Generator().manual_seed(27)
+    calibration_rows = torch.randint(4, source.config.vocab, (4, 1, 16), generator=generator)
+    samples = [{"input_ids": row, "attention_mask": torch.ones_like(row)} for row in calibration_rows]
     for qcfg, folds in [
         (
             GPTQConfig(
@@ -612,6 +733,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
                 bits=4,
                 group_size=16,
                 device="cpu",
+                fallback=None,
                 offload_to_disk_path=str(tmp_path / "offload-awq"),
             ),
             [],
@@ -641,13 +763,17 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             assert torch.isfinite(logits).all()
         target = tmp_path / f"saved-{qcfg.method}"
         wrapper.save(str(target))
-        reloaded = GPTQModel.load(str(target), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu")
+        reloaded = GPTQModel.load(
+            str(target), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu",
+            offload_dir=tmp_path / f"load-{qcfg.method}",
+        )
         with torch.no_grad():
             reloaded_logits = reloaded.model(ids, use_cache=False).logits
             torch.testing.assert_close(reloaded_logits, logits, rtol=0, atol=0)
 
 
-def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
+@pytest.mark.parametrize("released_names", [False, True], ids=["canonical", "released"])
+def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path, released_names):
     if not hasattr(torch, "float8_e4m3fn"):
         pytest.skip("float8_e4m3fn is unavailable")
     from safetensors.torch import save_file
@@ -655,7 +781,20 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 
-    source = tiny_model(first_k_dense_replace=1).to(torch.float16)
+    options = {"first_k_dense_replace": 1}
+    checkpoint_names = {}
+    if released_names:
+        options.update(qk_rope_head_dim=4, num_nextn_predict_layers=1)
+        checkpoint_names = {
+            "model.token_embedding.weight": "model.embed_tokens.weight",
+            "model.layers.0.self_attn.out.weight": "model.layers.0.self_attn.out_proj.weight",
+            "model.layers.1.self_attn.out.weight": "model.layers.1.self_attn.o_proj.weight",
+            "model.layers.1.self_attn.gate.weight": "model.layers.1.self_attn.gate_proj.weight",
+            "model.layers.1.mlp.router.weight": "model.layers.1.mlp.gate.weight",
+            "model.layers.1.mlp.router.e_score_correction_bias": "model.layers.1.mlp.gate.e_score_correction_bias",
+            "model.layers.1.mlp.experts.1.up.weight": "model.layers.1.mlp.experts.1.up_proj.weight",
+        }
+    source = tiny_model(**options).to(torch.float16)
     plan = GigaChat35QModel(model=source, quantized=False, quantize_config=None).module_plan()
     quantized = []
     for name, module in source.named_modules():
@@ -673,24 +812,30 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
     tensors = {}
     reference_state = {}
     for key, value in source.state_dict().items():
+        checkpoint_key = checkpoint_names.get(key, key)
         if value.ndim == 2 and any(key == name + ".weight" for name in quantized):
             rows, cols = value.shape
             br, bc = block
-            blocks = value.float().reshape(rows // br, br, cols // bc, bc)
+            pad_rows, pad_cols = -rows % br, -cols % bc
+            padded = F.pad(value.float(), (0, pad_cols, 0, pad_rows))
+            blocks = padded.reshape((rows + pad_rows) // br, br, (cols + pad_cols) // bc, bc)
             scale = (blocks.abs().amax(dim=(1, 3)) / fp8_max).clamp(min=torch.finfo(torch.float32).tiny)
-            expanded = scale.repeat_interleave(br, dim=0).repeat_interleave(bc, dim=1)
+            expanded = scale.repeat_interleave(br, dim=0).repeat_interleave(bc, dim=1)[:rows, :cols]
             codes = (value.float() / expanded).clamp(-fp8_max, fp8_max).to(fp8_dtype)
-            tensors[key] = codes
-            tensors[key + "_scale_inv"] = scale.float()
+            tensors[checkpoint_key] = codes
+            tensors[checkpoint_key + "_scale_inv"] = scale.float()
             reference_state[key] = (codes.float() * expanded).to(torch.float16)
         else:
-            tensors[key] = value
+            tensors[checkpoint_key] = value
             reference_state[key] = value
+    if released_names:
+        tensors["model.layers.4.self_attn.o_proj.weight"] = torch.ones(block).to(fp8_dtype)
+        tensors["model.layers.4.self_attn.o_proj.weight_scale_inv"] = torch.ones(1, 1)
 
     checkpoint = tmp_path / "fp8"
     checkpoint.mkdir()
     save_file(tensors, str(checkpoint / "model.safetensors"))
-    values = tiny_values(first_k_dense_replace=1)
+    values = tiny_values(**options)
     values["quantization_config"] = {
         "activation_scheme": "dynamic",
         "fmt": "e4m3",
@@ -706,10 +851,13 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
     (checkpoint / "config.json").write_text(json.dumps(values))
     write_tokenizer(checkpoint)
 
-    loaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
-    fp8_modules = [name for name, module in loaded.model.named_modules() if isinstance(module, TorchFP8Linear)]
-    assert len(fp8_modules) == len(quantized)
-    reference = tiny_model(first_k_dense_replace=1).eval()
+    loaded = GPTQModel.load(
+        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32,
+        offload_dir=tmp_path / "load-fp8",
+    )
+    fp8_modules = {name for name, module in loaded.model.named_modules() if isinstance(module, TorchFP8Linear)}
+    assert fp8_modules == set(quantized)
+    reference = tiny_model(**options)
     reference.load_state_dict(reference_state, strict=True)
     ids = torch.tensor([[1, 7, 9, 5, 12, 17, 21, 32, 15, 24, 36, 42, 51, 61, 11, 8]])
     with torch.no_grad():

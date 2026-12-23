@@ -49,7 +49,7 @@ def test_gpu_flash_attention_matches_eager_and_cached_decode():
 
     if not is_flash_attn_2_available():
         pytest.skip("FlashAttention 2 is unavailable")
-    kwargs = {"qk_nope_head_dim": 16, "qk_rope_head_dim": 16, "v_head_dim": 16}
+    kwargs = {"qk_nope_head_dim": 128, "qk_rope_head_dim": 64, "v_head_dim": 128}
     eager = tiny_model(attn_implementation="eager", **kwargs).to("cuda:0", torch.float16)
     flash = tiny_model(attn_implementation="flash_attention_2", **kwargs).to("cuda:0", torch.float16)
     ids = _ids().to("cuda:0")
@@ -70,6 +70,7 @@ def test_gpu_flash_attention_matches_eager_and_cached_decode():
         padded = flash(padded_ids, attention_mask=mask, use_cache=False).logits
         assert torch.isfinite(padded).all()
         torch.testing.assert_close(padded[0], expected[0], atol=3e-3, rtol=3e-3)
+        torch.testing.assert_close(padded[1, :8], expected[0, :8], atol=3e-3, rtol=3e-3)
 
 
 def test_gpu_multi_device_placement_and_disk_offload(tmp_path):
@@ -176,7 +177,10 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
     (checkpoint / "config.json").write_text(json.dumps(values))
     write_tokenizer(checkpoint)
 
-    loaded = GPTQModel.load(str(checkpoint), backend=BACKEND.TORCH, device="cuda:0", dtype=torch.float16)
+    loaded = GPTQModel.load(
+        str(checkpoint), backend=BACKEND.TORCH, device="cuda:0", dtype=torch.float16,
+        offload_dir=tmp_path / "load-fp8",
+    )
     fp8_modules = [module for module in loaded.model.modules() if isinstance(module, TorchFP8Linear)]
     assert len(fp8_modules) == len(quantized)
     assert all(module.weight.device.type == "cuda" for module in fp8_modules)
@@ -240,7 +244,10 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
     assert len(calls) == len(packed)
     saved = tmp_path / f"saved-{method}"
     wrapper.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.AUTO, device="cuda:0", dtype=torch.float16)
+    reloaded = GPTQModel.load(
+        str(saved), backend=BACKEND.AUTO, device="cuda:0", dtype=torch.float16,
+        offload_dir=tmp_path / "load-quantized",
+    )
     with torch.no_grad():
         logits = reloaded.model(ids.to("cuda:0"), use_cache=False).logits
     assert torch.isfinite(logits).all()

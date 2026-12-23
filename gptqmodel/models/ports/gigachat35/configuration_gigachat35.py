@@ -132,8 +132,8 @@ class GigaChat35Config(ModelingConfig):
             raise ValueError(f"hidden_act must be 'silu', got {self.hidden_act!r}")
         if self.num_hidden_layers < 1:
             raise ValueError("num_hidden_layers must be positive")
-        if self.num_attention_heads < 1 or self.num_attention_heads % self.num_key_value_heads:
-            raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
+        if self.num_attention_heads < 1 or self.num_key_value_heads < 1:
+            raise ValueError("num_attention_heads and num_key_value_heads must be positive")
         if (
             self.linear_num_key_heads < 1
             or self.linear_num_value_heads < 1
@@ -165,6 +165,13 @@ class GigaChat35Config(ModelingConfig):
         if self.layer_types is not None and list(self.layer_types) != derived:
             raise ValueError("layer_types must match full_attention_layers")
         self.layer_types = derived
+        if self.full_attention_layers:
+            if self.num_key_value_heads != self.num_attention_heads:
+                raise ValueError("GigaChat 3.5 MLA requires num_key_value_heads to equal num_attention_heads")
+            if self.kv_lora_rank is None or self.kv_lora_rank < 1:
+                raise ValueError("GigaChat 3.5 MLA requires a positive kv_lora_rank")
+            if self.q_lora_rank is not None and self.q_lora_rank < 1:
+                raise ValueError("q_lora_rank must be positive when supplied")
 
         if self.num_hidden_layers > self.first_k_dense_replace:
             if self.n_routed_experts < 2:
