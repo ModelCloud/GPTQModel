@@ -26,6 +26,7 @@ from torch import nn
 from gptqmodel_torch.attention import eager_gqa_forward, repeat_kv
 from gptqmodel_torch.lightning import lightning_blocks, lightning_head_rates
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import rotate_half
 
 from ..model_entry import TypedPreTrainedModel
@@ -45,14 +46,13 @@ from ..runtime import (
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
-    create_recurrent_attention_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
 from .configuration_minicpm_sala import MiniCPMSALAConfig
-from .sparse_attention import sparse_gqa_attention
+from .sparse_attention import _compressed_keys, sparse_gqa_attention
 
 
 class MiniCPMSALARMSNorm(LlamaRMSNorm):
@@ -94,17 +94,10 @@ def _append_compressed_chunks(
     """Feed keys into an overlapping-window buffer and return emitted means."""
 
     combined = new_keys if buffer is None else torch.cat((buffer, new_keys), dim=1)
-    chunks = []
-    while combined.size(1) >= kernel_size:
-        chunks.append(combined[:, :kernel_size, :].mean(dim=1))
-        combined = combined[:, stride:, :]
-    if chunks:
-        emitted = torch.stack(chunks, dim=1)
-    else:
-        emitted = combined.new_empty(
-            (combined.size(0), 0, combined.size(-1))
-        )
-    return emitted, combined
+    chunks = _compressed_keys(combined, kernel_size, stride)
+    # Keep the rolling buffer's backing storage proportional to the live tail.
+    tail = combined[:, chunks.size(1) * stride :, :].clone()
+    return chunks, tail
 
 
 class MiniCPMSALAAttention(nn.Module):
@@ -116,7 +109,7 @@ class MiniCPMSALAAttention(nn.Module):
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
         self.num_heads = config.attention_heads
-        self.head_dim = config.hidden_size // config.attention_heads
+        self.head_dim = config.head_dim
         self.num_key_value_heads = config.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
         self.scaling = self.head_dim**-0.5
@@ -250,7 +243,7 @@ class MiniCPMSALAAttention(nn.Module):
         position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
         cache: Cache | None = None,
         key_padding_mask: torch.Tensor | None = None,
-        sparse_allowed: bool = False,
+        use_sparse: bool = False,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         batch, q_len, _ = hidden_states.shape
@@ -283,13 +276,6 @@ class MiniCPMSALAAttention(nn.Module):
                 )
 
         attn_weights = None
-        key_length = key.size(-2)
-        use_sparse = (
-            sparse_allowed
-            and self.config.sparse_config is not None
-            and key_length >= self.config.sparse_config.dense_len
-            and (not self.training or self.attention_dropout == 0.0)
-        )
         if use_sparse:
             attn_output = self._sparse_batch(
                 query,
@@ -331,20 +317,21 @@ class MiniCPMSALALightningAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
-        self.num_heads = config.lightning_nh
-        self.num_key_value_heads = config.lightning_nkv
+        lightning = config.lightning
+        self.num_heads = lightning.attention_heads
+        self.num_key_value_heads = lightning.key_value_heads
         self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.head_dim = config.lightning_head_dim
-        self.use_rope = config.lightning_use_rope
-        self.use_output_gate = config.use_output_gate
-        self.use_output_norm = config.use_output_norm
-        self.qk_norm = config.qk_norm
+        self.head_dim = lightning.head_dim
+        self.use_rope = lightning.use_rope
+        self.use_output_gate = lightning.output_gate
+        self.use_output_norm = lightning.output_norm
+        self.qk_norm = lightning.qk_norm
         self.attention_dropout = config.attention_dropout
         self.is_causal = True
 
-        if config.lightning_scale == "1/sqrt(d)":
+        if lightning.scale == "1/sqrt(d)":
             self.scaling = self.head_dim**-0.5
-        elif config.lightning_scale == "1/d":
+        elif lightning.scale == "1/d":
             self.scaling = self.head_dim**-1.0
         else:
             self.scaling = 1.0
@@ -553,6 +540,8 @@ class MiniCPMSALAFullAttentionLayer(DynamicLayer):
     sequence's visible length reaches ``sparse_config.dense_len``.
     """
 
+    is_croppable = False
+
     def __init__(self):
         super().__init__()
         self.compressed_k1: list[torch.Tensor | None] = []
@@ -581,31 +570,28 @@ class MiniCPMSALAFullAttentionLayer(DynamicLayer):
     ) -> None:
         batch, _, total_len, _ = key.shape
         self._ensure_batch(batch)
-        new_keys = key[:, :, total_len - q_len :, :]
+        if total_len < sparse_config.dense_len:
+            return
+
+        new_keys = key[:, :, -q_len:, :]
+        if key_padding_mask is not None:
+            key_padding_mask = key_padding_mask.to(device=key.device)
         kernel_size = sparse_config.kernel_size
         stride = sparse_config.kernel_stride
-        dense_len = sparse_config.dense_len
 
         for batch_idx in range(batch):
-            if key_padding_mask is None:
-                full_valid = key[batch_idx]
-                new_valid = new_keys[batch_idx]
-                total_valid = total_len
-            else:
-                full_mask = key_padding_mask[batch_idx]
-                full_valid = key[batch_idx, :, full_mask, :]
-                new_mask = full_mask[total_len - q_len :]
-                new_valid = new_keys[batch_idx, :, new_mask, :]
-                total_valid = int(full_mask.sum().item())
-
             if self.compressed_k1[batch_idx] is None:
-                if total_valid < dense_len:
-                    continue
+                keys = key[batch_idx]
+                if key_padding_mask is not None:
+                    mask = key_padding_mask[batch_idx]
+                    if int(mask.sum().item()) < sparse_config.dense_len:
+                        continue
+                    keys = keys[:, mask, :]
                 k1, buffer1 = _append_compressed_chunks(
-                    None, full_valid, kernel_size, stride
+                    None, keys, kernel_size, stride
                 )
                 k2, buffer2 = _append_compressed_chunks(
-                    None, full_valid, kernel_size * 4, stride * 4
+                    None, keys, kernel_size * 4, stride * 4
                 )
                 self.compressed_k1[batch_idx] = k1
                 self.buffer_k1[batch_idx] = buffer1
@@ -613,12 +599,15 @@ class MiniCPMSALAFullAttentionLayer(DynamicLayer):
                 self.buffer_k2[batch_idx] = buffer2
                 continue
 
+            keys = new_keys[batch_idx]
+            if key_padding_mask is not None:
+                keys = keys[:, key_padding_mask[batch_idx, -q_len:], :]
             k1, buffer1 = _append_compressed_chunks(
-                self.buffer_k1[batch_idx], new_valid, kernel_size, stride
+                self.buffer_k1[batch_idx], keys, kernel_size, stride
             )
             k2, buffer2 = _append_compressed_chunks(
                 self.buffer_k2[batch_idx],
-                new_valid,
+                keys,
                 kernel_size * 4,
                 stride * 4,
             )
@@ -714,13 +703,13 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
         super().__init__()
         self.config = config
         self.layer_idx = layer_idx
-        self.mixer_type = config.mixer_types[layer_idx]
-        if self.mixer_type == "minicpm4":
+        self.layer_type = config.layer_types[layer_idx]
+        if self.layer_type == "full_attention":
             self.self_attn = MiniCPMSALAAttention(config, layer_idx)
-        elif self.mixer_type == "lightning-attn":
+        elif self.layer_type == "linear_attention":
             self.self_attn = MiniCPMSALALightningAttention(config, layer_idx)
         else:
-            raise ValueError(f"Unsupported mixer type: {self.mixer_type}")
+            raise ValueError(f"Unsupported layer type: {self.layer_type}")
         self.mlp = MiniCPMSALAMLP(config)
         self.input_layernorm = MiniCPMSALARMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
@@ -738,7 +727,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
         position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
         cache: Cache | None = None,
         key_padding_mask: torch.Tensor | None = None,
-        sparse_allowed: bool = False,
+        use_sparse: bool = False,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         residual = hidden_states
@@ -750,7 +739,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
             position_embeddings=position_embeddings,
             cache=cache,
             key_padding_mask=key_padding_mask,
-            sparse_allowed=sparse_allowed,
+            use_sparse=use_sparse,
             **kwargs,
         )
         hidden_states = residual + hidden_states * self.residual_scale
@@ -814,12 +803,13 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
         self.rotary_emb = MiniCPMSALARotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
+        describe_text_model(self)
 
     def get_input_embeddings(self):
         return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.token_embedding = value
+        self.token_embedding = inherit_module_node(self.token_embedding, value)
 
     @staticmethod
     def _key_padding_mask(
@@ -850,6 +840,14 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
         if (input_ids is None) ^ (inputs_embeds is not None):
             raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
 
+        layer_types = self.config.layer_types
+        if (
+            "linear_attention" in layer_types
+            and attention_mask is not None
+            and attention_mask.ndim != 2
+        ):
+            raise ValueError("MiniCPM-SALA Lightning layers require a 2D padding mask")
+
         if inputs_embeds is None:
             inputs_embeds = self.token_embedding(input_ids) * self.config.scale_emb
 
@@ -871,33 +869,41 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
         key_padding_mask = self._key_padding_mask(
             attention_mask, total_length, inputs_embeds.device
         )
-        sparse_allowed = (
-            self.config.sparse_config is not None
-            and not (attention_mask is not None and attention_mask.ndim == 4)
+        sparse_config = self.config.sparse_config
+        use_sparse = (
+            sparse_config is not None
+            and total_length >= sparse_config.dense_len
+            and (attention_mask is None or attention_mask.ndim == 2)
+            and (not self.training or self.config.attention_dropout == 0.0)
         )
-
-        mask_kwargs = {
-            "config": self.config,
-            "inputs_embeds": inputs_embeds,
-            "attention_mask": attention_mask,
-            "cache": cache,
-            "position_ids": position_ids,
-        }
-        causal_mask_mapping = {
-            "full_attention": create_causal_mask(**mask_kwargs),
-            "linear_attention": create_recurrent_attention_mask(**mask_kwargs),
+        causal_mask = None
+        if not use_sparse and "full_attention" in layer_types:
+            causal_mask = create_causal_mask(
+                config=self.config,
+                inputs_embeds=inputs_embeds,
+                attention_mask=key_padding_mask if key_padding_mask is not None else attention_mask,
+                cache=cache,
+                position_ids=position_ids,
+                allow_is_causal_skip=not kwargs.get("output_attentions", False),
+            )
+        recurrent_mask = (
+            key_padding_mask[:, -seq_length:] if key_padding_mask is not None else None
+        )
+        mask_by_type = {
+            "full_attention": causal_mask,
+            "linear_attention": recurrent_mask,
         }
 
         hidden_states = inputs_embeds
-        for layer_idx, decoder_layer in enumerate(self.layers):
+        for decoder_layer in self.layers:
             hidden_states, _ = decoder_layer(
                 hidden_states,
-                attention_mask=causal_mask_mapping[self.config.layer_types[layer_idx]],
+                attention_mask=mask_by_type[decoder_layer.layer_type],
                 position_ids=position_ids,
                 position_embeddings=position_embeddings,
                 cache=cache,
                 key_padding_mask=key_padding_mask,
-                sparse_allowed=sparse_allowed,
+                use_sparse=use_sparse,
                 **kwargs,
             )
 
@@ -923,18 +929,19 @@ class MiniCPMSALAForCausalLM(MiniCPMSALAPreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
+        describe_text_model(self)
 
     def get_input_embeddings(self):
         return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.token_embedding = value
+        self.model.set_input_embeddings(value)
 
     def get_output_embeddings(self):
         return self.lm_head
 
     def set_output_embeddings(self, new_embeddings):
-        self.lm_head = new_embeddings
+        self.lm_head = inherit_module_node(self.lm_head, new_embeddings)
 
     @can_return_tuple
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")

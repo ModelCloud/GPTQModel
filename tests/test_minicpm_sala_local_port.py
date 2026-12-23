@@ -13,6 +13,7 @@ import torch.nn.functional as F
 from gptqmodel.models.definitions.minicpm_sala import (
     MiniCPMSALAQModel,
 )
+from gptqmodel.models.ports.minicpm_sala import modeling_minicpm_sala
 from gptqmodel.models.ports.minicpm_sala.configuration_minicpm_sala import (
     MiniCPMSALAConfig,
     MiniCPMSALASparseConfig,
@@ -140,6 +141,55 @@ def test_released_config_normalization_and_validation():
         tiny_config(sparse_config={"block_size": 5, "kernel_stride": 2})
     with pytest.raises(ValueError, match="use_nope"):
         tiny_config(sparse_config={"use_nope": True})
+
+
+def test_flat_lightning_settings_reach_the_canonical_layer():
+    with pytest.raises(ValueError, match="Conflicting lightning_nh"):
+        tiny_model(lightning_nh=8, lightning={"attention_heads": 6})
+    model = tiny_model(lightning_nh=8, lightning_nkv=2, lightning_scale="1/d")
+    config = model.config
+    assert config.lightning.attention_heads == 8
+    assert config.lightning.key_value_heads == 2
+    attention = model.model.layers[1].self_attn
+    assert attention.q.out_features == 8 * 8
+    assert attention.k.out_features == 2 * 8
+    assert attention.scaling == 1 / 8
+    checkpoint = config.to_dict()
+    assert checkpoint["lightning_nh"] == 8
+    assert checkpoint["lightning_nkv"] == 2
+    assert checkpoint["lightning_scale"] == "1/d"
+    assert MiniCPMSALAConfig.from_dict(checkpoint).lightning == config.lightning
+
+
+@pytest.mark.parametrize(
+    "options, error",
+    [
+        ({"kernel_size": 4, "kernel_stride": 8}, "kernel_stride"),
+        ({"init_blocks": 2, "topk": 2}, "topk"),
+    ],
+)
+def test_sparse_config_checks_compression_and_forced_block_geometry(options, error):
+    with pytest.raises(ValueError, match=error):
+        tiny_config(sparse_config=options)
+
+
+def test_model_node_paths_follow_embedding_replacement():
+    model = tiny_model()
+    query = model.model.layers[0].self_attn.q
+    assert (query.node_name, query.node_path) == ("q", ".text.layer.0.attention.q")
+    old_embedding = model.get_input_embeddings()
+    replacement = torch.nn.Embedding(model.config.vocab, model.config.hidden_size)
+    ids = torch.tensor([[1, 7, 12]])
+    with torch.inference_mode():
+        before = model(ids, use_cache=False).logits
+        expected = model(inputs_embeds=replacement(ids) * model.config.scale_emb, use_cache=False).logits
+        model.set_input_embeddings(replacement)
+        actual = model(ids, use_cache=False).logits
+
+    assert model.model.token_embedding is replacement
+    assert (replacement.node_name, replacement.node_path) == (old_embedding.node_name, old_embedding.node_path)
+    assert not torch.allclose(before, expected)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
 def test_released_checkpoint_keys_load_into_canonical_runtime(tmp_path):
@@ -275,6 +325,107 @@ def test_tiny_model_matches_independent_oracle():
         expected = _oracle(model, ids)
     assert logits.dtype == torch.float32
     assert torch.allclose(logits, expected.float(), atol=2e-5, rtol=2e-5), (logits - expected.float()).abs().max()
+
+
+def test_sdpa_attention_weights_preserve_causality():
+    model = tiny_model(attn_implementation="sdpa")
+    assert model.config._attn_implementation == "sdpa"
+    ids = torch.tensor([[1, 7, 12, 3, 9, 5]])
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits
+        output = model(ids, use_cache=False, output_attentions=True)
+
+    assert output.attentions
+    assert output.attentions[0].triu(1).count_nonzero() == 0
+    torch.testing.assert_close(output.logits, expected, atol=3e-5, rtol=3e-5)
+
+
+def test_custom_attention_masks_require_full_attention_layers():
+    ids = torch.tensor([[1, 7, 12, 3]])
+    mask = torch.ones(1, 1, 4, 4, dtype=torch.bool).tril()
+    mask[..., 2:, :2] = False
+    model = tiny_model()
+    with torch.inference_mode(), pytest.raises(ValueError, match="Lightning.*2D"):
+        model(ids, attention_mask=mask, use_cache=False)
+
+    full_attention = tiny_model(mixer_types=["minicpm4"], attn_implementation="eager")
+    with torch.inference_mode():
+        output = full_attention(ids, attention_mask=mask, use_cache=False).logits
+        isolated = full_attention(ids[:, 2:], use_cache=False).logits
+    torch.testing.assert_close(output[:, 2:], isolated, atol=3e-5, rtol=3e-5)
+
+
+@pytest.mark.parametrize("mask_includes_prefix", [True, False])
+def test_lightning_cache_skips_a_masked_single_token(mask_includes_prefix):
+    model = tiny_model(attn_implementation="sdpa")
+    ids = torch.tensor([[1, 7, 12, 3, 9], [4, 6, 8, 10, 11]])
+    mask = torch.tensor([[1, 1, 1, 0, 1], [1, 1, 1, 1, 1]])
+    with torch.inference_mode():
+        expected = model(ids, attention_mask=mask, use_cache=False).logits[:, -1:]
+        cache = model(ids[:, :3], use_cache=True).cache
+        state_before = cache.get_recurrent_state(1).clone()
+        step_mask = mask[:, :4] if mask_includes_prefix else mask[:, 3:4]
+        model(ids[:, 3:4], attention_mask=step_mask, cache=cache)
+        state_after = cache.get_recurrent_state(1)
+        torch.testing.assert_close(state_after[0], state_before[0], atol=0, rtol=0)
+        assert not torch.equal(state_after[1], state_before[1])
+        output = model(ids[:, -1:], attention_mask=mask, cache=cache)
+
+    torch.testing.assert_close(output.logits, expected, atol=3e-5, rtol=3e-5)
+
+
+def test_sparse_prefill_avoids_a_batch_wide_dense_mask(monkeypatch):
+    model = tiny_model(
+        attn_implementation="eager",
+        sparse_config={"kernel_size": 4, "kernel_stride": 2, "block_size": 4,
+                       "window_size": 4, "topk": 2, "dense_len": 8},
+    )
+    ids = torch.arange(1, 25).expand(2, -1)
+    mask = torch.tensor([[1] * 24, [1] * 6 + [0] * 18])
+    with torch.inference_mode():
+        expected_long = model(ids[:1], use_cache=False).logits
+        expected_short = model(ids[1:, :6], use_cache=False).logits
+
+    create_causal_mask = modeling_minicpm_sala.create_causal_mask
+    dense_shapes = []
+
+    def record_causal_mask(*args, **kwargs):
+        mask = create_causal_mask(*args, **kwargs)
+        if mask is not None:
+            dense_shapes.append(mask.shape)
+        return mask
+
+    monkeypatch.setattr(modeling_minicpm_sala, "create_causal_mask", record_causal_mask)
+    with torch.inference_mode():
+        output = model(ids, attention_mask=mask, use_cache=False).logits
+
+    torch.testing.assert_close(output[:1], expected_long, atol=3e-5, rtol=3e-5)
+    torch.testing.assert_close(output[1:, :6], expected_short, atol=3e-5, rtol=3e-5)
+    assert dense_shapes == []
+
+
+def test_sparse_cache_owns_only_its_uncompressed_tails():
+    model = tiny_model(
+        sparse_config={"kernel_size": 4, "kernel_stride": 2, "block_size": 4,
+                       "window_size": 4, "topk": 2, "dense_len": 8},
+    )
+    ids = torch.arange(1, 24)[None]
+    mask = torch.tensor([[0, 0] + [1] * 21])
+    with torch.inference_mode():
+        layer = model(ids, attention_mask=mask, use_cache=True).cache.layers[0]
+
+    keys = layer.keys[0, :, 2:, :]
+    for chunks, tail, kernel_size, stride in (
+        (layer.compressed_k1[0], layer.buffer_k1[0], 4, 2),
+        (layer.compressed_k2[0], layer.buffer_k2[0], 16, 8),
+    ):
+        means = [
+            keys[:, start : start + kernel_size].mean(dim=1)
+            for start in range(0, keys.size(1) - kernel_size + 1, stride)
+        ]
+        torch.testing.assert_close(chunks, torch.stack(means, dim=1))
+        torch.testing.assert_close(tail, keys[:, len(means) * stride :])
+        assert tail.untyped_storage().nbytes() == tail.nbytes
 
 
 @pytest.mark.parametrize("sparse", [False, True])

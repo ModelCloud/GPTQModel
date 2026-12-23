@@ -5,8 +5,12 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
+
+from gptqmodel_torch.config_group import FlatConfigGroup
 
 from ..configuration import ModelingConfig
+from ..configuration_group import GroupedConfigMixin
 
 
 _MIXER_TYPES = ("minicpm4", "lightning-attn")
@@ -63,10 +67,14 @@ class MiniCPMSALASparseConfig(dict):
             raise ValueError("sparse_config.use_nope must be a boolean")
         if use_nope:
             raise ValueError("MiniCPM-SALA sparse_config.use_nope=True is not implemented")
+        if kernel_stride > kernel_size:
+            raise ValueError("sparse_config.kernel_stride must be at most kernel_size")
         if block_size % kernel_stride:
             raise ValueError("sparse_config.block_size must be divisible by kernel_stride")
         if window_size % block_size:
             raise ValueError("sparse_config.window_size must be divisible by block_size")
+        if topk <= init_blocks:
+            raise ValueError("sparse_config.topk must cover the initial blocks and the current block")
         super().__init__(
             kernel_size=kernel_size,
             kernel_stride=kernel_stride,
@@ -112,11 +120,37 @@ class MiniCPMSALASparseConfig(dict):
         return self["dense_len"]
 
 
-class MiniCPMSALAConfig(ModelingConfig):
+@dataclass(frozen=True)
+class MiniCPMSALALightningConfig(FlatConfigGroup):
+    """Projection geometry and operations for a Lightning attention layer."""
+
+    attention_heads: int
+    key_value_heads: int
+    head_dim: int
+    scale: str
+    use_rope: bool
+    qk_norm: bool
+    output_norm: bool
+    output_gate: bool
+
+    wire_fields = {
+        "lightning_nh": "attention_heads",
+        "lightning_nkv": "key_value_heads",
+        "lightning_head_dim": "head_dim",
+        "lightning_scale": "scale",
+        "lightning_use_rope": "use_rope",
+        "qk_norm": "qk_norm",
+        "use_output_norm": "output_norm",
+        "use_output_gate": "output_gate",
+    }
+
+
+class MiniCPMSALAConfig(GroupedConfigMixin, ModelingConfig):
     """Configuration for the MiniCPM-SALA hybrid sparse/linear decoder."""
 
     model_type = "minicpm_sala"
     keys_to_ignore_at_inference = ["cache"]
+    config_groups = {"lightning": MiniCPMSALALightningConfig}
 
     def __init__(
         self,

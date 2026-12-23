@@ -334,6 +334,7 @@ forward path use the canonical leaf.
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
+| Attention context norm | `o_norm` | Normalize the context produced by attention before its output projection. |
 | Attention output gate | `gate` inside the attention container | The container scopes the name, so it does not collide with the feed-forward `gate`. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
 | Block norms | `input_layernorm`, `post_attention_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. |
@@ -539,6 +540,8 @@ that knows the family's external field names.
 | `vocabulary` | `embedding_rows`, `output_rows`, `visible_tokens` |
 | `latent_projection` | `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, `query_rank` |
 | `sliding_attention` | `attention_heads`, `key_value_heads`, `head_dim` |
+| `lightning` | MiniCPM-SALA Lightning attention's `attention_heads`, `key_value_heads`, `head_dim`, query `scale`, and the `use_rope`, `qk_norm`, `output_norm`, `output_gate` flags |
+| `sparse_config` | MiniCPM-SALA InfLLM-v2 selection geometry. `kernel_size` and `kernel_stride` count tokens per compression window and step. `block_size`, `window_size`, and `dense_len` count tokens per selected block, in the local window, and at the dense-to-sparse threshold. `topk` and `init_blocks` count additional selection slots and pinned initial blocks. |
 | `expert_selection` | `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, `scale` |
 | `delta_net` | `key_heads`, `value_heads`, `key_head_dim`, `value_head_dim`, `conv_kernel_dim` |
 | `mixer` | Mixer-specific `expand`, `state_size`, `conv_kernel`, `time_step_rank`, `conv_bias`, `projection_bias`, `heads`, `groups`, and `chunk_size` |
@@ -645,6 +648,7 @@ buffer, scaling, or phase plumbing.
 | `cached_kv`, `update_kv` | Obtain the K/V tensors for attention using the cache, and write K/V to the owning cache entry. |
 | `conv`, `kernel_size`, `stride` | Convolution, kernel extent, and stride along its documented axes. |
 | `conv_state`, `recurrent_state` | Short-convolution history and the state updated by a recurrent scan or recurrence. |
+| `compressed_k1`, `compressed_k2` | InfLLM-v2 fine and coarse key means, each stored per sequence and KV head with one row per complete key window. |
 | `mixer`, `delta_net`, `recurrent_attention` | State-space mixer settings, shared gated DeltaNet settings, and Raon recurrent-attention settings. The recurrence determines the state layout. |
 | `prefill`, `decode` | Process a prompt to establish cache state, and continue from the state as new tokens arrive. |
 | `loop`, `dspark` | Inkling's physical repeated-layer interval and DeepSeek V4.1's draft settings. |
