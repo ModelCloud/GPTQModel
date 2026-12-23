@@ -215,6 +215,43 @@ def test_kernel_registry_is_built_lazily_and_cached():
     )
 
 
+def test_awq_backend_selection_under_meta_device():
+    """Transformers selects the AWQ kernel while building the model on meta."""
+
+    _assert_ok(
+        _run(
+            """
+            import sys
+            import torch
+
+            with torch.device("meta"):
+                from gptqmodel.utils.importer import hf_select_quant_linear_v2
+
+                # Cold kernel discovery encountered the FITQ codec even for AWQ.
+                codec = "gptqmodel.quantization.fitq_codec"
+                assert codec not in sys.modules
+                selected = hf_select_quant_linear_v2(
+                    bits=4,
+                    group_size=128,
+                    desc_act=False,
+                    sym=False,
+                    format="gemm",
+                    quant_method="awq",
+                    zero_point=True,
+                    pack=False,
+                    device_map="cpu",
+                    backend="awq_torch",
+                )
+                assert codec in sys.modules
+
+            from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+
+            assert selected is AwqTorchLinear, selected
+            """
+        )
+    )
+
+
 def test_optional_backend_probes_are_deferred_until_use():
     _assert_ok(
         _run(
