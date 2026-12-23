@@ -521,6 +521,31 @@ def print_module_tree(
     print("Trainable:", human_count(trainable), " | Frozen:", human_count(frozen))
 
 
+def _nearest_ancestor_config(
+    owner_module: nn.Module,
+    target_model: Optional[nn.Module],
+) -> Any:
+    """Return the nearest owning ancestor's config for a module without one."""
+
+    if target_model is None:
+        return None
+    owner_path = None
+    for name, module in target_model.named_modules():
+        if module is owner_module:
+            owner_path = name
+            break
+    if owner_path is None:
+        return None
+    parts = owner_path.split(".") if owner_path else []
+    for depth in range(len(parts) - 1, -1, -1):
+        prefix = ".".join(parts[:depth])
+        ancestor = target_model.get_submodule(prefix) if prefix else target_model
+        config = getattr(ancestor, "config", None)
+        if config is not None:
+            return config
+    return None
+
+
 def _build_module_init_template(
     owner_module: nn.Module,
     *,
@@ -530,6 +555,8 @@ def _build_module_init_template(
     """Construct a CPU template module for init-only buffers missing from checkpoints."""
 
     config_source = getattr(owner_module, "config", None)
+    if config_source is None:
+        config_source = _nearest_ancestor_config(owner_module, target_model)
     if config_source is None and target_model is not None:
         config_source = getattr(target_model, "config", None)
     if config_source is None:
@@ -1176,6 +1203,7 @@ def restore_init_owned_rotary_buffers(model: nn.Module) -> int:
         template = _build_module_init_template(
             module,
             fallback_config=fallback_config,
+            target_model=model,
         )
         if template is None:
             continue
