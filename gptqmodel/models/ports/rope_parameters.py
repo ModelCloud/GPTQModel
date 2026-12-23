@@ -194,15 +194,20 @@ def compute_longrope_parameters(config, device=None, seq_len=None, layer_type=No
     base = parameters["rope_theta"]
     width = _rope_width(config, parameters)
     original = parameters["original_max_position_embeddings"]
+    use_long = seq_len is not None and seq_len > original
     factor = parameters.get("factor")
     attention_factor = parameters.get("attention_factor")
-    if factor is None:
-        factor = config.max_position_embeddings / original
     if attention_factor is None:
-        attention_factor = (
-            1.0 if factor <= 1.0 else math.sqrt(1 + math.log(factor) / math.log(original))
-        )
-    factors = parameters["long_factor"] if seq_len and seq_len > original else parameters["short_factor"]
+        mscale = parameters.get("long_mscale" if use_long else "short_mscale", -1)
+        if isinstance(mscale, (int, float)) and not isinstance(mscale, bool) and mscale > 0:
+            attention_factor = float(mscale)
+        else:
+            if factor is None:
+                factor = config.max_position_embeddings / original
+            attention_factor = (
+                1.0 if factor <= 1.0 else math.sqrt(1 + math.log(factor) / math.log(original))
+            )
+    factors = parameters["long_factor"] if use_long else parameters["short_factor"]
     exponent = torch.arange(0, width, 2, dtype=torch.int64, device=device).float() / width
     return 1.0 / (torch.tensor(factors, dtype=torch.float32, device=device) * base**exponent), attention_factor
 
@@ -238,7 +243,7 @@ ROPE_INIT_FUNCTIONS: dict[str, Callable[..., tuple[torch.Tensor, float]]] = {
 
 
 def _longrope_frequency_update(module, position_ids, device, layer_type):
-    seq_len = torch.max(position_ids) + 1
+    seq_len = int(torch.max(position_ids)) + 1
     if layer_type is None:
         rope_type = module.rope_type
         original_inv_freq = module.original_inv_freq
@@ -258,7 +263,18 @@ def _longrope_frequency_update(module, position_ids, device, layer_type):
     long_inv_freq = long_inv_freq.to(device)
     original_inv_freq = original_inv_freq.to(device)
     setattr(module, f"{prefix}long_inv_freq", long_inv_freq)
-    inv_freq = torch.where(seq_len > original, long_inv_freq, original_inv_freq)
+    _, short_scale = ROPE_INIT_FUNCTIONS[rope_type](
+        module.config, device, seq_len=original, layer_type=layer_type
+    )
+    _, long_scale = ROPE_INIT_FUNCTIONS[rope_type](
+        module.config, device, seq_len=original + 1, layer_type=layer_type
+    )
+    use_long = seq_len > original
+    inv_freq = long_inv_freq if use_long else original_inv_freq
+    if layer_type is None:
+        module.attention_scaling = long_scale if use_long else short_scale
+    else:
+        module.attention_scaling[layer_type] = long_scale if use_long else short_scale
     getattr(module, f"{prefix}inv_freq").copy_(inv_freq)
 
 
