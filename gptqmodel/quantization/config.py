@@ -9066,6 +9066,12 @@ class TWLAConfig(GPTQConfig):
     The packed checkpoint is TWLA-only: it stores two-bit ternary lanes,
     FP16 shifts/scales, the two rotation factors, and the per-module activation
     quantizer settings.  It is not a GPTQ or AWQ checkpoint.
+
+    The input width must leave a balanced KOTMS factor pair ``(dim_l, dim_r)``
+    whose larger factor is at most 1024.  The rotation stores both factors as
+    dense FP32 ``dim_l x dim_l`` and ``dim_r x dim_r`` matrices per layer, so
+    wider prime factors are rejected instead of paying O(dim_l^3) construction
+    and O(dim_l^2 + dim_r^2) memory per layer.
     """
 
     bits: int = field(default=2, metadata={"choices": [2]})

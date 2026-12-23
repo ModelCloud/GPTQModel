@@ -27,9 +27,9 @@ from ...quantization.config import FORMAT, METHOD
 from ...quantization.twla import (
     TRITS_PER_WORD,
     apply_kronecker,
-    kotms_factorize,
     quantize_activation,
     unpack_trits,
+    validate_kotms_rotation_width,
 )
 from ...utils.arch import tuning_family
 from ...utils.backend import BACKEND
@@ -117,6 +117,26 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
     def checkpoint_tensor_rules(cls, module_config):
         return twla_tensor_rules(module_config)
 
+    @classmethod
+    def _validate_shape_constraints(
+        cls,
+        *,
+        in_features: int | None = None,
+        out_features: int | None = None,
+    ):
+        """Reject a width whose dense KOTMS rotation factor would be oversized."""
+
+        ok, error = super()._validate_shape_constraints(
+            in_features=in_features, out_features=out_features
+        )
+        if not ok or in_features is None:
+            return ok, error
+        try:
+            validate_kotms_rotation_width(in_features, context=cls.__name__)
+        except ValueError as exc:
+            return False, NotImplementedError(str(exc))
+        return True, None
+
     def __init__(
         self,
         bits: int,
@@ -157,7 +177,6 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         self.num_groups = (
             1 if self.group_size == -1 else (int(in_features) + self.group_size - 1) // self.group_size
         )
-        self.dim_l, self.dim_r = kotms_factorize(int(in_features))
         self._rotation_dtype = torch.float32
         self._act_bits_int = 16
         self._act_clip_float = 1.0
@@ -175,6 +194,9 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
             dtype=dtype,
             bias_dtype=bias_dtype,
             **kwargs,
+        )
+        self.dim_l, self.dim_r = validate_kotms_rotation_width(
+            int(in_features), context=type(self).__name__
         )
 
         if bias:
