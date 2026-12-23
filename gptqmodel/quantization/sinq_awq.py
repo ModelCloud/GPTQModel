@@ -45,12 +45,7 @@ _CAPTURE_BUDGET_BYTES = 1024 * 1024 * 1024
 
 
 class SinqAwqLayoutError(ValueError):
-    """A target's captured activations do not match its weight layout.
-
-    The calibration pass skips these modules and keeps plain SINQ. Numerical
-    and configuration failures stay ordinary ``ValueError`` instances so they
-    propagate to the caller instead of degrading the checkpoint silently.
-    """
+    """A target's captured activations do not match its weight layout."""
 
 
 @dataclass
@@ -188,6 +183,15 @@ def _top_candidates(
     return torch.sort(ranked, stable=True).values.tolist()
 
 
+def _check_activation_width(linear: nn.Linear | Conv1D, width: int) -> None:
+    in_features = linear.weight.shape[0 if isinstance(linear, Conv1D) else 1]
+    if width != in_features:
+        raise SinqAwqLayoutError(
+            f"A-SINQ activation width {width} does not match "
+            f"{type(linear).__name__} in_features {in_features}."
+        )
+
+
 @torch.inference_mode()
 def compute_sinq_awq_scale(
     linear: nn.Linear | Conv1D,
@@ -215,6 +219,7 @@ def compute_sinq_awq_scale(
             "A-SINQ requires an nn.Linear or transformers.Conv1D target, got "
             f"{type(linear).__name__}."
         )
+    _check_activation_width(linear, activations.shape[-1])
     weight = linear.weight.detach().float()
     if isinstance(linear, Conv1D):
         # ``Conv1D`` stores ``[in_features, out_features]`` and computes
@@ -222,11 +227,6 @@ def compute_sinq_awq_scale(
         weight = weight.t().contiguous()
     in_features = weight.shape[1]
     flat = activations.reshape(-1, activations.shape[-1]).float().to(weight.device)
-    if flat.shape[-1] != in_features:
-        raise SinqAwqLayoutError(
-            f"A-SINQ activation width {flat.shape[-1]} does not match "
-            f"{type(linear).__name__} in_features {in_features}."
-        )
 
     absolute = flat.abs()
     low_weight, high_weight = weight.aminmax()
@@ -268,7 +268,7 @@ def compute_sinq_awq_scale(
     group_size = in_features if qcfg.group_size == -1 else qcfg.group_size
     weight_finite = torch.isfinite(weight).all()
 
-    def score(scale: Optional[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    def score(scale: Optional[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         tiles = task._quantize_tensor(
             weight,
             linear.weight.dtype,
@@ -286,6 +286,7 @@ def compute_sinq_awq_scale(
         # cannot be stored must not win the search for either codebook.
         stored = tiles.scale.to(torch.float16)
         storable = (torch.isfinite(stored) & (stored > 0)).all()
+        loss_valid = torch.isfinite(error) | ~storable
         error = torch.where(storable, error, float("inf"))
         fit_valid = (
             torch.isfinite(tiles.replay).all()
@@ -298,7 +299,7 @@ def compute_sinq_awq_scale(
         if scale is not None:
             fit_valid = fit_valid & torch.isfinite(scale).all() & (scale > 0).all()
         del tiles, effective
-        return error, fit_valid
+        return error, fit_valid, loss_valid
 
     if search not in ("full", "two-stage"):
         raise ValueError(
@@ -329,19 +330,20 @@ def compute_sinq_awq_scale(
 
     # Plain SINQ is a candidate so the calibration pass can never pick a
     # scale that scores worse than the calibration-free path.
-    plain_error, plain_valid = score(None)
+    plain_error, plain_valid, losses_valid = score(None)
     errors = [plain_error]
     candidate_valid = torch.ones((), dtype=torch.bool, device=weight.device)
     for index in selected:
-        value, valid = score(candidates[index])
+        value, valid, loss_valid = score(candidates[index])
         errors.append(value)
         candidate_valid = candidate_valid & valid
+        losses_valid = losses_valid & loss_valid
 
     # Transfer the scores and fit-validity flags together: one host sync for
     # the whole search instead of one per candidate.
     errors_tensor = torch.stack(errors)
     payload = torch.cat((
-        torch.stack((plain_valid, candidate_valid)).to(errors_tensor.dtype),
+        torch.stack((plain_valid, candidate_valid, losses_valid)).to(errors_tensor.dtype),
         errors_tensor,
     )).cpu().tolist()
     if payload[0] == 0.0:
@@ -354,13 +356,17 @@ def compute_sinq_awq_scale(
             "non-positive column scale; awq_scale is outside the "
             "representable range."
         )
-    values = payload[2:]
+    if payload[2] == 0.0:
+        raise ValueError("A-SINQ search produced a non-finite loss.")
+    values = payload[3:]
     best_error = values[0]
     best_index = 0
     for offset, value in enumerate(values[1:], start=1):
         if value < best_error:
             best_error = value
             best_index = offset
+    if not math.isfinite(best_error):
+        raise ValueError("A-SINQ search found no candidate with finite positive FP16 row scales.")
     if best_index == 0:
         best_scale: Optional[torch.Tensor] = None
     else:
@@ -441,15 +447,18 @@ def capture_linear_inputs(
     max_samples: int,
     forward_module: Optional[nn.Module] = None,
     is_routed: Optional[Callable[[str], bool]] = None,
+    logger=None,
 ) -> tuple[Dict[str, torch.Tensor], int, int]:
     """Capture native rows from at most `max_samples` calibration batches.
 
     ``device`` is the execution device that receives each calibration batch.
     Captured rows are copied to host CPU memory in the model compute dtype so
-    accelerator memory holds only one batch at a time.
+    accelerator memory holds only one batch at a time. A projection with any
+    captured width mismatch is omitted from the result.
     """
 
     captured: Dict[str, List[torch.Tensor]] = {name: [] for name in targets}
+    incompatible = set()
     snapshots: Dict[tuple[int, int, bool], tuple[torch.Tensor, torch.Tensor]] = {}
     keep_mask = None
     keep_shape = None
@@ -459,10 +468,19 @@ def capture_linear_inputs(
     def make_hook(name):
         routed = is_routed is not None and is_routed(name)
 
-        def hook(_module, args, _output):
-            if not args or not torch.is_tensor(args[0]) or args[0].ndim < 2:
+        def hook(module, args, _output):
+            if name in incompatible or not args or not torch.is_tensor(args[0]) or args[0].ndim < 2:
                 return
             feature = args[0]
+            try:
+                _check_activation_width(module, feature.shape[-1])
+            except SinqAwqLayoutError as exc:
+                # Validate before reusing a snapshot shared by sibling projections.
+                incompatible.add(name)
+                captured[name].clear()
+                if logger is not None:
+                    logger.warn(f"A-SINQ: skipping `{name}`: {exc}")
+                return
             keep = None
             if keep_mask is not None and not routed:
                 if (
@@ -477,7 +495,7 @@ def capture_linear_inputs(
             if key in snapshots:
                 captured[name].append(snapshots[key][1])
                 return
-            rows = feature.detach().reshape(-1, feature.shape[-1])
+            rows = feature.detach().flatten(end_dim=-2)
             if keep is not None:
                 rows = rows[keep.to(rows.device)]
             if not rows.shape[0]:
@@ -659,6 +677,7 @@ def compute_sinq_awq_scales(
             max_samples=max_samples,
             forward_module=forward_module,
             is_routed=is_routed,
+            logger=logger,
         )
         capture_seconds += time.perf_counter() - capture_started
         if chunk_index == 0:
@@ -688,9 +707,7 @@ def compute_sinq_awq_scales(
                         topk=module_config.awq_topk,
                     )
                 except SinqAwqLayoutError as exc:
-                    # A layout the search cannot represent (for example a fused module
-                    # whose captured input width differs) keeps plain SINQ. Other
-                    # ValueErrors, including numerical and memory failures, propagate.
+                    # The weight layout may have changed since the input was captured.
                     if logger is not None:
                         logger.warn(f"A-SINQ: skipping `{name}`: {exc}")
                     result.skipped.append(name)

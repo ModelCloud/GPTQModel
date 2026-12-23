@@ -53,6 +53,13 @@ Keep the real fit, scoring and packer in the test.
   row scales and run `SinqLinear.pack` and `post_init`. A codebook-only
   guard can leave uniform search selecting an unpackable winner.
 
+Also pass a non-finite activation through model-level capture with finite
+weights. Scale-grid repair can produce finite scales while the projection
+loss remains non-finite. Require a calibration error for that loss and a
+valid result on the same model with finite activations. Check mixed input
+widths in a separate run so capture skips only the incompatible target and
+continues calibrating a valid sibling.
+
 ## Ambient autocast during capture and solve
 
 Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.

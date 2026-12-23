@@ -4186,41 +4186,47 @@ def test_sinq_awq_scales_use_model_relative_module_names(monkeypatch):
     assert result.tokens == 4
 
 
-def test_sinq_awq_layout_mismatch_is_skipped():
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("widths", [(8,), (7, 8, 7), (7, 0, 7)])
+def test_sinq_awq_layout_mismatch_is_skipped(device, widths):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
     class MismatchLinear(nn.Linear):
         def __init__(self):
-            super().__init__(8, 8, bias=False)
+            super().__init__(7, 8, bias=False)
 
         def forward(self, x):
-            return torch.zeros(
-                (*x.shape[:-1], 8), dtype=x.dtype, device=x.device
-            )
+            return x
 
     class TinyModel(nn.Module):
         def __init__(self):
             super().__init__()
-            self.embed = nn.Embedding(16, 7)
+            self.embed = nn.Embedding(16, 8)
+            self.valid = nn.Linear(8, 8, bias=False)
             self.proj = MismatchLinear()
 
-        def forward(self, input_ids):
-            return self.proj(self.embed(input_ids))
+        def forward(self, input_ids, width):
+            hidden = self.embed(input_ids)
+            return self.valid(hidden), self.proj(hidden if width == 8 else hidden[..., :width])
 
     qcfg = SINQConfig(
-        bits=4, group_size=8, awq=True, awq_samples=1, awq_grid=4,
-        offload_to_disk=False,
+        bits=4, group_size=8, awq=True, offload_to_disk=False,
     )
+    ids = torch.tensor([[1, 2, 3, 4]])
     result = compute_sinq_awq_scales(
-        TinyModel(),
-        [{"input_ids": torch.tensor([[1, 2, 3, 4]])}],
+        TinyModel().to(device),
+        [{"input_ids": ids, "width": width} for width in widths],
         qcfg,
-        device=torch.device("cpu"),
-        max_samples=1,
+        device=torch.device(device),
+        max_samples=len(widths),
         grid=4,
     )
 
-    assert result.scales == {}
-    assert result.plain == []
     assert result.skipped == ["proj"]
+    assert set(result.scales) | set(result.plain) == {"valid"}
+    assert result.samples == len(widths)
+    assert result.tokens == ids.numel() * len(widths)
 
 
 def test_sinq_awq_numerical_failure_propagates():
@@ -4248,6 +4254,37 @@ def test_sinq_awq_numerical_failure_propagates():
             max_samples=1,
             grid=4,
         )
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf")], ids=["nan", "inf"])
+def test_sinq_awq_nonfinite_score_propagates(device, bad_value):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+
+    model = _TinyCaptureModel().to(device)
+    ids = torch.tensor([[1, 2, 3, 4]])
+    qcfg = SINQConfig(bits=4, group_size=8, awq=True, awq_topk=2, offload_to_disk=False)
+    options = {"device": torch.device(device), "max_samples": 1, "grid": 4}
+    clean = compute_sinq_awq_scales(model, [{"input_ids": ids}], qcfg, **options)
+    assert set(clean.scales) | set(clean.plain) == {"first", "second"}
+    assert not clean.skipped
+
+    with torch.no_grad():
+        model.embed.weight[1, 0] = bad_value
+    with pytest.raises(ValueError, match="A-SINQ search produced a non-finite loss"):
+        compute_sinq_awq_scales(model, [{"input_ids": ids}], qcfg, **options)
+
+
+def test_sinq_awq_search_rejects_when_no_candidate_can_be_stored():
+    linear = nn.Linear(8, 8, bias=False)
+    with torch.no_grad():
+        linear.weight.fill_(1e10)
+        linear.weight[:, ::2].neg_()
+    qcfg = SINQConfig(bits=4, group_size=8, kurtosis_threshold=None, offload_to_disk=False)
+
+    with pytest.raises(ValueError, match="no candidate with finite positive FP16 row scales"):
+        compute_sinq_awq_scale(linear, torch.ones(4, 8), qcfg, grid=4)
 
 
 def test_sinq_awq_width_mismatch_raises_layout_error():
