@@ -772,14 +772,10 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             torch.testing.assert_close(reloaded_logits, logits, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("released_names", [False, True], ids=["canonical", "released"])
-def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path, released_names):
+def _write_tiny_fp8_checkpoint(tmp_path, released_names):
     if not hasattr(torch, "float8_e4m3fn"):
         pytest.skip("float8_e4m3fn is unavailable")
     from safetensors.torch import save_file
-
-    from gptqmodel import BACKEND, GPTQModel
-    from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 
     options = {"first_k_dense_replace": 1}
     checkpoint_names = {}
@@ -850,7 +846,15 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path, rele
     }
     (checkpoint / "config.json").write_text(json.dumps(values))
     write_tokenizer(checkpoint)
+    return checkpoint, options, quantized, reference_state
 
+
+@pytest.mark.parametrize("released_names", [False, True], ids=["canonical", "released"])
+def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path, released_names):
+    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
+
+    checkpoint, options, quantized, reference_state = _write_tiny_fp8_checkpoint(tmp_path, released_names)
     loaded = GPTQModel.load(
         str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32,
         offload_dir=tmp_path / "load-fp8",
@@ -866,6 +870,39 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path, rele
     torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_requantize_released_fp8_checkpoint(tmp_path, dtype):
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+    from gptqmodel.quantization.config import GPTQConfig
+
+    source, _, quantized, _ = _write_tiny_fp8_checkpoint(tmp_path, released_names=True)
+    config = GPTQConfig(bits=4, group_size=16, device="cpu", offload_to_disk_path=str(tmp_path / "offload"))
+    wrapper = GPTQModel.load(str(source), quantize_config=config, dtype=dtype, backend=BACKEND.TORCH)
+    assert wrapper.checkpoint_source is not None
+    generator = torch.Generator().manual_seed(27)
+    rows = torch.randint(4, 64, (4, 1, 16), generator=generator)
+    samples = [{"input_ids": row, "attention_mask": torch.ones_like(row)} for row in rows]
+    wrapper.quantize(CalibrationConfig(dataset=samples, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    packed = {name for name, module in wrapper.model.named_modules() if isinstance(module, BaseQuantLinear)}
+    assert packed == set(quantized)
+
+    output = tmp_path / "gptq"
+    wrapper.save(output)
+    loaded = GPTQModel.load(
+        str(output), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
+        offload_dir=tmp_path / "load-gptq",
+    )
+    metadata = json.loads((output / "config.json").read_text())
+    assert "rope_scaling" not in metadata
+    assert loaded.model.config.rope_parameters == wrapper.model.config.rope_parameters
+    with torch.inference_mode():
+        expected = wrapper.model(rows[0], use_cache=False).logits
+        actual = loaded.model(rows[0], use_cache=False).logits
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
 def test_input_config_is_not_mutated_and_legacy_rope_is_converted():
     values = tiny_values()
     config = GigaChat35Config(**values)
@@ -875,3 +912,7 @@ def test_input_config_is_not_mutated_and_legacy_rope_is_converted():
     copied = copy.deepcopy(values)
     GigaChat35Config(**copied)
     assert copied == values
+    # Older exports may keep the original spelling beside the live parameters.
+    exported = config.to_dict()
+    exported["rope_scaling"] = {**values["rope_scaling"], "factor": 8.0}
+    assert GigaChat35Config.from_dict(exported).rope_parameters == config.rope_parameters

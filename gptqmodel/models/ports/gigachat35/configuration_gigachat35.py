@@ -94,18 +94,12 @@ class GigaChat35Config(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         legacy_rope_scaling = kwargs.pop("rope_scaling", None)
-        if legacy_rope_scaling is not None:
-            if self.rope_parameters is None:
-                self.rope_parameters = dict(legacy_rope_scaling)
-            elif dict(self.rope_parameters) != dict(legacy_rope_scaling):
-                raise ValueError("Conflicting rope_parameters and rope_scaling values")
         if self.rope_parameters is None:
-            self.rope_parameters = dict(_DEFAULT_ROPE_PARAMETERS)
-        else:
-            self.rope_parameters = dict(self.rope_parameters)
-            legacy_type = self.rope_parameters.pop("type", None)
-            if legacy_type is not None and "rope_type" not in self.rope_parameters:
-                self.rope_parameters["rope_type"] = legacy_type
+            self.rope_parameters = _DEFAULT_ROPE_PARAMETERS if legacy_rope_scaling is None else legacy_rope_scaling
+        self.rope_parameters = dict(self.rope_parameters)
+        legacy_type = self.rope_parameters.pop("type", None)
+        if legacy_type is not None:
+            self.rope_parameters.setdefault("rope_type", legacy_type)
 
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads

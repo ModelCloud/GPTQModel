@@ -749,23 +749,23 @@ def configure_native_floatx_source_quantization(
     ):
         return None
 
+    if source_format == "mimo_mixed" and quantize_config.method == METHOD.AWQ:
+        raise ValueError("MiMo mixed-source AWQ quantization is not supported; use GPTQ.")
+    if model_dtype not in (torch.float16, torch.bfloat16):
+        raise ValueError(
+            "Floatx source quantization requires dtype=torch.float16 or dtype=torch.bfloat16. "
+            f"Got {model_dtype}."
+        )
+
+    # The decoded linears execute alongside dense leaves in the same activation stream.
+    decode_dtype = model_dtype
     preprocessors = list(getattr(quantize_config, "preprocessors", None) or [])
-    decode_dtype = torch.bfloat16
-    if source_format == "mimo_mixed":
-        if quantize_config.method == METHOD.AWQ:
-            raise ValueError("MiMo mixed-source AWQ quantization is not supported; use GPTQ.")
-        if model_dtype not in (torch.float16, torch.bfloat16):
+    for preprocessor in preprocessors:
+        if isinstance(preprocessor, AutoModuleDecoderConfig) and preprocessor.target_dtype != decode_dtype:
             raise ValueError(
-                "MiMo mixed-source GPTQ quantization requires dtype=torch.float16 or dtype=torch.bfloat16; "
-                f"got {model_dtype}. FP32 is supported for direct/offline source decoding only."
+                f"AutoModuleDecoderConfig.target_dtype ({preprocessor.target_dtype}) "
+                f"must match the model dtype ({decode_dtype}) for floatx source quantization."
             )
-        decode_dtype = model_dtype
-        for preprocessor in preprocessors:
-            if isinstance(preprocessor, AutoModuleDecoderConfig) and preprocessor.target_dtype != model_dtype:
-                raise ValueError(
-                    "MiMo mixed-source AutoModuleDecoderConfig.target_dtype "
-                    f"({preprocessor.target_dtype}) must match the model dtype ({model_dtype})."
-                )
 
     decode_dtype_name = "BF16" if decode_dtype == torch.bfloat16 else "FP16"
     target_device = device.to_torch_device() if isinstance(device, DEVICE) else torch.device(device)
@@ -825,9 +825,10 @@ def configure_native_floatx_source_quantization(
 
     if native_dtype_supported:
         log.info(
-            "Loader: native %s Hessian forward is validated on %s; BF16 decode will be deferred until %s optimization.",
+            "Loader: native %s Hessian forward is validated on %s. %s decode is deferred until %s optimization.",
             source_format.upper(),
             target_device,
+            decode_dtype_name,
             quantize_config.method.value.upper(),
         )
     else:

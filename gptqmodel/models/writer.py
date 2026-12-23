@@ -286,6 +286,8 @@ def _merge_missing_config_fields(saved: Dict[str, Any], source: Dict[str, Any]) 
     for key, value in source.items():
         if key in _CONFIG_MERGE_SKIP_KEYS:
             continue
+        if key == "rope_scaling" and isinstance(saved.get("rope_parameters"), dict):
+            continue
         if key not in saved:
             saved[key] = value
         elif isinstance(saved[key], dict) and isinstance(value, dict):
