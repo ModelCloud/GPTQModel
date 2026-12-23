@@ -363,6 +363,12 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         return self.awq_weight_dequantize(device=x.device, dtype=x.dtype)
 
     def forward(self, x: torch.Tensor):
+        out = self.empty_linear_output(
+            x, operands=(getattr(self, "scales", None), getattr(self, "bias", None))
+        )
+        if out is not None:
+            return out
+
         out_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
         grad_needs_dense = fused_autograd_requires_dense(self, x_flat)

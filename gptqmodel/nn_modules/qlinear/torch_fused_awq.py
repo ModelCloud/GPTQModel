@@ -518,6 +518,12 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         )
 
     def forward(self, x: torch.Tensor):
+        out = self.empty_linear_output(
+            x, operands=(getattr(self, "scales", None), getattr(self, "bias", None))
+        )
+        if out is not None:
+            return out
+
         out_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
         input_dtype = x_flat.dtype
