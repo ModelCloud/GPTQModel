@@ -539,7 +539,7 @@ requirement.
 | Definition / model type | Implementation | Limits |
 | --- | --- | --- |
 | `Raon1MiniQModel` / `raon1_mini` | Owned RDA/MLA, mHC and SiTU-MoE | Persistent byte weights/scales only; no trained quality, GPU, native MXFP8 GEMM, extended context, fusion or performance qualification |
-| `Plamo3QModel` / `plamo3` | Owned offset-norm hybrid sliding/full decoder and suffix-trie tokenizer | CPU and single-GPU CUDA/ROCm smoke verified; real-checkpoint CUDA Torch AWQ/GPTQ and ROCm Torch AWQ quantization/reload verified; no benchmarked translation quality, 262144 context, fusion, multi-GPU or concurrent-execution qualification |
+| `Plamo3QModel` / `plamo3` | Owned offset-norm hybrid sliding/full decoder and suffix-trie tokenizer | CPU and single-GPU CUDA/ROCm smoke verified; real-checkpoint Torch AWQ/GPTQ, native CUDA AWQ/GPTQ kernels, dual-GPU BALANCED quantization and concurrent greedy generation verified; no benchmarked translation quality, 262144 context, FlashAttention/flex or fusion executor (fail-closed refusal verified) |
 | `Spark2_5QModel` / `spark2_5` | Owned packed-QKV/head-gated hybrid decoder | No trained quality, GPU, model disk placement, extended context, fusion or concurrent-execution qualification |
 | `RwgQModel`, `FalconQModel` | Native Falcon, historical RW config adapter and local ALiBi repair | RW1B source/meta only; 180B config inaccessible. No trained quality, GPU/FlashAttention, extended context or fusion qualification |
 | `TeleChat2QModel` / `telechat` | Owned TeleChat/TeleChat2 decoder and source tokenizer dialects | Apache code notices do not grant model-artifact commercial rights; later model cards reference community terms. Original requested 7B endpoint inaccessible; no trained/GPU/fusion qualification |
