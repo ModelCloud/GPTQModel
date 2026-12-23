@@ -170,10 +170,16 @@ every runtime->checkpoint candidate (DeepSeek-V4 indexer, Qwen4Exp root PLE
 tables). `lazy_zero_pad_row_suffixes` names tensors whose concatenated
 checkpoint table may be shorter than the shell's (Qwen4Exp n-gram embedding).
 
+`CheckpointTranslator` first tries the reversed conversion map, then
+definition-declared rewrites and their converted forms. Generic container
+spellings come next, including spellings of the already-converted paths.
+Their converted forms come last, so a released name such as Nemotron-Omni's
+`attn.proj.weight` can resolve through the `attention.o_proj.weight` alias.
+
 ```mermaid
 flowchart TD
     A["BaseQModel.lazy_checkpoint_aliases<br/>lazy_zero_pad_row_suffixes"] --> B["CheckpointSource.from_checkpoint"]
-    B --> C["_runtime_to_checkpoint_alias_candidates:<br/>renamings, then declared rewrites"]
+    B --> C["_runtime_to_checkpoint_alias_candidates:<br/>renamings → declared rewrites and renamings<br/>→ container aliases → their renamings"]
     B --> D["_read_concat_checkpoint_source"]
     D --> E{"dim 0, declared suffix,<br/>fewer rows than shell?"}
     E -- Yes --> F["append zero rows"]

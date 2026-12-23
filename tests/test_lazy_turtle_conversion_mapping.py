@@ -2222,6 +2222,71 @@ def test_lazy_turtle_resolves_fused_qwen3_5_moe_text_experts_through_language_mo
     ) == ("model.language_model.layers.0.mlp.experts.down_proj", 1, None, None)
 
 
+def test_lazy_turtle_applies_conversion_after_container_alias(tmp_path):
+    from gptqmodel.models.ports.nemotron_omni.checkpoint import reversed_mapping
+
+    source_key = "vision_model.radio_model.model.blocks.0.attn.proj.weight"
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        {source_key: torch.zeros(2, 2)},
+        hf_conversion_map_reversed=reversed_mapping(),
+    )
+
+    assert turtle.translator._resolve_checkpoint_tensor_source(
+        "vision_model",
+        "encoder.layer.0.self_attn.out.weight",
+    ) == (source_key, None, None, None)
+
+
+@pytest.mark.parametrize(
+    "converted_container,stored_container",
+    [("released.projection", "released.projection"), ("released.mlp", "released.ffn")],
+)
+def test_lazy_turtle_preserves_declared_conversion_before_container_fallback(
+    tmp_path, converted_container, stored_container
+):
+    definition = SimpleNamespace(lazy_checkpoint_aliases=((r"^block\.mlp\.", "block.block_sparse_moe."),))
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
+        [_WeightRenamingStub(f"^{converted_container}", "^block.block_sparse_moe")]
+    )
+    shell = nn.Module()
+    shell.block = nn.Module()
+    shell.block.mlp = nn.Linear(2, 2, bias=False, device="meta")
+    expected = torch.arange(4, dtype=torch.float32).reshape(2, 2)
+    tensors = {f"{stored_container}.weight": expected}
+    if converted_container == stored_container:
+        tensors["block.ffn.weight"] = expected.neg()
+    turtle = _build_lazy_turtle(
+        tmp_path, tensors, hf_conversion_map_reversed=reversed_map, target_model=shell, definition=definition
+    )
+
+    turtle.materialize_submodule(target_model=shell, target_submodule=shell.block.mlp, device=torch.device("cpu"))
+
+    torch.testing.assert_close(shell.block.mlp.weight, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("projection", ["gate", "up", "down"])
+def test_lazy_turtle_resolves_canonical_fused_expert_bank(tmp_path, projection):
+    shell = nn.Module()
+    shell.mlp = nn.Module()
+    shell.mlp.experts = nn.ModuleList([nn.Module(), nn.Module()])
+    in_features, out_features = (3, 4) if projection == "down" else (4, 3)
+    leaf = nn.Linear(in_features, out_features, device="meta")
+    setattr(shell.mlp.experts[1], projection, leaf)
+    weights = torch.arange(24, dtype=torch.float32).reshape(2, out_features, in_features)
+    biases = torch.arange(2 * out_features, dtype=torch.float32).reshape(2, out_features)
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        {f"mlp.experts.{projection}": weights, f"mlp.experts.{projection}_bias": biases},
+        target_model=shell,
+    )
+
+    turtle.materialize_submodule(target_model=shell, target_submodule=leaf, device=torch.device("cpu"))
+
+    torch.testing.assert_close(leaf.weight, weights[1], rtol=0, atol=0)
+    torch.testing.assert_close(leaf.bias, biases[1], rtol=0, atol=0)
+
+
 @pytest.mark.parametrize("namespace", ["model.language_model.layers", "mtp.layers"])
 @pytest.mark.parametrize("projection", ["gate_proj", "up_proj", "down_proj"])
 def test_qwen_fused_expert_quant_source_reload(tmp_path, namespace, projection):
