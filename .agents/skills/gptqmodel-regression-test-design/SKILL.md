@@ -467,6 +467,10 @@ can produce the same empty values and zero gradients as one.
   `out + 1`. Choose small values so zero, one and two updates differ. Assert
   one call and compare the returned values, shape, dtype and device with the
   expected single update. A call alone misses a discarded return value.
+- For metadata forwards, test a real adapter both before its weights are bound
+  and with materialized projections. Check that the metadata call leaves the
+  projection objects and dtype lock intact, then verify a same-dtype real
+  forward still produces the expected update.
 - Exercise each affected dispatch branch. For [SINQ](../../../tests/test_sinq_tiled_adapter_10364.py),
   change uniform 1D to NF4 or 2D scales to reach tiled decode. Force
   multiple tiles and a short tail as in

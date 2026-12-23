@@ -710,6 +710,55 @@ def test_forward_on_meta_applies_the_adapter_exactly_once():
     assert calls == [((0, 64), (0, 16), torch.bfloat16, "cpu")], calls
 
 
+@pytest.mark.parametrize("bound", [False, True], ids=["unbound", "bound"])
+def test_forward_on_meta_with_lora_preserves_adapter_state(bound):
+    from gptqmodel.adapter.adapter import Lora
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+    from gptqmodel.quantization.nf12 import quantize_nf12_weight
+
+    dtype = torch.bfloat16
+    lora_a = torch.ones((64, 1), dtype=dtype) if bound else None
+    lora_b = torch.ones((1, 16), dtype=dtype) if bound else None
+    linear = NF12Linear(
+        bits=12, in_features=64, out_features=16,
+        adapter=Lora(rank=1, lora_A=lora_a, lora_B=lora_b),
+    )
+    if bound:
+        linear.load_quant_result(quantize_nf12_weight(torch.zeros((16, 64), dtype=dtype)))
+    projections = (linear.adapter.lora_A, linear.adapter.lora_B)
+
+    out = linear(torch.empty((2, 3, 64), device="meta", dtype=dtype))
+
+    assert out.shape == (2, 3, 16)
+    assert out.is_meta
+    assert out.dtype == dtype
+    assert linear.adapter.lora_A is projections[0]
+    assert linear.adapter.lora_B is projections[1]
+    assert linear.adapter._forward_dtype is None
+    if bound:
+        x = torch.ones((2, 3, 64), dtype=dtype)
+        torch.testing.assert_close(linear(x), torch.full((2, 3, 16), 64, dtype=dtype))
+
+
+@pytest.mark.parametrize(("in_features", "out_features"), [(0, 16), (64, 0)])
+def test_forward_on_meta_with_lora_accepts_zero_width(in_features, out_features):
+    from gptqmodel.adapter.adapter import Lora
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+
+    with torch.device("meta"):
+        linear = NF12Linear(
+            bits=12, in_features=in_features, out_features=out_features,
+            adapter=Lora(rank=1),
+        )
+        x = torch.empty((2, 3, in_features), dtype=torch.bfloat16)
+
+    out = linear(x)
+
+    assert out.shape == (2, 3, out_features)
+    assert out.is_meta
+    assert out.dtype == x.dtype
+
+
 def test_forward_on_meta_with_online_rotation_returns_metadata_output():
     """A rotation-enabled meta shell must answer forward from metadata.
 

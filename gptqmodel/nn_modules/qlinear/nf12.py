@@ -605,10 +605,10 @@ class NF12Linear(WeightOnlyQuantLinear):
                 )
             out = empty_linear_output(x, self.out_features)
             if self.adapter is not None:
-                flat = x.reshape(-1, x.shape[-1])
+                rows = self.input_rows(x)
                 out = self.adapter.apply(
-                    x=flat,
-                    out=out.reshape(-1, self.out_features),
+                    x=x.reshape(rows, self.in_features),
+                    out=out.reshape(rows, self.out_features),
                 ).reshape(out.shape)
             return out
 
