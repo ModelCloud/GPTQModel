@@ -130,7 +130,7 @@ class FITQLinear(WeightOnlyQuantLinear):
     def _allocate_buffers(self, *, bias: bool) -> None:
         n, k = self.out_features, self.in_features
         tiles = (n // codec.TILE) * (k // codec.TILE)
-        device = torch.device("cpu")
+        device = torch.get_default_device()
         with torch.inference_mode(False):
             self.register_buffer("fitq_streams", torch.zeros((tiles, self.code.W), dtype=torch.int32, device=device))
             self.register_buffer("fitq_s_row", torch.zeros(n, dtype=torch.int16, device=device))
