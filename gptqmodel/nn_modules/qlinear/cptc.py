@@ -246,7 +246,13 @@ class CPTCLinear(WeightOnlyQuantLinear):
         super()._load_from_state_dict(state_dict, prefix, local_metadata, *args)
 
     def _validate_loaded_state(self) -> None:
-        self._validate_bias_dtype(getattr(self, "bias", None))
+        bias = getattr(self, "bias", None)
+        self._validate_bias_dtype(bias)
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: bias contains non-finite values."
+                )
         if self.codebook_format == CPTC_CODEBOOK_E2M5:
             scales = self.cptc_scale_bits.view(torch.float32)
             valid = torch.isfinite(scales) & (scales >= 0)
@@ -256,10 +262,21 @@ class CPTCLinear(WeightOnlyQuantLinear):
                     f"{type(self).__name__} `{self.name}`: buffer `cptc_scale_bits` must contain "
                     f"finite non-negative scales (first invalid at {index})."
                 )
+            scale_max = scales.amax()
         elif self.codebook_format == CPTC_CODEBOOK_INSTREAM:
             anchor = self.cptc_scale_anchor_bits.view(torch.float32)
             if not bool(torch.isfinite(anchor) & (anchor > 0) & (anchor <= torch.finfo(torch.float32).max / 128)):
                 raise ValueError(f"CPTCLinear `{self.name}` requires a positive, finite in-stream scale anchor in range")
+            decoded_scales = decode_scale_codes(
+                packed_scale_codes(self.cptc_packed, self.bits), anchor
+            )
+            if not bool(torch.isfinite(decoded_scales).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: decoded scale codes are non-finite."
+                )
+            scale_max = decoded_scales.amax()
+        else:
+            scale_max = None
         table = decode_codebook(self.cptc_table)
         if not bool(torch.isfinite(table).all()):
             index = int((~torch.isfinite(table)).nonzero()[0].item())
@@ -267,6 +284,17 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 f"{type(self).__name__} `{self.name}`: buffer `cptc_table` contains the "
                 f"non-finite codebook entry at index {index}."
             )
+        if (
+            scale_max is not None
+            and table.numel()
+            and scale_max.device.type != "meta"
+            and table.device.type != "meta"
+        ):
+            if not bool(torch.isfinite(table.abs().amax() * scale_max)):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: decoded weights exceed the "
+                    "finite FP32 range."
+                )
         self._fp16_table_exact = torch.equal(table, table.half().float())
         expected = self.spec.coefficients()
         actual = tuple(int(value) for value in self.cptc_coeffs.tolist())

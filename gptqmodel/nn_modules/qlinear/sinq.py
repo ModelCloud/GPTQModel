@@ -481,11 +481,27 @@ class SinqLinear(TorchLinear):
                 self.out_features,
                 f"{self.name}.sinq_zero",
             )
+        self._validate_loaded_state()
         super().post_init()
         # SINQ is inference-only; the Triton/fused gates and the streaming
         # decoder are eval-mode paths. A freshly packed module otherwise stays
         # in the constructor's training mode until the loader calls eval().
         self.eval()
+
+    def _validate_loaded_state(self) -> None:
+        scales = getattr(self, "scales", None)
+        if not isinstance(scales, torch.Tensor) or scales.device.type == "meta":
+            return
+        if not bool((torch.isfinite(scales) & (scales > 0)).all()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: scales must be finite and positive."
+            )
+        bias = getattr(self, "bias", None)
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: bias must be finite."
+                )
 
     def clear_weight_cache(self):
         # The scaled-range answer depends on both the stored affine scales and

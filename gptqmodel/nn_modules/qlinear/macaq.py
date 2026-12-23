@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 import torch
@@ -339,12 +340,65 @@ class MacaqLinear(WeightOnlyQuantLinear):
             raise ValueError(
                 f"MacaqLinear `{self.name}`: W_scales contains the reserved E8M0 NaN code 255."
             )
-        if self.pre_scale is not None and not bool(torch.isfinite(self.pre_scale).all()):
-            raise ValueError(f"MacaqLinear `{self.name}`: pre_scale must be finite.")
-        if self.BH is not None and not bool(torch.isfinite(self.BH).all()):
-            raise ValueError(f"MacaqLinear `{self.name}`: BH must be finite.")
+        if self.pre_scale is not None:
+            if self.pre_scale.device.type != "meta" and not bool(
+                (torch.isfinite(self.pre_scale) & (self.pre_scale > 0)).all()
+            ):
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: pre_scale must be finite and positive."
+                )
+        if self.BH is not None and self.BH.device.type != "meta":
+            if not bool(torch.isfinite(self.BH).all()):
+                raise ValueError(f"MacaqLinear `{self.name}`: BH must be finite.")
+            bh = self.BH.to(torch.float32)
+            gram = bh @ bh.T
+            eye = torch.eye(bh.shape[0], dtype=bh.dtype, device=bh.device)
+            tolerance = 1e-3 * math.sqrt(bh.shape[0])
+            if not bool(((gram - eye).abs().max() <= tolerance).item()):
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: BH must be orthogonal within "
+                    f"tolerance {tolerance:.3g}."
+                )
         if self.bias is not None and not bool(torch.isfinite(self.bias).all()):
             raise ValueError(f"MacaqLinear `{self.name}`: bias must be finite.")
+        self._validate_decoded_range()
+
+    def _validate_decoded_range(self) -> None:
+        """Reject packed codes whose FP32 decode overflows to inf or NaN."""
+
+        if (
+            self.W_packed.device.type == "meta"
+            or self.W_scales.device.type == "meta"
+            or self.W_packed.numel() == 0
+            or self.W_scales.numel() == 0
+        ):
+            return
+        groups = self.in_features // self.block_size
+        scales = macaq_core.decode_mxfp4_scales(
+            self.W_scales, self.out_features, groups
+        )
+        magnitudes = torch.tensor(
+            macaq_core.E2M1_MAGNITUDE_VALUES,
+            dtype=torch.float32,
+            device=scales.device,
+        )
+        bytes_per_group = self.block_size // 2
+        row_bytes = self.in_features // 2
+        rows_per_chunk = max(1, (8 << 20) // max(1, row_bytes))
+        packed = self.W_packed[: self.out_features, :row_bytes]
+        for start in range(0, self.out_features, rows_per_chunk):
+            stop = min(self.out_features, start + rows_per_chunk)
+            chunk = packed[start:stop]
+            magnitude_code = torch.maximum(chunk & 0x07, (chunk >> 4) & 0x07)
+            per_group = magnitude_code.reshape(
+                stop - start, groups, bytes_per_group
+            ).amax(dim=-1)
+            decoded_bound = magnitudes[per_group.to(torch.long)] * scales[start:stop]
+            if not bool(torch.isfinite(decoded_bound).all()):
+                raise ValueError(
+                    f"MacaqLinear `{self.name}`: packed weights decode to "
+                    "non-finite values."
+                )
 
     def post_init(self):
         self._validate_loaded_state()

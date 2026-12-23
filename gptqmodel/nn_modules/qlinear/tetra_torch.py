@@ -287,6 +287,39 @@ class TetraLinear(WeightOnlyQuantLinear):
             raise ValueError(
                 f"{type(self).__name__} `{self.name}`: buffer `tail` contains non-finite values."
             )
+        bias = getattr(self, "bias", None)
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: bias contains non-finite values."
+                )
+        self._validate_decoded_range()
+
+    def _validate_decoded_range(self) -> None:
+        """Reject row/gain products whose FP32 decode overflows."""
+
+        if (
+            self.row_scales.device.type == "meta"
+            or self.gain_centroids.device.type == "meta"
+            or self.row_scales.numel() == 0
+            or self.gain_centroids.numel() == 0
+        ):
+            return
+        row_max = float(self.row_scales.double().amax().item())
+        gain_max = float(self.gain_centroids.double().amax().item())
+        safe_limit = float(torch.finfo(torch.float32).max) * (1.0 - 2.0**-20)
+        if row_max * gain_max <= safe_limit:
+            return
+        block = self.nblocks * DIM
+        chunk = max(1, (1 << 20) // max(1, block))
+        for start in range(0, self.out_features, chunk):
+            end = min(self.out_features, start + chunk)
+            decoded = self._decode_rows(start, end)
+            if not bool(torch.isfinite(decoded).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: packed weights decode to "
+                    "non-finite values."
+                )
 
     def post_init(self, **kwargs):
         self._validate_loaded_state()

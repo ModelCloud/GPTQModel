@@ -22,7 +22,9 @@ import torch.nn as nn
 from ...models._const import DEVICE, PLATFORM
 from ...quantization.config import FORMAT, METHOD
 from ...quantization.nvfp4 import (
+    E2M1_MAX,
     NVFP4_BLOCK,
+    decode_e4m3_codes,
     dequantize_nvfp4,
 )
 from ...utils.backend import BACKEND
@@ -238,6 +240,44 @@ class NVFP4Linear(WeightOnlyQuantLinear):
                 f"code 127 is NaN and codes 128..255 are sign-bit encodings, so "
                 f"neither is a valid positive block scale."
             )
+        if self.bias is not None and self.bias.device.type != "meta":
+            if not bool(torch.isfinite(self.bias).all()):
+                raise ValueError(f"NVFP4Linear `{self.name}`: bias must be finite.")
+        self._validate_decoded_range()
+
+    def _validate_decoded_range(self) -> None:
+        """Reject block/global scales whose FP32 decode overflows."""
+
+        if (
+            self.weight.device.type == "meta"
+            or self.weight_scale.device.type == "meta"
+            or self.weight_scale_2.device.type == "meta"
+            or self.weight.numel() == 0
+            or self.weight_scale.numel() == 0
+        ):
+            return
+        max_scale_code = self.weight_scale.max().reshape(1)
+        max_scale = decode_e4m3_codes(max_scale_code)[0].to(torch.float32)
+        effective = max_scale * self.weight_scale_2.to(torch.float32)
+        if bool(torch.isfinite(E2M1_MAX * effective)):
+            return
+        # A finite effective scale can still be multiplied by zero codes.
+        # Check the actual decoded tiles before rejecting.
+        columns = self.in_features
+        tile_rows = max(1, (16 << 20) // max(1, columns * 4))
+        for start in range(0, self.out_features, tile_rows):
+            stop = min(self.out_features, start + tile_rows)
+            decoded = dequantize_nvfp4(
+                self.weight[start:stop],
+                self.weight_scale[start:stop],
+                self.weight_scale_2,
+                target_dtype=torch.float32,
+            )
+            if not bool(torch.isfinite(decoded).all()):
+                raise ValueError(
+                    f"NVFP4Linear `{self.name}`: packed weights decode to "
+                    "non-finite values."
+                )
 
     # ------------------------------------------------------------------
     # packing
