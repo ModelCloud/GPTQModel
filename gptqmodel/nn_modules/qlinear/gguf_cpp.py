@@ -1908,14 +1908,17 @@ class GGUFCppKernel(GGUFTorchLinear):
     def forward(self, x: torch.Tensor):
         if x.ndim == 0 or x.shape[-1] != self.in_features:
             raise ValueError(f"Expected input with last dimension {self.in_features}, got {tuple(x.shape)}.")
-        original_shape = x.shape[:-1] + (self.out_features,)
-        x_flat = x.reshape(-1, x.shape[-1])
-        if x_flat.device.type != "cpu":
+        if x.device.type != "cpu":
             raise RuntimeError(
                 f"{self.__class__.__name__} only supports CPU inference. "
                 "Load GGUF models on CPU or use BACKEND.GGUF_CPP_CUDA or BACKEND.GGUF_TORCH for CUDA inference."
             )
 
+        if self.out_features == 0 or (x.numel() == 0 and self.input_rows(x) == 0):
+            return self.empty_linear_output(x, operands=(self.bias,))
+
+        original_shape = x.shape[:-1] + (self.out_features,)
+        x_flat = x.reshape(-1, self.in_features)
         # The native ggml matmul has no autograd support and returns a detached
         # tensor, so a grad-mode forward silently dropped the gradient (#5392).
         # Take the exact torch path for that call only; inference forwards keep
