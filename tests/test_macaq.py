@@ -1873,3 +1873,101 @@ def test_macaq_autocast_keeps_packed_codes_and_original_frame_loss(device):
     error = _hessian_weighted_error(source, original_frame, gram)
     energy = float((source @ gram * source).sum())
     assert loss == pytest.approx(error / energy, rel=1e-6)
+
+
+@pytest.mark.parametrize("adopt", [False, True], ids=["repeated-materialize", "adopt-then-add-batch"])
+def test_macaq_resumes_capture_after_materializing_hessian(adopt):
+    """Materializing or adopting a Hessian must retain earlier statistics on later batches (#10627)."""
+
+    generator = torch.Generator().manual_seed(10627)
+    x1 = torch.randint(-4, 5, (19, 64), generator=generator).to(dtype=torch.float32)
+    x2 = torch.randint(-4, 5, (23, 64), generator=generator).to(dtype=torch.float32)
+    layer = torch.nn.Linear(64, 16, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.randn((16, 64), generator=generator) * 0.2)
+
+    cfg = MacaqConfig(
+        pre_mode="balance",
+        rotation="hadamard",
+        ridge=0.01,
+        do_flip=False,
+        exp_screen=True,
+        offload_to_disk=False,
+    )
+
+    leader = macaq.Macaq(layer, cfg)
+    leader.add_batch(x1)
+    first_snapshot = leader.materialize_hessian(torch.device("cpu"))
+    expected_first = x1.T @ x1
+    torch.testing.assert_close(first_snapshot, expected_first, rtol=0, atol=0)
+    assert leader.nsamples == len(x1)
+    assert leader._materialized_samples == len(x1)
+    assert leader._device_sample_counts == {}
+
+    resumed = macaq.Macaq(layer, cfg) if adopt else leader
+    if adopt:
+        resumed.adopt_hessian_from(leader)
+        assert resumed.nsamples == len(x1)
+        assert resumed._materialized_samples == len(x1)
+        assert resumed._device_sample_counts == {}
+
+    resumed.add_batch(x2)
+    assert resumed.nsamples == len(x1) + len(x2)
+    assert resumed._materialized_samples == len(x1)
+    assert sum(resumed._device_sample_counts.values()) == len(x2)
+
+    combined = resumed.materialize_hessian(torch.device("cpu"))
+    expected_combined = x1.T @ x1 + x2.T @ x2
+    torch.testing.assert_close(combined, expected_combined, rtol=0, atol=0)
+    # Earlier snapshot must not be mutated in place by subsequent merges.
+    torch.testing.assert_close(first_snapshot, expected_first, rtol=0, atol=0)
+    assert resumed.nsamples == len(x1) + len(x2)
+    assert resumed._materialized_samples == len(x1) + len(x2)
+    assert resumed._device_sample_counts == {}
+    if adopt:
+        torch.testing.assert_close(
+            leader.materialize_hessian(torch.device("cpu")), expected_first, rtol=0, atol=0
+        )
+        assert leader.nsamples == len(x1)
+        assert leader._materialized_samples == len(x1)
+
+    continuous = macaq.Macaq(layer, cfg)
+    continuous.add_batch(x1)
+    continuous.add_batch(x2)
+    resumed_result, _, resumed_loss = resumed.quantize()
+    continuous_result, _, continuous_loss = continuous.quantize()
+    assert resumed_loss == continuous_loss
+    torch.testing.assert_close(resumed_result.W_packed, continuous_result.W_packed, rtol=0, atol=0)
+    torch.testing.assert_close(
+        resumed_result.W_scales.view(torch.uint8),
+        continuous_result.W_scales.view(torch.uint8),
+        rtol=0,
+        atol=0,
+    )
+    torch.testing.assert_close(resumed_result.pre_scale, continuous_result.pre_scale, rtol=0, atol=0)
+
+
+def test_macaq_free_resets_materialized_samples_before_recapture():
+    """Calling free() resets materialized state so subsequent capture counts stay consistent."""
+
+    generator = torch.Generator().manual_seed(10628)
+    x1 = torch.randint(-4, 5, (11, 64), generator=generator).to(dtype=torch.float32)
+    x2 = torch.randint(-4, 5, (13, 64), generator=generator).to(dtype=torch.float32)
+    layer = torch.nn.Linear(64, 16, bias=False)
+    task = macaq.Macaq(layer)
+
+    task.add_batch(x1)
+    task.materialize_hessian(torch.device("cpu"))
+    task.free()
+    assert task.H2 is None
+    assert task._materialized_samples == 0
+    assert task._device_sample_counts == {}
+
+    task.add_batch(x2)
+    rematerialized = task.materialize_hessian(torch.device("cpu"))
+    torch.testing.assert_close(rematerialized, x2.T @ x2, rtol=0, atol=0)
+    assert task.nsamples == len(x2)
+    assert task._materialized_samples == len(x2)
+    assert task._device_sample_counts == {}
+
+

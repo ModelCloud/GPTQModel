@@ -972,12 +972,15 @@ class Macaq:
         self.H2: Optional[torch.Tensor] = None
         self._device_hessian_partials: Dict[torch.device, torch.Tensor] = {}
         self._device_sample_counts: Dict[torch.device, int] = {}
+        self._materialized_samples = 0
         self.quant_result: Optional[MacaqQuantResult] = None
 
     def free(self) -> None:
-        self.H2 = None
-        self._device_hessian_partials.clear()
-        self._device_sample_counts.clear()
+        with self.lock:
+            self.H2 = None
+            self._materialized_samples = 0
+            self._device_hessian_partials.clear()
+            self._device_sample_counts.clear()
 
     @torch.no_grad()
     def add_batch(self, inp: torch.Tensor, out: Optional[torch.Tensor] = None) -> None:
@@ -1008,6 +1011,10 @@ class Macaq:
     def materialize_hessian(self, target_device: Optional[torch.device] = None) -> torch.Tensor:
         """Merge per-device partials into the summed Hessian on ``target_device``."""
 
+        with self.lock:
+            return self._materialize_hessian_locked(target_device)
+
+    def _materialize_hessian_locked(self, target_device: Optional[torch.device]) -> torch.Tensor:
         if target_device is None:
             target_device = self.dev
         target_device = torch.device(target_device)
@@ -1015,24 +1022,42 @@ class Macaq:
             # A repeat materialization with no new batches returns the existing
             # Hessian unchanged.  ``adopt_hessian_from`` installs an adopted
             # Hessian here so ``quantize`` consumes it instead of zeroes.
+            self._device_sample_counts.clear()
             if self.H2 is not None:
                 if self.H2.device == target_device and self.H2.dtype == _HESSIAN_DTYPE:
                     return self.H2
                 return safe_move_to(self.H2, target_device, dtype=_HESSIAN_DTYPE)
+            self._materialized_samples = 0
+            self.nsamples = 0
             self.H2 = torch.zeros(
                 (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device
             )
             return self.H2
 
-        merged = torch.zeros((self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device)
+        pending_samples = sum(self._device_sample_counts.values())
+        if self.H2 is None:
+            self._materialized_samples = 0
+            merged = torch.zeros(
+                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device
+            )
+        else:
+            # Copy the cached Hessian so callers holding a prior snapshot do
+            # not observe in-place updates when later batches are folded in.
+            merged = safe_move_to(self.H2, target_device, dtype=_HESSIAN_DTYPE, copy=True)
+
         for device in sorted(self._device_hessian_partials, key=_device_reduction_key):
             partial = self._device_hessian_partials.pop(device)
-            if partial.device == target_device:
+            if partial.device == target_device and partial.dtype == _HESSIAN_DTYPE:
                 merged.add_(partial)
             else:
-                merged.add_(partial.to(target_device))
+                merged.add_(safe_move_to(partial, target_device, dtype=_HESSIAN_DTYPE))
             del partial
+
+        total_samples = self._materialized_samples + pending_samples
         self.H2 = merged
+        self._materialized_samples = total_samples
+        self.nsamples = total_samples
+        self._device_sample_counts.clear()
         return self.H2
 
     def adopt_hessian_from(self, leader: "Macaq") -> None:
@@ -1052,9 +1077,10 @@ class Macaq:
                 f"with `{self.name}` ({self.columns} columns)."
             )
 
-        source = leader.materialize_hessian(self.dev)
         with leader.lock:
+            source = leader._materialize_hessian_locked(leader.dev)
             nsamples = leader.nsamples
+            materialized_samples = leader._materialized_samples
             fwd_counter = leader.fwd_counter
             copy = safe_move_to(
                 source.detach(),
@@ -1066,6 +1092,7 @@ class Macaq:
         with self.lock:
             self.H2 = copy
             self.nsamples = nsamples
+            self._materialized_samples = materialized_samples
             self.fwd_counter = fwd_counter
             self._device_hessian_partials.clear()
             self._device_sample_counts.clear()
