@@ -285,12 +285,14 @@ def awq_dequantize_triton(
         raise ValueError(f"unsupported AWQ Triton group_size={group_size}")
     if qweight.dtype != torch.int32 or zeros.dtype != torch.int32:
         raise ValueError("AWQ Triton dequantization requires int32 weights and zeros")
-    if scales.dtype != torch.float16 and (
-        output_dtype != torch.float32 or scales.dtype not in (torch.bfloat16, torch.float32)
-    ):
-        raise ValueError("AWQ Triton dequantization requires float16 scales or explicit FP32 output")
-    if output_dtype not in (torch.float16, torch.float32):
-        raise ValueError("AWQ Triton dequantization supports float16 and float32 output")
+    if scales.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        raise ValueError("AWQ Triton dequantization requires float16, bfloat16 or float32 scales")
+    if output_dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        raise ValueError("AWQ Triton dequantization supports float16, bfloat16 and float32 output")
+    if scales.dtype != torch.float16 and output_dtype != torch.float32:
+        raise ValueError(
+            "AWQ Triton dequantization with non-float16 scales requires float32 output"
+        )
     if qweight.device != scales.device or qweight.device != zeros.device:
         raise ValueError("AWQ Triton dequantization tensors must be on the same device")
     if not all(t.is_contiguous() for t in (qweight, zeros, scales)):
@@ -376,8 +378,16 @@ def awq_gemm_triton(
     group_size = K // qzeros.shape[0]
     if qzeros.shape[1] != N // 8 or scales.shape != (qzeros.shape[0], N):
         raise ValueError("AWQ Triton qzeros/scales shapes do not match packed weight")
-    if input.dtype != torch.float16 or scales.dtype not in (torch.float16, torch.float32):
-        raise ValueError("AWQ Triton GEMM requires float16 input and float16 or float32 scales")
+    if input.dtype not in (torch.float16, torch.bfloat16):
+        raise ValueError("AWQ Triton GEMM requires float16 or bfloat16 input")
+    if scales.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        raise ValueError(
+            "AWQ Triton GEMM requires float16, bfloat16 or float32 scales"
+        )
+    if input.dtype == torch.bfloat16:
+        # A BF16 dot output cannot accumulate in FP16; keep the reduction
+        # wide for every BF16 caller instead of emitting an invalid tl.dot.
+        fp32_accum = True
     if qweight.dtype != torch.int32 or qzeros.dtype != torch.int32:
         raise ValueError("AWQ Triton GEMM requires int32 packed weights and zeros")
     if any(t.device != input.device for t in (qweight, qzeros, scales)):
@@ -411,7 +421,13 @@ def awq_gemm_triton(
         )
 
     if output_dtype is None:
-        output_dtype = scales.dtype
+        output_dtype = input.dtype if input.dtype == torch.bfloat16 else scales.dtype
+
+    # A BF16 activation cannot carry the group scale in FP16, and a BF16 scale
+    # must not be narrowed into the low-precision operand. Widen either case to
+    # FP32 so the kernel takes its FP64-accumulated wide-scale path.
+    if input.dtype == torch.bfloat16 or scales.dtype == torch.bfloat16:
+        scales = scales.float().contiguous()
 
     if scales.dtype == torch.float32:
         accum_dtype = torch.float64

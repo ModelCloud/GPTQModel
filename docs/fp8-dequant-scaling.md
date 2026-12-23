@@ -104,21 +104,31 @@ Introduced by issue #3984.
 ## AWQ Triton GEMM with wide checkpoint scales
 
 The packed AWQ affine tile contains integer differences between codes and
-zero points. Each scheduled K tile stays inside one scale group. On NVIDIA,
-the wide-scale kernel reduces those unscaled integers against the FP16
-activation, applies the original group scale once to the tile result, and
-accumulates the scaled partials in FP64. This keeps the scale and the final
-bias out of the FP16 operands. Schedules requiring an unfused decode use
-the original scale with the shared wide epilogue.
+zero points. Each scheduled K tile stays inside one scale group. On CUDA and
+ROCm, the wide-scale kernel reduces those unscaled integers against the FP16
+or BF16 activation, applies the original group scale once to the tile result,
+and accumulates the scaled partials in FP64. This keeps the scale and the
+final bias out of the low-precision operands. Schedules requiring an unfused
+decode decode one bounded input-row tile at a time in FP32 and use the shared
+wide epilogue.
 
 ```mermaid
 flowchart TD
-    A["AwqGEMMTritonLinear.forward"] --> B{"Scale metadata"}
-    B -->|FP16| C["Existing FP16 tile path"]
-    B -->|Wider| D{"Fused NVIDIA schedule?"}
+    A["AwqGEMMTritonLinear.forward"] --> B{"Scale metadata and activation"}
+    B -->|"FP16 scales, FP16 activation"| C["Existing FP16 tile path"]
+    B -->|"BF16 activation or wider scales"| D{"Fused schedule?"}
     D -->|Yes| E["Reduce unscaled codes in FP32"]
     E --> F["Apply scale and sum tile partials in FP64"]
-    D -->|No| G["Decode original scales and use wide GEMM"]
+    D -->|No| G["Decode a bounded row tile in FP32 and accumulate"]
     F --> H["Add bias and round to output dtype"]
     G --> H
 ```
+
+### Old and new dispatch
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Entry | `AwqGEMMTritonLinear.forward` took a module-level dense fallback whenever scales were not FP16 on a non-CUDA device. | `AwqGemmTritonFn.forward` always selects a plan and executes it; the module-level full-dequant branch is gone (`gptqmodel/nn_modules/qlinear/gemm_awq_triton.py:241-275`). |
+| Fused kernel | `awq_gemm_triton` accepted FP16 activation and FP16/FP32 scales only. | Accepts FP16/BF16 activations and FP16/BF16/FP32 scales; BF16 activations and BF16 scales widen to FP32 for the FP64-accumulated wide path (`gptqmodel/quantization/awq/modules/triton/gemm.py:352-430`). |
+| Dense fallback | Materialized the full `[K, N]` weight (FP16 or FP32) per forward. | `_dense_awq_forward` and `_dense_awq_grad_input` decode group-aligned input-row chunks bounded by 32 MiB and accumulate into one wide output (`gptqmodel/nn_modules/qlinear/gemm_awq_triton.py:43-181`). |
+| Kernel declaration | `AwqGEMMTritonLinear` declared FP16 only, so ROCm AUTO fell back to `AwqTorchLinear` for BF16 checkpoints. | `SUPPORTS_DTYPES` includes BF16, and ROCm AUTO selects `AwqGEMMTritonLinear` (`gptqmodel/nn_modules/qlinear/gemm_awq_triton.py:392`). |
