@@ -250,6 +250,17 @@ def test_forward_on_meta_returns_metadata_output():
     assert "weight" not in linear.state_dict()
 
 
+def test_forward_on_meta_rejects_wrong_input_width():
+    from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
+
+    with torch.device("meta"):
+        linear = NF12Linear(bits=12, in_features=64, out_features=16, bias=False)
+    x = torch.zeros((2, 3, 63), dtype=torch.bfloat16, device="meta")
+
+    with pytest.raises(RuntimeError, match="expected input width"):
+        linear(x)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
 def test_pack_and_reload_preserve_source_bias_precision(dtype):
     from gptqmodel.nn_modules.qlinear.nf12 import NF12Linear
@@ -659,7 +670,7 @@ def test_linear_fallback_keeps_float64_multiply_wide_for_mixed_bias(device, monk
 
 
 def test_forward_on_meta_applies_the_adapter_exactly_once():
-    """`empty_linear_output` applies the adapter itself; do not apply it again.
+    """The metadata and zero-row branches each apply the adapter once.
 
     The meta and zero-row branches are separate; the zero-row case runs on a
     real device so it cannot be satisfied by the meta branch alone.
@@ -672,15 +683,22 @@ def test_forward_on_meta_applies_the_adapter_exactly_once():
 
     class CountingAdapter:
         def apply(self, x, out):
-            calls.append((out.shape, out.device.type))
+            calls.append(
+                (tuple(x.shape), tuple(out.shape), out.dtype, out.device.type)
+            )
             return out
 
     with torch.device("meta"):
         meta_linear = NF12Linear(bits=12, in_features=64, out_features=16, bias=False)
     meta_linear.adapter = CountingAdapter()
 
-    meta_linear(torch.zeros((2, 3, 64), dtype=torch.bfloat16, device="meta"))
-    assert len(calls) == 1, calls
+    meta_out = meta_linear(
+        torch.zeros((2, 3, 64), dtype=torch.bfloat16, device="meta")
+    )
+    assert meta_out.shape == (2, 3, 16)
+    assert meta_out.device.type == "meta"
+    assert meta_out.dtype == torch.bfloat16
+    assert calls == [((6, 64), (6, 16), torch.bfloat16, "meta")], calls
 
     calls.clear()
     linear = NF12Linear(bits=12, in_features=64, out_features=16, bias=False)
@@ -689,7 +707,7 @@ def test_forward_on_meta_applies_the_adapter_exactly_once():
 
     out = linear(torch.zeros((0, 64), dtype=torch.bfloat16))
     assert out.shape == (0, 16)
-    assert len(calls) == 1, calls
+    assert calls == [((0, 64), (0, 16), torch.bfloat16, "cpu")], calls
 
 
 def test_forward_on_meta_with_online_rotation_returns_metadata_output():
