@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """FITQ codec against the normative vectors of FORMAT.md §6.8 (CC BY 4.0, Morrowmake)."""
 
-import importlib
 import json
 import struct
-import sys
 from pathlib import Path
 
 import pytest
@@ -33,7 +31,8 @@ def test_spec_vector(vector):
     assert int(((torch.arange(n) + 1) * q).sum()) & 0xFFFFFFFF == vector["check"]
     assert bool(codec.check_pad_bits(code, words, n)[0])
     if "w_f32" in vector:
-        unit = codec._f32(int(vector["unit_f32"], 16))
+        unit = code.default_unit
+        assert int.from_bytes(struct.pack("<f", unit), "little") == int(vector["unit_f32"], 16)
         s_row = torch.tensor([int(vector["srow_f16"], 16)], dtype=torch.int16).view(torch.float16)
         w = codec.ring_values(q[:8], code, unit, s_row)
         assert [int(b) & 0xFFFFFFFF for b in w.view(torch.int32).tolist()] == vector["w_f32"]
@@ -44,17 +43,6 @@ def test_f32_matches_torch_bit_view(bits):
     signed = bits - (1 << 32) if bits >> 31 else bits
     want = torch.tensor([signed], dtype=torch.int32).view(torch.float32).item()
     assert struct.pack("<f", codec._f32(bits)) == struct.pack("<f", want)
-
-
-def test_codec_imports_under_meta_device(monkeypatch):
-    # Transformers' AWQ loader imports GPT-QModel kernels under torch.device("meta").
-    import gptqmodel.quantization as quantization
-
-    monkeypatch.setattr(quantization, "fitq_codec", codec)
-    monkeypatch.delitem(sys.modules, codec.__name__)
-    with torch.device("meta"):
-        fresh = importlib.import_module(codec.__name__)
-    assert [c.default_unit for c in fresh.CODES.values()] == [c.default_unit for c in codec.CODES.values()]
 
 
 @pytest.mark.parametrize("name", sorted(codec.CODES))

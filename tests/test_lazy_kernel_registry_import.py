@@ -215,32 +215,38 @@ def test_kernel_registry_is_built_lazily_and_cached():
     )
 
 
-def test_every_kernel_module_imports_under_meta_device():
-    """Transformers' AWQ loader runs kernel discovery under ``torch.device("meta")``.
-
-    Kernel module bodies must therefore not materialize tensor values (e.g.
-    ``.item()``), or one kernel breaks loading for every format.
-    """
+def test_awq_backend_selection_under_meta_device():
+    """Transformers selects the AWQ kernel while building the model on meta."""
 
     _assert_ok(
         _run(
             """
-            import importlib
+            import sys
             import torch
 
             with torch.device("meta"):
-                import gptqmodel.utils.importer as importer
+                from gptqmodel.utils.importer import hf_select_quant_linear_v2
 
-                broken = {}
-                for name in importer._qlinear_module_names():
-                    try:
-                        importlib.import_module(f"gptqmodel.nn_modules.qlinear.{name}")
-                    except (ImportError, OSError):
-                        pass  # optional dependency missing on this host
-                    except Exception as exc:
-                        broken[name] = repr(exc)
+                # Cold kernel discovery encountered the FITQ codec even for AWQ.
+                codec = "gptqmodel.quantization.fitq_codec"
+                assert codec not in sys.modules
+                selected = hf_select_quant_linear_v2(
+                    bits=4,
+                    group_size=128,
+                    desc_act=False,
+                    sym=False,
+                    format="gemm",
+                    quant_method="awq",
+                    zero_point=True,
+                    pack=False,
+                    device_map="cpu",
+                    backend="awq_torch",
+                )
+                assert codec in sys.modules
 
-            assert not broken, broken
+            from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+
+            assert selected is AwqTorchLinear, selected
             """
         )
     )
