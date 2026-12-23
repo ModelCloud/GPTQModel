@@ -13,9 +13,9 @@ activation.  The packed weight is read once per output tile; no expanded
 weight plane is written or retained.
 
 The kernel consumes a *logical* packed layout: ``packed_weight[k // 8, n]``
-holds the codes for ``k = 8 * (k // 8) + lane`` in nibble ``lane``.  The
-module builds that layout once from the checkpoint words; it is the same
-4-bits-per-weight storage, not an expanded copy.
+holds the codes for ``k = 8 * (k // 8) + lane`` in nibble ``lane``. The
+repacker builds that layout directly from checkpoint words and writes four
+bits per weight.
 """
 
 from __future__ import annotations
@@ -34,6 +34,71 @@ from .qqq_gemm_tiles import qqq_gemm_tile
 #: ``BLOCK_K`` is capped at the group size so one K tile never spans two
 #: quantisation groups.
 _BLOCK_K = 128
+
+
+@triton_jit
+def _repack_qqq_weight_kernel(
+    checkpoint,
+    inverse_perm,
+    packed,
+    N: tl.constexpr,
+    NUM_WORDS: tl.constexpr,
+    ROW_STRIDE: tl.constexpr,
+    WORD_STRIDE: tl.constexpr,
+    PERM_SIZE: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    word = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    word_k = word // N
+    col = word % N
+    # Checkpoint rows cover 16 inputs, and each 16-column tile is
+    # flattened before the checkpoint permutation is applied.
+    tile_offset = (col // 16) * 256 + (word_k % 2) * 128 + (col % 16)
+    checkpoint_row = checkpoint + (word_k // 2) * ROW_STRIDE
+    result = tl.full((BLOCK,), 0, tl.int32)
+    for lane in tl.static_range(8):
+        logical = tile_offset + lane * 16
+        source = (logical // PERM_SIZE) * PERM_SIZE + tl.load(inverse_perm + logical % PERM_SIZE)
+        source_word = tl.load(
+            checkpoint_row + (source // 8) * WORD_STRIDE,
+            mask=word < NUM_WORDS,
+            other=0,
+        )
+        code = (source_word >> ((source % 8).to(tl.int32) * 4)) & 0xF
+        result |= code << (lane * 4)
+    tl.store(packed + word, result, mask=word < NUM_WORDS)
+
+
+def _repack_qqq_weight(checkpoint: torch.Tensor, inverse_perm: torch.Tensor) -> torch.Tensor:
+    """Convert checkpoint words directly to the GEMM's logical INT4 layout."""
+
+    rows, columns = checkpoint.shape
+    # Each permutation spans four 16 x 16 tiles, or 128 checkpoint words.
+    # A partial permutation block does not cover all gather offsets.
+    if checkpoint.dtype is not torch.int32 or columns % 128:
+        raise ValueError("QQQ repacking requires complete INT32 checkpoint tiles.")
+    out_features = columns // 2
+    packed = torch.empty((rows * 2, out_features), device=checkpoint.device, dtype=torch.int32)
+    num_words = packed.numel()
+    if num_words == 0:
+        return packed
+
+    inverse_perm = inverse_perm.to(device=checkpoint.device)
+    block = 256
+    with torch.cuda.device(checkpoint.device):
+        _repack_qqq_weight_kernel[(triton.cdiv(num_words, block),)](
+            checkpoint,
+            inverse_perm,
+            packed,
+            out_features,
+            num_words,
+            checkpoint.stride(0),
+            checkpoint.stride(1),
+            inverse_perm.numel(),
+            block,
+        )
+    return packed
+
 
 @triton_jit(do_not_specialize=["M"])
 def _qqq_w4a8_gemm_kernel(

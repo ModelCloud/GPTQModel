@@ -46,6 +46,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SINGLE_SHOT = {
     "CUDA/HIP Cholesky inverse out",
     "torch.cuda.CUDAGraph + torch.cuda.graph",
+    # Creates a shared input and coordinates its lifetime across workers.
+    "Tensor.record_stream",
     # Mutates libtorch's process-global num_threads and then checks a fresh
     # caller thread; concurrent probe invocations would observe each other's
     # scopes rather than this invocation's post-task state.
@@ -133,6 +135,39 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
             event.record(stream)
         event.synchronize()
         return bool(tensor.sum().item() == 1024)
+
+    def record_stream_shared_tensor() -> bool:
+        assert not sys._is_gil_enabled()
+        devices = [torch.device("cuda", index) for index in range(2)]
+        for _ in range(ITERS):
+            sources = [torch.full((1 << 18,), index + 1, device=device) for index, device in enumerate(devices)]
+            ready = [torch.cuda.Event() for _ in devices]
+            for event, device in zip(ready, devices):
+                event.record(torch.cuda.current_stream(device))
+            barrier = threading.Barrier(THREADS, timeout=30)
+
+            def read(worker: int):
+                index = worker % len(devices)
+                device = devices[index]
+                torch.cuda.set_device(device)
+                stream = torch.cuda.Stream(device=device)
+                with torch.cuda.stream(stream):
+                    stream.wait_event(ready[index])
+                    barrier.wait()
+                    sources[index].record_stream(stream)
+                    result = sources[index] + worker
+                return stream, result
+
+            with ThreadPoolExecutor(max_workers=THREADS) as workers:
+                outputs = list(workers.map(read, range(THREADS)))
+            sources.clear()
+            # Pressure the producer's allocator before draining the readers.
+            replacements = [torch.full((1 << 18,), -1, device=device) for device in devices for _ in range(8)]
+            for worker, (stream, result) in enumerate(outputs):
+                stream.synchronize()
+                assert bool((result == worker + 1 + worker % len(devices)).all())
+            del replacements
+        return True
 
     def rng_roundtrip() -> bool:
         torch.cuda.set_rng_state_all(torch.cuda.get_rng_state_all())
@@ -1815,6 +1850,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "torch.cuda.Stream": lambda: str(torch.cuda.Stream()),
         "torch.cuda.stream (context manager)": lambda: str(torch.cuda.stream(torch.cuda.Stream())),
         "torch.cuda.Event": event_roundtrip,
+        "Tensor.record_stream": record_stream_shared_tensor,
         "torch.cuda.synchronize": torch.cuda.synchronize,
         "torch.cuda.empty_cache": torch.cuda.empty_cache,
         "torch.cuda.mem_get_info": lambda: torch.cuda.mem_get_info(0)[0] >= 0,
@@ -1946,6 +1982,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "Paro affine fit",
                 "VPTQ deterministic segment sum",
                 "Native CUDA/HIP QR",
+                "Tensor.record_stream",
             ))
 
 
@@ -1988,6 +2025,7 @@ def run_child(name: str) -> int:
         "Native GPU SVD and pinv",
         "GPT-QModel native vector norm",
         "Native CUDA/HIP QR",
+        "Tensor.record_stream",
     } and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():
