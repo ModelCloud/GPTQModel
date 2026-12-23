@@ -161,10 +161,11 @@ def _kl_top_cached_loss(
         raise ValueError("OSTQuant: the attention mask does not match the logits.")
     top_teacher, indices = teacher_row
     device = student_logits.device
-    # Stage the whole cached row once per call so a multi-chunk row issues one
-    # host-to-device transfer instead of one per chunk.
-    top_teacher = top_teacher.to(device)
-    indices = indices.to(device=device, dtype=torch.int64)
+    # Batch transfers within the KL element budget. Larger rows stage one
+    # chunk at a time to bound the extra device memory for teacher values.
+    if top_teacher.device != device and top_teacher.numel() <= _TEACHER_TOPK_CHUNK_ELEMENTS:
+        top_teacher = top_teacher.to(device)
+        indices = indices.to(device=device, dtype=torch.int64)
     chunk_size = _kl_chunk_size(4096, student_logits.shape[-1])
     total = student_logits.new_zeros(())
     all_valid = top_teacher.shape[0] == mask.numel()
@@ -177,8 +178,8 @@ def _kl_top_cached_loss(
         end = count + tokens
         total = total + _kl_top_chunk(
             student,
-            top_teacher[count:end],
-            indices[count:end],
+            top_teacher[count:end].to(device),
+            indices[count:end].to(device=device, dtype=torch.int64),
             positions,
         )
         count = end
