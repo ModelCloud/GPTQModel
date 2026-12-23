@@ -1038,10 +1038,16 @@ class Macaq:
     def adopt_hessian_from(self, leader: "Macaq") -> None:
         """Replace this task's Hessian with a private copy of ``leader``'s.
 
-        Sibling projections of one ``:in=<tag>`` group see the same activation
-        tensor, so their float64 sums are bitwise identical.  The leader's
-        partials are folded into ``H2`` first; the follower's copy is
-        independent because the quantizer consumes the metric in place.
+        Accumulation, materialization and the adopted copy use FP32
+        (``_HESSIAN_DTYPE``).  Sibling projections of one ``:in=<tag>`` group
+        see the same activation tensor, so their FP32 sums are bitwise
+        identical when captured on the same device in the same batch order.
+        ``materialize_hessian`` merges per-device partials in deterministic
+        device order, so arrival order does not change the sum; across devices
+        FP32 accumulation agrees only within normal rounding, not bitwise.
+        The leader's partials are folded into ``H2`` first; the follower's
+        copy is independent because the quantizer consumes the metric in
+        place.
         """
 
         if leader is self:
