@@ -3715,6 +3715,10 @@
         }
       ]
     },
+    "plamo3": {
+      "definition": "Plamo3QModel",
+      "reason": "Package-owned PLaMo 3 offset-norm hybrid sliding/full decoder; fusion executor has not been qualified."
+    },
     "qwen": {
       "definition": "QwenQModel",
       "reason": "Package-owned original Qwen fused-QKV decoder with cache-owned NTK/logn attention; fusion executor has not been qualified."

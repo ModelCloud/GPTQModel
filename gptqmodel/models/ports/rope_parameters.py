@@ -167,7 +167,7 @@ def compute_yarn_parameters(config, device=None, seq_len=None, layer_type=None):
 
     def correction_range(low_rot, high_rot):
         low, high = correction_dim(low_rot), correction_dim(high_rot)
-        if config.rope_parameters.get("truncate", True):
+        if parameters.get("truncate", True):
             low, high = math.floor(low), math.ceil(high)
         return max(low, 0), min(high, width - 1)
 

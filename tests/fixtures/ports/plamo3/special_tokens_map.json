@@ -1,0 +1,7 @@
+{
+  "unk_token": "<|plamo:unk|>",
+  "pad_token": "<|plamo:pad|>",
+  "bos_token": "<|plamo:bos|>",
+  "eos_token": "<|plamo:bos|>",
+  "additional_special_tokens": ["<|plamo:tag|>"]
+}

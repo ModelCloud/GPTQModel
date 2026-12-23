@@ -559,6 +559,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.phi4.configuration_phi4.Phi4MMConfig": [
         "phi4mm"
     ],
+    "gptqmodel.models.ports.plamo3.Plamo3Config": [
+        "plamo3"
+    ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
     ],
