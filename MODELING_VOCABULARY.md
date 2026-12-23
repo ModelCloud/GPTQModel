@@ -336,7 +336,8 @@ forward path use the canonical leaf.
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
 | Attention output gate | `gate` inside the attention container | The container scopes the name, so it does not collide with the feed-forward `gate`. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
-| Block norms | `input_layernorm`, `post_attention_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. |
+| Block norms | `input_layernorm`, `post_attention_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
+| Norm gate projections | `gate_up_projection`, `gate_down_projection` | Low-rank projections owned by a gated norm. They remain inside the norm container and are never quantized as ordinary block projections. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |
 | Position embedding | `position_embedding`, `rotary_embeddings` | Use the first for a learned position table and the second for rotary tables. |
 | Output head | `lm_head` | A task-specific classifier uses a qualified head name. |

@@ -8136,7 +8136,7 @@ class BaseQModel(nn.Module):
         device: torch.device,
         named_module: "NamedModule",
     ) -> nn.Module:
-        """Build the first-pass floatx view and defer dense BF16 until quantization."""
+        """Build the first-pass floatx view and defer dense decoding until quantization."""
 
         decoder_plan = named_module.state.get("auto_module_decoder")
         if not isinstance(decoder_plan, dict):
@@ -8185,8 +8185,7 @@ class BaseQModel(nn.Module):
         defer_quant_source_decode = (
             decoder_plan.get("quant_source_decode_policy") == "defer_until_quantization"
         )
-        # Keep only lightweight shell/metadata references here.  In particular,
-        # do not expand a full BF16 copy before the Hessian collection forward.
+        # Keep lightweight shell/metadata references until the forward path is selected.
         named_module.state.setdefault("decoder_quant_source_template", target_submodule)
         named_module.state.setdefault("decoder_checkpoint_tensors", checkpoint_tensors)
 
@@ -8249,18 +8248,21 @@ class BaseQModel(nn.Module):
                 module_path=named_module.full_name,
             )
 
+        target_dtype_name = str(target_dtype).removeprefix("torch.")
         if forward_mode == "native":
             log.info(
-                "Floatx forward plan: %s on %s uses native %s for Hessian collection; BF16 decode is deferred until quantization.",
+                "Floatx forward plan: %s on %s uses native %s for Hessian collection. %s decode is deferred until quantization.",
                 named_module.full_name,
                 device,
                 decoder_kind.upper(),
+                target_dtype_name,
             )
         else:
             log.warning(
-                "Floatx forward fallback: %s on %s uses decoded BF16 (%s); Hessian collection may be slower.",
+                "Floatx forward fallback: %s on %s uses decoded %s (%s). Hessian collection may be slower.",
                 named_module.full_name,
                 device,
+                target_dtype_name,
                 reason,
             )
 

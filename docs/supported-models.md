@@ -53,6 +53,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
+| GigaChat 3.5 432B-A28B | `gigachat3_5` |
 | GIT | `git` |
 | GLM / GLM4 / GLM4V / GLM5 / OCR / ASR | `glm`, `glm4`, `glm4_moe`, `glm4_moe_lite`, `glm4v`, `glm4v_moe`, `glm4v_moe_text`, `glm5_next`, `glm_moe_dsa`, `glm_ocr`, `glmasr` |
 | GOT-OCR 2.0 | `got_ocr2` |

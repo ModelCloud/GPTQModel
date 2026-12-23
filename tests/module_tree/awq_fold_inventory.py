@@ -135,6 +135,17 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         # The tiny parity config enables the MoE block (with KV sharing).
         "parity_moe": _released("native_parity/gemma4.json", "config", "text_config"),
     },
+    "gigachat3_5": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48, "moe_intermediate_size": 16,
+        "num_hidden_layers": 4, "num_attention_heads": 4, "num_key_value_heads": 4,
+        "q_lora_rank": 16, "kv_lora_rank": 16, "qk_nope_head_dim": 8, "qk_rope_head_dim": 8,
+        "v_head_dim": 8, "n_routed_experts": 4, "n_shared_experts": 1,
+        "num_experts_per_tok": 2, "n_group": 1, "topk_group": 1,
+        "first_k_dense_replace": 1, "full_attention_layers": [1, 3],
+        "max_position_embeddings": 128, "linear_num_key_heads": 2,
+        "linear_num_value_heads": 4, "linear_key_head_dim": 4, "linear_value_head_dim": 4,
+        "linear_conv_kernel_dim": 4, "swiglu_limit": 10.0,
+    }}},
     "k2_horizon": {
         "k2_horizon_0_9b": _released("k2_horizon/checkpoint_layouts.json", 0, "config"),
         "mova_36b_a4b": _released("k2_horizon/checkpoint_layouts.json", 1, "config"),
