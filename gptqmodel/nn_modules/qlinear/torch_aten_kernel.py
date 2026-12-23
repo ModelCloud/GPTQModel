@@ -24,6 +24,7 @@ from ._dequantize_model import dequantize_quantized_model
 from ._fused_train_state import (
     bind_runtime_qzeros,
     capture_fused_train_state,
+    empty_forward_needs_inference_layout,
     ensure_cpu_inference_layout,
     finalize_fused_train_state,
     fused_autograd_needs_dense,
@@ -560,6 +561,14 @@ class TorchAtenLinear(PackableQuantLinear):
         return linear_wide_bias(x, dense_weight.t(), bias)
 
     def forward(self, x: torch.Tensor):
+        empty_out = None
+        if x.numel() == 0 or self.out_features == 0:
+            empty_out = self.empty_linear_output(
+                x, operands=(getattr(self, "scales", None), getattr(self, "bias", None))
+            )
+            if empty_out is not None and not empty_forward_needs_inference_layout(self, x):
+                return empty_out
+
         out_shape = x.shape[:-1] + (self.out_features,)
         x = x.reshape(-1, x.shape[-1])
         grad_needs_dense = fused_autograd_requires_dense(self, x)
@@ -651,6 +660,7 @@ class TorchAtenLinear(PackableQuantLinear):
                 ):
                     capture_fused_train_state(self)
                     self.transform(x.device.type, dtype=x.dtype)
+                    self._refresh_fused_state()
                     self.linear_mode = "inference"
                 elif not force_dense and self.linear_mode is None and self.training:
                     # Only a training-mode forward pins the dense path until
@@ -659,6 +669,9 @@ class TorchAtenLinear(PackableQuantLinear):
                     # later no-grad forward dequantize the weight (#5392).
                     self.linear_mode = "train"
             linear_mode = self.linear_mode
+
+        if empty_out is not None:
+            return empty_out
 
         if runtime_dense:
             if dense_weight is None:

@@ -184,22 +184,18 @@ def test_sinq_zero_output_width_adapter_and_grad(tiling_mode, codebook, device):
 
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("dtype", DTYPES)
-def test_qqq_torch_zero_output_width_skips_weight_unpack(dtype, device):
+def test_qqq_torch_zero_output_width_skips_activation_quantization(dtype, device):
     layer = _qqq_layer(out_features=0, device=device)
     x = torch.randn(2, 3, QQQ_IN, dtype=dtype, device=device)
 
     with mock.patch.object(
-        layer, "_unpack_weight_codes", wraps=layer._unpack_weight_codes
-    ) as unpack, mock.patch.object(
-        layer, "_unpack_code_rows", wraps=layer._unpack_code_rows
-    ) as rows:
+        layer, "dynamic_quant", side_effect=AssertionError("quantized an empty output")
+    ):
         out = layer(x)
 
     assert out.shape == (2, 3, 0)
     assert out.dtype == dtype
     assert out.device == x.device
-    assert unpack.call_count == 0
-    assert rows.call_count == 0
 
 
 @pytest.mark.parametrize("device", DEVICES)
@@ -362,16 +358,18 @@ def test_sinq_nonzero_output_width_still_decodes(tiling_mode, codebook, device):
 
 
 @pytest.mark.parametrize("device", DEVICES)
-def test_qqq_torch_nonzero_output_width_still_unpacks(device):
-    layer = _qqq_layer(out_features=64, device=device)
-    x = torch.randn(2, 3, QQQ_IN, dtype=torch.float16, device=device)
+def test_qqq_torch_nonzero_output_width_still_dispatches(device):
+    layer = _qqq_layer(out_features=64, bias=True, device=device)
+    layer.bias.fill_(0.5)
+    x = torch.zeros(2, 3, QQQ_IN, dtype=torch.float16, device=device)
 
     with mock.patch.object(
-        layer, "_unpack_weight_codes", wraps=layer._unpack_weight_codes
-    ) as unpack:
+        layer, "dynamic_quant", wraps=layer.dynamic_quant
+    ) as quantize:
         out = layer(x)
 
+    quantize.assert_called_once()
     assert out.shape == (2, 3, 64)
     assert out.dtype == torch.float16
     assert out.device == x.device
-    assert unpack.call_count >= 1
+    torch.testing.assert_close(out, torch.full_like(out, 0.5), rtol=0, atol=0)
