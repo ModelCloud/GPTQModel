@@ -282,15 +282,18 @@ buffer name when a buffer cannot be reconstructed. See
 - No hook ever empties a device cache.
 - An execution device is always given explicitly.
 - In mixed-device quantized dispatch, `simple_dispatch_model` moves
-  shell-created nonpersistent buffers covered by the resident root rule.
-  More specific placements and declared CPU-only module paths take priority.
+  shell-created nonpersistent buffers named by resident tensor rules, including
+  when the placement omits a root rule. A resident root rule covers other
+  buffers outside explicit subtrees and declared CPU-only modules. Buffers
+  shared by several owners retain one copy per target device.
 
 ```mermaid
 flowchart TD
-    A["simple_dispatch_model"] --> B{"Resident root rule in mixed placement?"}
-    B -- Yes --> C["_place_non_persistent_buffers applies the root target"]
-    C --> D["Explicit execution hooks place their own subtrees"]
-    B -- No --> D
+    A["simple_dispatch_model with mixed placement"] --> B["Place explicitly named resident buffers"]
+    B --> C{"Resident root rule?"}
+    C -- Yes --> D["Place other buffers covered by the root rule"]
+    D --> E["Install execution hooks for module rules"]
+    C -- No --> E
 ```
 
 - On a quantized load (`simple_dispatch_model`), every entry returns its

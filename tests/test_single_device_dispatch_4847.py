@@ -197,21 +197,47 @@ def test_single_resident_device_rejects_offload_and_spanning_maps():
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
-def test_mixed_dispatch_places_explicitly_named_non_persistent_buffer():
+@pytest.mark.parametrize("root_rule", [{}, {"": "cuda:0"}], ids=["without-root", "with-root"])
+def test_mixed_dispatch_places_explicitly_named_non_persistent_buffer(root_rule):
     class Model(torch.nn.Module):
         def __init__(self):
             super().__init__()
             self.register_buffer("mask", torch.ones(4), persistent=False)
             self.child = torch.nn.Linear(4, 4)
 
+        def forward(self, inputs):
+            return self.child(inputs) + self.mask
+
     model = Model()
-    assert model.mask.device.type == "cpu"
+    source = torch.ones(3, 4)
+    expected = model(source)
 
     # plan_auto names the top-level non-persistent buffer directly. Its entry
     # must be honored even though no module hook owns that tensor.
     simple_dispatch_model(
         model,
-        Placement({"": "cuda:0", "mask": "cuda:1", "child": "cuda:0"}),
+        Placement(root_rule | {"mask": "cuda:1", "child": "cuda:0"}),
     )
 
     assert model.mask.device == torch.device("cuda:1")
+    assert model.child.weight.device == torch.device("cuda:0")
+    torch.testing.assert_close(model(source.to("cuda:1")).cpu(), expected)
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
+def test_mixed_dispatch_places_shared_non_persistent_buffers_on_each_target():
+    model = torch.nn.Module()
+    shared = torch.arange(4)
+    model.register_buffer("mask", shared, persistent=False)
+    model.left = torch.nn.Module()
+    model.right = torch.nn.Module()
+    model.left.register_buffer("mask", shared, persistent=False)
+    model.right.register_buffer("mask", shared, persistent=False)
+
+    simple_dispatch_model(model, Placement({"": "cuda:0", "mask": "cuda:1"}))
+
+    assert model.mask.device == torch.device("cuda:1")
+    assert model.left.mask.device == torch.device("cuda:0")
+    assert model.left.mask is model.right.mask
+    torch.testing.assert_close(model.mask.cpu(), shared)
+    torch.testing.assert_close(model.left.mask.cpu(), shared)

@@ -46,8 +46,3 @@ def released_checkpoint_name(runtime_name: str) -> str | None:
 def phi3small_key_for_load(name: str) -> str:
     """Definition-owned loader alias; unknown keys stay unchanged for diagnostics."""
     return runtime_checkpoint_name(name) or name
-
-
-def phi3small_key_for_save(name: str) -> str:
-    """Definition-owned saver alias; unknown keys stay unchanged for diagnostics."""
-    return released_checkpoint_name(name) or name

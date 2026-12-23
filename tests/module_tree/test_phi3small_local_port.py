@@ -87,13 +87,15 @@ def test_phi3small_plan_owns_every_decoder_weight():
 def test_phi3small_awq_policy_is_limited_to_norm_inputs():
     _, model, layers = _model_and_layers()
     wrapper = Phi3SmallQModel(model=model, quantized=False, quantize_config=None)
-    for layer in layers:
+    for layer_index, layer in enumerate(layers):
         folds = wrapper.awq_fold_declarations(layer)
         assert [(fold.source, fold.targets) for fold in folds] == [
             ("input_layernorm", ("self_attn.fused_qkv",)),
             ("post_attention_layernorm", ("mlp.fused_gate_up",)),
         ]
         assert all("out" not in fold.targets and "down" not in fold.targets for fold in folds)
+        assert not folds[0].consumers
+        assert folds[0].boundary == ("self_attn.fused_qkv" if layer_index == 0 else "self_attn")
 
 
 def test_phi3small_neutral_norm_folds_preserve_full_model_output():

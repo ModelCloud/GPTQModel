@@ -136,6 +136,12 @@ class Phi3SmallConfig(ModelingConfig):
             raise ValueError("Phi3Small accepts only one of ff_dim_multiplier and ff_intermediate_size")
         if hidden_act != "gegelu":
             raise ValueError("Phi3Small only implements hidden_act='gegelu'")
+        for name, value in (
+            ("blocksparse_block_size", blocksparse_block_size),
+            ("blocksparse_vert_stride", blocksparse_vert_stride),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"Phi3Small {name} must be a positive integer")
         if hidden_size % num_attention_heads:
             raise ValueError("hidden_size must be divisible by num_attention_heads")
         if num_attention_heads % num_key_value_heads:

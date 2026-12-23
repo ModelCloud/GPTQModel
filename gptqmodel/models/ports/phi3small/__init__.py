@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 from .checkpoint import (
     phi3small_key_for_load,
-    phi3small_key_for_save,
     released_checkpoint_name,
     runtime_checkpoint_name,
 )
@@ -24,7 +23,6 @@ __all__ = [
     "Phi3SmallTokenizer",
     "gegelu",
     "phi3small_key_for_load",
-    "phi3small_key_for_save",
     "released_checkpoint_name",
     "runtime_checkpoint_name",
 ]

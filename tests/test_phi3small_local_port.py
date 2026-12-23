@@ -24,6 +24,8 @@ from gptqmodel.models.ports.phi3small import (
     released_checkpoint_name,
     runtime_checkpoint_name,
 )
+from gptqmodel.models.ports.phi3small.modeling_phi3small import _block_sparse_attention
+from gptqmodel.models.ports.runtime import StaticCache
 
 
 def tiny_config(**overrides):
@@ -296,6 +298,8 @@ def test_config_normalization_and_validation():
         Phi3SmallConfig(ff_dim_multiplier=2, ff_intermediate_size=16)
     with pytest.raises(ValueError):
         Phi3SmallConfig(hidden_act="silu")
+    with pytest.raises(ValueError, match="blocksparse_vert_stride"):
+        Phi3SmallConfig(blocksparse_vert_stride=0)
 
     longrope = tiny_config(
         rope_scaling={
@@ -405,9 +409,13 @@ def test_full_size_release_inventory_matches_pinned_shapes():
 
 
 @pytest.mark.parametrize("backend", ["eager", "sdpa"])
-def test_prefill_and_cached_decode_match_independent_oracle(backend):
+@pytest.mark.parametrize(("homogeneous", "stride"), [(False, 3), (False, 9), (True, 3)])
+def test_prefill_and_cached_decode_match_independent_oracle(backend, homogeneous, stride):
     torch.manual_seed(23)
-    config = tiny_config()
+    config = tiny_config(
+        blocksparse_homo_head_pattern=homogeneous,
+        blocksparse_vert_stride=stride,
+    )
     config._attn_implementation = backend
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model)
@@ -478,7 +486,7 @@ def test_longrope_short_long_factors_and_scaling_match_oracle(custom_mscale):
     randomize(model, seed=29)
     state = {key: value.detach().clone() for key, value in model.state_dict().items()}
 
-    for length in (6, 10):
+    for length in (6, 8, 10, 6):
         input_ids = torch.arange(1, length + 1).unsqueeze(0) % config.vocab_size
         attention_mask = torch.ones_like(input_ids)
         position_ids = torch.arange(length).unsqueeze(0)
@@ -507,10 +515,27 @@ def test_longrope_short_long_factors_and_scaling_match_oracle(custom_mscale):
         assert model.model.rotary_emb.attention_scaling == pytest.approx(
             expected_scale
         )
-    expected_scale = 1.3 if custom_mscale else math.sqrt(
-        1 + math.log(config.max_position_embeddings / 8) / math.log(8)
+
+
+def test_longrope_rotary_compiles_across_context_boundary():
+    config = tiny_config(
+        max_position_embeddings=16,
+        rope_parameters={
+            "rope_type": "longrope",
+            "short_factor": [1.0, 1.25],
+            "long_factor": [2.0, 2.5],
+            "original_max_position_embeddings": 8,
+            "short_mscale": 0.8,
+            "long_mscale": 1.3,
+        },
     )
-    assert model.model.rotary_emb.attention_scaling == pytest.approx(expected_scale)
+    eager = Phi3SmallForCausalLM(config).eval().model.rotary_emb
+    rotary = Phi3SmallForCausalLM(config).eval().model.rotary_emb
+    compiled = torch.compile(rotary, backend="eager", fullgraph=True)
+    for length in (8, 10, 6):
+        hidden_states = torch.zeros(1, length, config.hidden_size)
+        positions = torch.arange(length).unsqueeze(0)
+        torch.testing.assert_close(compiled(hidden_states, positions), eager(hidden_states, positions))
 
 
 def test_gegelu_limits_preserve_infinities_and_interleaving():
@@ -558,11 +583,13 @@ def test_released_checkpoint_roundtrip(tmp_path):
     saved_keys = set()
     for shard in saved.glob("*.safetensors"):
         saved_keys.update(load_file(str(shard)))
-    assert "lm_head.weight" not in saved_keys
-    assert "model.embed_tokens.weight" in saved_keys
-    assert "model.layers.0.self_attn.query_key_value.weight" in saved_keys
-    assert not any("token_embedding" in key or "fused_qkv" in key for key in saved_keys)
-    assert not any("rotary_emb.inv_freq" in key for key in saved_keys)
+    assert saved_keys == reference.keys() - {"lm_head.weight"}
+    original_format = tmp_path / "original-format"
+    loaded.save_pretrained(original_format, save_original_format=True)
+    original_keys = set(load_file(str(original_format / "model.safetensors")))
+    assert original_keys == {
+        key for key in released if "rotary_emb.inv_freq" not in key
+    }
     reloaded, info = Phi3SmallQModel.loader.from_pretrained(
         saved, attn_implementation="eager", output_loading_info=True
     )
@@ -611,11 +638,16 @@ def test_loader_loads_package_tokenizer(tmp_path):
     with (tokenizer_dir / "cl100k_base.tiktoken").open("wb") as stream:
         for byte in range(256):
             stream.write(base64.b64encode(bytes([byte])) + b" " + str(byte).encode() + b"\n")
+        for rank, token in enumerate((b"small", b"'re", b"ady", b"'ready", b"we"), 256):
+            stream.write(base64.b64encode(token) + b" " + str(rank).encode() + b"\n")
     tokenizer = Phi3SmallQModel.loader.load_tokenizer(tokenizer_dir)
     assert tokenizer.encode("hi <|endoftext|>", allowed_special="all") == [
         ord("h"), ord("i"), ord(" "), 100257
     ]
     assert tokenizer.decode([104, 105]) == "hi"
+    assert tokenizer.encode("small") == [256]
+    assert tokenizer.encode("we'ready") == [260, 257, 258]
+    assert tokenizer.decode([260, 257, 258]) == "we'ready"
 
 
 def test_greedy_generation_uses_cache_and_matches_manual_steps():
@@ -708,14 +740,15 @@ def test_loss_matches_shifted_cross_entropy():
     torch.testing.assert_close(outputs.loss, expected, atol=1e-6, rtol=1e-6)
 
 
-def test_tiny_awq_quantize_save_reload(tmp_path):
+@pytest.mark.parametrize("attention_backend", ["eager", "sdpa"])
+def test_tiny_awq_quantize_save_reload(tmp_path, attention_backend):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
 
     torch.manual_seed(47)
     config = tiny_config(num_hidden_layers=2, pad_token_id=None)
-    config._attn_implementation = "eager"
+    config._attn_implementation = attention_backend
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model, seed=47)
     source = tmp_path / "source"
@@ -749,16 +782,50 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
         quantize_config=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
+        attn_implementation=attention_backend,
     )
-    ids = torch.tensor([[2, 3, 4, 5, 6, 7, 8, 9]])
-    wrapper.quantize(
-        CalibrationConfig(
-            dataset=[{"input_ids": ids, "attention_mask": torch.ones_like(ids)}],
-            batch_size=1,
-            min_length=1,
-        ),
-        backend=BACKEND.TORCH,
-    )
+    ids = torch.arange(2, 18).reshape(2, 8)
+    padding_mask = torch.ones_like(ids)
+    observed_masks = []
+
+    def record_mask(_module, _args, kwargs):
+        mask = kwargs["attention_mask"]
+        if mask is not None and mask.dtype != torch.bool:
+            mask = mask >= 0
+        observed_masks.append(None if mask is None else mask.detach().clone())
+
+    dense_attention = wrapper.model.model.layers[1].self_attn
+    batch_size, seq_len = ids.shape
+    expected_mask = torch.ones((batch_size, 1, seq_len, seq_len), dtype=torch.bool).tril()
+    handle = dense_attention.register_forward_pre_hook(record_mask, with_kwargs=True)
+    try:
+        with torch.inference_mode():
+            wrapper.model(ids, attention_mask=padding_mask, use_cache=False)
+        native_mask = observed_masks.pop()
+        if attention_backend == "eager":
+            torch.testing.assert_close(native_mask, expected_mask)
+        else:
+            assert native_mask is None
+        wrapper.quantize(
+            CalibrationConfig(
+                dataset=[
+                    {"input_ids": row, "attention_mask": mask}
+                    for row, mask in zip(ids, padding_mask, strict=True)
+                ],
+                batch_size=batch_size,
+                min_length=1,
+            ),
+            backend=BACKEND.TORCH,
+        )
+    finally:
+        handle.remove()
+    packed_mask = torch.block_diag(*expected_mask[:, 0]).unsqueeze(0).unsqueeze(0)
+    assert {None if mask is None else mask.shape for mask in observed_masks} == {
+        expected_mask.shape, packed_mask.shape,
+    }
+    for mask in observed_masks:
+        expected_replay_mask = expected_mask if mask.shape == expected_mask.shape else packed_mask
+        torch.testing.assert_close(mask, expected_replay_mask, atol=0, rtol=0)
     quantized = {
         name
         for name, module in wrapper.model.named_modules()
@@ -780,35 +847,42 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
 
     packed = tmp_path / "packed"
     wrapper.save(str(packed))
+    saved_keys = set(load_file(str(packed / "model.safetensors")))
+    assert "model.token_embedding.weight" in saved_keys
+    for name in quantized:
+        assert f"{name}.qweight" in saved_keys
+    assert "model.layers.0.self_attn.query_key_value.qweight" not in saved_keys
+
     reloaded = GPTQModel.load(
         str(packed),
         backend=BACKEND.AWQ_TORCH,
         device="cpu",
         dtype=torch.float16,
+        attn_implementation=attention_backend,
     )
     with torch.inference_mode():
         actual = reloaded.model(ids, use_cache=False).logits
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
-def test_mlp_dropout_is_applied_before_down_projection():
+def test_mlp_dropout_masks_down_projection_bias_during_training():
     config = tiny_config(num_hidden_layers=1, ffn_dropout_prob=1.0)
     model = Phi3SmallForCausalLM(config)
     mlp = model.model.layers[0].mlp
     bias = torch.linspace(-0.75, 0.75, config.hidden_size)
     with torch.no_grad():
+        mlp.down.weight.zero_()
         mlp.down.bias.copy_(bias)
     mlp.train()
     hidden = torch.randn(2, 3, config.hidden_size)
     with torch.no_grad():
         dropped_output = mlp(hidden)
-    expected = bias.expand(2, 3, -1)
-    torch.testing.assert_close(dropped_output, expected, atol=0, rtol=0)
+    torch.testing.assert_close(dropped_output, torch.zeros_like(dropped_output), atol=0, rtol=0)
 
     mlp.eval()
     with torch.no_grad():
         dense_output = mlp(hidden)
-    assert not torch.allclose(dense_output, expected)
+    torch.testing.assert_close(dense_output, bias.expand_as(dense_output), atol=0, rtol=0)
 
 
 def test_sparse_attention_rejects_unsupported_query_key_length_pair():
@@ -834,7 +908,7 @@ def test_sparse_attention_rejects_unsupported_query_key_length_pair():
         )
     assert decoded.logits.shape == (1, 1, config.vocab_size)
 
-    with pytest.raises(ValueError, match="prefill .* single-token decode"):
+    with torch.inference_mode(), pytest.raises(ValueError, match="prefill .* single-token decode"):
         model(
             input_ids=torch.tensor([[5, 6]]),
             attention_mask=torch.ones(1, 6, dtype=torch.long),
@@ -842,6 +916,65 @@ def test_sparse_attention_rejects_unsupported_query_key_length_pair():
             cache=prefill.cache,
             use_cache=True,
         )
+    assert prefill.cache.get_seq_length() == 5
+
+    next_token = torch.tensor([[6]])
+    with torch.inference_mode(), pytest.raises(ValueError, match="complete key sequence"):
+        model(input_ids=next_token, attention_mask=torch.ones(1, 5), cache=prefill.cache)
+    assert prefill.cache.get_seq_length() == 5
+    with torch.inference_mode():
+        decoded = model(
+            input_ids=next_token,
+            attention_mask=torch.ones(1, 6, dtype=torch.long),
+            cache=prefill.cache,
+        )
+    assert decoded.cache.get_seq_length() == 6
+
+
+def test_sparse_attention_rejects_static_cache_before_writing():
+    config = tiny_config()
+    model = Phi3SmallForCausalLM(config).eval()
+    cache = StaticCache(config, max_cache_len=16)
+
+    with torch.inference_mode(), pytest.raises(ValueError, match="requires a growing cache"):
+        model(input_ids=torch.tensor([[1, 2, 3]]), cache=cache)
+    assert not cache.is_initialized
+
+
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU")),
+    ],
+)
+def test_sparse_bf16_attention_keeps_score_differences_before_softmax(device):
+    config = tiny_config(hidden_size=4, num_hidden_layers=1, num_attention_heads=1, num_key_value_heads=1)
+    attention = Phi3SmallForCausalLM(config).eval().model.layers[0].self_attn
+    options = {"device": device, "dtype": torch.bfloat16}
+    query = torch.tensor([[[[16.0, 1.0, 0.0, 0.0]]]], **options)
+    keys = torch.tensor([[[[16.0, 0.0, 0.0, 0.0], [16.0, 0.5, 0.0, 0.0]]]], **options)
+    values = torch.tensor([[[[0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]]], **options)
+
+    actual = _block_sparse_attention(attention, query, keys, values, None, scaling=0.25)
+    scores = (query.double() @ keys.double().transpose(-1, -2)) * 0.25
+    expected = (scores.softmax(-1) @ values.double()).to(torch.bfloat16).transpose(1, 2)
+
+    assert expected[0, 0, 0, 0] != 0.5
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+def test_sparse_training_uses_the_released_attention_without_dropout():
+    config = tiny_config(attention_dropout_prob=1.0)
+    model = Phi3SmallForCausalLM(config)
+    attention = model.model.layers[0].self_attn
+    query = torch.zeros(1, config.attention_heads, 1, config.head_dim)
+    key = torch.zeros(1, config.key_value_heads, 1, config.head_dim)
+    value = torch.ones_like(key)
+
+    output = _block_sparse_attention(attention, query, key, value, None, scaling=0.25)
+
+    torch.testing.assert_close(output, torch.ones_like(output), atol=0, rtol=0)
 
 
 def test_embedding_replacement_is_used_for_input_ids():
