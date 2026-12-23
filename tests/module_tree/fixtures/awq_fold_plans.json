@@ -1539,6 +1539,15 @@
       }
     }
   },
+  "iquestloopcoder": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-79", "groups": []}
+        ]
+      }
+    }
+  },
   "jais2": {
     "default": {
       "layers": {

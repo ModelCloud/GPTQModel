@@ -237,6 +237,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.internvl_chat.configuration_internvl_chat.InternVLChatConfig": [
         "internvl_chat"
     ],
+    "gptqmodel.models.ports.iquestloopcoder.IQuestLoopCoderConfig": [
+        "iquestloopcoder"
+    ],
     "gptqmodel.models.ports.jais2.Jais2Config": [
         "jais2"
     ],

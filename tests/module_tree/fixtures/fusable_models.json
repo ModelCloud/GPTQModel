@@ -3555,6 +3555,10 @@
       "definition": "OuroQModel",
       "reason": "Package-owned Ouro recurrent shared decoder with sandwich norms and token-wise exit selection; fusion executor has not been qualified."
     },
+    "iquestloopcoder": {
+      "definition": "IQuestLoopCoderQModel",
+      "reason": "Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified."
+    },
     "ovis": {
       "definition": "OvisQModel",
       "reason": "Package-owned Ovis 1.x visual-vocabulary wrapper with native Llama/Qwen2/Gemma2 decoder; fusion executor has not been qualified."

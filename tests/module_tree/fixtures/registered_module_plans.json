@@ -240,6 +240,7 @@
     "openvla": "OpenVLAQModel",
     "opt": "OptQModel",
     "ouro": "OuroQModel",
+    "iquestloopcoder": "IQuestLoopCoderQModel",
     "ovis": "OvisQModel",
     "ovis2": "Ovis2QModel",
     "ovis2_5": "Ovis2_5QModel",
@@ -3722,6 +3723,17 @@
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_attention_layernorm_2:!"]
+      ]
+    },
+    "IQuestLoopCoderQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.query_gate:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "OvisQModel/gptq": {

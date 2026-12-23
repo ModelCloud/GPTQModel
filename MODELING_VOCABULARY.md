@@ -336,6 +336,7 @@ forward path use the canonical leaf.
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
 | Attention context norm | `o_norm` | Normalize the context produced by attention before its output projection. |
 | Attention output gate | `gate` inside the attention container | The container scopes the name, so it does not collide with the feed-forward `gate`. |
+| Query gate | `query_gate` inside `self_attn` | Per-head scalar gate on the RoPE-transformed query: `weight` is `[attention_heads, head_dim]`, `bias` is `[attention_heads]`, and its sigmoid output weights two attention contexts. It is not a hidden-size linear projection. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
 | Block norms | `input_layernorm`, `post_attention_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
 | Norm gate projections | `gate_up_projection`, `gate_down_projection` | Low-rank projections owned by a gated norm. They remain inside the norm container and are never quantized as ordinary block projections. |

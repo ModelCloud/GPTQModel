@@ -1,0 +1,20 @@
+GPT-QModel IQuest looped Coder Transformers 5 port
+
+Implemented independently from the IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct
+release at revision 61e8589747f6987ec7725e4ffe205f7a84561bd2. The reference
+files are configuration_iquestloopcoder.py, modeling_iquestloopcoder.py,
+config.json, and model.safetensors.index.json in that release.
+https://huggingface.co/IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct/tree/61e8589747f6987ec7725e4ffe205f7a84561bd2
+
+The upstream configuration file carries an Apache-2.0 notice, Copyright
+2024 IQuestLoopCoder Authors. The upstream modeling file and release LICENSE
+carry the Modified MIT License, Copyright 2025 IQuest Research. Its terms
+include a requirement to display "IQuest Coder" prominently in the user
+interface of commercial products or services using the upstream software
+or its derivatives. See the complete upstream terms at
+https://huggingface.co/IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct/blob/61e8589747f6987ec7725e4ffe205f7a84561bd2/LICENSE
+
+Copyright 2026 ModelCloud.ai. The independent GPT-QModel implementation
+is licensed under Apache-2.0. It includes no upstream checkpoint code,
+trained weights or tokenizer assets. The port's license does not grant
+rights to those separately distributed materials.

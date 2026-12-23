@@ -70,6 +70,7 @@ _APERTUS = {"apertus1p5": "Apertus1p5", "apertus1p5_text": "Apertus1p5Text",
 
 # Decoder families whose three public classes share the same module and class prefix.
 _DECODERS = {
+    "iquestloopcoder": "iquestloopcoder.IQuestLoopCoder",
     "aria_text": "aria_text.AriaText",
     "bamba": "bamba.Bamba",
     "biogpt": "biogpt.BioGpt",
