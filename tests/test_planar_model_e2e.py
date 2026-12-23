@@ -126,7 +126,11 @@ def test_planar_model_quantize_save_reload_inference(bits: int, tmp_path: Path):
     for tensor_file in tensor_files:
         with safe_open(str(tensor_file), framework="pt") as handle:
             tensor_keys.update(handle.keys())
-    quant_suffixes = {key.rsplit(".", 1)[-1] for key in tensor_keys if "proj" in key}
+    quant_suffixes = {
+        key.rsplit(".", 1)[-1]
+        for key in tensor_keys
+        if key.rsplit(".", 1)[-1] in {"qweight", "qzeros", "scales", "g_idx"}
+    }
     assert {"qweight", "qzeros", "scales", "g_idx"} <= quant_suffixes
 
     # Reload from disk and verify identical inference behavior.

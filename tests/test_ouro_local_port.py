@@ -358,7 +358,7 @@ def test_cache_failure_clear_rebuild_and_depth_contract(monkeypatch):
 
 @pytest.mark.parametrize("configured", [False, True])
 def test_source_native_dynamic_cache_input_and_continuation(configured):
-    from transformers.cache_utils import DynamicCache
+    from gptqmodel.models.ports.runtime import DynamicCache
 
     model = tiny_model()
     ids = torch.tensor([[4, 5, 6, 7, 8]])
