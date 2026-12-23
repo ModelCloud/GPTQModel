@@ -2344,7 +2344,7 @@ def _single_resident_device(model: nn.Module, device: torch.device) -> Optional[
 
 
 def _place_non_persistent_buffers(
-    model: nn.Module, device: torch.device, *, excluded_paths=(),
+    model: nn.Module, device: torch.device, *, excluded_paths=(), explicit_targets=None,
 ) -> int:
     """Move shell-created buffers that no checkpoint entry can place.
 
@@ -2359,10 +2359,14 @@ def _place_non_persistent_buffers(
 
     A buffer shared by two modules is copied once, so sharing is preserved.
     Explicitly placed subtrees and tensor paths can be excluded from a
-    root-rule placement.
+    root-rule placement. ``explicit_targets`` maps tensor paths that own a
+    concrete placement entry (for example a top-level non-persistent buffer
+    named by ``accel:auto``) to their execution device, so they are placed even
+    though no module hook covers them.
     """
 
     excluded = set(excluded_paths)
+    explicit = dict(explicit_targets or {})
 
     def excluded_from_root(path):
         while path:
@@ -2376,14 +2380,18 @@ def _place_non_persistent_buffers(
     for module_path, module in model.named_modules():
         for name in getattr(module, "_non_persistent_buffers_set", ()):
             path = f"{module_path}.{name}" if module_path else name
-            if excluded and excluded_from_root(path):
+            if path in explicit:
+                target_device = explicit[path]
+            elif excluded and excluded_from_root(path):
                 continue
+            else:
+                target_device = device
             buffer = module._buffers.get(name)
-            if not isinstance(buffer, torch.Tensor) or buffer.device == device:
+            if not isinstance(buffer, torch.Tensor) or buffer.device == target_device:
                 continue
             replacement = moved.get(id(buffer))
             if replacement is None:
-                replacement = buffer.to(device)
+                replacement = buffer.to(target_device)
                 moved[id(buffer)] = replacement
             module._buffers[name] = replacement
             placed += 1
@@ -2620,9 +2628,17 @@ def simple_dispatch_model(model, placement, *, offload_dir: Optional[str] = None
     if root_target is not None and not root_target.offloaded:
         # The root rule has no execution hook under mixed placement. Its
         # shell-created buffers still need a resident execution device.
+        explicit_targets = {
+            name: target.execution
+            for name, target in entries.items()
+            if name not in module_names
+            and not target.offloaded
+            and not target.on_disk
+        }
         _place_non_persistent_buffers(
             model, root_target.execution,
             excluded_paths=(entries.keys() - {""}) | resident_cpu_modules,
+            explicit_targets=explicit_targets,
         )
 
     disk_entries = [(name, target) for name, target in entries.items() if target.on_disk]

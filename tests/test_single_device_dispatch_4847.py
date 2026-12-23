@@ -194,3 +194,24 @@ def test_single_resident_device_rejects_offload_and_spanning_maps():
     # CPU/MPS placements move the model instead of taking the shortcut.
     assert _single_resident_device(model, torch.device("cpu")) is None
     assert _single_resident_device(model, torch.device("cuda:1")) is None
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
+def test_mixed_dispatch_places_explicitly_named_non_persistent_buffer():
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.register_buffer("mask", torch.ones(4), persistent=False)
+            self.child = torch.nn.Linear(4, 4)
+
+    model = Model()
+    assert model.mask.device.type == "cpu"
+
+    # plan_auto names the top-level non-persistent buffer directly. Its entry
+    # must be honored even though no module hook owns that tensor.
+    simple_dispatch_model(
+        model,
+        Placement({"": "cuda:0", "mask": "cuda:1", "child": "cuda:0"}),
+    )
+
+    assert model.mask.device == torch.device("cuda:1")
