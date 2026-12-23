@@ -1252,6 +1252,73 @@ def test_ost_teacher_cache_matches_uncached_with_masked_chunks(monkeypatch):
         torch.testing.assert_close(params[name], reference[name], rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("masked", [False, True])
+def test_ost_teacher_cache_transfers_row_once_for_multi_chunk_row(monkeypatch, masked):
+    if not torch.cuda.is_available():
+        pytest.skip("GPU runtime unavailable")
+
+    vocab = 16
+    top_k = 4
+    tokens = 8
+    # Two tokens per chunk gives four chunks for a full row and four
+    # non-empty chunks when every other token is masked.
+    monkeypatch.setattr(ost_train, "_TEACHER_TOPK_CHUNK_ELEMENTS", 2 * vocab)
+    assert ost_train._kl_chunk_size(4096, vocab) == 2
+
+    torch.manual_seed(0)
+    student_logits = torch.randn(1, tokens, vocab, dtype=torch.float32, device="cuda")
+    teacher_logits = torch.randn(1, tokens, vocab, dtype=torch.float32, device="cpu")
+    mask = torch.ones(1, tokens, dtype=torch.bool, device="cuda")
+    if masked:
+        mask[0, 1::2] = False
+
+    valid = int(mask.sum())
+    top_teacher, indices = ost_train._cacheable_teacher_topk(
+        teacher_logits, mask.cpu(), valid, top_k
+    )
+    indices = indices.to(dtype=torch.int32)
+    assert top_teacher.device.type == "cpu"
+    assert top_teacher.shape == (valid, top_k)
+    assert indices.dtype == torch.int32
+
+    host_to_device = []
+
+    class CountHostToDevice(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            result = func(*args, **kwargs)
+            if func == torch.ops.aten._to_copy.default and args:
+                source = args[0]
+                if (
+                    isinstance(source, torch.Tensor)
+                    and isinstance(result, torch.Tensor)
+                    and source.device.type == "cpu"
+                    and result.device.type == "cuda"
+                ):
+                    host_to_device.append(tuple(result.shape))
+            return result
+
+    with CountHostToDevice():
+        actual = ost_train._kl_top_cached_loss(
+            student_logits, mask, (top_teacher, indices)
+        )
+
+    # The whole cached row moves once for values and once for indices, not once
+    # per KL chunk.
+    assert len(host_to_device) <= 2, host_to_device
+    assert max(shape[0] for shape in host_to_device) == valid
+
+    valid_positions = mask.cpu()[0].nonzero(as_tuple=True)[0]
+    student_valid = student_logits[0].cpu().double()[valid_positions]
+    gathered = student_valid.gather(-1, indices.long())
+    expected = torch.nn.functional.kl_div(
+        torch.log_softmax(gathered, dim=-1),
+        torch.softmax(top_teacher.double(), dim=-1),
+        reduction="sum",
+    ) / valid
+    torch.testing.assert_close(actual.cpu().double(), expected, rtol=1e-5, atol=1e-6)
+
+
 def test_ost_teacher_cache_preserves_batch_dependent_teacher_logits():
     def train(mode):
         model = _accumulation_model()
