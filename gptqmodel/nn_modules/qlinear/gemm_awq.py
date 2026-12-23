@@ -384,10 +384,6 @@ class AwqGEMMLinear(AWQuantLinear):
         super().post_init()
 
     def forward(self, x: torch.Tensor):
-        out = self.empty_linear_output(x, operands=(self.bias,))
-        if out is not None:
-            return out
-
         out_shape = x.shape[:-1] + (self.out_features,)
 
         # The extension dereferences these pointers directly; fail early with
@@ -404,11 +400,7 @@ class AwqGEMMLinear(AWQuantLinear):
         compute_dtype = input_dtype if input_dtype in (torch.float16, torch.bfloat16) else torch.float16
         if input_dtype != compute_dtype:
             x = x.to(compute_dtype)
-        if not x.is_contiguous():
-            x = x.contiguous()
 
-        compute_scales = self._scales_for_compute(compute_dtype)
-        compute_bias = self._bias_for_compute(compute_dtype)
         # The native split-K kernels only accept FP16/BF16 scales, so a stored
         # FP32 scale would be rounded before the FP32 bias epilogue and the
         # epilogue could not recover those bits (#5764). Decode at the
@@ -424,6 +416,15 @@ class AwqGEMMLinear(AWQuantLinear):
         )
         ctx = nullcontext() if self.training or needs_grad or self.adapter else torch.inference_mode()
         with ctx:
+            # Only the Torch decode differentiates the stored scales.
+            out = self.empty_linear_output(
+                x, operands=(self.bias, self.scales if wide_scale else None)
+            )
+            if out is not None:
+                return out.to(dtype=input_dtype)
+
+            if not x.is_contiguous():
+                x = x.contiguous()
             if wide_scale:
                 # Transient decode: nothing outlives this call, and the
                 # reconstructed FP32 weight is only the matmul operand.
@@ -440,10 +441,10 @@ class AwqGEMMLinear(AWQuantLinear):
                     x,
                     self.qweight,
                     self.qzeros,
-                    compute_scales,
+                    self._scales_for_compute(compute_dtype),
                     self.bits,
                     self.group_size,
-                    compute_bias,
+                    self._bias_for_compute(compute_dtype),
                     self.out_features,
                     "cuda",
                     self.fp32_accum,
