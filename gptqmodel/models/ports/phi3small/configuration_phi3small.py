@@ -6,14 +6,7 @@ import math
 from copy import deepcopy
 
 from ..configuration import ModelingConfig
-
-
-_DUMMY_IDS = tuple(
-    [100256]
-    + list(range(100258, 100261))
-    + [100264, 100265]
-    + list(range(100267, 100352))
-)
+from .tokens import DUMMY_IDS
 
 
 def _next_multiple(value: int, multiple: int) -> int:
@@ -137,6 +130,8 @@ class Phi3SmallConfig(ModelingConfig):
         if hidden_act != "gegelu":
             raise ValueError("Phi3Small only implements hidden_act='gegelu'")
         for name, value in (
+            ("num_attention_heads", num_attention_heads),
+            ("num_key_value_heads", num_key_value_heads),
             ("blocksparse_block_size", blocksparse_block_size),
             ("blocksparse_vert_stride", blocksparse_vert_stride),
         ):
@@ -147,6 +142,8 @@ class Phi3SmallConfig(ModelingConfig):
         if num_attention_heads % num_key_value_heads:
             raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
         head_dim = hidden_size // num_attention_heads
+        if head_dim % 2:
+            raise ValueError("Phi3Small rotary embeddings require an even head_dim")
 
         if ff_intermediate_size is not None:
             intermediate_size = ff_intermediate_size
@@ -240,7 +237,7 @@ class Phi3SmallConfig(ModelingConfig):
             else ["full_attention"] * num_hidden_layers
         )
         if dummy_token_indices is None:
-            dummy_token_indices = tuple(index for index in _DUMMY_IDS if index < vocab_size)
+            dummy_token_indices = tuple(index for index in DUMMY_IDS if index < vocab_size)
         self.dummy_token_indices = tuple(
             sorted({int(index) for index in dummy_token_indices if 0 <= int(index) < vocab_size})
         )

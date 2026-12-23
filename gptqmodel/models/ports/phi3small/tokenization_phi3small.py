@@ -8,48 +8,12 @@ from pathlib import Path
 from gptqmodel_torch.tokenization.engines.tiktoken import Encoding, load_tiktoken_bpe
 
 from ..runtime import AddedToken, PreTrainedTokenizer
+from .tokens import DUMMY_IDS, SPECIAL_IDS, SPECIAL_TOKENS
 
 
 _CL100K_PATTERN = (
     r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}++|\p{N}{1,3}+|"
     r" ?[^\s\p{L}\p{N}]++[\r\n]*+|\s++$|\s*[\r\n]|\s+(?!\S)|\s"
-)
-
-_DUMMY_TOKENS = {
-    f"<|dummy_id_{11 + offset}|>": 100276 + offset
-    for offset in range(1, 100352 - 100276)
-}
-
-_SPECIAL_TOKENS = {
-    "<|endoftext|>": 100257,
-    "<|fim_prefix|>": 100258,
-    "<|fim_middle|>": 100259,
-    "<|fim_suffix|>": 100260,
-    "<|system|>": 100261,
-    "<|user|>": 100262,
-    "<|assistant|>": 100263,
-    "<|dummy_id_0|>": 100264,
-    "<|dummy_id_1|>": 100265,
-    "<|end|>": 100266,
-    "<|dummy_id_2|>": 100256,
-    "<|dummy_id_3|>": 100267,
-    "<|dummy_id_4|>": 100268,
-    "<|dummy_id_5|>": 100269,
-    "<|dummy_id_6|>": 100270,
-    "<|dummy_id_7|>": 100271,
-    "<|dummy_id_8|>": 100272,
-    "<|dummy_id_9|>": 100273,
-    "<|dummy_id_10|>": 100274,
-    "<|dummy_id_11|>": 100275,
-    "<|endofprompt|>": 100276,
-    **_DUMMY_TOKENS,
-}
-
-_ADDITIONAL_DUMMY = (
-    "<|fim_prefix|>",
-    "<|fim_middle|>",
-    "<|fim_suffix|>",
-    "<|endofprompt|>",
 )
 
 
@@ -62,7 +26,7 @@ class Phi3SmallTokenizer(PreTrainedTokenizer):
         if vocab_file is None:
             raise ValueError("Phi3SmallTokenizer requires cl100k_base.tiktoken")
         self.errors = errors
-        self.special = dict(_SPECIAL_TOKENS)
+        self.special = dict(SPECIAL_TOKENS)
         self.ranks = load_tiktoken_bpe(vocab_file)
         self.encoding = Encoding(
             "phi3small",
@@ -85,12 +49,7 @@ class Phi3SmallTokenizer(PreTrainedTokenizer):
 
     @property
     def dummy_token_indices(self):
-        values = [
-            index
-            for token, index in self.special.items()
-            if "dummy_id" in token or token in _ADDITIONAL_DUMMY
-        ]
-        return sorted(values)
+        return list(DUMMY_IDS)
 
     def get_vocab(self):
         return {**self.ranks, **self.special}
@@ -146,7 +105,7 @@ class Phi3SmallTokenizer(PreTrainedTokenizer):
         if isinstance(token_ids, int):
             token_ids = [token_ids]
         if skip_special_tokens:
-            token_ids = [index for index in token_ids if index < self.eod_id]
+            token_ids = [index for index in token_ids if index not in SPECIAL_IDS]
         return self.encoding.decode(token_ids, errors=errors or self.errors)
 
     def _add_tokens(self, new_tokens, special_tokens=False):

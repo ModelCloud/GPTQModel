@@ -578,6 +578,8 @@ external spelling.
 | `attention_mask`, `scores`, `weights`, `context` | Attention visibility or additive bias, pre-softmax scores, normalized attention weights, and the weighted sum of V. Document boolean mask polarity and tensor axis order at each operator boundary. |
 | `attend`, `project_output` | Calculate attention context and apply the attention output projection, respectively. |
 | `sliding_attention` | Geometry specific to sliding-window attention. `sliding_window` counts tokens in the window. |
+| `block_sparse_attention` | Phi-3-small visibility pattern. `blocksparse_block_size` counts tokens per block, `blocksparse_num_local_blocks` counts nearby causal blocks including the current one, and `blocksparse_vert_stride` is the period in key blocks. `blocksparse_homo_head_pattern` selects a shared phase across heads. |
+| `short_mscale`, `long_mscale` | LongRoPE multipliers for both cosine and sine tables within and beyond the original context limit, respectively. |
 | `latent_projection` | MLA geometry. Use `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, and `query_rank` for the shared projection config. A resolved `query_rank=None` selects a direct query projection. |
 | `indexer`, `candidate_selection` | An auxiliary operator that selects attention positions or groups, and the DeepSeek V4.1 policy for reusing selected blocks. |
 
@@ -631,6 +633,9 @@ buffer, scaling, or phase plumbing.
 | `hidden` | Hidden activations in a block or between blocks. Use `residual` for the saved residual branch. |
 | `token_embedding`, `embed` | The token embedding module and the operation that embeds `input_ids`. Use `get_input_embeddings` for the framework hook. |
 | `lm_head`, `project_logits`, `logits` | The token output head, the operation that applies it, and its scores before softmax. |
+| `dummy_tokens_mask` | Boolean vector of length `vocab`. True entries suppress unused output IDs before sampling. |
+| `mup_embedding_multiplier`, `mup_attn_multiplier`, `mup_width_multiplier` | Phi-3-small MuP factors for multiplying input embeddings, scaling attention scores relative to `1 / head_dim`, and dividing output logits, respectively. |
+| `gegelu` | Phi-3-small gated activation over interleaved gate and up channels. `gegelu_limit` bounds the gate above and the linear branch on both sides before gating. |
 | `input_layernorm`, `post_attention_layernorm`, `rms_norm_eps` | Norm of the block input, norm at the attention/MLP boundary where used, and epsilon for RMS normalization. |
 | `mlp`, `gate`, `up`, `down` | The feed-forward block and the logical projections used in it. Use `gate_up` for a fused gate/up projection with a defined layout. |
 | `router`, `experts`, `shared_experts`, `experts_per_token` | The routing operation or module, the routed and shared expert populations, and the number of selected experts per token. |

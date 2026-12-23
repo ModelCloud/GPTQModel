@@ -282,7 +282,7 @@ def test_config_normalization_and_validation():
     assert default.dummy_token_indices[0] == 100256
 
     multiplied = Phi3SmallConfig(
-        hidden_size=100,
+        hidden_size=104,
         num_attention_heads=4,
         num_key_value_heads=2,
         num_hidden_layers=1,
@@ -298,6 +298,10 @@ def test_config_normalization_and_validation():
         Phi3SmallConfig(ff_dim_multiplier=2, ff_intermediate_size=16)
     with pytest.raises(ValueError):
         Phi3SmallConfig(hidden_act="silu")
+    with pytest.raises(ValueError, match="even head_dim"):
+        tiny_config(hidden_size=20)
+    with pytest.raises(ValueError, match="num_key_value_heads"):
+        tiny_config(num_key_value_heads=0)
     with pytest.raises(ValueError, match="blocksparse_vert_stride"):
         Phi3SmallConfig(blocksparse_vert_stride=0)
 
@@ -617,6 +621,8 @@ def test_tokenizer_uses_package_tiktoken_engine(tmp_path):
     assert tokenizer.eos_token_id == 100257
     assert tokenizer.dummy_token_indices[:5] == [100256, 100258, 100259, 100260, 100264]
     assert len(tokenizer.dummy_token_indices) == 91
+    assert tuple(tokenizer.dummy_token_indices) == Phi3SmallConfig().dummy_token_indices
+    assert tokenizer.decode([100275, 100276, 100277]) == "<|dummy_id_11|><|endofprompt|><|dummy_id_12|>"
 
 
 def test_loader_loads_package_tokenizer(tmp_path):
@@ -645,6 +651,8 @@ def test_loader_loads_package_tokenizer(tmp_path):
         ord("h"), ord("i"), ord(" "), 100257
     ]
     assert tokenizer.decode([104, 105]) == "hi"
+    assert tokenizer.decode([104, 100256, 100262, 105, 100351], skip_special_tokens=True) == "hi"
+    assert tokenizer.decode([100256]) == "<|dummy_id_2|>"
     assert tokenizer.encode("small") == [256]
     assert tokenizer.encode("we'ready") == [260, 257, 258]
     assert tokenizer.decode([260, 257, 258]) == "we'ready"
@@ -1023,3 +1031,73 @@ def test_default_rope_phase_tables_and_logits_use_fp32():
     assert sin.dtype is torch.float32
     assert logits.dtype is torch.float32
     assert torch.isfinite(logits).all()
+
+
+def test_training_preserves_token_positions_in_hidden_states_and_cache():
+    model = Phi3SmallForCausalLM(tiny_config(num_hidden_layers=2)).train()
+    randomize(model)
+    ids = torch.tensor([[3, 5, 7, 9, 11, 13]])
+    mask = torch.ones_like(ids)
+    prefix = model(ids[:, :-1], attention_mask=mask[:, :-1], output_hidden_states=True, use_cache=True)
+    assert prefix.cache.get_seq_length() == 5
+    assert len(prefix.hidden_states) == 3
+    assert all(state.shape[1] == 5 for state in prefix.hidden_states)
+
+    step = model(ids[:, -1:], attention_mask=mask, cache=prefix.cache, use_cache=True)
+    assert step.cache.get_seq_length() == 6
+    step.logits[..., 0].sum().backward()
+    assert model.model.layers[0].self_attn.fused_qkv.weight.grad.isfinite().all()
+    with torch.no_grad():
+        full = model(ids, attention_mask=mask, use_cache=False)
+    torch.testing.assert_close(step.logits[:, -1], full.logits[:, -1], atol=2e-5, rtol=2e-5)
+
+
+def test_null_mup_embedding_multiplier_disables_scaling():
+    model = Phi3SmallForCausalLM(tiny_config(mup_embedding_multiplier=None)).eval()
+    ids = torch.tensor([[3, 5, 7]])
+    with torch.inference_mode():
+        outputs = model(ids, output_hidden_states=True, use_cache=False)
+    torch.testing.assert_close(outputs.hidden_states[0], model.model.token_embedding(ids))
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two accelerators")
+def test_mixed_placement_masks_logits_on_the_output_device():
+    from gptqmodel.utils.model import simple_dispatch_model
+    from gptqmodel.weight_loader import Placement
+
+    model = Phi3SmallForCausalLM(tiny_config(num_hidden_layers=2)).eval()
+    randomize(model)
+    model.to("cuda:0")
+    ids = torch.tensor([[3, 5, 7, 9, 11, 13]], device="cuda:0")
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits
+    simple_dispatch_model(
+        model, Placement({"": "cuda:0", "model.layers.1": "cuda:1", "dummy_tokens_mask": "cuda:1"})
+    )
+    assert model.model.layers[1].self_attn.fused_qkv.weight.device == torch.device("cuda:1")
+    with torch.inference_mode():
+        prefix = model(ids[:, :-1], use_cache=True)
+        step = model(ids[:, -1:], cache=prefix.cache, use_cache=True)
+    assert model.dummy_tokens_mask.device == torch.device("cuda:1")
+    assert step.logits[0, 0, 31] == torch.finfo(torch.float32).min
+    torch.testing.assert_close(prefix.logits, expected[:, :-1], atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(step.logits, expected[:, -1:], atol=2e-5, rtol=2e-5)
+
+
+def test_mlp_down_initialization_respects_depth_and_loaded_weights(tmp_path):
+    torch.manual_seed(61)
+    config = tiny_config(hidden_size=64, ff_intermediate_size=128, num_hidden_layers=2)
+    model = Phi3SmallForCausalLM(config)
+    with torch.no_grad():
+        model.model.layers[0].mlp.down.weight.fill_(0.125)
+    model.save_pretrained(tmp_path)
+    path = tmp_path / "model.safetensors"
+    tensors = load_file(str(path))
+    missing = "model.layers.1.mlp.down.weight"
+    del tensors[missing]
+    save_file(tensors, path, metadata={"format": "pt"})
+    loaded, info = Phi3SmallQModel.loader.from_pretrained(tmp_path, output_loading_info=True)
+    assert set(info["missing_keys"]) == {missing}
+    torch.testing.assert_close(loaded.model.layers[0].mlp.down.weight, model.model.layers[0].mlp.down.weight)
+    expected_std = config.initializer_range / math.sqrt(2 * config.layers_hidden)
+    assert loaded.model.layers[1].mlp.down.weight.std().item() == pytest.approx(expected_std, rel=0.05)

@@ -100,9 +100,9 @@ def _position_tensors(attention_mask, query_length, key_length, device):
 
 def _block_sparse_attention(
     module,
-    query,
-    key,
-    value,
+    q,
+    k,
+    v,
     attention_mask,
     scaling,
 ):
@@ -111,9 +111,9 @@ def _block_sparse_attention(
     The implementation gathers only allowed key blocks for each query block,
     so memory and work stay sparse instead of materializing an N x N mask.
     """
-    batch, heads, query_length, _ = query.shape
-    key_length = key.shape[2]
-    queries_per_kv_head = heads // key.shape[1]
+    batch, heads, query_length, _ = q.shape
+    key_length = k.shape[2]
+    queries_per_kv_head = heads // k.shape[1]
     config = module.config
     block_size = config.blocksparse_block_size
     local_blocks = config.blocksparse_num_local_blocks
@@ -122,12 +122,12 @@ def _block_sparse_attention(
     period = 1 if config.blocksparse_homo_head_pattern else stride // math.gcd(stride, head_step)
     head_patterns = []
     for start in range(min(heads, period)):
-        query_heads = torch.arange(start, heads, period, device=query.device).unsqueeze(1)
+        query_heads = torch.arange(start, heads, period, device=q.device).unsqueeze(1)
         kv_heads = query_heads // queries_per_kv_head
         head_patterns.append((query_heads, kv_heads, (-start * head_step) % stride))
 
     query_positions, key_positions, query_valid, key_valid = _position_tensors(
-        attention_mask, query_length, key_length, query.device
+        attention_mask, query_length, key_length, q.device
     )
     if batch != key_positions.shape[0] and key_positions.shape[0] == 1:
         key_positions = key_positions.expand(batch, -1)
@@ -135,7 +135,7 @@ def _block_sparse_attention(
         query_positions = query_positions.expand(batch, -1)
         query_valid = query_valid.expand(batch, -1)
 
-    output = torch.zeros_like(query)
+    output = torch.zeros_like(q)
     for batch_index in range(batch):
         q_positions = query_positions[batch_index]
         k_positions = key_positions[batch_index]
@@ -157,9 +157,9 @@ def _block_sparse_attention(
                 causal = k_positions[key_indices][None, :] <= q_positions[query_indices][:, None]
                 # SDPA keeps the score reduction wide for half-precision inputs.
                 attended = F.scaled_dot_product_attention(
-                    query[batch_index, query_heads, query_indices].unsqueeze(0),
-                    key[batch_index, kv_heads, key_indices].unsqueeze(0),
-                    value[batch_index, kv_heads, key_indices].unsqueeze(0),
+                    q[batch_index, query_heads, query_indices].unsqueeze(0),
+                    k[batch_index, kv_heads, key_indices].unsqueeze(0),
+                    v[batch_index, kv_heads, key_indices].unsqueeze(0),
                     attn_mask=causal,
                     scale=scaling,
                 )
@@ -193,12 +193,12 @@ class Phi3SmallAttention(nn.Module):
         grouped = projected.view(
             batch, length, self.config.key_value_heads, per_kv + 2, self.head_dim
         )
-        query = grouped[:, :, :, :per_kv, :].reshape(
+        q = grouped[:, :, :, :per_kv, :].reshape(
             batch, length, self.config.attention_heads, self.head_dim
         ).transpose(1, 2)
-        key = grouped[:, :, :, per_kv, :].transpose(1, 2)
-        value = grouped[:, :, :, per_kv + 1, :].transpose(1, 2)
-        return query, key, value
+        k = grouped[:, :, :, per_kv, :].transpose(1, 2)
+        v = grouped[:, :, :, per_kv + 1, :].transpose(1, 2)
+        return q, k, v
 
     def forward(
         self,
@@ -210,12 +210,12 @@ class Phi3SmallAttention(nn.Module):
     ):
         batch, length, _ = hidden_states.shape
         projected = self.fused_qkv(hidden_states)
-        query, key, value = self._split_qkv(projected, batch, length)
-        query, key = apply_rotary_pos_emb(query, key, *position_embeddings)
-        query = query.to(projected.dtype)
-        key = key.to(projected.dtype)
+        q, k, v = self._split_qkv(projected, batch, length)
+        q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
+        q = q.to(projected.dtype)
+        k = k.to(projected.dtype)
         if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
+            k, v = cache.update(k, v, self.layer_idx)
 
         if self.is_dense:
             dropout = self.config.attention_dropout_prob if self.training else 0.0
@@ -224,9 +224,9 @@ class Phi3SmallAttention(nn.Module):
             )
             context, weights = attention(
                 self,
-                query,
-                key,
-                value,
+                q,
+                k,
+                v,
                 attention_mask,
                 dropout=dropout,
                 scaling=self.scaling,
@@ -234,7 +234,7 @@ class Phi3SmallAttention(nn.Module):
             )
         else:
             context = _block_sparse_attention(
-                self, query, key, value, attention_mask, self.scaling
+                self, q, k, v, attention_mask, self.scaling
             )
             weights = None
         context = context.reshape(batch, length, -1)
@@ -313,6 +313,9 @@ class Phi3SmallPreTrainedModel(TypedPreTrainedModel):
             init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
             if module.bias is not None:
                 init.zeros_(module.bias)
+        elif isinstance(module, Phi3SmallMLP):
+            std = self.config.initializer_range / math.sqrt(2 * self.config.layers_hidden)
+            init.normal_(module.down.weight, std=std)
         elif isinstance(module, nn.Embedding):
             init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
             if module.padding_idx is not None:
@@ -334,24 +337,6 @@ class Phi3SmallModel(Phi3SmallPreTrainedModel):
         )
         self.rotary_emb = Phi3SmallRotaryEmbedding(config)
         self.post_init()
-
-    def _pad_training_sequence(self, hidden_states, attention_mask, position_ids):
-        if not (
-            self.config.pad_sequence_to_multiple_of_64
-            and self.training
-            and torch.is_grad_enabled()
-        ):
-            return hidden_states, attention_mask, position_ids, 0
-        length = hidden_states.shape[1]
-        remainder = length % 64
-        if not remainder:
-            return hidden_states, attention_mask, position_ids, 0
-        padding = 64 - remainder
-        hidden_states = F.pad(hidden_states, (0, 0, 0, padding))
-        if attention_mask is not None and attention_mask.ndim == 2:
-            attention_mask = F.pad(attention_mask, (0, padding))
-        position_ids = F.pad(position_ids, (0, padding), value=0)
-        return hidden_states, attention_mask, position_ids, padding
 
     @merge_with_config_defaults
     @capture_outputs
@@ -384,7 +369,7 @@ class Phi3SmallModel(Phi3SmallPreTrainedModel):
         hidden_states = F.dropout(
             hidden_states, p=self.config.embedding_dropout_prob, training=self.training
         )
-        if self.config.mup_embedding_multiplier > 0:
+        if self.config.mup_embedding_multiplier is not None and self.config.mup_embedding_multiplier > 0:
             hidden_states = hidden_states * self.config.mup_embedding_multiplier
 
         if position_ids is None:
@@ -397,11 +382,8 @@ class Phi3SmallModel(Phi3SmallPreTrainedModel):
                 .unsqueeze(0)
                 .expand(hidden_states.shape[0], -1)
             )
-        hidden_states, attention_mask, position_ids, removed = self._pad_training_sequence(
-            hidden_states, attention_mask, position_ids
-        )
-        if removed and attention_mask is not None and attention_mask.ndim != 2:
-            raise ValueError("Phi-3-small training padding requires a 2D attention mask")
+        # SDPA handles partial blocks. Padding here would publish synthetic
+        # tokens through the cache and hidden-state capture hooks.
         if has_sparse_attention:
             batch_size, query_length = hidden_states.shape[:2]
             _validate_sparse_inputs(attention_mask, batch_size, query_length, past_length + query_length)
@@ -431,8 +413,6 @@ class Phi3SmallModel(Phi3SmallPreTrainedModel):
                 **kwargs,
             )
         hidden_states = self.final_layernorm(hidden_states)
-        if removed:
-            hidden_states = hidden_states[:, :-removed]
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, cache=cache)
 
 
@@ -475,7 +455,9 @@ class Phi3SmallForCausalLM(Phi3SmallPreTrainedModel, GenerationMixin):
         logits = self.lm_head(hidden_states).float()
         if self.config.mup_width_multiplier:
             logits = logits / self.config.mup_width_multiplier
-        logits = logits.masked_fill(self.dummy_tokens_mask, torch.finfo(logits.dtype).min)
+        # A placement rule can keep the registered mask on another device.
+        mask = self.dummy_tokens_mask.to(logits.device)
+        logits = logits.masked_fill(mask, torch.finfo(logits.dtype).min)
         loss = (
             self.loss_function(
                 logits=logits,
