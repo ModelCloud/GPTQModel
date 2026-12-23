@@ -1916,6 +1916,10 @@ class GGUFCppKernel(GGUFTorchLinear):
                 "Load GGUF models on CPU or use BACKEND.GGUF_CPP_CUDA or BACKEND.GGUF_TORCH for CUDA inference."
             )
 
+        out = self.empty_linear_output(x, operands=(self.bias,))
+        if out is not None:
+            return out
+
         # The native ggml matmul has no autograd support and returns a detached
         # tensor, so a grad-mode forward silently dropped the gradient (#5392).
         # Take the exact torch path for that call only; inference forwards keep
