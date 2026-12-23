@@ -624,12 +624,44 @@ flowchart LR
 | `MageVLQModel` / `mage_vl` | Pinned Microsoft source, Apache/MIT licenses and notices | Neural DCVC rejected; traditional codec lifecycle fixture only; optional StreamMind gate unqualified; no trained weights, GPU, concurrent execution or fusion qualification |
 | `MiniCPMGPTQ` / `minicpm` | Original MiniCPM scaled dense/8x2B MoE port, Apache-2.0 | Uses the bundled legacy serialized-BPE normalization; no trained weights, actual 128k execution, GPU or fusion qualification |
 | `MiniCPMVQModel` / `minicpmv` | Six legacy MiniCPM-V vision/resampler/decoder layouts, Apache-2.0 | Native MiniCPM-V 4.6 remains separate; no trained weights, GPU, foreign-cache or fusion qualification |
+| `MiniCPMSALAQModel` / `minicpm_sala` | Pinned OpenBMB MiniCPM-SALA hybrid sparse/linear decoder, Apache-2.0 | Pure-PyTorch sparse selection and hybrid cache. See [attention masks and cache](#minicpm-sala-attention-masks-and-cache). |
 | `MiniMaxQModel`, `MiniMaxM2GPTQ` | Owned Text-01 hybrid attention/cache and exact native M2, MIT/Apache notices | No trained weights, GPU, long-context RoPE or fusion qualification |
 | `MimoV2QModel` / `mimo_v2` | Source-matched XiaomiMiMo hybrid decoder, pinned provenance and MIT notices | Separate from original MiMo and native MiMo-V2-Flash; no trained weights, GPU or fusion qualification |
 | `MobileLLMQModel` / `mobilellm` | Clean-room Apache-2.0 implementation from a behavioral specification (see the port's NOTICE); checkpoint-format compatible | Official HF assets returned HTTP 401: architecture qualification only; no released-checkpoint/tokenizer or trained-weight quality claim; published weights keep their own license terms |
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## MiniCPM-SALA attention masks and cache
+
+Lightning layers use a two-dimensional padding mask with one sequence per
+batch row. Each forward slices it to the incoming tokens, including
+single-token cache updates. A padding mask covering only the incoming tokens
+assumes a visible cached prefix. Full and Lightning layers use the same
+alignment. A custom four-dimensional mask requires a full-attention-only
+configuration.
+
+```mermaid
+flowchart LR
+    F["MiniCPMSALAModel.forward"] --> A{"Sparse path eligible?"}
+    A -->|Dense| M["create_causal_mask"]
+    A -->|Sparse| B["MiniCPMSALAAttention._sparse_batch"]
+    B -->|Enough valid keys| S["sparse_gqa_attention"]
+    B -->|Short sequence| D["MiniCPMSALAAttention._dense_sequence"]
+    F --> L["MiniCPMSALALightningAttention uses local padding mask"]
+```
+
+| Scenario | Initial port | Current behavior |
+| --- | --- | --- |
+| Dense attention weights requested under SDPA | The SDPA mask could be implicit during the eager fallback. | The eager computation receives an explicit causal mask. |
+| Long prefill with padding | The decoder allocated a batch-wide causal mask before sparse dispatch. | Sparse dispatch uses the padding mask. Short rows build their own dense causal scores. |
+| Masked single-token input | The recurrent-mask helper skipped the padding check. | The Lightning cache preserves the masked row's recurrent state. |
+| Hybrid cache reset | Zeroing Lightning state retained the old batch shape and could fail outside inference mode. | Reset releases the recurrent state along with the dense and compressed keys. The next prefill determines the batch size. |
+| K1/K2 cache update | Each rolling tail could share the backing storage of the full prefill. | The update mean-pools completed windows and stores each tail in compact storage. |
+
+Validation uses randomly initialized models at the released sparse cutoff.
+Trained-weight numerics, maximum-context memory and performance, foreign
+caches, and fusion remain unqualified.
 
 ## Falcon grouped-query attention
 

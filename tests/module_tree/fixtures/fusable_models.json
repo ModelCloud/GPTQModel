@@ -5502,6 +5502,10 @@
       "definition": "MiniCPM5MoeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "minicpm_sala": {
+      "definition": "MiniCPMSALAQModel",
+      "reason": "Package-owned hybrid sparse/linear attention decoder; fusion executor and recurrent/sparse replay remain unqualified."
+    },
     "minimax_m3_vl_text": {
       "definition": "MiniMaxM3VLTextQModel",
       "reason": "Definition does not opt this model type into projection fusion."

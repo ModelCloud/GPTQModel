@@ -335,6 +335,7 @@ layout alone does not authorize it.
 | `mimo_v2_flash` | `MimoV2FlashQModel` | Native Transformers implementation; fusion executor is not qualified for its fused 3-D routed-expert layout. |
 | `minicpm` | `MiniCPMGPTQ` | Package-owned original MiniCPM scaled decoder and w1/w3/w2 MoE; fusion executor has not been qualified. |
 | `minicpm5_moe` | `MiniCPM5MoeQModel` | Definition does not opt this model type into projection fusion. |
+| `minicpm_sala` | `MiniCPMSALAQModel` | Package-owned hybrid sparse/linear attention decoder; fusion executor and recurrent/sparse replay remain unqualified. |
 | `minicpmo` | `MiniCPMOQModel` | Package-owned MiniCPM-o multimodal Qwen/vision/audio/TTS binding; fusion executor has not been qualified. |
 | `minicpmv` | `MiniCPMVQModel` | Package-owned legacy MiniCPM-V wrapper with versioned decoder/vision/resampler layouts; fusion executor has not been qualified. |
 | `minimax` | `MiniMaxQModel` | Package-owned original MiniMax-Text-01 partial-RoPE/hybrid-cache adapter; fusion executor has not been qualified. |
