@@ -1252,6 +1252,80 @@ def test_ost_teacher_cache_matches_uncached_with_masked_chunks(monkeypatch):
         torch.testing.assert_close(params[name], reference[name], rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("masked", [False, True])
+@pytest.mark.parametrize("oversized", [False, True], ids=["fits", "oversized"])
+def test_ost_teacher_cache_bounds_transfers(monkeypatch, masked, oversized):
+    if not torch.cuda.is_available():
+        pytest.skip("GPU runtime unavailable")
+
+    vocab = 16
+    top_k = 4
+    # Both masks produce eight valid tokens at the budget and nine above it.
+    tokens = (16 if masked else 8) + oversized
+    chunk_size = 2
+    staging_elements = chunk_size * vocab
+    monkeypatch.setattr(ost_train, "_TEACHER_TOPK_CHUNK_ELEMENTS", staging_elements)
+
+    torch.manual_seed(0)
+    student_logits = torch.randn(1, tokens, vocab, dtype=torch.float32, device="cuda", requires_grad=True)
+    teacher_logits = torch.randn(1, tokens, vocab, dtype=torch.float32, device="cpu")
+    mask = torch.ones(1, tokens, dtype=torch.bool, device="cuda")
+    if masked:
+        mask[0, 1::2] = False
+
+    host_mask = mask.cpu()
+    valid = int(host_mask.sum())
+    top_teacher, indices = ost_train._cacheable_teacher_topk(
+        teacher_logits, host_mask, valid, top_k
+    )
+    indices = indices.to(dtype=torch.int32)
+    assert top_teacher.device.type == "cpu"
+    assert top_teacher.shape == (valid, top_k)
+    assert indices.dtype == torch.int32
+
+    host_to_device = []
+
+    class CountHostToDevice(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            kwargs = kwargs or {}
+            result = func(*args, **kwargs)
+            if func == torch.ops.aten._to_copy.default and args:
+                source = args[0]
+                if (
+                    isinstance(source, torch.Tensor)
+                    and isinstance(result, torch.Tensor)
+                    and source.device.type == "cpu"
+                    and result.device.type == "cuda"
+                ):
+                    host_to_device.append(tuple(result.shape))
+            return result
+
+    with CountHostToDevice():
+        actual = ost_train._kl_top_cached_loss(
+            student_logits, mask, (top_teacher, indices)
+        )
+
+    if oversized:
+        chunk_transfers = [(int(keep.sum()), top_k) for keep in host_mask[0].split(chunk_size) if keep.any()]
+        assert host_to_device == [shape for shape in chunk_transfers for _ in range(2)]
+    else:
+        assert host_to_device == [(valid, top_k), (valid, top_k)]
+
+    reference_student = student_logits.detach().cpu().double().requires_grad_()
+    reference_teacher = teacher_logits[host_mask].double()
+    reference_indices = reference_teacher.argsort(dim=-1, descending=True, stable=True)[:, :top_k]
+    gathered = reference_student[host_mask].gather(-1, reference_indices)
+    expected = torch.nn.functional.kl_div(
+        torch.log_softmax(gathered, dim=-1),
+        torch.softmax(reference_teacher.gather(-1, reference_indices), dim=-1),
+        reduction="sum",
+    ) / valid
+    torch.testing.assert_close(actual.cpu().double(), expected, rtol=1e-5, atol=1e-6)
+    actual.backward()
+    expected.backward()
+    torch.testing.assert_close(student_logits.grad.cpu().double(), reference_student.grad, rtol=1e-5, atol=1e-7)
+
+
 def test_ost_teacher_cache_preserves_batch_dependent_teacher_logits():
     def train(mode):
         model = _accumulation_model()
