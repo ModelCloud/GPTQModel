@@ -37,7 +37,7 @@ from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import macaq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import fp32_epilogue_context, linear_fp32_reduce
+from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context, linear_fp32_reduce
 from ._runtime_cache import tensor_cache_key
 
 
@@ -527,6 +527,43 @@ class MacaqLinear(WeightOnlyQuantLinear):
             self.in_features,
             dtype=self.compute_dtype if dtype is None else dtype,
         )
+
+    @torch.no_grad()
+    def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Decode the packed weight into the model's original frame.
+
+        The checkpoint stores the rotated, pre-scaled frame.  Decode and fold
+        that transform in FP64, then narrow once to the requested dtype so a
+        large finite weight cannot overflow an intermediate FP32 value.
+        """
+
+        target_dtype = torch.float32 if dtype is None else dtype
+        weight = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=target_dtype,
+            device=self.W_packed.device,
+        )
+        if self.out_features == 0:
+            return weight
+        # Metal and other portable backends can export through CPU FP64 tiles.
+        device = self.W_packed.device
+        compute_device = device if device.type in ("cpu", "cuda") else torch.device("cpu")
+        bh = self.BH.to(compute_device) if self.BH is not None else None
+        pre_scale = self.pre_scale.to(compute_device) if self.pre_scale is not None else None
+        tile_rows = max(1, (1024 * 1024) // max(1, self.in_features))
+        for start in range(0, self.out_features, tile_rows):
+            stop = min(self.out_features, start + tile_rows)
+            decoded = macaq_core.dequantize_mxfp4(
+                self.W_packed[start:stop].to(compute_device),
+                self.W_scales[start:stop].to(compute_device),
+                self.in_features,
+                dtype=torch.float64,
+            )
+            restored = macaq_core.restore_weight_frame(
+                decoded, bh, pre_scale, dtype=torch.float64
+            )
+            weight[start:stop].copy_(cast_fp64_to_dtype(restored, target_dtype))
+        return weight
 
     def _forward_dtype(self, x: torch.Tensor) -> torch.dtype:
         """Follow the activation dtype so a later ``.to()`` cannot go stale.

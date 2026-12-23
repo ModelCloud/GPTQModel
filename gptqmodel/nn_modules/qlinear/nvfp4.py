@@ -31,6 +31,7 @@ from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import nvfp4_tensor_rules
 from ._compile_support import COMPILE_LEVEL
+from ._numerics import cast_fp64_to_dtype
 
 
 # Bound for the transient decoded-weight tile. A full FP32 copy of a large
@@ -42,15 +43,7 @@ _DECODE_TILE_BYTES = 64 * 1024 * 1024
 class _RoundFP64ToHalf(torch.autograd.Function):
     @staticmethod
     def forward(ctx, value, dtype):
-        # Torch can convert FP64 to half through FP32. Use round-to-odd for
-        # that intermediate so an inexact FP32 result cannot turn into a
-        # midpoint for the final round-to-nearest-even conversion.
-        intermediate = value.float()
-        bits = intermediate.view(torch.int32)
-        inexact_even = value.isfinite() & (value != intermediate) & ((bits & 1) == 0)
-        step = torch.where(intermediate.abs() > value.abs(), -1, 1).to(torch.int32)
-        odd_bits = torch.where(inexact_even, bits + step, bits)
-        return odd_bits.view(torch.float32).to(dtype)
+        return cast_fp64_to_dtype(value, dtype)
 
     @staticmethod
     def backward(ctx, grad_output):
@@ -395,6 +388,26 @@ class NVFP4Linear(WeightOnlyQuantLinear):
             bias=self.bias,
             clamp_zero_block_scales=True,
         )
+
+    @torch.no_grad()
+    def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Decode the packed NVFP4 weight into a dense model-frame matrix."""
+
+        target_dtype = torch.float32 if dtype is None else dtype
+        if self.out_features == 0:
+            return self.weight.new_empty((0, self.in_features), dtype=target_dtype)
+        tile_rows = max(1, _DECODE_TILE_BYTES // max(1, self.in_features * 8))
+        weight = torch.empty(
+            (self.out_features, self.in_features),
+            dtype=target_dtype,
+            device=self.weight.device,
+        )
+        for start in range(0, self.out_features, tile_rows):
+            stop = min(self.out_features, start + tile_rows)
+            # A block scale can exceed FP32 even when its code-scaled values fit.
+            decoded = self._decode_tile(start, stop, torch.float64)
+            weight[start:stop].copy_(cast_fp64_to_dtype(decoded, target_dtype))
+        return weight
 
     def post_init(self, **kwargs):
         """Validate the packed geometry after a checkpoint load."""

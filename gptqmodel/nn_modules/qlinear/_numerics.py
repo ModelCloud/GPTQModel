@@ -133,6 +133,21 @@ def fp32_epilogue_context(device_type: str):
     return torch.autocast(device_type=device_type, enabled=False)
 
 
+def cast_fp64_to_dtype(value: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """Round FP64 directly to the destination dtype."""
+
+    if dtype not in (torch.float16, torch.bfloat16):
+        return value.to(dtype)
+    # Torch may cast to half through FP32. Round the intermediate to odd
+    # so an inexact FP32 value cannot create a midpoint for the final cast.
+    intermediate = value.float()
+    bits = intermediate.view(torch.int32)
+    inexact_even = value.isfinite() & (value != intermediate) & ((bits & 1) == 0)
+    step = torch.where(intermediate.abs() > value.abs(), -1, 1).to(torch.int32)
+    odd_bits = torch.where(inexact_even, bits + step, bits)
+    return odd_bits.view(torch.float32).to(dtype)
+
+
 def recover_nonfinite_cpu_linear(
     out: torch.Tensor, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None,
 ) -> torch.Tensor:
