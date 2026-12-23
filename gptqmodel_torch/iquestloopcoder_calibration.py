@@ -50,10 +50,7 @@ def _traverse(replay, visit=None):
         for pass_index in range(decoder.loop_num):
             local_mask = None
             if pass_index:
-                local_prior = cache.local_seq_length(0, pass_index)
-                local_mask = decoder._local_mask(
-                    global_mask, 0, local_prior, length, batch, hidden.device
-                )
+                local_mask = decoder._local_mask(global_mask, 0, 0, length, hidden.device)
             for index, layer in enumerate(replay.layers):
                 if visit is not None:
                     visit(
@@ -80,9 +77,17 @@ def _traverse(replay, visit=None):
 
 class _IQuestLoopPlan(CalibrationPlan):
     def is_sequential(self, model):
-        return model.calibration_decoder.loop_num == 1
+        return model.loop_num == 1
+
+    def replay(self, model, layer, hidden, positions, mask, **layer_inputs):
+        batch, length = hidden.shape[:2]
+        global_mask = model._causal_allowed(batch, length, 0, hidden.device)
+        return super().replay(model, layer, hidden, positions, global_mask, **layer_inputs)
 
     def calibrate(self, replay):
+        if self.is_sequential(replay.model):
+            yield from super().calibrate(replay)
+            return
         yield from replay.repeated(
             0,
             len(replay.layers),

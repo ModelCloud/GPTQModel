@@ -3,52 +3,14 @@
 """Standalone IQuest two-pass looped Coder decoder."""
 
 import torch
-from torch import nn
 
 from .attention import repeat_kv
 from .checkpoint import rename_checkpoint_keys
+from .checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
+from .iquestloopcoder_layers import QueryGate, iquest_eager_attention_mask, iquest_local_attention_mask
 from .llama import _CanonicalAttention, _Layer, _StandaloneDecoder
 from .model_config import _positive_int
 from .outputs import DecoderOutput
-
-
-def _to_runtime_key(name: str) -> str:
-    prefix = "model.gate_projections."
-    if name.startswith(prefix):
-        layer, _, leaf = name[len(prefix):].partition(".")
-        return f"model.layers.{layer}.self_attn.query_gate.{leaf}"
-    return (
-        name.replace("model.embed_tokens.", "model.token_embedding.")
-        .replace(".self_attn.q_proj.", ".self_attn.q.")
-        .replace(".self_attn.k_proj.", ".self_attn.k.")
-        .replace(".self_attn.v_proj.", ".self_attn.v.")
-        .replace(".self_attn.o_proj.", ".self_attn.out.")
-        .replace(".mlp.gate_proj.", ".mlp.gate.")
-        .replace(".mlp.up_proj.", ".mlp.up.")
-        .replace(".mlp.down_proj.", ".mlp.down.")
-    )
-
-
-def _to_checkpoint_key(name: str) -> str:
-    prefix = "model.layers."
-    marker = ".self_attn.query_gate."
-    if name.startswith(prefix) and marker in name:
-        layer = name[len(prefix):].split(".", 1)[0]
-        leaf = name.rsplit(".", 1)[-1]
-        return f"model.gate_projections.{layer}.{leaf}"
-    if name.startswith("model.token_embedding."):
-        name = "model.embed_tokens." + name[len("model.token_embedding."):]
-    for canonical, released in (
-        (".self_attn.q.", ".self_attn.q_proj."),
-        (".self_attn.k.", ".self_attn.k_proj."),
-        (".self_attn.v.", ".self_attn.v_proj."),
-        (".self_attn.out.", ".self_attn.o_proj."),
-        (".mlp.gate.", ".mlp.gate_proj."),
-        (".mlp.up.", ".mlp.up_proj."),
-        (".mlp.down.", ".mlp.down_proj."),
-    ):
-        name = name.replace(canonical, released)
-    return name
 
 
 class _IQuestCache:
@@ -101,22 +63,10 @@ class _IQuestCache:
         return full_key, full_value
 
 
-class _QueryGate(nn.Module):
-    def __init__(self, heads, head_dim):
-        super().__init__()
-        self.weight = nn.Parameter(torch.empty(heads, head_dim))
-        self.bias = nn.Parameter(torch.zeros(heads))
-        nn.init.normal_(self.weight, mean=0.0, std=0.02)
-
-    def forward(self, query):
-        logits = (query * self.weight[None, :, None, :]).sum(dim=-1) + self.bias[None, :, None]
-        return torch.sigmoid(logits).unsqueeze(-1)
-
-
 class _IQuestAttention(_CanonicalAttention):
     def __init__(self, config, index, heads, kv_heads, head_dim, group):
         super().__init__(config, index, heads, kv_heads, head_dim, group)
-        self.query_gate = _QueryGate(heads, head_dim)
+        self.query_gate = QueryGate(heads, head_dim)
 
     def attend(self, q, k, v, mask):
         k = repeat_kv(k, self.repeats)
@@ -215,10 +165,7 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
         self.loop_window = _positive_int(settings["loop_window_size"], "loop_window_size")
 
     def normalize_checkpoint_index(self, index):
-        return rename_checkpoint_keys(index, _to_runtime_key, "IQuest looped Coder")
-
-    def checkpoint_export_key(self, name):
-        return _to_checkpoint_key(name)
+        return rename_checkpoint_keys(index, iquestloopcoder_checkpoint_key_for_load, "IQuest looped Coder")
 
     def project_logits(self, hidden):
         return super().project_logits(hidden).float()
@@ -244,25 +191,14 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
             allowed = self._causal_allowed(batch, length, offset, device)
             return allowed & attention_mask[:, None, None, :].bool()
         if attention_mask.ndim == 4:
-            return attention_mask
+            return iquest_eager_attention_mask(attention_mask)
         raise ValueError("attention_mask must be a 2-D padding mask or a 4-D attention mask")
 
-    def _local_mask(self, global_mask, offset, local_prior, length, batch, device):
-        local_length = local_prior + length
-        key_offset = offset - local_prior
-        if global_mask is None:
-            allowed = torch.ones((batch, 1, length, local_length), dtype=torch.bool, device=device)
-        else:
-            if global_mask.dtype != torch.bool:
-                allowed = global_mask == 0
-            else:
-                allowed = global_mask
-            allowed = allowed[..., key_offset:key_offset + local_length]
-        queries = torch.arange(length, device=device) + offset
-        keys = torch.arange(local_length, device=device) + key_offset
-        distance = queries[:, None] - keys[None, :]
-        window = (distance >= 0) & (distance < self.loop_window)
-        return allowed & window[None, None]
+    def _local_mask(self, global_mask, offset, local_prior, length, device):
+        return iquest_local_attention_mask(
+            global_mask, query_offset=offset, key_offset=offset - local_prior,
+            length=length, window=self.loop_window, device=device,
+        )
 
     def forward(
         self,
@@ -311,7 +247,7 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
             if pass_index:
                 local_prior = work_cache.local_seq_length(0, pass_index)
                 local_mask = self._local_mask(
-                    global_mask, offset, local_prior, length, hidden.size(0), hidden.device
+                    global_mask, offset, local_prior, length, hidden.device
                 )
             for layer in self.text_backbone.layers:
                 hidden = layer(

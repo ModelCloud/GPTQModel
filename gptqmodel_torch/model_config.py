@@ -428,14 +428,12 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     if head_dim % 2:
         raise ValueError("head_dim must be even for rotary embeddings")
     if family == "iquestloopcoder":
-        loop_num = _positive_int(config.get("loop_num", 2), "loop_num")
+        _positive_int(config.get("loop_num", 2), "loop_num")
         window_tokens = _positive_int(config.get("loop_window_size", 64), "loop_window_size")
         if heads * head_dim != hidden:
             raise ValueError("iquestloopcoder requires head_dim * attention_heads == hidden_size")
         if _positive_int(config.get("max_position_embeddings", 8192), "max_position_embeddings") < window_tokens:
             raise ValueError("max_position_embeddings must be at least loop_window_size")
-        if loop_num < 2:
-            raise ValueError("StandaloneIQuestLoopCoder requires at least two passes")
     uniform_attention = "sliding_attention" if window else "full_attention"
     if family in ("axk2", "deepseek_v32", "glm_moe_dsa"):
         uniform_attention = "indexed_attention"

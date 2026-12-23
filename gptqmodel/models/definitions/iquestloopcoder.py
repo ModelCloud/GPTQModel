@@ -2,53 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """GPTQ definition for the IQuest two-pass looped Coder decoder."""
 
+from gptqmodel_torch.checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
+
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..looped_capture import LoopedLayerCaptureMixin
-
-
-def iquestloopcoder_checkpoint_key_for_load(name: str) -> str:
-    prefix = "model.gate_projections."
-    if name.startswith(prefix):
-        layer, _, leaf = name[len(prefix):].partition(".")
-        return f"model.layers.{layer}.self_attn.query_gate.{leaf}"
-    return (
-        name.replace("model.embed_tokens.", "model.token_embedding.")
-        .replace(".self_attn.q_proj.", ".self_attn.q.")
-        .replace(".self_attn.k_proj.", ".self_attn.k.")
-        .replace(".self_attn.v_proj.", ".self_attn.v.")
-        .replace(".self_attn.o_proj.", ".self_attn.out.")
-        .replace(".mlp.gate_proj.", ".mlp.gate.")
-        .replace(".mlp.up_proj.", ".mlp.up.")
-        .replace(".mlp.down_proj.", ".mlp.down.")
-    )
-
-
-def _canonical_to_checkpoint(name: str) -> str:
-    if name.startswith("model.token_embedding."):
-        name = "model.embed_tokens." + name[len("model.token_embedding."):]
-    replacements = (
-        (".self_attn.q.", ".self_attn.q_proj."),
-        (".self_attn.k.", ".self_attn.k_proj."),
-        (".self_attn.v.", ".self_attn.v_proj."),
-        (".self_attn.out.", ".self_attn.o_proj."),
-        (".mlp.gate.", ".mlp.gate_proj."),
-        (".mlp.up.", ".mlp.up_proj."),
-        (".mlp.down.", ".mlp.down_proj."),
-    )
-    for canonical, released in replacements:
-        name = name.replace(canonical, released)
-    return name
-
-
-def iquestloopcoder_checkpoint_key_for_save(name: str) -> str:
-    prefix = "model.layers."
-    gate_marker = ".self_attn.query_gate."
-    if name.startswith(prefix) and gate_marker in name:
-        layer = name[len(prefix):].split(".", 1)[0]
-        leaf = name.rsplit(".", 1)[-1]
-        return f"model.gate_projections.{layer}.{leaf}"
-    return _canonical_to_checkpoint(name)
 
 
 class IQuestLoopCoderQModel(LoopedLayerCaptureMixin, BaseQModel):
@@ -98,10 +56,6 @@ class IQuestLoopCoderQModel(LoopedLayerCaptureMixin, BaseQModel):
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
         return iquestloopcoder_checkpoint_key_for_load(name)
-
-    @classmethod
-    def checkpoint_key_for_save(cls, name: str) -> str:
-        return iquestloopcoder_checkpoint_key_for_save(name)
 
     def capture_looped_layer_invocation_inputs(self, module, args, kwargs):
         del args

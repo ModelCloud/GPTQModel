@@ -553,8 +553,8 @@ dropped quantization payloads; see
 [`docs/quantized-moe-resave-defuse.md`](docs/quantized-moe-resave-defuse.md).
 In-session QQQ kernel rehoming and cache initialization are documented in
 [docs/qqq-kernel-selection.md](docs/qqq-kernel-selection.md).
-Caller-owned KV cache rollback guards and their exact layer kinds are
-documented in [runtime KV cache rollback](docs/runtime-cache-rollback.md).
+[Runtime KV cache rollback](docs/runtime-cache-rollback.md) covers caller-owned
+cache guards and the draft history used by IQuest Loop Coder.
 QQQ's shared-memory staging of the per-group scales and the reduction-scratch
 ordering are documented in
 [docs/qqq-group-scale-staging.md](docs/qqq-group-scale-staging.md).

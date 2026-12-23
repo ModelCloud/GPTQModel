@@ -98,6 +98,33 @@ Snapshot strategy remains port-local: DeepSeek V2 retains dynamic-layer
 references and metadata, while EXAONE copies only the touched static window and
 counter and retains references for dynamic layers.
 
+## IQuest Loop Coder draft rollback
+
+`IQuestLoopCoderCache` keeps full first-pass keys and values. Each later
+pass needs at most `loop_window_size - 1` prior tokens for its next query.
+When a caller enables draft recording, the local cache also holds the states
+needed to roll back the draft.
+
+| Operation | Initial port | Current behavior |
+| --- | --- | --- |
+| `update_local` during draft recording | Every append dropped history beyond the immediate attention window | The cache retains draft history and gives attention only the visible suffix |
+| `crop` after the window fills | Global history rewound, while local history could be missing tokens | The cache checks whether the old local window can be restored before changing either history |
+| `crop(0)` after draft acceptance | Local history had already been trimmed | The cache releases recorded history and retains the bounded suffix |
+
+```mermaid
+flowchart TD
+    A["activate_past_recording"] --> B["update_local keeps draft states"]
+    B --> C["Attention reads the visible suffix"]
+    C --> D["crop validates local history"]
+    D --> E{"Enough states to restore both histories?"}
+    E -->|Yes| F["Crop global and local history"]
+    F --> G["Retain only the next local window"]
+    E -->|No| H["Raise before mutating the cache"]
+```
+
+The next decode in `test_cache_rollback_restores_local_history_after_window`
+compares logits with a forward on the accepted tokens.
+
 ## Extension points
 
 - Add a new runtime cache-layer class to `_LAYER_KIND_BY_CLASS` in

@@ -2,17 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent parity and checkpoint-contract tests for iquestloopcoder."""
 
+import hashlib
 import json
 
 import pytest
 import torch
+from safetensors import safe_open
 from safetensors.torch import save_file
 from torch.nn import functional as F
 
 from gptqmodel.models.definitions.iquestloopcoder import (
     IQuestLoopCoderQModel,
     iquestloopcoder_checkpoint_key_for_load,
-    iquestloopcoder_checkpoint_key_for_save,
 )
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.iquestloopcoder import (
@@ -95,6 +96,22 @@ def oracle(model, ids, mask=None, positions=None):
         half = value.shape[-1] // 2
         return value * cos + torch.cat((-value[..., half:], value[..., :half]), -1) * sin
 
+    rows = torch.arange(length)[:, None]
+    cols = torch.arange(length)[None, :]
+    causal = (cols <= rows)[None, None].expand(batch, 1, -1, -1)
+    bias = None
+    if mask is not None:
+        if mask.ndim == 2:
+            causal = causal & mask[:, None, None, :].bool()
+        else:
+            causal = causal & (mask > torch.finfo(mask.dtype).min)
+            bias = mask.double()
+
+    def probabilities(scores, allowed):
+        if bias is not None:
+            scores = scores + bias
+        return scores.masked_fill(~allowed, torch.finfo(torch.float64).min).softmax(-1)
+
     first_keys, first_values = [], []
     for layer in range(config.num_hidden_layers):
         prefix = f"model.layers.{layer}."
@@ -123,13 +140,8 @@ def oracle(model, ids, mask=None, positions=None):
         repeated_value = value.repeat_interleave(
             config.num_attention_heads // config.num_key_value_heads, 1
         )
-        rows = torch.arange(length)[:, None]
-        cols = torch.arange(length)[None, :]
-        allowed = (cols <= rows)[None, None].expand(batch, 1, -1, -1)
-        if mask is not None:
-            allowed = allowed & mask[:, None, None, :].bool()
         scores = (query @ repeated_key.transpose(-1, -2)) / config.head_dim**0.5
-        probs = scores.masked_fill(~allowed, torch.finfo(torch.float64).min).softmax(-1)
+        probs = probabilities(scores, causal)
         context = (probs @ repeated_value).transpose(1, 2).reshape(batch, length, -1)
         hidden = hidden + linear(context, prefix + "self_attn.out")
         hidden = hidden + linear(
@@ -161,19 +173,13 @@ def oracle(model, ids, mask=None, positions=None):
         second_keys.append(key)
         second_values.append(value)
         groups = config.num_attention_heads // config.num_key_value_heads
-        rows = torch.arange(length)[:, None]
-        cols = torch.arange(length)[None, :]
-        causal = (cols <= rows)[None, None].expand(batch, 1, -1, -1)
-        if mask is not None:
-            causal = causal & mask[:, None, None, :].bool()
         local = causal & ((rows - cols) < config.loop_window_size)[None, None]
 
         def attend(k, v, allowed):
             k = k.repeat_interleave(groups, 1)
             v = v.repeat_interleave(groups, 1)
             scores = (query @ k.transpose(-1, -2)) / config.head_dim**0.5
-            probs = scores.masked_fill(~allowed, torch.finfo(torch.float64).min).softmax(-1)
-            return probs @ v
+            return probabilities(scores, allowed) @ v
 
         global_context = attend(first_keys[layer], first_values[layer], causal)
         local_context = attend(key, value, local)
@@ -235,6 +241,11 @@ def test_meta_inventory_matches_released_shapes():
         model = IQuestLoopCoderForCausalLM(config)
     state = model.state_dict()
     assert len(state) == 883
+    # Sorted keys from the pinned release's model.safetensors.index.json.
+    released_keys = "".join(f"{key}\n" for key in sorted(released_state_dict(model)))
+    assert hashlib.sha256(released_keys.encode()).hexdigest() == (
+        "bf0fa1991e28f8eec3181fd09d19dd95d15929ed2257aa616bfe5efa9be5b645"
+    )
     assert tuple(state["model.token_embedding.weight"].shape) == (76800, 5120)
     assert tuple(state["model.layers.0.self_attn.k.weight"].shape) == (1024, 5120)
     assert tuple(state["model.layers.79.self_attn.query_gate.weight"].shape) == (40, 128)
@@ -291,6 +302,124 @@ def test_padded_batch_respects_padding_and_positions():
     torch.testing.assert_close(actual.double(), expected, atol=2e-4, rtol=2e-4)
 
 
+@pytest.mark.parametrize("runtime", ["eager", "sdpa", "standalone"])
+def test_prepared_mask_preserves_local_window_and_attention_bias(runtime):
+    model = tiny_model(attn_implementation="eager" if runtime == "standalone" else runtime)
+    decoder = model
+    if runtime == "standalone":
+        config = model.config.to_dict()
+        decoder = decoder_class(config)(config).eval()
+        decoder.load_state_dict(model.state_dict(), strict=True)
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9, 3, 2]])
+    positions = torch.arange(ids.size(1))
+    blocked = (positions[None, :] > positions[:, None]) | (positions[None, :] == 1)
+    bias = (-0.25 * positions).expand(ids.size(1), -1)
+    mask = bias.masked_fill(blocked, torch.finfo(bias.dtype).min)[None, None]
+    with torch.inference_mode():
+        expected = oracle(model, ids, mask=mask)
+        prefix = decoder(ids[:, :5], attention_mask=mask[..., :5, :5], use_cache=True)
+        suffix = decoder(ids[:, 5:], attention_mask=mask[..., 5:, :], cache=prefix.cache, use_cache=True)
+    torch.testing.assert_close(prefix.logits.double(), expected[:, :5], atol=2e-6, rtol=2e-6)
+    torch.testing.assert_close(suffix.logits.double(), expected[:, 5:], atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.parametrize("runtime", ["eager", "sdpa", "standalone"])
+def test_prepared_mask_handles_fully_masked_left_padding(runtime):
+    model = tiny_model(attn_implementation="eager" if runtime == "standalone" else runtime)
+    decoder = model
+    if runtime == "standalone":
+        config = model.config.to_dict()
+        decoder = decoder_class(config)(config).eval()
+        decoder.load_state_dict(model.state_dict(), strict=True)
+    ids = torch.tensor([[0, 0, 4, 5, 6, 7]])
+    positions = torch.arange(ids.size(-1))
+    allowed = (positions >= 2) & (positions[None, :] <= positions[:, None])
+    full_mask = torch.zeros((1, 1, *allowed.shape)).masked_fill(~allowed, float("-inf"))
+    padding = ids.ne(0)
+    with torch.inference_mode():
+        reference = decoder(ids, attention_mask=padding, use_cache=False).logits
+        actual = decoder(ids, attention_mask=full_mask, use_cache=False).logits
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual[:, 2:], reference[:, 2:], atol=2e-6, rtol=2e-6)
+
+
+def test_cache_rollback_restores_local_history_after_window():
+    model = tiny_model()
+    prefix = torch.tensor([[4, 5, 6, 7, 8, 9]])
+    draft = torch.tensor([[12, 13, 14]])
+    next_token = torch.tensor([[11]])
+    with torch.inference_mode():
+        expected = model(torch.cat((prefix, next_token), dim=-1), use_cache=False).logits[:, -1:]
+        cache = model(prefix, use_cache=True).cache
+        with pytest.raises(RuntimeError, match="discarded local history"):
+            cache.crop(-1)
+        assert cache.get_seq_length() == prefix.size(1)
+        cache.activate_past_recording()
+        model(draft, cache=cache, use_cache=True)
+        cache.crop(-draft.size(1))
+        assert cache.get_seq_length() == prefix.size(1)
+        for layer_idx in range(model.config.num_hidden_layers):
+            key, value = cache.local_key_value(layer_idx, 1)
+            assert key.size(-2) == model.config.loop_window_size - 1
+            assert key.untyped_storage().nbytes() == key.numel() * key.element_size()
+            assert value.untyped_storage().nbytes() == value.numel() * value.element_size()
+        actual = model(next_token, cache=cache, use_cache=True).logits
+    torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-6)
+
+
+@pytest.mark.parametrize("use_reentrant", [False, True])
+def test_activation_checkpointing_matches_normal_forward_and_gradients(use_reentrant):
+    model = tiny_model().train()
+    checkpointed = tiny_model().train()
+    checkpointed.gradient_checkpointing_enable({"use_reentrant": use_reentrant})
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9]])
+    expected = model(ids, labels=ids, use_cache=False)
+    actual = checkpointed(ids, labels=ids, use_cache=False)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    expected.loss.backward()
+    actual.loss.backward()
+    for (name, weight), (_, other) in zip(model.named_parameters(), checkpointed.named_parameters(), strict=True):
+        assert weight.grad is not None, name
+        torch.testing.assert_close(other.grad, weight.grad, msg=name)
+
+
+@pytest.mark.parametrize("num_beams", [1, 3])
+def test_generate_cached_matches_cacheless_after_local_window(num_beams):
+    model = tiny_model()
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9]])
+    options = {"max_new_tokens": 4, "num_beams": num_beams, "eos_token_id": None}
+    reference = model.generate(ids, use_cache=False, **options)
+    actual = model.generate(ids, use_cache=True, **options)
+    assert actual.shape[-1] == ids.shape[-1] + 4
+    assert torch.equal(actual, reference)
+
+
+def test_query_gate_initializes_only_missing_checkpoint_slots(tmp_path):
+    model = tiny_model()
+    saved = model.state_dict()
+    prefix = "model.layers.0.self_attn.query_gate."
+    weight = saved.pop(prefix + "weight")
+    assert not torch.equal(weight, torch.zeros_like(weight))
+    model.config.save_pretrained(tmp_path)
+    save_file(saved, tmp_path / "model.safetensors")
+    loaded = IQuestLoopCoderQModel.loader.from_pretrained(tmp_path, dtype=torch.float32)
+    gate = loaded.model.layers[0].self_attn.query_gate
+    torch.testing.assert_close(gate.weight, torch.zeros_like(gate.weight), atol=0, rtol=0)
+    torch.testing.assert_close(gate.bias, saved[prefix + "bias"], atol=0, rtol=0)
+
+
+def test_eager_attentions_are_recorded_for_both_passes():
+    model = tiny_model(attn_implementation="eager")
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9]])
+    with torch.inference_mode():
+        step = model(ids[:, :-1], use_cache=True)
+        result = model(ids[:, -1:], cache=step.cache, use_cache=True, output_attentions=True)
+    assert len(result.attentions) == 2 * model.config.num_hidden_layers
+    for weights in result.attentions:
+        assert weights.shape == (1, model.config.num_attention_heads, 1, ids.size(1))
+        torch.testing.assert_close(weights.sum(-1), torch.ones_like(weights[..., 0]))
+
+
 def test_query_gate_is_per_head_and_only_affects_second_pass():
     model = tiny_model()
     ids = torch.tensor([[4, 5, 6, 7, 8, 9]])
@@ -306,24 +435,62 @@ def test_query_gate_is_per_head_and_only_affects_second_pass():
     assert not torch.allclose(baseline.logits, updated.logits)
 
 
-def test_checkpoint_mapping_both_directions():
+def released_state_dict(model):
+    """Describe the checkpoint's source keys independently of the load mapping."""
+    state = model.state_dict()
     released = {
-        "model.embed_tokens.weight": "model.token_embedding.weight",
-        "model.layers.7.self_attn.q_proj.weight": "model.layers.7.self_attn.q.weight",
-        "model.layers.7.self_attn.k_proj.weight": "model.layers.7.self_attn.k.weight",
-        "model.layers.7.self_attn.v_proj.weight": "model.layers.7.self_attn.v.weight",
-        "model.layers.7.self_attn.o_proj.weight": "model.layers.7.self_attn.out.weight",
-        "model.layers.7.mlp.gate_proj.weight": "model.layers.7.mlp.gate.weight",
-        "model.layers.7.mlp.up_proj.weight": "model.layers.7.mlp.up.weight",
-        "model.layers.7.mlp.down_proj.weight": "model.layers.7.mlp.down.weight",
-        "model.gate_projections.7.weight": "model.layers.7.self_attn.query_gate.weight",
-        "model.gate_projections.7.bias": "model.layers.7.self_attn.query_gate.bias",
-        "model.norm.weight": "model.norm.weight",
-        "lm_head.weight": "lm_head.weight",
+        "model.embed_tokens.weight": state["model.token_embedding.weight"],
+        "model.norm.weight": state["model.norm.weight"],
+        "lm_head.weight": state["lm_head.weight"],
     }
-    for source, target in released.items():
-        assert iquestloopcoder_checkpoint_key_for_load(source) == target
-        assert iquestloopcoder_checkpoint_key_for_save(target) == source
+    projections = (
+        ("self_attn.q_proj", "self_attn.q"),
+        ("self_attn.k_proj", "self_attn.k"),
+        ("self_attn.v_proj", "self_attn.v"),
+        ("self_attn.o_proj", "self_attn.out"),
+        ("mlp.gate_proj", "mlp.gate"),
+        ("mlp.up_proj", "mlp.up"),
+        ("mlp.down_proj", "mlp.down"),
+        ("input_layernorm", "input_layernorm"),
+        ("post_attention_layernorm", "post_attention_layernorm"),
+    )
+    for index in range(model.config.num_hidden_layers):
+        layer_prefix = f"model.layers.{index}."
+        gate_prefix = f"model.gate_projections.{index}."
+        for source, runtime in projections:
+            released[f"{layer_prefix}{source}.weight"] = state[f"{layer_prefix}{runtime}.weight"]
+        for leaf in ("weight", "bias"):
+            released[gate_prefix + leaf] = state[layer_prefix + "self_attn.query_gate." + leaf]
+    return released
+
+
+def test_checkpoint_mapping_accepts_released_and_canonical_paths():
+    model = tiny_model()
+    targets = model.state_dict()
+    for source, value in released_state_dict(model).items():
+        target = iquestloopcoder_checkpoint_key_for_load(source)
+        torch.testing.assert_close(targets[target], value, atol=0, rtol=0)
+        assert iquestloopcoder_checkpoint_key_for_load(target) == target
+
+
+def test_module_node_identity_survives_embedding_replacement():
+    model = tiny_model()
+    q = model.model.layers[0].self_attn.q
+    assert (q.node_name, q.node_path) == ("q", ".text.layer.0.attention.q")
+    old_embedding = model.get_input_embeddings()
+    expected_keys = set(model.state_dict())
+    replacement = torch.nn.Embedding(model.config.vocab_size, model.config.hidden_size)
+    model.set_input_embeddings(replacement)
+    assert model.get_input_embeddings() is replacement
+    assert model.model.token_embedding is replacement
+    assert set(model.state_dict()) == expected_keys
+    assert (replacement.node_name, replacement.node_path) == ("token_embedding", ".text.token_embedding")
+    assert replacement.node_path == old_embedding.node_path
+    ids = torch.tensor([[3, 4, 5]])
+    with torch.inference_mode():
+        expected = model(inputs_embeds=replacement(ids), use_cache=False).logits
+        actual = model(ids, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
 def test_definition_owns_loader_without_checkpoint_python():
@@ -345,10 +512,7 @@ def test_loader_reads_released_checkpoint_names_without_checkpoint_python(tmp_pa
     config["architectures"] = ["IQuestLoopCoderForCausalLM"]
     config["model_type"] = "iquestloopcoder"
     (tmp_path / "config.json").write_text(json.dumps(config))
-    released = {
-        iquestloopcoder_checkpoint_key_for_save(name): tensor.detach().clone()
-        for name, tensor in model.state_dict().items()
-    }
+    released = released_state_dict(model)
     assert "model.gate_projections.0.weight" in released
     assert "model.layers.0.self_attn.q_proj.weight" in released
     save_file(released, tmp_path / "model.safetensors")
@@ -373,10 +537,7 @@ def test_lazy_loader_materializes_released_query_gate_weights(tmp_path):
     config["architectures"] = ["IQuestLoopCoderForCausalLM"]
     config["model_type"] = "iquestloopcoder"
     (source / "config.json").write_text(json.dumps(config))
-    released = {
-        iquestloopcoder_checkpoint_key_for_save(name): tensor.detach().clone()
-        for name, tensor in model.state_dict().items()
-    }
+    released = released_state_dict(model)
     save_file(released, source / "model.safetensors")
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(
@@ -412,16 +573,17 @@ def test_lazy_loader_materializes_released_query_gate_weights(tmp_path):
         backend=BACKEND.TORCH,
     )
     gate = wrapper.model.model.layers[0].self_attn.query_gate
-    assert gate.weight.device.type != "meta"
-    assert gate.bias.device.type != "meta"
+    torch.testing.assert_close(gate.weight, released["model.gate_projections.0.weight"], atol=0, rtol=0)
+    torch.testing.assert_close(gate.bias, released["model.gate_projections.0.bias"], atol=0, rtol=0)
     wrapper.model.to("cpu")
     with torch.inference_mode():
         logits = wrapper.model(ids, use_cache=False).logits
     assert torch.isfinite(logits).all()
 
 
-def test_standalone_matches_integrated_and_uses_custom_cache():
-    model = tiny_model()
+@pytest.mark.parametrize("loop_num", [1, 2])
+def test_standalone_matches_integrated_and_uses_custom_cache(loop_num):
+    model = tiny_model(loop_num=loop_num)
     config = model.config.to_dict()
     config["model_type"] = "iquestloopcoder"
     standalone = decoder_class(config)(config).eval()
@@ -460,6 +622,42 @@ def test_calibration_visits_every_physical_layer_on_both_passes():
     assert calibration_plan("iquestloopcoder") is not None
 
 
+@pytest.mark.parametrize("loop_num", [1, 2])
+def test_standalone_calibrated_export_accepts_released_weights_and_writes_canonical_keys(tmp_path, loop_num):
+    from gptqmodel_torch import load_checkpoint
+    from gptqmodel_torch.checkpoint import quantize_checkpoint
+
+    model = tiny_model(loop_num=loop_num)
+    source = tmp_path / "released"
+    model.config.save_pretrained(source)
+    released = released_state_dict(model)
+    save_file(released, source / "model.safetensors")
+    target = quantize_checkpoint(
+        source,
+        tmp_path / "packed",
+        group_size=16,
+        checkpoint_format="gptq_v2",
+        calibration_data=[[4, 5, 6, 7, 8, 9, 3], [6, 2, 5, 8, 4]],
+    )
+    quant_config = json.loads((target / "quantize_config.json").read_text())
+    assert quant_config["true_sequential"] == (loop_num == 1)
+    with safe_open(target / "model.safetensors", framework="pt") as checkpoint:
+        keys = set(checkpoint.keys())
+        assert len([key for key in keys if key.endswith(".qweight")]) == 14
+        assert "model.layers.0.self_attn.q.qweight" in keys
+        assert "model.layers.0.self_attn.q_proj.qweight" not in keys
+        torch.testing.assert_close(
+            checkpoint.get_tensor("model.layers.1.self_attn.query_gate.weight"),
+            released["model.gate_projections.1.weight"],
+            atol=0,
+            rtol=0,
+        )
+    decoder = load_checkpoint(target, device="cpu", dtype=torch.float32).eval()
+    with torch.inference_mode():
+        logits = decoder(torch.tensor([[4, 5, 6, 7, 8, 9]])).logits
+    assert torch.isfinite(logits).all()
+
+
 def test_looped_capture_records_both_invocations_per_layer():
     from gptqmodel.models.definitions.iquestloopcoder import IQuestLoopCoderQModel
     from gptqmodel.quantization import QuantizeConfig
@@ -480,13 +678,16 @@ def test_looped_capture_records_both_invocations_per_layer():
     assert "replay_global_key_value" in cache.layer_input_kwargs[1]
 
 
-def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path):
+@pytest.mark.parametrize("method", ["awq", "gptq"])
+def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path, method):
     from tokenizers import Tokenizer, models
     from transformers import PreTrainedTokenizerFast
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-    from gptqmodel.quantization import QuantizeConfig
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel.quantization import AWQConfig, QuantizeConfig
+    from gptqmodel_torch import load_checkpoint
 
     source = tmp_path / "source"
     source.mkdir()
@@ -509,14 +710,14 @@ def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path)
     }
     (source / "tokenizer_config.json").write_text(json.dumps(tokenizer_config))
 
-    wrapper = GPTQModel.load(
-        str(source),
-        quantize_config=QuantizeConfig(
-            bits=4, group_size=16, offload_to_disk_path=str(tmp_path / "offload")
-        ),
-        backend=BACKEND.TORCH,
-        dtype=torch.float16,
-    )
+    options = {"bits": 4, "group_size": 16, "device": "cpu", "offload_to_disk_path": str(tmp_path / "offload")}
+    if method == "awq":
+        qconfig = AWQConfig(**options, sym=False, fallback=None)
+        packed_type = AwqTorchLinear
+    else:
+        qconfig = QuantizeConfig(**options)
+        packed_type = TorchLinear
+    wrapper = GPTQModel.load(str(source), quantize_config=qconfig, backend=BACKEND.TORCH, dtype=torch.float16)
     wrapper.quantize(
         CalibrationConfig(
             dataset=[
@@ -539,9 +740,11 @@ def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path)
     }
     assert {
         name for name, module in wrapper.model.named_modules()
-        if isinstance(module, TorchLinear)
+        if isinstance(module, packed_type)
     } == expected
-    for layer in wrapper.model.model.layers:
+    for index, layer in enumerate(wrapper.model.model.layers):
+        assert layer.self_attn.q.node_name == "q"
+        assert layer.self_attn.q.node_path == f".text.layer.{index}.attention.q"
         assert type(layer.self_attn.query_gate).__name__ == "QueryGate"
         assert not isinstance(layer.self_attn.query_gate, torch.nn.Linear)
         assert not isinstance(layer.input_layernorm, torch.nn.Linear)
@@ -552,7 +755,20 @@ def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path)
         reference = wrapper.model(ids, use_cache=False).logits
     saved = tmp_path / "saved"
     wrapper.save(str(saved))
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, dtype=torch.float16)
+    with safe_open(saved / "model.safetensors", framework="pt") as checkpoint:
+        keys = set(checkpoint.keys())
+        assert {key for key in keys if key.endswith(".qweight")} == {
+            f"{name}.qweight" for name in expected
+        }
+        assert "model.token_embedding.weight" in keys
+        assert "model.gate_projections.0.weight" not in keys
+        for index, layer in enumerate(model.model.layers):
+            key = f"model.layers.{index}.self_attn.query_gate.weight"
+            torch.testing.assert_close(checkpoint.get_tensor(key), layer.self_attn.query_gate.weight, atol=0, rtol=0)
+    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu")
+    standalone = load_checkpoint(saved, dtype=torch.float16)
     with torch.inference_mode():
         actual = reloaded.model(ids, use_cache=False).logits
+        portable = standalone(ids).logits
     torch.testing.assert_close(actual, reference, atol=0, rtol=0)
+    torch.testing.assert_close(portable, reference, atol=2e-3, rtol=2e-3)
