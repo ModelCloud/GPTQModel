@@ -536,6 +536,12 @@ requirement.
 
 ## PLaMo 3 rotary placement
 
+GPT-QModel provides Apache-2.0 compatibility code for PLaMo 3.
+PFN's model code, tokenizer and weights have separate terms under the
+[PLaMo Community License Agreement](https://plamo.preferredai.jp/info/plamo-community-license-en).
+See the [port notice](../gptqmodel/models/ports/plamo3/NOTICE) for the
+reference revisions and the provenance of the test outputs.
+
 `Plamo3Model.forward` prepares a rotary table for each active attention
 pattern. A cached forward uses the visible key length from
 `cache.get_mask_sizes`. A sliding layer sees the retained window and the

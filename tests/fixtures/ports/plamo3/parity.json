@@ -1,4 +1,5 @@
 {
+ "provenance": "PLaMo 3 reference outputs from pfnet/plamo-3-translate-0.8b@81cf269eda669a128657aae7337fe6518eda772a with deterministic test weights. Models trained on these outputs are subject to the PLaMo Community License Agreement, Article 5 (https://plamo.preferredai.jp/info/plamo-community-license-en).",
  "config": {
   "hidden_size": 64,
   "num_hidden_layers": 4,
