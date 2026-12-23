@@ -125,7 +125,8 @@ state. Other kernel selection and unsupported-device errors are unchanged.
 
 `QQQTorchLinear` keeps the packed INT4 operands and the fused W4A8 GEMM under
 `torch.compile`. Before this change, `_can_use_gpu_qqq_gemm()` rejected every
-compiled call, so `forward()` fell through to `_int8_weight_for_forward()` and
+compiled call (`qqq.py:1199`), so `forward()` fell through to
+`_int8_weight_for_forward()` (`qqq.py:1335`) and
 materialised a full INT8 plane (plus an FP32 intermediate for grouped scales)
 on every compiled forward.
 
@@ -162,6 +163,13 @@ event query, which is not Dynamo-traceable on every backend.
 | Resources | Packed cache is 4 bits per weight; no INT8 or FP32 weight expansion is retained or materialized per compiled forward |
 | Runtime contract | `SUPPORTS_COMPILE = True`, `SUPPORTS_GRAPH_CAPTURE = False`; compiled path assumes the packed cache is visible on the executing stream |
 | Selectability | `BACKEND.QQQ_TORCH` selects the portable kernel; the family gate chooses fused versus Torch fallback |
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Compiled fused gate (`qqq.py:1199`) | Disabled while Dynamo traced | Same family/dtype gate as eager |
+| Packed GPU operands (`qqq.py:1167`) | Eager-only locked `data_ptr`-keyed cache | Compiled graph reuses a published cache or builds the packed INT4 layout inside the graph once |
+| Activation quantizer (`qqq.py:835`) | Compiled trace skipped Triton | Triton quantizer is Dynamo-traceable and runs on both paths |
+| Cross-stream wait (`qqq.py:1097`) | Host-side event query on every forward | Eager keeps the event wait; compiled graphs skip host event queries |
 
 The compiled-vs-eager scratch regression is
 `tests/kernels/test_qqq_torch_gpu_gemm.py::test_compiled_forward_keeps_the_fused_packed_path`.
