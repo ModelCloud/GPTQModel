@@ -834,8 +834,7 @@ class QQQLinear(GroupedQuantLinear):
     # activation int8 quantization
     def dynamic_quant(self, x: torch.Tensor):
         if (x.device.type == "cuda" and x.is_contiguous() and 0 < x.shape[-1] <= 32768
-                and x.dtype in QQQ_ACTIVATION_DTYPES
-                and not dynamo_is_compiling()):
+                and x.dtype in QQQ_ACTIVATION_DTYPES):
             quantizer = _qqq_gpu_quantizer()
             if quantizer is not None:
                 return quantizer(x)
@@ -1121,16 +1120,69 @@ class QQQTorchLinear(QQQLinear):
 
     @torch.inference_mode(False)
     @torch.no_grad()
-    def _gpu_packed_weight(self):
-        """Build (or return) the packed logical INT4 layout for the fused GEMM.
+    def _build_gpu_packed_weight(self):
+        """Build the packed logical INT4 layout for the fused GEMM.
 
         ``packed[k // 8, n]`` stores the code for ``k = 8 * (k // 8) + lane``
         in nibble ``lane``.  This is the checkpoint's 4-bits-per-weight
         storage in a decode-friendly order, not an INT8 or FP32 expansion, and
-        the scales are the checkpoint scales unpermuted once.  The layout is
-        keyed on the live tensors so a load, move, repack or in-place rewrite
-        rebuilds it.
+        the scales are the checkpoint scales unpermuted once.
+
+        The arithmetic is deliberately limited to reshape, shift and gather
+        so Dynamo can trace it when ``torch.compile`` builds the cache.
         """
+
+        codes = self._unpack_weight_codes()
+        in_features, out_features = codes.shape
+        packed = torch.zeros(
+            (in_features // 8, out_features),
+            dtype=torch.int32,
+            device=codes.device,
+        )
+        for lane in range(8):
+            packed.bitwise_or_(
+                codes[lane::8].to(torch.int32) << (4 * lane)
+            )
+        if self.group_size == self.in_features:
+            s_group = torch.empty(
+                0, dtype=self.s_group.dtype, device=codes.device
+            )
+        else:
+            s_group = self._unpermute_scales(
+                self._checkpoint_scale("s_group"), self._scale_perm_i
+            ).contiguous()
+        s_channel = (
+            self._unpermute_scales(
+                self._checkpoint_scale("s_channel"),
+                self._scale_perm_single_i,
+            )
+            .to(torch.float32)
+            .reshape(-1)
+            .contiguous()
+        )
+        return packed, s_group, s_channel
+
+    @torch.inference_mode(False)
+    @torch.no_grad()
+    def _gpu_packed_weight(self):
+        """Return the packed INT4 operands for the fused GEMM.
+
+        The layout is keyed on the live tensors in eager mode so a load, move,
+        repack or in-place rewrite rebuilds it.  A compiled graph cannot take
+        the host transform lock or compare ``data_ptr`` cache keys (Dynamo
+        treats pointer comparisons as data-dependent), so it uses the
+        published cache when a warmup built it and otherwise builds the
+        packed operands inside the graph once and publishes them for later
+        calls.
+        """
+
+        if dynamo_is_compiling():
+            cached = getattr(self, "_torch_gpu_packed_cache", None)
+            if cached is not None:
+                return cached
+            cached = self._build_gpu_packed_weight()
+            self._torch_gpu_packed_cache = cached
+            return cached
 
         with self._cpu_transform_lock:
             key = self._gpu_weight_state_key()
@@ -1138,35 +1190,7 @@ class QQQTorchLinear(QQQLinear):
             if cached is not None and self._torch_gpu_packed_key == key:
                 return cached
 
-            codes = self._unpack_weight_codes()
-            in_features, out_features = codes.shape
-            packed = torch.zeros(
-                (in_features // 8, out_features),
-                dtype=torch.int32,
-                device=codes.device,
-            )
-            for lane in range(8):
-                packed.bitwise_or_(
-                    codes[lane::8].to(torch.int32) << (4 * lane)
-                )
-            if self.group_size == self.in_features:
-                s_group = torch.empty(
-                    0, dtype=self.s_group.dtype, device=codes.device
-                )
-            else:
-                s_group = self._unpermute_scales(
-                    self._checkpoint_scale("s_group"), self._scale_perm_i
-                ).contiguous()
-            s_channel = (
-                self._unpermute_scales(
-                    self._checkpoint_scale("s_channel"),
-                    self._scale_perm_single_i,
-                )
-                .to(torch.float32)
-                .reshape(-1)
-                .contiguous()
-            )
-            cached = (packed, s_group, s_channel)
+            cached = self._build_gpu_packed_weight()
             self._torch_gpu_packed_cache = cached
             self._torch_gpu_packed_key = key
             self._publish_gpu_packed_weight(cached)
@@ -1182,15 +1206,14 @@ class QQQTorchLinear(QQQLinear):
 
         The kernel is enabled on the measured tuning families (Ada/Blackwell
         CUDA and RDNA4 ROCm).  Other families keep the portable Torch path
-        until their launch is measured.  Compilation keeps the traceable Torch
-        path because the Triton launch is not a Dynamo-traced op.
+        until their launch is measured.  Compilation keeps the same fused
+        launch: the Triton kernel is Dynamo-traceable, and the packed operands
+        are built inside the graph when no warmup published them.
         """
 
         if activation.device.type != "cuda":
             return False
         if activation.dtype not in (torch.float16, torch.bfloat16):
-            return False
-        if dynamo_is_compiling():
             return False
         if _qqq_gpu_gemm() is None:
             return False
@@ -1233,7 +1256,10 @@ class QQQTorchLinear(QQQLinear):
         out_dtype: torch.dtype,
     ) -> torch.Tensor:
         packed, s_group, s_channel = self._gpu_packed_weight()
-        self._wait_for_gpu_packed_weight(quant_a.device)
+        if not dynamo_is_compiling():
+            # A compiled graph builds or reuses the packed operands on its own
+            # stream; host-side event queries are not Dynamo-traceable.
+            self._wait_for_gpu_packed_weight(quant_a.device)
         out = torch.empty(
             (quant_a.shape[0], self.out_features),
             dtype=out_dtype,

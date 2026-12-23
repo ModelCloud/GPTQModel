@@ -120,3 +120,48 @@ flowchart TD
 If a class switch targets a module without the target's constructor-only cache,
 the rehome path now initializes only that cache and keeps the existing packed
 state. Other kernel selection and unsupported-device errors are unchanged.
+
+## Compiled portable forward
+
+`QQQTorchLinear` keeps the packed INT4 operands and the fused W4A8 GEMM under
+`torch.compile`. Before this change, `_can_use_gpu_qqq_gemm()` rejected every
+compiled call, so `forward()` fell through to `_int8_weight_for_forward()` and
+materialised a full INT8 plane (plus an FP32 intermediate for grouped scales)
+on every compiled forward.
+
+```mermaid
+flowchart TD
+    A["QQQTorchLinear.forward"] --> B{"fused GPU gate"}
+    B -->|"yes"| C["_gpu_packed_weight()"]
+    C -->|"eager"| D["locked cache build with data_ptr key"]
+    C -->|"compiled"| E["published cache, or build packed INT4 inside graph"]
+    D --> F["_gpu_qqq_forward"]
+    E --> F
+    B -->|"no"| G["_int8_weight_for_forward()"]
+    G --> H["portable Torch fallback"]
+    F --> I["fused Triton W4A8 GEMM"]
+    H --> J["output"]
+    I --> J
+```
+
+The compiled graph uses the same family gate and the same packed operands as
+eager execution. `dynamic_quant()` also keeps the Triton activation quantizer
+under Dynamo, so compiled and eager layer outputs are bit-identical. Eager
+calls retain the cross-stream event wait; compiled graphs skip the host-side
+event query, which is not Dynamo-traceable on every backend.
+
+| Field | Contract |
+| --- | --- |
+| Operation | Quantize the activation row, run the fused INT8 x INT4 W4A8 GEMM, apply FP32 activation/channel/group scales and bias, cast once to the activation dtype |
+| Regimes | Decode and prefill; `M >= 1`, `N` and `K` divisible by 64, `K <= INT8_INT32_MAX_REDUCTION` |
+| Dispatch domain | CUDA-family device with `ada`, `blackwell` or `rdna4` tuning family; FP16/BF16 activations; group size 128 or per-channel; Triton GEMM available; eager and compiled both take the fused path |
+| Layouts | Checkpoint `B` stays packed INT32; the runtime cache stores the same 4 bits per weight as packed INT32 words plus unpermuted FP16 group and FP32 channel scales |
+| Numerics | INT32 accumulation, FP32 scale epilogue with overflow-safe reassociation, one cast to the activation dtype; bounded by 2e-3 against an independent integer oracle |
+| Determinism | Fixed K-block reduction order and no atomics; repeated calls are bitwise identical |
+| Arch coverage | Run on Ada CUDA and RDNA4 ROCm; Blackwell uses the same CUDA tile profile but was not run for this change |
+| Resources | Packed cache is 4 bits per weight; no INT8 or FP32 weight expansion is retained or materialized per compiled forward |
+| Runtime contract | `SUPPORTS_COMPILE = True`, `SUPPORTS_GRAPH_CAPTURE = False`; compiled path assumes the packed cache is visible on the executing stream |
+| Selectability | `BACKEND.QQQ_TORCH` selects the portable kernel; the family gate chooses fused versus Torch fallback |
+
+The compiled-vs-eager scratch regression is
+`tests/kernels/test_qqq_torch_gpu_gemm.py::test_compiled_forward_keeps_the_fused_packed_path`.

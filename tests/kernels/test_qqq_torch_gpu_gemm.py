@@ -143,6 +143,42 @@ def _oracle(
     return result.to(device=x.device, dtype=dtype)
 
 
+def _fp32_epilogue_oracle(
+    module: qqq_module.QQQTorchLinear,
+    codes: torch.Tensor,
+    raw_group_scales: torch.Tensor | None,
+    s_extra: torch.Tensor,
+    x: torch.Tensor,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Independent integer GEMM followed by the documented FP32 epilogue."""
+
+    activation, activation_scale = qqq_activation_quantize(x.reshape(-1, x.shape[-1]).float())
+    if raw_group_scales is None:
+        weights = codes.long() * 16
+        channel_scale = s_extra.float() / 16.0
+    else:
+        group_size = module.group_size
+        normalised = (raw_group_scales / s_extra.double()[None, :]).to(torch.float16)
+        centred = (codes.double() - 8.0).reshape(-1, group_size, module.out_features)
+        weights = (
+            torch.round(centred * normalised.double()[:, None, :])
+            .reshape_as(centred)
+            .clamp(-128, 127)
+            .reshape(module.in_features, module.out_features)
+            .long()
+        )
+        channel_scale = s_extra.float()
+    accum = torch.matmul(activation.cpu().long(), weights.cpu()).float()
+    s1 = activation_scale.cpu().float()
+    scaled = (accum * s1) * channel_scale.cpu()
+    alternate = (accum * channel_scale.cpu()) * s1
+    result = torch.where(torch.isfinite(scaled), scaled, alternate)
+    if module.bias is not None:
+        result = result + module.bias.cpu().float()
+    return result.to(device=x.device, dtype=dtype)
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("group_size", [GROUP_SIZE, -1])
 @pytest.mark.parametrize("rows", [1, 16, 17])
@@ -301,6 +337,51 @@ def test_portable_torch_path_remains_the_control(monkeypatch):
 
     assert module._torch_gpu_packed_cache is None
     assert actual.dtype is torch.float16
+    torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize(
+    ("group_size", "warm", "bias"),
+    [
+        pytest.param(GROUP_SIZE, True, False, id="grouped-warm"),
+        pytest.param(-1, False, True, id="per-channel-cold-bias"),
+    ],
+)
+def test_compiled_forward_keeps_the_fused_packed_path(group_size, warm, bias):
+    """``torch.compile`` must not expand the full INT8 weight plane.
+
+    Before the compiled dispatch fix, ``dynamo_is_compiling`` disabled the
+    fused W4A8 GEMM and the fallback materialised an INT8 plane plus an FP32
+    intermediate on every call.  At 2048 x 2048 the expanded plane is 4 MiB
+    and the grouped FP32 intermediate is 16 MiB; the packed INT4 layout is
+    only 2 MiB, so a bounded compiled forward stays well below the expansion.
+    """
+
+    _require_fused_family()
+    dtype = torch.bfloat16
+    size = 2048
+    module, codes, raw_scales, s_extra = _build(
+        group_size, dtype, bias=bias, in_features=size, out_features=size
+    )
+    x = torch.randn(16, size, device="cuda", dtype=dtype)
+    expected = _fp32_epilogue_oracle(module, codes, raw_scales, s_extra, x, dtype)
+
+    with torch.inference_mode():
+        if warm:
+            module(x)
+        compiled = torch.compile(module.forward, fullgraph=True, backend="inductor")
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        base = torch.cuda.memory_allocated()
+        actual = compiled(x)
+        torch.cuda.synchronize()
+        transient_peak = torch.cuda.max_memory_allocated() - base
+
+    # The full INT8 plane is 4 MiB and the grouped FP32 intermediate is 16 MiB.
+    assert transient_peak < 8 * 1024 * 1024, (
+        f"compiled forward allocated {transient_peak} transient bytes"
+    )
+    assert actual.dtype is dtype
     torch.testing.assert_close(actual, expected, rtol=2e-3, atol=2e-3)
 
 
