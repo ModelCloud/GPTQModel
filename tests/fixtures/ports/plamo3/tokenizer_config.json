@@ -1,0 +1,59 @@
+{
+  "add_bos_token": true,
+  "add_eos_token": false,
+  "added_tokens_decoder": {
+    "0": {
+      "content": "<|plamo:unk|>",
+      "lstrip": false,
+      "normalized": false,
+      "rstrip": false,
+      "single_word": false,
+      "special": true
+    },
+    "1": {
+      "content": "<|plamo:bos|>",
+      "lstrip": false,
+      "normalized": false,
+      "rstrip": false,
+      "single_word": false,
+      "special": true
+    },
+    "2": {
+      "content": "<|plamo:eos|>",
+      "lstrip": false,
+      "normalized": false,
+      "rstrip": false,
+      "single_word": false,
+      "special": true
+    },
+    "3": {
+      "content": "<|plamo:pad|>",
+      "lstrip": false,
+      "normalized": false,
+      "rstrip": false,
+      "single_word": false,
+      "special": true
+    },
+    "4": {
+      "content": "<|plamo:tag|>",
+      "lstrip": false,
+      "normalized": false,
+      "rstrip": false,
+      "single_word": false,
+      "special": true
+    }
+  },
+  "bos_token": "<|plamo:bos|>",
+  "eos_token": "<|plamo:bos|>",
+  "pad_token": "<|plamo:pad|>",
+  "unk_token": "<|plamo:unk|>",
+  "additional_special_tokens": [
+    "<|plamo:tag|>"
+  ],
+  "break_around_consecutive_spaces_threshold": 2,
+  "break_around_repeated_chars_threshold": 4,
+  "clean_up_tokenization_spaces": false,
+  "model_max_length": 4096,
+  "padding_side": "left",
+  "tokenizer_class": "Plamo3Tokenizer"
+}

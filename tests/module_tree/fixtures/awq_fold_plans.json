@@ -2691,6 +2691,15 @@
       }
     }
   },
+  "plamo3": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "plbart": {
     "default": {
       "spec": {"overrides": {"architectures": ["PLBartForCausalLM"]}},

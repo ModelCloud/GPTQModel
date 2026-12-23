@@ -1,0 +1,454 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""PLaMo 3 local port: config, equations, cache, tokenizer and release mapping."""
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import torch
+from torch.nn import functional as F
+
+from gptqmodel.models.definitions.plamo3 import Plamo3QModel
+from gptqmodel.models.local import LocalModelLoader
+from gptqmodel.models.ports.plamo3.configuration_plamo3 import Plamo3Config
+from gptqmodel.models.ports.plamo3.modeling_plamo3 import Plamo3ForCausalLM
+from gptqmodel.models.ports.plamo3.tokenization_plamo3 import Plamo3Tokenizer
+from tests.port_assets import read_port_asset, read_port_json
+
+
+PORT = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports" / "plamo3"
+PORT_FIXTURES = Path(__file__).resolve().parent / "fixtures/ports/plamo3"
+
+
+@pytest.fixture(autouse=True)
+def bounded_torch_threads():
+    previous = torch.get_num_threads()
+    torch.set_num_threads(1)
+    yield
+    torch.set_num_threads(previous)
+
+
+def tiny_config(**kwargs):
+    values = {
+        "vocab_size": 32,
+        "hidden_size": 64,
+        "intermediate_size": 96,
+        "num_hidden_layers": 4,
+        "num_attention_heads": 4,
+        "num_key_value_heads": 2,
+        "head_dim": 64,
+        "max_position_embeddings": 64,
+        "window_size": 4,
+        "sliding_window_pattern": 2,
+        "rope_theta": 1000000,
+        "rope_local_theta": 10000,
+        "rope_scaling_factor": 256.0,
+        "initial_context_length": 4096,
+        "rms_norm_eps": 1e-6,
+        "scale_embedding": True,
+        "tie_word_embeddings": False,
+        "pad_token_id": 0,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "use_cache": True,
+        "attn_implementation": "eager",
+    }
+    values.update(kwargs)
+    return Plamo3Config(**values)
+
+
+def deterministic_tensor(name, shape):
+    seed = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big") % (2**63)
+    generator = torch.Generator().manual_seed(seed)
+    return torch.randn(shape, generator=generator, dtype=torch.float32) * 0.1
+
+
+def fill_deterministic_weights(model):
+    with torch.no_grad():
+        for name, param in sorted(model.named_parameters()):
+            param.copy_(deterministic_tensor(name, tuple(param.shape)))
+
+
+def tiny_model(**kwargs):
+    model = Plamo3ForCausalLM(tiny_config(**kwargs)).eval()
+    fill_deterministic_weights(model)
+    return model
+
+
+def runtime_to_reference_name(name):
+    name = name.replace("model.token_embedding.", "model.embed_tokens.")
+    name = name.replace("model.final_layernorm.", "model.norm.")
+    name = name.replace("self_attn.fused_qkv.", "mixer.qkv_proj.")
+    name = name.replace("self_attn.out.", "mixer.o_proj.")
+    name = name.replace("self_attn.q_norm.", "mixer.q_norm.")
+    name = name.replace("self_attn.k_norm.", "mixer.k_norm.")
+    name = name.replace("input_layernorm.", "pre_mixer_norm.")
+    name = name.replace("post_attention_layernorm.", "post_mixer_norm.")
+    name = name.replace("pre_feedforward_layernorm.", "pre_mlp_norm.")
+    name = name.replace("post_feedforward_layernorm.", "post_mlp_norm.")
+    name = name.replace("mlp.fused_gate_up.", "mlp.gate_up_proj.")
+    name = name.replace("mlp.down.", "mlp.down_proj.")
+    if name.startswith("model.layers."):
+        parts = name.split(".")
+        if parts[2].isdigit():
+            name = "model.layers.layers." + ".".join(parts[2:])
+    return name
+
+
+def reference_to_runtime_name(name):
+    name = name.replace("model.embed_tokens.", "model.token_embedding.")
+    name = name.replace("model.norm.", "model.final_layernorm.")
+    name = name.replace(".mixer.qkv_proj.", ".self_attn.fused_qkv.")
+    name = name.replace(".mixer.o_proj.", ".self_attn.out.")
+    name = name.replace(".mixer.q_norm.", ".self_attn.q_norm.")
+    name = name.replace(".mixer.k_norm.", ".self_attn.k_norm.")
+    replacements = {
+        ".pre_mixer_norm.": ".input_layernorm.",
+        ".post_mixer_norm.": ".post_attention_layernorm.",
+        ".pre_mlp_norm.": ".pre_feedforward_layernorm.",
+        ".post_mlp_norm.": ".post_feedforward_layernorm.",
+        ".mlp.gate_up_proj.": ".mlp.fused_gate_up.",
+        ".mlp.down_proj.": ".mlp.down.",
+    }
+    for old, new in replacements.items():
+        name = name.replace(old, new)
+    if name.startswith("model.layers.layers."):
+        name = "model.layers." + name[len("model.layers.layers."):]
+    return name
+
+
+def reference_state_for_our_model(model):
+    return {runtime_to_reference_name(name): value.detach().clone() for name, value in model.state_dict().items()}
+
+
+def source_oracle(weights, config, tokens, attention_mask=None):
+    """Independent float64 equations for the pinned PLaMo 3 reference."""
+    hidden = F.embedding(tokens, weights["model.token_embedding.weight"].double())
+    if config.scale_embedding:
+        hidden = hidden * (config.hidden_size**0.5)
+    batch, length = tokens.shape
+    heads, kv_heads, dim = config.attention_heads, config.key_value_heads, config.head_dim
+    kv_width = kv_heads * dim
+    q_width = heads * dim
+
+    def linear(x, name):
+        return F.linear(x, weights[name + ".weight"].double())
+
+    def rms_norm(x, name, offset):
+        x_f = x.float()
+        normalized = x_f * torch.rsqrt(x_f.pow(2).mean(-1, keepdim=True) + config.rms_norm_eps)
+        return (normalized.to(x.dtype).double() * (offset + weights[name].double()))
+
+    def inv_freq(kind):
+        params = config.rope_parameters[kind]
+        base = params["rope_theta"]
+        powers = torch.arange(0, dim, 2, dtype=torch.float64) / dim
+        if params.get("rope_type", "default") == "default":
+            return 1.0 / (base**powers), 1.0
+        factor = params["factor"]
+        original = params["original_max_position_embeddings"]
+        beta_fast = params.get("beta_fast", 32.0)
+        beta_slow = params.get("beta_slow", 1.0)
+        half = dim // 2
+        def corr(rot):
+            return half * torch.log(torch.tensor(original / (rot * 2 * torch.pi))) / torch.log(torch.tensor(base))
+        low = float(corr(beta_fast))
+        high = float(corr(beta_slow))
+        if params.get("truncate", True):
+            low, high = int(low // 1), int(-(-high // 1))
+        ramp = ((torch.arange(half, dtype=torch.float64) - low) / (high - low)).clamp(0, 1)
+        extrapolation = 1.0 / (base ** powers)
+        interpolation = extrapolation / factor
+        freqs = interpolation * ramp + extrapolation * (1 - ramp)
+        concentration = 0.1 * torch.log(torch.tensor(factor)).item() + 1.0
+        return freqs, concentration
+
+    for index, layer_type in enumerate(config.layer_types):
+        prefix = f"model.layers.{index}."
+        residual = hidden
+        h = rms_norm(hidden, prefix + "input_layernorm.weight", 1.0)
+        packed = linear(h, prefix + "self_attn.fused_qkv")
+        q, k, v = packed.split([q_width, kv_width, kv_width], -1)
+        q = q.reshape(batch, length, heads, dim)
+        k = k.reshape(batch, length, kv_heads, dim)
+        v = v.reshape(batch, length, kv_heads, dim)
+        q = rms_norm(q, prefix + "self_attn.q_norm.weight", 1.0)
+        k = rms_norm(k, prefix + "self_attn.k_norm.weight", 1.0)
+        inv, concentration = inv_freq(layer_type)
+        positions = torch.arange(length, dtype=torch.float64)
+        freqs = torch.einsum("i,j->ij", positions, inv)
+        emb = torch.cat((freqs, freqs), -1)
+        cos = emb.cos() * concentration
+        sin = emb.sin() * concentration
+
+        def rotate(x):
+            left, right = x[..., : dim // 2], x[..., dim // 2 :]
+            rotated = torch.cat((-right, left), -1)
+            return x * cos[None, :, None, :] + rotated * sin[None, :, None, :]
+
+        q, k = rotate(q), rotate(k)
+        k = k.repeat_interleave(heads // kv_heads, dim=2)
+        v = v.repeat_interleave(heads // kv_heads, dim=2)
+        scores = torch.einsum("bqhd,bkhd->bhqk", q, k) / dim**0.5
+        row = torch.arange(length)[:, None]
+        col = torch.arange(length)[None, :]
+        allowed = col <= row
+        if layer_type == "sliding_attention":
+            allowed &= col > row - config.window_size
+        allowed = allowed[None, None].expand(batch, 1, length, length)
+        if attention_mask is not None:
+            allowed = allowed & attention_mask[:, None, None, :].bool()
+        scores = scores.masked_fill(~allowed, -1e9)
+        attended = scores.softmax(-1) @ v.transpose(1, 2)
+        attended = attended.permute(0, 2, 1, 3).reshape(batch, length, heads * dim)
+        attn = linear(attended, prefix + "self_attn.out")
+        attn = rms_norm(attn, prefix + "post_attention_layernorm.weight", 0.2)
+        hidden = residual + attn
+
+        residual = hidden
+        h = rms_norm(hidden, prefix + "pre_feedforward_layernorm.weight", 1.0)
+        packed = linear(h, prefix + "mlp.fused_gate_up")
+        gate, up = packed.chunk(2, dim=-1)
+        mlp = linear(F.silu(gate) * up, prefix + "mlp.down")
+        mlp = rms_norm(mlp, prefix + "post_feedforward_layernorm.weight", 1 / (5**1.5))
+        hidden = residual + mlp
+
+    hidden = rms_norm(hidden, "model.final_layernorm.weight", 1.0)
+    logits = F.linear(hidden, weights["lm_head.weight"].double())
+    return logits[..., : config.vocab]
+
+
+def test_definition_owns_loading_and_never_requires_checkpoint_python():
+    assert isinstance(Plamo3QModel.loader, LocalModelLoader)
+    assert Plamo3QModel.require_trust_remote_code is False
+    assert Plamo3QModel.loader.tokenizer_class == "gptqmodel.models.ports.plamo3.Plamo3Tokenizer"
+
+
+def test_released_config_parses_and_serializes_released_schema():
+    config = Plamo3Config.from_pretrained(PORT_FIXTURES)
+    assert config.model_type == "plamo3"
+    assert config.layers_hidden == 16 and config.attention_heads == 16 and config.key_value_heads == 1
+    assert config.head_dim == 128 and config.window_size == 2048
+    assert config.layer_types == [
+        "full_attention" if (index + 1) % 8 == 0 else "sliding_attention" for index in range(16)
+    ]
+    assert config.sliding_window == 2048
+    assert config.rope_parameters["full_attention"]["rope_type"] == "yarn"
+    assert config.rope_parameters["full_attention"]["truncate"] is False
+    assert config.rope_parameters["sliding_attention"] == {"rope_type": "default", "rope_theta": 10000}
+    data = config.to_dict()
+    assert data["num_hidden_layers"] == 16 and data["num_attention_heads"] == 16
+    assert data["num_key_value_heads"] == 1 and data["vocab_size"] == 107520
+    assert "sliding_window" not in data and "window_size" in data
+    assert data["rope_parameters"]["full_attention"]["truncate"] is False
+    scalar = Plamo3Config(
+        vocab_size=32, hidden_size=64, intermediate_size=96, num_hidden_layers=4,
+        num_attention_heads=4, num_key_value_heads=2, head_dim=64, max_position_embeddings=64,
+        window_size=4, sliding_window_pattern=2, rope_theta=1000000, rope_local_theta=10000,
+        rope_scaling_factor=256.0, initial_context_length=4096,
+    )
+    assert scalar.rope_parameters == config.rope_parameters
+
+
+@pytest.mark.parametrize(
+    "kwargs,match",
+    [
+        ({"num_key_value_heads": 3}, "divisible"),
+        ({"num_key_value_heads": 0}, "positive"),
+        ({"hidden_size": 0}, "positive"),
+        ({"window_size": 0}, "window_size"),
+        ({"sliding_window_pattern": 0}, "sliding_window_pattern"),
+        ({"head_dim": 0}, "positive"),
+        ({"scale_embedding": "yes"}, "scale_embedding"),
+        ({"rope_parameters": {"full_attention": {"rope_type": "yarn"}}}, "yarn"),
+    ],
+)
+def test_invalid_configuration_rejected(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        tiny_config(**kwargs)
+
+
+def test_pinned_reference_parity_and_state_digest():
+    fixture = read_port_json(PORT / "parity.json")
+    model = tiny_model()
+    digest = hashlib.sha256()
+    for name, value in sorted(reference_state_for_our_model(model).items()):
+        digest.update(name.encode())
+        digest.update(str(tuple(value.shape)).encode())
+        digest.update(value.contiguous().numpy().tobytes())
+    assert digest.hexdigest() == fixture["state_digest_reference_names"]
+
+    ids = torch.tensor(fixture["input_ids"])
+    mask = torch.tensor(fixture["attention_mask"])
+    with torch.inference_mode():
+        full = model(ids, attention_mask=mask, use_cache=False).logits
+        pre = model(ids[:, :5], attention_mask=mask[:, :5], use_cache=True)
+        tail = model(ids[:, 5:], attention_mask=mask, cache=pre.cache, use_cache=True)
+        long_ids = torch.tensor(fixture["long_input_ids"])
+        long_full = model(long_ids, use_cache=False).logits
+        long_pre = model(long_ids[:, :6], use_cache=True)
+        long_tail = model(long_ids[:, 6:], cache=long_pre.cache, use_cache=True)
+    torch.testing.assert_close(full[mask.bool()], torch.tensor(fixture["logits"])[mask.bool()], atol=3e-5, rtol=3e-5)
+    torch.testing.assert_close(pre.logits[:, 2:], torch.tensor(fixture["prefix_valid_logits"]), atol=3e-5, rtol=3e-5)
+    torch.testing.assert_close(tail.logits, torch.tensor(fixture["tail_logits"]), atol=3e-5, rtol=3e-5)
+    torch.testing.assert_close(long_full, torch.tensor(fixture["long_logits"]), atol=3e-5, rtol=3e-5)
+    torch.testing.assert_close(long_tail.logits, torch.tensor(fixture["long_tail_logits"]), atol=3e-5, rtol=3e-5)
+    # Sliding layers retain window-1 keys; full layers retain all 12.
+    assert pre.cache.layers[0].keys.shape[-2] == 3
+    assert long_pre.cache.layers[0].keys.shape[-2] == 3
+    assert long_pre.cache.layers[1].keys.shape[-2] == 12
+    assert long_pre.cache.layers[0].get_seq_length() == 12
+    assert long_pre.cache.layers[1].get_seq_length() == 12
+
+
+@pytest.mark.parametrize("scale_embedding", [False, True])
+@pytest.mark.parametrize("tie_word_embeddings", [False, True])
+def test_real_decoder_matches_independent_source_equations(scale_embedding, tie_word_embeddings):
+    model = tiny_model(scale_embedding=scale_embedding, tie_word_embeddings=tie_word_embeddings)
+    if tie_word_embeddings:
+        model.lm_head.weight = model.model.token_embedding.weight
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8], [8, 7, 6, 5, 4, 3]])
+    mask = torch.ones_like(ids)
+    mask[1, :2] = 0
+    expected = source_oracle(model.state_dict(), model.config, ids, mask)
+    with torch.inference_mode():
+        actual = model(ids, attention_mask=mask, use_cache=False).logits
+    torch.testing.assert_close(actual[mask.bool()].double(), expected[mask.bool()], atol=3e-5, rtol=3e-5)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@pytest.mark.parametrize(
+    "layout",
+    [
+        ["sliding_attention", "full_attention", "sliding_attention", "full_attention"],
+        ["full_attention"] * 4,
+        ["sliding_attention"] * 4,
+    ],
+)
+def test_dtype_cache_continuation_generation_and_causality(dtype, implementation, layout):
+    model = tiny_model(layer_types=layout, attn_implementation=implementation).to(dtype)
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9], [9, 8, 7, 6, 5, 4, 3]])
+    with torch.inference_mode():
+        full = model(ids, use_cache=False).logits
+        cache = None
+        pieces = []
+        start = 0
+        for count in [1, 4, 1, 1]:
+            out = model(ids[:, start : start + count], cache=cache, use_cache=True)
+            cache = out.cache
+            start += count
+            assert cache.get_seq_length() == start
+            pieces.append(out.logits)
+        tolerance = {torch.float32: 2e-5, torch.float16: 0.004, torch.bfloat16: 0.03}[dtype]
+        torch.testing.assert_close(torch.cat(pieces, 1), full, atol=tolerance, rtol=tolerance)
+        changed = ids.clone()
+        changed[:, 4:] = 11
+        torch.testing.assert_close(model(changed, use_cache=False).logits[:, :4], full[:, :4], atol=0, rtol=0)
+        for beams in [1, 3]:
+            cached = model.generate(ids, max_new_tokens=3, do_sample=False, num_beams=beams)
+            uncached = model.generate(ids, max_new_tokens=3, do_sample=False, num_beams=beams, use_cache=False)
+            assert torch.equal(cached, uncached)
+
+
+def test_yarn_truncate_reads_layer_local_parameter():
+    from gptqmodel.models.ports.rope_parameters import compute_yarn_parameters
+
+    config = tiny_config()
+    continuous, _ = compute_yarn_parameters(config, layer_type="full_attention")
+    truncated_config = copy.deepcopy(config)
+    truncated_config.rope_parameters["full_attention"]["truncate"] = True
+    truncated, _ = compute_yarn_parameters(truncated_config, layer_type="full_attention")
+    assert not torch.equal(continuous, truncated)
+    assert config.rope_parameters["full_attention"]["truncate"] is False
+
+
+def test_tokenizer_fixture_cases_decode_and_roundtrip(tmp_path):
+    from gptqmodel_torch.tokenization import Tokenicer
+
+    cases = json.loads(read_port_asset(PORT / "tokenizer_cases.json"))
+    tokenizer = Plamo3Tokenizer.from_pretrained(PORT_FIXTURES)
+    for case in cases:
+        assert tokenizer(case["text"], add_special_tokens=False)["input_ids"] == case["ids"]
+        assert tokenizer.decode(case["ids"], skip_special_tokens=False) == case["decoded"]
+    assert tokenizer.token_to_score("hello") == pytest.approx(-0.1)
+    assert tokenizer.token_to_score("missing") is None
+    with_special = tokenizer("hello world")["input_ids"]
+    assert with_special[0] == tokenizer.bos_token_id and with_special[-1] != tokenizer.eos_token_id
+    loaded = Tokenicer.load(str(PORT_FIXTURES), trust_remote_code=False, model_config=tiny_config())
+    assert isinstance(loaded, Plamo3Tokenizer)
+    assert loaded("hello world", add_special_tokens=False)["input_ids"] == cases[0]["ids"]
+    for cycle in range(2):
+        saved = tmp_path / f"tok{cycle}"
+        loaded.save_pretrained(saved)
+        assert json.loads((saved / "tokenizer_config.json").read_text())["add_bos_token"] is True
+        assert json.loads((saved / "tokenizer_config.json").read_text())["add_eos_token"] is False
+        loaded = Tokenicer.load(str(saved), trust_remote_code=False, model_config=tiny_config())
+        assert loaded("hello world", add_special_tokens=False)["input_ids"] == cases[0]["ids"]
+        assert loaded.decode(cases[1]["ids"], skip_special_tokens=False) == cases[1]["decoded"]
+
+
+def test_released_checkpoint_rename_roundtrip_and_sentinel_values(tmp_path):
+    model = tiny_model()
+    state = model.state_dict()
+    released = {runtime_to_reference_name(name): value for name, value in state.items()}
+    source = tmp_path / "source"
+    source.mkdir()
+    from safetensors.torch import save_file
+
+    save_file({name: value.contiguous() for name, value in released.items()}, source / "model.safetensors")
+    config_dict = model.config.to_dict()
+    config_dict["architectures"] = ["Plamo3ForCausalLM"]
+    config_dict["auto_map"] = {"AutoModelForCausalLM": "hostile.Model"}
+    (source / "config.json").write_text(json.dumps(config_dict))
+    for asset in ["tokenizer.jsonl", "tokenizer_config.json", "special_tokens_map.json"]:
+        (source / asset).write_bytes((PORT_FIXTURES / asset).read_bytes())
+    ids = torch.tensor([[3, 4, 5, 6]])
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits
+    for cycle in range(2):
+        loaded, info = Plamo3QModel.loader.from_pretrained(
+            source, attn_implementation="eager", output_loading_info=True
+        )
+        assert not info["missing_keys"] and not info["unexpected_keys"]
+        for name, value in state.items():
+            torch.testing.assert_close(loaded.state_dict()[name], value, atol=0, rtol=0)
+        with torch.inference_mode():
+            torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, atol=0, rtol=0)
+        source = tmp_path / f"roundtrip{cycle}"
+        loaded.save_pretrained(source)
+
+
+@pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
+def test_public_hostile_load_ignores_checkpoint_python(tmp_path, monkeypatch, trust, bypass):
+    from gptqmodel import GPTQModel
+
+    if bypass is None:
+        monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
+    else:
+        monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
+    model = tiny_model()
+    model.save_pretrained(tmp_path)
+    for asset in ["tokenizer.jsonl", "tokenizer_config.json", "special_tokens_map.json"]:
+        (tmp_path / asset).write_bytes((PORT_FIXTURES / asset).read_bytes())
+    marker = tmp_path / "EXECUTED"
+    config = json.loads((tmp_path / "config.json").read_text())
+    config["auto_map"] = {"AutoConfig": "hostile.Config", "AutoModelForCausalLM": "hostile.Model"}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    tokenizer_config = json.loads((tmp_path / "tokenizer_config.json").read_text())
+    tokenizer_config["auto_map"] = {"AutoTokenizer": ["hostile.Tokenizer", "hostile.Tokenizer"]}
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps(tokenizer_config))
+    (tmp_path / "hostile.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint python ran')\n"
+    )
+    loaded = GPTQModel.load(
+        str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
+    )
+    assert isinstance(loaded, Plamo3QModel)
+    assert type(loaded.model) is Plamo3ForCausalLM
+    assert loaded.trust_remote_code is False
+    assert loaded.tokenizer("hello world", add_special_tokens=False)["input_ids"] == [273, 270, 274]
+    assert not marker.exists()

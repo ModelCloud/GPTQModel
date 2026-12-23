@@ -428,6 +428,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PanGu-α | `gpt_pangu` |
+| PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
 | Pegasus | `pegasus` |
 | Persimmon | `persimmon` |

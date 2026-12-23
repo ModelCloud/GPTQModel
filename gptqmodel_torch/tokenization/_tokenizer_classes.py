@@ -152,6 +152,7 @@ TOKENIZER_MAPPING_NAMES = {
     "electra": "BertTokenizer",
     "emu3": "GPT2Tokenizer",
     "ergo": "ErgoTokenizer",
+    "plamo3": "Plamo3Tokenizer",
     "ernie": "BertTokenizer",
     "esm": "EsmTokenizer",
     "esmc": "EsmcTokenizer",

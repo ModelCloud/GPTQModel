@@ -131,6 +131,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PanGu-α | `gpt_pangu` |
+| PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
 | Pegasus | `pegasus` |
 | Persimmon | `persimmon` |

@@ -255,6 +255,7 @@ from .definitions.pangu_alpha import PanguAlphaQModel  # noqa: E402
 from .definitions.phi import PhiQModel  # noqa: E402
 from .definitions.phi3 import Phi3QModel, PhiMoEGPTQForCausalLM  # noqa: E402
 from .definitions.phi4 import Phi4MMGPTQ  # noqa: E402
+from .definitions.plamo3 import Plamo3QModel  # noqa: E402
 from .definitions.qwen import QwenQModel  # noqa: E402
 from .definitions.qwen2 import Qwen2QModel  # noqa: E402
 from .definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
@@ -473,6 +474,7 @@ MODEL_MAP = {
     "persimmon": PersimmonQModel,
     "phi4_multimodal": Phi4MultimodalQModel,
     "plbart": PLBartQModel,
+    "plamo3": Plamo3QModel,
     "prophetnet": ProphetNetQModel,
     "recurrent_gemma": RecurrentGemmaQModel,
     "reformer": ReformerQModel,

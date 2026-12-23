@@ -249,6 +249,7 @@
     "phi3": "Phi3QModel",
     "phi4mm": "Phi4MMGPTQ",
     "phimoe": "PhiMoEGPTQForCausalLM",
+    "plamo3": "Plamo3QModel",
     "qwen": "QwenQModel",
     "qwen2": "Qwen2QModel",
     "qwen2_5_omni": "Qwen2_5_OmniGPTQ",
@@ -2813,6 +2814,19 @@
         ["mlp.router:!"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
+      ]
+    },
+    "Plamo3QModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv", "self_attn.q_norm:!", "self_attn.k_norm:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["pre_feedforward_layernorm:!"],
+        ["mlp.fused_gate_up"],
+        ["mlp.down"],
+        ["post_feedforward_layernorm:!"]
       ]
     },
     "MptQModel/gptq": {

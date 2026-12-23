@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""PLaMo 3 public dense and plain-AWQ checkpoint round trips."""
+
+import json
+from pathlib import Path
+
+import torch
+from safetensors.torch import save_file
+
+from gptqmodel import BACKEND, GPTQModel
+from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
+from tests.test_plamo3_local_port import runtime_to_reference_name, tiny_model
+
+
+FIXTURES = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/plamo3"
+PORT_FIXTURES = Path(__file__).resolve().parent / "fixtures/ports/plamo3"
+
+
+def save_released(path):
+    model = tiny_model()
+    path.mkdir(parents=True)
+    released = {runtime_to_reference_name(name): value.contiguous() for name, value in model.state_dict().items()}
+    save_file(released, path / "model.safetensors")
+    config = model.config.to_dict()
+    config["architectures"] = ["Plamo3ForCausalLM"]
+    (path / "config.json").write_text(json.dumps(config))
+    for asset in ["tokenizer.jsonl", "tokenizer_config.json", "special_tokens_map.json"]:
+        (path / asset).write_bytes((PORT_FIXTURES / asset).read_bytes())
+    return model
+
+
+def test_public_dense_load_and_plain_awq_roundtrip(tmp_path):
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+
+    source = tmp_path / "source"
+    reference = save_released(source)
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8]])
+    with torch.inference_mode():
+        expected = reference(ids, use_cache=False).logits
+    dense = GPTQModel.load(str(source), device="cpu", dtype=torch.float32, attn_implementation="eager")
+    assert dense.trust_remote_code is False
+    assert type(dense.model).__name__ == "Plamo3ForCausalLM"
+    assert dense.tokenizer("hello world", add_special_tokens=False)["input_ids"] == [273, 270, 274]
+    with torch.inference_mode():
+        torch.testing.assert_close(dense.model(ids, use_cache=False).logits, expected, atol=0, rtol=0)
+    # Plain AWQ: no declared scale folds, all supported linears still packed.
+    loaded = GPTQModel.load(
+        str(source), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager",
+    )
+    calibration = [
+        {"input_ids": torch.tensor([[3, 4, 5, 6, 7, 8, 3, 4]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}
+        for _ in range(2)
+    ]
+    loaded.quantize(
+        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1, sort="desc"), backend=BACKEND.TORCH
+    )
+    packed = {name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)}
+    expected_packed = {
+        f"model.layers.{layer}.{owner}"
+        for layer in range(4)
+        for owner in ["self_attn.fused_qkv", "self_attn.out", "mlp.fused_gate_up", "mlp.down"]
+    }
+    assert packed == expected_packed
+    for layer in loaded.model.model.layers:
+        assert loaded.awq_fold_declarations(layer) == []
+    with torch.inference_mode():
+        logits = loaded.model(**calibration[0], use_cache=False).logits
+    assert logits.isfinite().all()
+    state = {key: value.clone() for key, value in loaded.model.state_dict().items()}
+    for cycle in range(2):
+        destination = tmp_path / f"packed{cycle}"
+        loaded.save_quantized(str(destination))
+        assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
+        loaded = GPTQModel.load(
+            str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16, attn_implementation="eager"
+        )
+        assert {
+            name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)
+        } == expected_packed
+        actual = loaded.model.state_dict()
+        assert set(actual) == set(state)
+        for key, value in state.items():
+            torch.testing.assert_close(actual[key], value, atol=0, rtol=0)
+        with torch.inference_mode():
+            torch.testing.assert_close(
+                loaded.model(**calibration[0], use_cache=False).logits, logits, atol=0, rtol=0
+            )
