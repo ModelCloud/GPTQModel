@@ -916,14 +916,15 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     ) -> Optional[t.Tensor]:
         """Return the empty Linear output, or ``None`` for normal dispatch.
 
-        A Linear input with zero leading rows has no values to compute, so
-        decoding the dense weight or launching an M=0 kernel is wasted work
-        (#7834, #10260). Only zero-row inputs with the declared feature width
-        take this path. A zero-row input with another width is a shape error
-        and raises here before any backend decodes or launches a kernel (the
-        empty ``[N, 0]`` case otherwise reaches a zero-iteration decode and
-        divides by zero). Nonempty and scalar inputs return ``None`` so the
-        caller keeps its ordinary validation and dispatch.
+        A Linear input with zero leading rows, or a projection with zero output
+        width, has no values to compute, so decoding the dense weight or
+        launching an M=0 kernel is wasted work (#7834, #10260). Only an empty
+        output (zero leading rows or zero output width) with the declared input
+        width takes this path. An empty output with another input width is a
+        shape error and raises here before any backend decodes or launches a
+        kernel (the empty ``[N, 0]`` case otherwise reaches a zero-iteration
+        decode and divides by zero). Nonempty outputs and scalar inputs return
+        ``None`` so the caller keeps its ordinary validation and dispatch.
 
         ``operands`` lists the weight-side tensors that the ordinary forward
         differentiates (for example trainable scales and bias). Each trainable
@@ -932,12 +933,12 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         its trainable projections connected (#7886).
         """
 
-        if x.ndim == 0 or x.numel() != 0:
+        if x.ndim == 0 or (x.numel() != 0 and self.out_features != 0):
             return None
         if x.shape[-1] != self.in_features:
             raise RuntimeError(
                 f"{type(self).__name__} expected input width {self.in_features}, "
-                f"got {x.shape[-1]} for a zero-row input with shape {tuple(x.shape)}"
+                f"got {x.shape[-1]} for an empty-output input with shape {tuple(x.shape)}"
             )
 
         out = empty_linear_output(x, self.out_features)
@@ -951,10 +952,11 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                 out = out + zero
         if self.adapter is not None:
             flat = x.reshape(-1, x.shape[-1])
+            out_shape = out.shape
             out = self.adapter.apply(
                 x=flat,
-                out=out.reshape(-1, self.out_features),
-            ).reshape(out.shape)
+                out=out.reshape(flat.shape[0], self.out_features),
+            ).reshape(out_shape)
         return out
 
     def smooth_block_size(self) -> int:
