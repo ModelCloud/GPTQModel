@@ -2,8 +2,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared query gating and local masks for IQuest Loop Coder."""
 
+from functools import wraps
+
 import torch
 from torch import nn
+
+
+def guard_iquest_cache(cache_type):
+    """Restore caller-owned loop state if a decoder, head or loss fails."""
+    def decorate(forward):
+        @wraps(forward)
+        def guarded(self, *args, **kwargs):
+            # Both public runtimes accept cache as the fourth argument.
+            cache = kwargs.get("cache", args[3] if len(args) > 3 else None)
+            if not isinstance(cache, cache_type):
+                return forward(self, *args, **kwargs)
+            state = cache.snapshot()
+            try:
+                return forward(self, *args, **kwargs)
+            except BaseException:
+                cache.restore(state)
+                raise
+        return guarded
+    return decorate
 
 
 class QueryGate(nn.Module):

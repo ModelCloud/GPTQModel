@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned IQuest looped Coder decoder on the Transformers 5.26 ABI."""
 
+from functools import wraps
 from types import SimpleNamespace
 
 import torch
@@ -10,7 +11,12 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.attention import eager_masked_grouped_attention as eager_attention_forward
 from gptqmodel_torch.attention import split_heads
-from gptqmodel_torch.iquestloopcoder_layers import QueryGate, iquest_eager_attention_mask, iquest_local_attention_mask
+from gptqmodel_torch.iquestloopcoder_layers import (
+    QueryGate,
+    guard_iquest_cache,
+    iquest_eager_attention_mask,
+    iquest_local_attention_mask,
+)
 from gptqmodel_torch.llama_layers import LlamaRMSNorm as TorchLlamaRMSNorm
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb
@@ -56,7 +62,6 @@ class IQuestLoopCoderCache(Cache):
         self.window = config.loop_window_size
         super().__init__(layers=[DynamicLayer() for _ in range(self.depth)])
         self.local = {}
-        self.record_past = False
 
     def validate(self, config):
         geometry = (config.layers_hidden, config.loop_num, config.loop_window_size)
@@ -121,20 +126,48 @@ class IQuestLoopCoderCache(Cache):
 
         key, value = layer.update(key_states, value_states)
         start = max(0, prior_length - self.window + 1)
-        if not self.record_past and key.size(-2) > self.window - 1:
+        if not self.is_recording_past(layer_idx) and key.size(-2) > self.window - 1:
             # Keep only the prior tokens needed by the next query. Own the
             # suffix storage so a long prefill can release its allocation.
             layer.keys = key[..., 1 - self.window:, :].clone()
             layer.values = value[..., 1 - self.window:, :].clone()
         return key[..., start:, :], value[..., start:, :]
 
+    def snapshot(self):
+        # Global updates only append. Keep lengths instead of pinning a second
+        # full prefix. Local appends replace the window, so retain its tensors.
+        return (
+            [layer.get_seq_length() for layer in self.layers],
+            {slot: (layer, layer.keys, layer.values) for slot, layer in self.local.items()},
+        )
+
+    def restore(self, state):
+        lengths, local = state
+        for layer, length in zip(self.layers, lengths, strict=True):
+            if not length:
+                layer.reset()
+            else:
+                # A failed allocation can leave only the key append complete.
+                layer.keys = layer.keys[..., :length, :]
+                layer.values = layer.values[..., :length, :]
+        self.local.clear()
+        for slot, (layer, key, value) in local.items():
+            layer.keys, layer.values = key, value
+            self.local[slot] = layer
+
     def reset(self):
         super().reset()
         self.local.clear()
+        self.stop_recording()
+
+    def stop_recording(self):
+        for layer in self.layers:
+            layer.record_past = False
 
     def activate_past_recording(self, **kwargs):
         # Draft forwards retain the old local suffix until crop commits them.
-        self.record_past = True
+        for layer in self.layers:
+            layer.record_past = True
 
     def crop(self, tokens_to_remove):
         if tokens_to_remove > 0:
@@ -360,9 +393,10 @@ class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
     def set_input_embeddings(self, value):
         self.token_embedding = inherit_module_node(self.token_embedding, value)
 
+    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @guard_iquest_cache(IQuestLoopCoderCache)
     @merge_with_config_defaults
     @capture_outputs
-    @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
     def forward(
         self,
         input_ids=None,
@@ -383,6 +417,9 @@ class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
         checkpointing = self.gradient_checkpointing and self.training and torch.is_grad_enabled()
         if checkpointing and cache is not None:
             raise ValueError("Activation checkpointing requires a forward without a decoding cache")
+        # A transient first-pass K/V store must not disable the mask
+        # builder's packed-sequence detection on cacheless forwards.
+        detect_packing = position_ids is not None and cache is None and (not use_cache or checkpointing)
         if cache is None:
             cache = IQuestLoopCoderCache(self.config)
         elif not isinstance(cache, IQuestLoopCoderCache):
@@ -403,7 +440,7 @@ class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
             self.config,
             hidden_states,
             attention_mask,
-            cache,
+            None if detect_packing else cache,
             position_ids,
             layer_idx=0,
             allow_is_causal_skip=False,
@@ -430,7 +467,7 @@ class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
                         window_config,
                         hidden_states,
                         attention_mask,
-                        local_view,
+                        None if detect_packing else local_view,
                         position_ids,
                         layer_idx=0,
                         allow_is_causal_skip=False,
@@ -480,7 +517,32 @@ class IQuestLoopCoderForCausalLM(IQuestLoopCoderPreTrainedModel, GenerationMixin
     def _supports_default_dynamic_cache(cls):
         return False
 
+    def _prepare_cache_for_generation(self, generation_config, model_kwargs, generation_mode, batch_size, max_cache_length):
+        if generation_config.use_cache and model_kwargs.get("cache") is None:
+            if generation_config.cache_implementation not in (None, "dynamic"):
+                raise ValueError("IQuestLoopCoder requires its dynamic loop cache")
+            cache = IQuestLoopCoderCache(self.config)
+            if generation_config.is_assistant:
+                cache.activate_past_recording()
+            model_kwargs["cache"] = cache
+            return
+        super()._prepare_cache_for_generation(
+            generation_config, model_kwargs, generation_mode, batch_size, max_cache_length
+        )
+
+    @wraps(GenerationMixin._assisted_decoding)
+    def _assisted_decoding(self, *args, **kwargs):
+        cache = kwargs.get("cache")
+        if not isinstance(cache, IQuestLoopCoderCache) or cache.is_recording_past(0):
+            return super()._assisted_decoding(*args, **kwargs)
+        try:
+            return super()._assisted_decoding(*args, **kwargs)
+        finally:
+            # Restore ordinary bounded appends for callers reusing the result.
+            cache.stop_recording()
+
     @deprecate_kwarg("past_key_values", "5.30", new_name="cache")
+    @guard_iquest_cache(IQuestLoopCoderCache)
     @can_return_tuple
     def forward(
         self,

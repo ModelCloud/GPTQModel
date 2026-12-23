@@ -69,6 +69,17 @@ def tiny_model(**kwargs):
     return model
 
 
+@pytest.fixture(params=["eager", "sdpa", "standalone"])
+def decoder(request):
+    model = tiny_model(attn_implementation="eager" if request.param == "standalone" else request.param)
+    if request.param != "standalone":
+        return model
+    config = model.config.to_dict()
+    standalone = decoder_class(config)(config).eval()
+    standalone.load_state_dict(model.state_dict(), strict=True)
+    return standalone
+
+
 def oracle(model, ids, mask=None, positions=None):
     """Independent float64 equations for both loop passes."""
     config = model.config
@@ -302,35 +313,21 @@ def test_padded_batch_respects_padding_and_positions():
     torch.testing.assert_close(actual.double(), expected, atol=2e-4, rtol=2e-4)
 
 
-@pytest.mark.parametrize("runtime", ["eager", "sdpa", "standalone"])
-def test_prepared_mask_preserves_local_window_and_attention_bias(runtime):
-    model = tiny_model(attn_implementation="eager" if runtime == "standalone" else runtime)
-    decoder = model
-    if runtime == "standalone":
-        config = model.config.to_dict()
-        decoder = decoder_class(config)(config).eval()
-        decoder.load_state_dict(model.state_dict(), strict=True)
+def test_prepared_mask_preserves_local_window_and_attention_bias(decoder):
     ids = torch.tensor([[4, 5, 6, 7, 8, 9, 3, 2]])
     positions = torch.arange(ids.size(1))
     blocked = (positions[None, :] > positions[:, None]) | (positions[None, :] == 1)
     bias = (-0.25 * positions).expand(ids.size(1), -1)
     mask = bias.masked_fill(blocked, torch.finfo(bias.dtype).min)[None, None]
     with torch.inference_mode():
-        expected = oracle(model, ids, mask=mask)
+        expected = oracle(tiny_model(), ids, mask=mask)
         prefix = decoder(ids[:, :5], attention_mask=mask[..., :5, :5], use_cache=True)
         suffix = decoder(ids[:, 5:], attention_mask=mask[..., 5:, :], cache=prefix.cache, use_cache=True)
     torch.testing.assert_close(prefix.logits.double(), expected[:, :5], atol=2e-6, rtol=2e-6)
     torch.testing.assert_close(suffix.logits.double(), expected[:, 5:], atol=2e-6, rtol=2e-6)
 
 
-@pytest.mark.parametrize("runtime", ["eager", "sdpa", "standalone"])
-def test_prepared_mask_handles_fully_masked_left_padding(runtime):
-    model = tiny_model(attn_implementation="eager" if runtime == "standalone" else runtime)
-    decoder = model
-    if runtime == "standalone":
-        config = model.config.to_dict()
-        decoder = decoder_class(config)(config).eval()
-        decoder.load_state_dict(model.state_dict(), strict=True)
+def test_prepared_mask_handles_fully_masked_left_padding(decoder):
     ids = torch.tensor([[0, 0, 4, 5, 6, 7]])
     positions = torch.arange(ids.size(-1))
     allowed = (positions >= 2) & (positions[None, :] <= positions[:, None])
@@ -772,3 +769,88 @@ def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path,
         portable = standalone(ids).logits
     torch.testing.assert_close(actual, reference, atol=0, rtol=0)
     torch.testing.assert_close(portable, reference, atol=2e-3, rtol=2e-3)
+
+
+@torch.inference_mode()
+def test_packed_positions_isolate_both_attention_passes(decoder):
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11], [8, 3, 4, 2, 6, 7, 9, 1]])
+    positions = torch.tensor([[0, 1, 2, 0, 1, 2, 3, 4], [0, 1, 2, 3, 4, 0, 1, 2]])
+    packed = decoder(ids, position_ids=positions, use_cache=False).logits
+    for row, start in enumerate((3, 5)):
+        separate = decoder(ids[row:row + 1, start:], use_cache=False).logits
+        torch.testing.assert_close(packed[row:row + 1, start:], separate, atol=2e-6, rtol=2e-6)
+
+
+@torch.inference_mode()
+def test_failed_append_preserves_both_histories_for_retry(decoder):
+    ids = torch.tensor([[4, 5, 6, 7, 8, 9, 10]])
+    expected = decoder(ids, use_cache=False).logits[:, 5:]
+    cache = decoder(ids[:, :5], use_cache=True).cache
+
+    def fail_after_append(*_args):
+        assert cache.get_seq_length() == ids.size(1)
+        raise RuntimeError("output projection failed")
+
+    hook = decoder.lm_head.register_forward_pre_hook(fail_after_append)
+    try:
+        with pytest.raises(RuntimeError, match="output projection failed"):
+            decoder(ids[:, 5:], cache=cache, use_cache=True)
+    finally:
+        hook.remove()
+    assert cache.get_seq_length() == 5
+    retry = decoder(ids[:, 5:], cache=cache, use_cache=True)
+    assert retry.cache is cache
+    torch.testing.assert_close(retry.logits, expected, atol=2e-6, rtol=2e-6)
+
+
+def test_standalone_uses_family_norm_default_and_module_paths():
+    model = tiny_model()
+    config = model.config.to_dict()
+    del config["rms_norm_eps"]
+    standalone = decoder_class(config)(config).eval()
+    standalone.load_state_dict(model.state_dict(), strict=True)
+    ids = torch.tensor([[4, 5, 6, 7]])
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits
+        torch.testing.assert_close(standalone(ids).logits, expected, atol=2e-6, rtol=2e-6)
+    assert standalone.model.layers[0].self_attn.query_gate.node_path == ".text.layer.0.attention.query_gate"
+
+
+@pytest.mark.parametrize("theta", [float("nan"), float("inf")])
+def test_nonfinite_rotary_base_is_rejected(theta):
+    with pytest.raises(ValueError, match="rope_theta"):
+        tiny_config(rope_theta=theta)
+
+
+@pytest.mark.parametrize("assistant", [False, True])
+def test_assisted_generation_creates_loop_cache_and_matches_greedy(assistant):
+    model = tiny_model()
+    ids = torch.tensor([[4, 5, 6, 4, 5, 6]])
+    options = {"max_new_tokens": 6, "eos_token_id": None, "do_sample": False}
+    expected = model.generate(ids, use_cache=False, **options)
+    if assistant:
+        draft = tiny_model()
+        draft.generation_config.num_assistant_tokens = 2
+        draft.generation_config.assistant_confidence_threshold = 0.0
+        with torch.no_grad():
+            draft.lm_head.weight.neg_()
+        options["assistant_model"] = draft
+    else:
+        options["prompt_lookup_num_tokens"] = 2
+    generated = model.generate(ids, return_dict_in_generate=True, **options)
+    assert torch.equal(generated.sequences, expected)
+    assert isinstance(generated.cache, IQuestLoopCoderCache)
+    assert generated.cache.get_seq_length() == expected.size(1) - 1
+    assert not generated.cache.is_recording_past(0)
+
+
+def test_cache_recording_status_and_reset():
+    model = tiny_model()
+    cache = IQuestLoopCoderCache(model.config)
+    cache.activate_past_recording()
+    assert cache.is_recording_past(0)
+    cache.reset()
+    assert not cache.is_recording_past(0)
+    with torch.inference_mode():
+        model(torch.tensor([[4, 5, 6, 7, 8, 9]]), cache=cache, use_cache=True)
+    assert cache.local[1, 0].get_seq_length() == model.config.loop_window_size - 1

@@ -7,9 +7,10 @@ import torch
 from .attention import repeat_kv
 from .checkpoint import rename_checkpoint_keys
 from .checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
-from .iquestloopcoder_layers import QueryGate, iquest_eager_attention_mask, iquest_local_attention_mask
+from .iquestloopcoder_layers import QueryGate, guard_iquest_cache, iquest_eager_attention_mask, iquest_local_attention_mask
 from .llama import _CanonicalAttention, _Layer, _StandaloneDecoder
 from .model_config import _positive_int
+from .model_nodes import describe_text_model
 from .outputs import DecoderOutput
 
 
@@ -21,6 +22,17 @@ class _IQuestCache:
         self.seen = 0
         self.global_layers = {}
         self.local_layers = {}
+
+    def snapshot(self):
+        return self.seen, self.local_layers.copy()
+
+    def restore(self, state):
+        self.seen, self.local_layers = state
+        if not self.seen:
+            self.global_layers.clear()
+        else:
+            for index, (key, value) in self.global_layers.items():
+                self.global_layers[index] = (key[:, :, :self.seen], value[:, :, :self.seen])
 
     def get_seq_length(self, layer_idx=None):
         if layer_idx is not None and layer_idx not in self.global_layers:
@@ -158,11 +170,12 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
     layer_class = _IQuestLayer
 
     def __init__(self, config):
-        settings = {**config, "loop_num": config.get("loop_num", 2), "loop_window_size": config.get("loop_window_size", 64)}
+        settings = {"rms_norm_eps": 1e-5, "loop_num": 2, "loop_window_size": 64, **config}
         self.dense_projections = config.get("quantization_config") is None
         super().__init__(settings)
         self.loop_num = _positive_int(settings["loop_num"], "loop_num")
         self.loop_window = _positive_int(settings["loop_window_size"], "loop_window_size")
+        describe_text_model(self)
 
     def normalize_checkpoint_index(self, index):
         return rename_checkpoint_keys(index, iquestloopcoder_checkpoint_key_for_load, "IQuest looped Coder")
@@ -200,6 +213,7 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
             length=length, window=self.loop_window, device=device,
         )
 
+    @guard_iquest_cache(_IQuestCache)
     def forward(
         self,
         input_ids=None,
@@ -236,12 +250,18 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
         offset = work_cache.get_seq_length()
         length = hidden.shape[1]
         timeline = torch.arange(length, device=hidden.device) + offset
+        packed = position_ids is not None and cache is None and attention_mask is None
         if position_ids is None:
             position_ids = timeline[None, :]
         self.validate_position_ids(position_ids, hidden.size(0), length)
         hidden = self.add_position_embeddings(hidden, position_ids)
         rotations = self.rotary_embeddings(position_ids, hidden.dtype)
         global_mask = self._global_mask(attention_mask, offset, length, hidden.size(0), hidden.device)
+        if packed:
+            # Match the framework masking rule for independent documents.
+            documents = (position_ids.diff(dim=-1) != 1).cumsum(-1)
+            documents = torch.nn.functional.pad(documents, (1, 0))
+            global_mask = global_mask & (documents[:, None, :, None] == documents[:, None, None, :])
         for pass_index in range(self.loop_num):
             local_mask = None
             if pass_index:

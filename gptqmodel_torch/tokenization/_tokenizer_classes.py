@@ -436,7 +436,6 @@ FRAMEWORK_TOKENIZER_CLASS_NAMES = frozenset({
     "FastSpeech2ConformerTokenizer", "FlaubertTokenizer", "FunnelTokenizer", "GPT2Tokenizer",
     "GPTNeoXJapaneseTokenizer", "GPTNeoXTokenizer", "GPTSw3Tokenizer", "GemmaTokenizer",
     "HerbertTokenizer", "HiggsAudioV2TokenizerConfig", "HiggsAudioV2TokenizerModel", "HiggsAudioV2TokenizerPreTrainedModel",
-    "IQuestCoderTokenizer",
     "LasrTokenizer", "LayoutLMv2Tokenizer", "LayoutLMv3Tokenizer", "LayoutLMv3TokenizerFast",
     "LayoutXLMTokenizer", "LlamaTokenizer", "LlamaTokenizerFast", "LukeTokenizer",
     "M2M100Tokenizer", "MBart50Tokenizer", "MBartTokenizer", "MLukeTokenizer",

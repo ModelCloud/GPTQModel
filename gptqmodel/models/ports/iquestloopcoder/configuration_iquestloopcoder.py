@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned configuration for the IQuest looped Coder decoder."""
 
+import math
+
 from huggingface_hub.dataclasses import strict
 
 from gptqmodel_torch.activations import ACT2FN
@@ -74,8 +76,8 @@ class IQuestLoopCoderConfig(LlamaConfig):
         if rope.get("type", rope_type) != rope_type or rope_type != "default":
             raise ValueError("iquestloopcoder requires default rotary embeddings")
         theta = rope.get("rope_theta", 500000.0)
-        if type(theta) not in (int, float) or theta <= 0:
-            raise ValueError("rope_theta must be a positive number")
+        if type(theta) not in (int, float) or not math.isfinite(theta) or theta <= 0:
+            raise ValueError("rope_theta must be a positive finite number")
         if rope.get("partial_rotary_factor", 1.0) != 1.0:
             raise ValueError("iquestloopcoder rotates the complete attention head")
         self.rope_parameters = {
