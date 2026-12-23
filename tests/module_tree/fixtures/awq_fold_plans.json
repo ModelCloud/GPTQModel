@@ -2076,6 +2076,15 @@
       }
     }
   },
+  "minicpm_sala": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "minicpmo": {
     "default": {
       "layers": {
