@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **322 registered model types**: **75 qualified** and **247 not
+accounts for all **323 registered model types**: **75 qualified** and **248 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -249,6 +249,7 @@ layout alone does not authorize it.
 | `flex_olmo` | `FlexOlmoQModel` | Definition does not opt this model type into projection fusion. |
 | `fuyu` | `FuyuQModel` | Definition does not opt this model type into projection fusion. |
 | `gemma3n` | `Gemma3nForConditionalGenerationGPTQ` | Multimodal constructor needs optional timm/torchvision; text-only MLP is qualified separately. |
+| `gigachat3_5` | `GigaChat35QModel` | Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor. |
 | `git` | `GitQModel` | Definition does not opt this model type into projection fusion. |
 | `glm` | `GlmQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `glm4` | `GlmQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |

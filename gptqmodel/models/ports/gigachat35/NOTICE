@@ -1,0 +1,15 @@
+GigaChat 3.5 package-owned GPT-QModel port
+
+Behavioral references, used as specifications only:
+
+- Checkpoint ai-sage/GigaChat3.5-432B-A28B at revision
+  d10dcaeccb04ca3186fdfa3bb3874b4474e6b41b (config.json, index, safetensors headers).
+- Remote configuration/modeling files from that checkpoint revision.
+- SGLang commit 215710f142d1b4e64bd996da585a7fbb824469e9,
+  python/sglang/srt/models/gigachat35.py, with first integration at
+  b63f8416b3b73bafdec029005c5db36bad207b44 (Apache-2.0).
+
+The modeling implementation in this directory is written independently for
+GPT-QModel's package-owned Transformers 5.26 ABI. No external source file is
+copied or mechanically translated into this port. The released checkpoint
+tensor payload and tokenizer assets are not distributed here.

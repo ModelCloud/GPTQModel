@@ -5402,6 +5402,10 @@
       "definition": "GraniteMoeSharedQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "gigachat3_5": {
+      "definition": "GigaChat35QModel",
+      "reason": "Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
+    },
     "hy_v4": {
       "definition": "HYV4QModel",
       "reason": "Definition does not opt this model type into projection fusion."
