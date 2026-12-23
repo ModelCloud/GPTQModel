@@ -291,12 +291,13 @@ class Plamo3Model(Plamo3PreTrainedModel):
         )
         self.gradient_checkpointing = False
         self.post_init()
+        describe_text_model(self)
 
     def get_input_embeddings(self):
         return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.token_embedding = value
+        self.token_embedding = inherit_module_node(self.token_embedding, value)
 
     @merge_with_config_defaults
     @capture_outputs
@@ -372,7 +373,7 @@ class Plamo3ForCausalLM(Plamo3PreTrainedModel, GenerationMixin):
         return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.token_embedding = inherit_module_node(self.model.token_embedding, value)
+        self.model.set_input_embeddings(value)
 
     def get_output_embeddings(self):
         return self.lm_head
@@ -381,7 +382,7 @@ class Plamo3ForCausalLM(Plamo3PreTrainedModel, GenerationMixin):
         self.lm_head = inherit_module_node(self.lm_head, new_embeddings)
 
     def set_decoder(self, decoder):
-        self.model = decoder
+        self.model = inherit_module_node(self.model, decoder)
 
     def get_decoder(self):
         return self.model

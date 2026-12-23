@@ -16,7 +16,7 @@ from torch.nn import functional as F
 from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.ports.plamo3.configuration_plamo3 import Plamo3Config
-from gptqmodel.models.ports.plamo3.modeling_plamo3 import Plamo3ForCausalLM
+from gptqmodel.models.ports.plamo3.modeling_plamo3 import Plamo3ForCausalLM, Plamo3Model
 from gptqmodel_torch.tokenization.plamo3 import Plamo3Tokenizer
 from tests.port_assets import read_port_asset, read_port_json
 
@@ -336,6 +336,30 @@ def test_inputs_embeds_labels_and_logits_to_keep(tie_word_embeddings):
     torch.testing.assert_close(embedded, full, atol=0, rtol=0)
     torch.testing.assert_close(kept, full[:, -3:], atol=1e-5, rtol=1e-5)
     assert output.loss.isfinite()
+
+
+@torch.inference_mode()
+def test_decoder_and_embedding_replacements_preserve_node_paths():
+    model = tiny_model()
+    ids = torch.tensor([[3, 4, 5]])
+    baseline = model(ids, use_cache=False).logits
+    assert torch.count_nonzero(baseline) > 0
+
+    decoder = Plamo3Model(model.config).eval()
+    decoder.load_state_dict(model.get_decoder().state_dict())
+    assert decoder.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.attention.fused_qkv"
+    model.set_decoder(decoder)
+    assert model.get_decoder() is decoder
+    assert decoder.node_path == ".text"
+    torch.testing.assert_close(model(ids, use_cache=False).logits, baseline)
+
+    embedding = torch.nn.Embedding(model.config.vocab, model.config.hidden_size)
+    embedding.weight.zero_()
+    decoder.set_input_embeddings(embedding)
+    assert model.get_input_embeddings() is embedding
+    assert embedding.node_name == "token_embedding"
+    assert embedding.node_path == ".text.token_embedding"
+    torch.testing.assert_close(model(ids, use_cache=False).logits, torch.zeros_like(baseline))
 
 
 def test_tied_model_calls_replaced_output_head():
