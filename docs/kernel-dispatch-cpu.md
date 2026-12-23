@@ -99,6 +99,27 @@ same packed op (`torch_aten_kernel_awq.py`, `torch_fused_awq.py`).
 | `group_size == in_features` | accepted by the base escape, rejected later by ATen | rejected during selection |
 | AVX512 group size | inherited from `TorchAtenLinear` | still owns `[16, 32, 64, 128, 256, 512]` |
 
+### Empty CPU projections
+
+`TorchAtenLinear`, `TorchAtenAwqLinear`, `TorchFusedLinear`,
+`TorchFusedAwqLinear`, and the two AVX512 variants use
+`BaseQuantLinear.empty_linear_output` for CPU inputs with zero rows or
+projections with zero output columns. The result keeps the input's leading
+dimensions, dtype and device. The shared path applies the adapter once and
+connects the input and trainable scales and bias to backward.
+
+| Forward | Previous behavior | Empty-output path |
+| --- | --- | --- |
+| No rows, checkpoint layout, inference eligible | Prepare the packed layout and call the fused kernel | Prepare the packed layout and return the empty result |
+| No rows, established layout or dense path | Call the fused kernel or decode weights | Return the empty result immediately |
+| Present rows and zero input columns with a nonzero output width | Fail while reshaping | Reject the geometry before decode |
+
+`empty_forward_needs_inference_layout` lets a cold, inference-eligible
+zero-row call reach the existing packed layout setup. That call still
+finishes before dense weight dequantization or multiplication. The next
+same-dtype inference call can use the packed buffers without changing their dtypes. See the
+[forward dtype contract](../contracts/kernel/forward-dtype.md).
+
 ### `dequantize_model` contract
 
 `TorchAtenLinear.dequantize_model` and `TorchFusedLinear.dequantize_model`

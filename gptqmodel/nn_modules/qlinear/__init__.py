@@ -941,6 +941,8 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                 f"{type(self).__name__} expected input width {self.in_features}, "
                 f"got {x.shape[-1]} for an empty-output input with shape {tuple(x.shape)}"
             )
+        if x.shape[-1] == 0 and self.out_features != 0 and input_rows(x) != 0:
+            raise RuntimeError(f"{type(self).__name__} requires positive input width when rows are present")
 
         out = empty_linear_output(x, self.out_features)
         if t.is_grad_enabled():

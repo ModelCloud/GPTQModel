@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# GPU=-1
 """#10639: CPU Torch/ATen/AWQ linears skip decode for zero-row inputs."""
 
 from __future__ import annotations
@@ -39,17 +40,13 @@ DECODE_METHODS = (
 )
 
 
-def _make_layer(cls, extra, *, training: bool) -> torch.nn.Module:
-    if cls is TorchCpuAvx512Linear:
-        ok, error = cls.cached_validate_once()
-        if not ok:
-            pytest.skip(str(error))
+def _make_layer(cls, extra, *, training: bool, in_features=IN_FEATURES) -> torch.nn.Module:
     kwargs = {
         "bits": 4,
         "group_size": 32,
         "sym": True,
         "desc_act": False,
-        "in_features": IN_FEATURES,
+        "in_features": in_features,
         "out_features": OUT_FEATURES,
         "bias": True,
         "register_buffers": True,
@@ -161,6 +158,49 @@ def test_zero_rows_wrong_width_raise_before_decode(cls, extra, shape):
     with _forbid_decode(cls):
         with pytest.raises(RuntimeError, match="expected input width"):
             layer(x)
+
+
+@pytest.mark.parametrize("cls,extra", CLASSES)
+def test_zero_width_with_rows_cannot_return_an_empty_output(cls, extra):
+    layer = _make_layer(cls, extra, training=True, in_features=0)
+
+    with _forbid_decode(cls):
+        with pytest.raises(RuntimeError, match="positive input width"):
+            layer(torch.empty((2, 0), dtype=torch.bfloat16))
+
+
+@pytest.mark.parametrize("rows", [0, 1])
+def test_fused_awq_rejects_unsupported_dtype_before_dispatch(rows):
+    layer = _make_layer(TorchFusedAwqLinear, {"checkpoint_format": FORMAT.GEMM}, training=True)
+
+    with _forbid_decode(TorchFusedAwqLinear):
+        with pytest.raises(TypeError, match="only supports input dtypes"):
+            layer(torch.empty((rows, IN_FEATURES), dtype=torch.float64))
+
+
+@pytest.mark.parametrize("cls,extra", CLASSES)
+@torch.no_grad()
+def test_empty_first_inference_forward_freezes_buffer_dtypes(cls, extra):
+    ok, error = cls.cached_validate_once()
+    if not ok:
+        pytest.skip(str(error))
+    layer = _make_layer(cls, extra, training=False)
+    layer.qweight.zero_()
+    layer.qzeros.zero_()
+    layer.scales.fill_(1)
+    layer.bias.fill_(0.5)
+
+    with _forbid_decode(cls):
+        out = layer(torch.empty((0, IN_FEATURES), dtype=torch.bfloat16))
+
+    assert out.shape == (0, OUT_FEATURES)
+    buffer_dtypes = {name: buf.dtype for name, buf in layer.named_buffers()}
+    # All packed codes and zero points are zero, so the nonempty output is bias.
+    with mock.patch.object(layer, "_fused_op_forward", wraps=layer._fused_op_forward) as fused:
+        out = layer(torch.ones((1, IN_FEATURES), dtype=torch.bfloat16))
+    fused.assert_called_once()
+    torch.testing.assert_close(out, torch.full_like(out, 0.5), rtol=0, atol=0)
+    assert {name: buf.dtype for name, buf in layer.named_buffers()} == buffer_dtypes
 
 
 @pytest.mark.parametrize("cls,extra", CLASSES)
