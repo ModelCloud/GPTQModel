@@ -42,6 +42,28 @@ _CASES = [
         id="macaq",
     ),
     pytest.param(
+        MacaqLinear,
+        MacaqConfig,
+        {
+            "bits": 4,
+            "group_size": 32,
+            "in_features": 64,
+            "out_features": 8,
+            "rotation": "none",
+            "pre_mode": "none",
+            "activation_precision": "w4a16",
+        },
+        {
+            "bits": 4,
+            "group_size": 32,
+            "offload_to_disk": False,
+            "rotation": "none",
+            "pre_mode": "none",
+            "activation_precision": "w4a16",
+        },
+        id="macaq-plain-mxfp4",
+    ),
+    pytest.param(
         FITQLinear,
         FITQConfig,
         {"bits": 4, "in_features": 64, "out_features": 16},
@@ -88,11 +110,12 @@ def test_meta_context_construction_keeps_buffers_on_meta(
 
 
 @pytest.mark.parametrize("module_cls,config_cls,module_kwargs,config_kwargs", _CASES)
+@pytest.mark.parametrize("bias", [False, True])
 def test_restore_packed_module_builds_meta_buffers(
-    module_cls, config_cls, module_kwargs, config_kwargs
+    module_cls, config_cls, module_kwargs, config_kwargs, bias
 ):
     config = config_cls(**config_kwargs)
-    source = module_cls(bias=True, register_buffers=True, **module_kwargs)
+    source = module_cls(bias=bias, register_buffers=True, **module_kwargs)
     spec = packed_module_config(source, config, module_name="proj")
 
     restored = restore_packed_module(
