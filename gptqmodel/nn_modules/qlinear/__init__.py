@@ -924,8 +924,9 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
         width takes this path. An empty output with another input width is a
         shape error and raises here before any backend decodes or launches a
         kernel (the empty ``[N, 0]`` case otherwise reaches a zero-iteration
-        decode and divides by zero). Nonempty outputs and scalar inputs return
-        ``None`` so the caller keeps its ordinary validation and dispatch.
+        decode and divides by zero). A zero-width input with rows and a nonzero
+        output width also raises. Scalar inputs and nonempty inputs with a
+        nonempty output return ``None`` for ordinary validation and dispatch.
 
         ``operands`` lists the weight-side tensors that the ordinary forward
         differentiates (for example trainable scales and bias). Each trainable
