@@ -808,22 +808,23 @@ def test_declared_initializer_owns_its_sliced_alias():
     assert module.values.untyped_storage()._cdata == module.tail.untyped_storage()._cdata
 
 
-def test_resolver_uses_nearest_ancestor_config_for_nested_owner():
+@pytest.mark.parametrize("shared_owner", [False, True], ids=["nested", "shared"])
+def test_resolver_uses_nearest_ancestor_config_for_nested_owner(shared_owner):
     class _SubConfig:
-        width = 4
         num_positions = 6
 
+        def __init__(self, start):
+            self.start = start
+
     class _CompositeConfig:
-        sub_config = _SubConfig()
+        pass
 
     class _NestedBuffers(nn.Module):
         def __init__(self, config):
             super().__init__()
-            self.width = config.width
-            self.register_buffer("anchor", torch.zeros(1), persistent=True)
             self.register_buffer(
                 "position_ids",
-                torch.arange(config.num_positions, dtype=torch.float32),
+                torch.arange(config.start, config.start + config.num_positions),
                 persistent=False,
             )
 
@@ -837,7 +838,11 @@ def test_resolver_uses_nearest_ancestor_config_for_nested_owner():
         def __init__(self):
             super().__init__()
             self.config = _CompositeConfig()
-            self.decoder = _Decoder(_SubConfig())
+            decoder = _Decoder(_SubConfig(start=0))
+            if shared_owner:
+                self.other_decoder = _Decoder(_SubConfig(start=10))
+                self.other_decoder.holder = decoder.holder
+            self.decoder = decoder
 
     with torch.device("meta"):
         model = _CompositeModel()
@@ -860,5 +865,5 @@ def test_resolver_uses_nearest_ancestor_config_for_nested_owner():
 
     torch.testing.assert_close(
         values[0],
-        torch.arange(6, dtype=torch.float32),
+        torch.arange(6),
     )
