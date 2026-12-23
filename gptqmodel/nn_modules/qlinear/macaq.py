@@ -37,7 +37,7 @@ from ..forward_dtype_lock import require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import macaq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import fp32_epilogue_context, linear_fp32_reduce
+from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context, linear_fp32_reduce
 from ._runtime_cache import tensor_cache_key
 
 
@@ -545,19 +545,24 @@ class MacaqLinear(WeightOnlyQuantLinear):
         )
         if self.out_features == 0:
             return weight
+        # Metal and other portable backends can export through CPU FP64 tiles.
+        device = self.W_packed.device
+        compute_device = device if device.type in ("cpu", "cuda") else torch.device("cpu")
+        bh = self.BH.to(compute_device) if self.BH is not None else None
+        pre_scale = self.pre_scale.to(compute_device) if self.pre_scale is not None else None
         tile_rows = max(1, (1024 * 1024) // max(1, self.in_features))
         for start in range(0, self.out_features, tile_rows):
             stop = min(self.out_features, start + tile_rows)
             decoded = macaq_core.dequantize_mxfp4(
-                self.W_packed[start:stop],
-                self.W_scales[start:stop],
+                self.W_packed[start:stop].to(compute_device),
+                self.W_scales[start:stop].to(compute_device),
                 self.in_features,
                 dtype=torch.float64,
             )
             restored = macaq_core.restore_weight_frame(
-                decoded, self.BH, self.pre_scale, dtype=torch.float64
+                decoded, bh, pre_scale, dtype=torch.float64
             )
-            weight[start:stop].copy_(restored)
+            weight[start:stop].copy_(cast_fp64_to_dtype(restored, target_dtype))
         return weight
 
     def _forward_dtype(self, x: torch.Tensor) -> torch.dtype:

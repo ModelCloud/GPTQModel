@@ -35,6 +35,8 @@ def _e2m1_levels(dtype=torch.float64, device=None):
 
 
 def _e4m3_value(code: int) -> float:
+    # GPT-QModel clamps the stored zero scale code to the first grid value.
+    code = max(1, code)
     exponent = (code >> 3) & 0xF
     mantissa = code & 0x7
     if exponent == 0:
@@ -297,9 +299,10 @@ def test_nvfp4_effective_weight_decodes_model_frame(device):
 
 @pytest.mark.parametrize("in_features", (120, 125))
 @pytest.mark.parametrize("device", _devices())
-def test_tetra_effective_weight_is_model_frame(in_features, device):
+def test_tetra_effective_weight_is_model_frame(in_features, device, monkeypatch):
     linear, result = _tetra_quantized(in_features=in_features)
     module = _build_tetra(linear, result, TetraLinear, BACKEND.TETRA_TORCH).to(device)
+    monkeypatch.setattr(module, "DECODE_TILE_VALUES", 3 * in_features)
 
     effective = _assert_no_new_persistent_weight(
         module, lambda: module.effective_weight()
@@ -341,3 +344,79 @@ def test_llvq_effective_weight_includes_folded_column_scaling(in_features, devic
     x = torch.randn(5, linear.in_features, generator=torch.Generator()).to(device)
     reference = x.float() @ effective.float().T + module.bias.float()
     torch.testing.assert_close(module(x), reference, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_nvfp4_effective_weight_rounds_after_scaling_the_codes(device):
+    module = NVFP4Linear(bits=4, in_features=32, out_features=1, bias=False).to(device)
+    module.weight.fill_(0x01)  # One half and one zero in each byte.
+    module.weight_scale.copy_(torch.tensor([[64, 0]], device=device))
+    module.weight_scale_2.fill_(2.0**127)
+    # Code 64 is 2.0. Code 0 is clamped to the smallest positive E4M3 scale.
+    expected = torch.tensor(
+        [[2.0**127, 0.0] * 8 + [2.0**117, 0.0] * 8], device=device, dtype=torch.float32
+    )
+    torch.testing.assert_close(module.effective_weight(), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _devices())
+@pytest.mark.parametrize("linear_cls", (TetraLinear, LLVQLinear))
+def test_lattice_effective_weight_widens_before_inverse_rotation(device, linear_cls):
+    module = linear_cls(bits=2, in_features=12, out_features=1, bias=False).to(device)
+    module.tail.fill_(2.0**127)
+    # Each group of four is transformed by the normalized Hadamard. Its
+    # DC coefficient is twice the input and the other coefficients are zero.
+    expected = torch.tensor([[2.0**128, 0.0, 0.0, 0.0] * 3], device=device, dtype=torch.float64)
+    torch.testing.assert_close(module.effective_weight(dtype=torch.float64), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_llvq_effective_weight_widens_before_scaling_the_lattice_point(device):
+    module = LLVQLinear(bits=2, in_features=24, out_features=1, bias=False).to(device)
+    module.row_scales.fill_(2.0**127)
+    module.gain_centroids.fill_(4.0)
+    module.rotation_signs.fill_(0.5)
+    # The first four coordinates of shell word zero occupy the first half
+    # of the first eight-wide Hadamard block. The remaining blocks are zero.
+    point_wht = torch.tensor(
+        [[-24, -8, -8, -8, -24, -8, -8, -8] + [0] * 16],
+        device=device,
+        dtype=torch.float64,
+    )
+    expected = point_wht * (2.0**128 / (8 * 192) ** 0.5)
+    torch.testing.assert_close(module.effective_weight(dtype=torch.float64), expected, rtol=1e-14, atol=0)
+    torch.testing.assert_close(module.effective_weight(), expected.float(), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _devices())
+@pytest.mark.parametrize(
+    "dtype, pre_scale, expected",
+    [
+        (torch.bfloat16, 5.8557281494140625, 1.0390625),
+        (torch.float16, 5.670665264129639, 1.0029296875),
+    ],
+)
+def test_macaq_effective_weight_rounds_directly_to_half(device, dtype, pre_scale, expected):
+    module = MacaqLinear(
+        bits=4, group_size=32, in_features=32, out_features=1, bias=False,
+        rotation="hadamard", had_block=32, pre_mode="balance", dtype=torch.float32,
+    ).to(device)
+    module.W_packed.zero_()
+    module.W_packed[0, 0] = 2  # The first code is 1.0.
+    module.W_scales.fill_(127)
+    module.pre_scale.fill_(pre_scale)
+    # The wide coefficient is just above a half-precision midpoint, but
+    # conversion through FP32 lands on the midpoint and rounds down.
+    decoded = module.effective_weight(dtype=dtype)
+    torch.testing.assert_close(decoded, torch.full_like(decoded, expected), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _devices())
+def test_tetra_effective_weight_rounds_directly_to_bfloat16(device):
+    module = TetraLinear(bits=2, in_features=3, out_features=1, bias=False).to(device)
+    module.tail.copy_(torch.tensor([[1 + 2**-8, 2**-13, 0]], device=device))
+    # Sine of a small rotation whose cosine rounds to 1 in FP32.
+    module.rotation_small[0, 1] = -2**-12
+    module.rotation_small[1, 0] = 2**-12
+    decoded = module.effective_weight(dtype=torch.bfloat16)
+    assert decoded[0, 0].item() == 1.0 + 2**-7

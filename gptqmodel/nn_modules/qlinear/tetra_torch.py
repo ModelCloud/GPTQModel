@@ -23,7 +23,7 @@ from ...utils.backend import BACKEND
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import tetra_tensor_rules
 from ._compile_support import COMPILE_LEVEL
-from ._numerics import fp32_epilogue_context
+from ._numerics import cast_fp64_to_dtype, fp32_epilogue_context
 
 
 def _wht(x: torch.Tensor) -> torch.Tensor:
@@ -39,28 +39,6 @@ def _wht(x: torch.Tensor) -> torch.Tensor:
         x = x.reshape(*x.shape[:-3], n)
         width *= 2
     return x / math.sqrt(n)
-
-
-def _safe_wht(x: torch.Tensor) -> torch.Tensor:
-    """Scaled Walsh-Hadamard transform that stays finite for extreme inputs."""
-
-    n = x.shape[-1]
-    if n == 1 or not x.numel() or x.dtype != torch.float32:
-        return _wht(x)
-    if x.device.type in ("cpu", "cuda"):
-        low, high = torch.aminmax(x, dim=-1)
-        peak = torch.maximum(-low, high)
-    else:
-        peak = x.abs().amax(dim=-1)
-    # The unnormalized butterfly can grow by n before the final divide.
-    wide = peak >= torch.finfo(x.dtype).max / n
-    result = _wht(x)
-    if bool(wide.any()):
-        wide_device = x.device if x.device.type in ("cpu", "cuda") else torch.device("cpu")
-        selected = wide.nonzero(as_tuple=True)
-        precise = _wht(x[selected].to(device=wide_device, dtype=torch.float64))
-        result[selected] = precise.to(device=x.device, dtype=x.dtype)
-    return result
 
 
 class TetraLinear(WeightOnlyQuantLinear):
@@ -474,28 +452,48 @@ class TetraLinear(WeightOnlyQuantLinear):
         )
         return weights.reshape(self.out_features, self.nblocks * DIM)
 
-    def _unrotate_weight_rows(self, weight: torch.Tensor) -> torch.Tensor:
-        """Apply the inverse activation rotation to decoded weight rows."""
-
-        shape = weight.shape
-        x = weight.reshape(-1, self.in_features)
-        x = x.reshape(x.shape[0], self.rotation_k, self.rotation_m)
-        if self.rotation_k > 1:
-            x = x.transpose(1, 2) @ self.rotation_small
-            x = x.transpose(1, 2)
-        x = _safe_wht(x)
-        x = x.reshape(x.shape[0], self.in_features) * self.rotation_signs
-        return x.reshape(shape)
-
     @torch.no_grad()
     def dequantize_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
-        """Decode the packed weight into the model's original feature frame."""
+        """Decode model-frame weights in bounded FP64 tiles, then cast the result."""
 
-        weight = self._decode_weights()
-        if self.tail_len:
-            weight = torch.cat((weight, self.tail.float()), dim=1)
-        weight = self._unrotate_weight_rows(weight)
-        return weight if dtype is None else weight.to(dtype)
+        target_dtype = torch.float32 if dtype is None else dtype
+        device = self.codes.device
+        weight = torch.empty((self.out_features, self.in_features), dtype=target_dtype, device=device)
+        if self.out_features == 0:
+            return weight
+
+        # Some supported devices cannot perform FP64 arithmetic.
+        compute_device = device if device.type in ("cpu", "cuda") else torch.device("cpu")
+        tables = None
+        if self.nblocks:
+            tables = self._get_tables() if compute_device == device else self.codec_tables(compute_device)
+        gains = self.gain_centroids.to(device=compute_device, dtype=torch.float64)
+        small = self.rotation_small.to(device=compute_device, dtype=torch.float64)
+        signs = self.rotation_signs.to(device=compute_device, dtype=torch.float64)
+
+        # A scaled lattice point or an intermediate rotation can exceed FP32
+        # even when the final model-frame coefficient fits.
+        tile_rows = max(1, self.DECODE_TILE_VALUES // self.in_features)
+        for start in range(0, self.out_features, tile_rows):
+            stop = min(self.out_features, start + tile_rows)
+            rows = stop - start
+            if self.nblocks:
+                words = self._unpack_words(self.codes[start:stop].to(compute_device))
+                scales = self.row_scales[start:stop].to(device=compute_device, dtype=torch.float64)
+                scales = scales.repeat_interleave(self.nblocks)
+                blocks, _ = self.decode_words(words, scales, gains, tables, dtype=torch.float64)
+                decoded = blocks.reshape(rows, self.nblocks * DIM)
+                if self.tail_len:
+                    decoded = torch.cat((decoded, self.tail[start:stop].to(compute_device)), dim=1)
+            else:
+                decoded = self.tail[start:stop].to(device=compute_device, dtype=torch.float64)
+
+            rotated = decoded.reshape(rows, self.rotation_k, self.rotation_m)
+            if self.rotation_k > 1:
+                rotated = (rotated.transpose(1, 2) @ small).transpose(1, 2)
+            restored = _wht(rotated).reshape(rows, self.in_features) * signs
+            weight[start:stop].copy_(cast_fp64_to_dtype(restored, target_dtype))
+        return weight
 
     def _rotate_activations(self, x: torch.Tensor) -> torch.Tensor:
         shape = x.shape

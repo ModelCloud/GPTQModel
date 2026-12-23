@@ -523,6 +523,8 @@ def tetra_decode_words(
     row_scales: torch.Tensor,
     gain_centroids: torch.Tensor,
     tables: TetraTables,
+    *,
+    dtype: torch.dtype = torch.float32,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Decode ``[N]`` words into ``(weights [N, 24], points [N, 24])``."""
 
@@ -538,7 +540,7 @@ def tetra_decode_words(
     point = torch.empty_like(point_trio)
     point.scatter_(1, tables.order.unsqueeze(0).expand(point_trio.shape[0], -1), point_trio)
 
-    point_f = point.to(torch.float32)
+    point_f = point.to(dtype)
     norm_sq = point_f.square().sum(dim=1)
     norm = torch.sqrt(norm_sq.clamp_min(1.0))
     # A block's norm may exceed float32 even when each decoded weight fits.
