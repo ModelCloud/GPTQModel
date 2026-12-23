@@ -1099,7 +1099,7 @@ class VPTQLinear(WeightOnlyQuantLinear):
 
         rounding_dtype = codebook_rounding_dtype(x.dtype, self.centroids.weight.dtype)
         wide = not self._codebook_range_fits_dtype(x.dtype, rounding_dtype)
-        use_group_major = self._cuda_group_major_eligible and x.device.type == "cuda"
+        use_group_major = self._cuda_group_major_eligible and x.is_cuda
         tile_bounds = (
             self._forward_tile_bounds(wide=wide)
             if not use_group_major and x.numel() // self.in_features <= _VPTQ_TILED_MAX_TOKENS
