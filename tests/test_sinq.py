@@ -4186,6 +4186,81 @@ def test_sinq_awq_scales_use_model_relative_module_names(monkeypatch):
     assert result.tokens == 4
 
 
+def test_sinq_awq_layout_mismatch_is_skipped():
+    class MismatchLinear(nn.Linear):
+        def __init__(self):
+            super().__init__(8, 8, bias=False)
+
+        def forward(self, x):
+            return torch.zeros(
+                (*x.shape[:-1], 8), dtype=x.dtype, device=x.device
+            )
+
+    class TinyModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(16, 7)
+            self.proj = MismatchLinear()
+
+        def forward(self, input_ids):
+            return self.proj(self.embed(input_ids))
+
+    qcfg = SINQConfig(
+        bits=4, group_size=8, awq=True, awq_samples=1, awq_grid=4,
+        offload_to_disk=False,
+    )
+    result = compute_sinq_awq_scales(
+        TinyModel(),
+        [{"input_ids": torch.tensor([[1, 2, 3, 4]])}],
+        qcfg,
+        device=torch.device("cpu"),
+        max_samples=1,
+        grid=4,
+    )
+
+    assert result.scales == {}
+    assert result.plain == []
+    assert result.skipped == ["proj"]
+
+
+def test_sinq_awq_numerical_failure_propagates():
+    class TinyModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = nn.Embedding(16, 8)
+            self.proj = nn.Linear(8, 8, bias=False)
+            with torch.no_grad():
+                self.proj.weight[0, 0] = float("nan")
+
+        def forward(self, input_ids):
+            return self.proj(self.embed(input_ids))
+
+    qcfg = SINQConfig(
+        bits=4, group_size=8, awq=True, awq_samples=1, awq_grid=4,
+        offload_to_disk=False,
+    )
+    with pytest.raises(ValueError, match="SINQ fit produced non-finite values"):
+        compute_sinq_awq_scales(
+            TinyModel(),
+            [{"input_ids": torch.tensor([[1, 2, 3, 4]])}],
+            qcfg,
+            device=torch.device("cpu"),
+            max_samples=1,
+            grid=4,
+        )
+
+
+def test_sinq_awq_width_mismatch_raises_layout_error():
+    from gptqmodel.quantization.sinq_awq import SinqAwqLayoutError
+
+    linear = nn.Linear(8, 8, bias=False)
+    activations = torch.zeros(4, 7)
+    qcfg = SINQConfig(bits=4, group_size=8, offload_to_disk=False)
+
+    with pytest.raises(SinqAwqLayoutError, match="activation width 7"):
+        compute_sinq_awq_scale(linear, activations, qcfg, grid=4)
+
+
 def test_sinq_awq_targets_include_conv1d():
     from transformers import Conv1D
 

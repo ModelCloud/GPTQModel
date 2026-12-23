@@ -545,6 +545,34 @@ calibration-free result. The pre-pass moves the dense model to the calibration
 device for the capture, so A-SINQ requires the model to fit on that device; the
 weight-only quantization itself still streams layer by layer.
 
+#### Calibration failure handling
+
+`compute_sinq_awq_scales` skips a target only when its captured activation width
+does not match the projection layout. That condition raises
+`SinqAwqLayoutError` and the module keeps plain SINQ. Numerical failures and
+invalid search configuration raise ordinary `ValueError` instances and abort
+the pass, so a bad fit is not silently reported as a skipped layer.
+
+| Failure | Before | After |
+| --- | --- | --- |
+| Captured activation width differs from `in_features` | `ValueError` caught; module skipped | `SinqAwqLayoutError` caught; module skipped |
+| Fit or scale fold is non-finite or non-positive | `ValueError` caught; module skipped | `ValueError` propagates from `compute_sinq_awq_scales` |
+| Invalid search mode or top-k | `ValueError` caught; module skipped | `ValueError` propagates from `compute_sinq_awq_scales` |
+
+```mermaid
+flowchart TD
+    A["compute_sinq_awq_scale"] --> B{"Captured width matches target?"}
+    B -- no --> L["Raise SinqAwqLayoutError"]
+    B -- yes --> C["Score candidates and fit"]
+    C --> D{"Fit and fold finite and positive?"}
+    D -- no --> E["Raise ValueError"]
+    D -- yes --> F["Return scale or None"]
+    L --> G["compute_sinq_awq_scales wrapper"]
+    G -- SinqAwqLayoutError --> H["Record target in skipped; keep plain SINQ"]
+    E --> I["Propagate to caller"]
+    F --> J["Record scale or plain target"]
+```
+
 #### Calibration score range
 
 Previously, the search squared projection residuals in their original FP32

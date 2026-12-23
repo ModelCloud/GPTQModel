@@ -44,6 +44,15 @@ _TARGET_TYPES = (nn.Linear, Conv1D)
 _CAPTURE_BUDGET_BYTES = 1024 * 1024 * 1024
 
 
+class SinqAwqLayoutError(ValueError):
+    """A target's captured activations do not match its weight layout.
+
+    The calibration pass skips these modules and keeps plain SINQ. Numerical
+    and configuration failures stay ordinary ``ValueError`` instances so they
+    propagate to the caller instead of degrading the checkpoint silently.
+    """
+
+
 @dataclass
 class SinqAwqCalibration:
     """Measured A-SINQ calibration result for one quantization run."""
@@ -214,7 +223,7 @@ def compute_sinq_awq_scale(
     in_features = weight.shape[1]
     flat = activations.reshape(-1, activations.shape[-1]).float().to(weight.device)
     if flat.shape[-1] != in_features:
-        raise ValueError(
+        raise SinqAwqLayoutError(
             f"A-SINQ activation width {flat.shape[-1]} does not match "
             f"{type(linear).__name__} in_features {in_features}."
         )
@@ -678,10 +687,10 @@ def compute_sinq_awq_scales(
                         search=module_config.awq_search,
                         topk=module_config.awq_topk,
                     )
-                except ValueError as exc:
+                except SinqAwqLayoutError as exc:
                     # A layout the search cannot represent (for example a fused module
-                    # whose captured input width differs) keeps plain SINQ. Numerical
-                    # and memory failures still propagate.
+                    # whose captured input width differs) keeps plain SINQ. Other
+                    # ValueErrors, including numerical and memory failures, propagate.
                     if logger is not None:
                         logger.warn(f"A-SINQ: skipping `{name}`: {exc}")
                     result.skipped.append(name)
@@ -707,6 +716,7 @@ def compute_sinq_awq_scales(
 __all__ = [
     "AWQ_SCALE_GRID",
     "SinqAwqCalibration",
+    "SinqAwqLayoutError",
     "awq_scale_candidates",
     "capture_linear_inputs",
     "compute_sinq_awq_scale",
