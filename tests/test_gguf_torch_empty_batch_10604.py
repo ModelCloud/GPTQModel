@@ -24,7 +24,7 @@ DEVICES = [
     "cpu",
     pytest.param(
         "cuda",
-        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required"),
+        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA or ROCm required"),
     ),
 ]
 
@@ -34,8 +34,9 @@ def _make_layer(
     dtype: torch.dtype = torch.float16,
     *,
     training: bool = False,
+    out_features: int = OUT_FEATURES,
 ) -> GGUFTorchLinear:
-    source = torch.nn.Linear(IN_FEATURES, OUT_FEATURES, bias=True, dtype=torch.float32)
+    source = torch.nn.Linear(IN_FEATURES, out_features, bias=True, dtype=torch.float32)
     with torch.no_grad():
         source.weight.fill_(1.0)
         source.bias.zero_()
@@ -46,7 +47,7 @@ def _make_layer(
         sym=True,
         desc_act=False,
         in_features=IN_FEATURES,
-        out_features=OUT_FEATURES,
+        out_features=out_features,
         bias=True,
         register_buffers=False,
     )
@@ -88,7 +89,7 @@ def _forbid_decode():
 
 
 @pytest.mark.parametrize("device", DEVICES)
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
 @pytest.mark.parametrize(
     "shape",
     [
@@ -199,6 +200,47 @@ def test_zero_rows_wrong_width_raise_before_decode(device, shape):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("shape", [(0,), (2, 0), (2, 0, 0)])
+def test_zero_input_width_does_not_return_a_nonempty_result(device, shape):
+    layer = GGUFTorchLinear(
+        bits="q4_0",
+        group_size=-1,
+        sym=True,
+        desc_act=False,
+        in_features=0,
+        out_features=OUT_FEATURES,
+        bias=True,
+    ).to(device).eval()
+    layer.bias.fill_(2.0)
+    x = torch.empty(shape, device=device)
+
+    patches = _forbid_decode()
+    with patches[0], patches[1], patches[2]:
+        if shape == (2, 0, 0):
+            assert layer(x).shape == (2, 0, OUT_FEATURES)
+        else:
+            with pytest.raises(RuntimeError, match="positive input width when rows are present"):
+                layer(x)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_zero_output_width_skips_decode_with_nonempty_input(device):
+    layer = _make_layer(device, out_features=0)
+    layer.bias.requires_grad_(True)
+    x = torch.ones((2, 3, IN_FEATURES), dtype=torch.float16, device=device, requires_grad=True)
+
+    patches = _forbid_decode()
+    with patches[0], patches[1], patches[2]:
+        out = layer(x)
+    assert out.shape == (2, 3, 0)
+    assert out.dtype == x.dtype
+    assert out.device == x.device
+    out.sum().backward()
+    torch.testing.assert_close(x.grad, torch.zeros_like(x), rtol=0, atol=0)
+    torch.testing.assert_close(layer.bias.grad, torch.zeros_like(layer.bias), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
 def test_one_row_dense_control_still_decodes(device):
     layer = _make_layer(device)
     layer.gguf_fused_cpu_max_rows = 0
@@ -209,7 +251,7 @@ def test_one_row_dense_control_still_decodes(device):
         out = layer(x)
 
     assert decode.call_count >= 1
-    assert out.shape == (1, OUT_FEATURES)
+    torch.testing.assert_close(out, x.new_full((1, OUT_FEATURES), IN_FEATURES), rtol=0, atol=0)
     assert out.dtype == x.dtype
     assert out.device == x.device
 
@@ -224,6 +266,6 @@ def test_one_row_fused_control_still_decodes(device):
         out = layer(x)
 
     assert fused.call_count == 1
-    assert out.shape == (1, OUT_FEATURES)
+    torch.testing.assert_close(out, x.new_full((1, OUT_FEATURES), IN_FEATURES), rtol=0, atol=0)
     assert out.dtype == x.dtype
     assert out.device == x.device

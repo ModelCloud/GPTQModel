@@ -2737,6 +2737,10 @@ class GGUFTorchLinear(WeightOnlyQuantLinear):
         return output.to(target_dtype)
 
     def forward(self, x: torch.Tensor):
+        # Zero input columns can leave a nonempty output when rows are present.
+        if self.in_features == 0 and self.out_features != 0 and x.ndim != 0 and self.input_rows(x) != 0:
+            raise RuntimeError(f"{type(self).__name__} requires positive input width when rows are present")
+
         out = self.empty_linear_output(x, operands=(self.bias,))
         if out is not None:
             return out
