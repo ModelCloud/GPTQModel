@@ -421,6 +421,37 @@ def test_config_normalization_and_validation():
         GigaChat35Config(**tiny_values(kv_lora_rank=None))
 
 
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("qk_rope_head_dim", 0),
+        ("qk_rope_head_dim", 3),
+        ("partial_rotary_factor", 1.5),
+        ("qk_nope_head_dim", -1),
+        ("v_head_dim", 0),
+        ("linear_key_head_dim", 0),
+        ("linear_value_head_dim", 0),
+    ],
+)
+def test_invalid_attention_widths_fail_at_config_load(field, value):
+    with pytest.raises(ValueError, match=field):
+        GigaChat35Config.from_dict(tiny_values(**{field: value}))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"linear_attention_type": None, "linear_value_head_dim": 0},
+        {"full_attention_layers": [], "v_head_dim": 0},
+        {"qk_nope_head_dim": 0, "partial_rotary_factor": 0.5},
+    ],
+)
+def test_valid_attention_widths_allow_forward(options):
+    model = tiny_model(**options)
+    with torch.inference_mode():
+        assert torch.isfinite(model(torch.tensor([[1, 5, 7]])).logits).all()
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_llama_rms_norm_rounds_normalized_activation_before_gain(dtype):
     from gptqmodel.models.ports.gigachat35.modeling_gigachat35 import GigaChat35RMSNorm
@@ -684,20 +715,23 @@ def test_released_meta_model_matches_pinned_inventory_and_ignores_mtp():
 def test_half_precision_load_keeps_router_fp32(tmp_path, dtype):
     from gptqmodel import BACKEND, GPTQModel
 
-    source = tiny_model().to(dtype)
-    for layer in source.model.layers:
-        if hasattr(layer.mlp, "router"):
-            layer.mlp.router.e_score_correction_bias.copy_(
-                torch.tensor([0.000300013, -0.000500017, 0.000700019, -0.000900023])
-            )
+    source = tiny_model()
+    router = source.model.layers[1].mlp.router
+    with torch.no_grad():
+        router.weight.fill_(1 + 2**-12)
+        router.e_score_correction_bias.fill_(1 - 2**-14)
     path = tmp_path / "source"
     source.save_pretrained(path)
     write_tokenizer(path)
     wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype)
-    for layer in wrapper.model.model.layers:
-        if hasattr(layer.mlp, "router"):
-            assert layer.mlp.router.e_score_correction_bias.dtype == torch.float32
-            assert layer.mlp.router.weight.dtype == torch.float32
+    for index in range(1, source.config.layers_hidden):
+        layer = wrapper.model.model.layers[index]
+        expected = source.model.layers[index].mlp.router
+        assert layer.self_attn.out.weight.dtype == dtype
+        torch.testing.assert_close(layer.mlp.router.weight, expected.weight, rtol=0, atol=0)
+        torch.testing.assert_close(
+            layer.mlp.router.e_score_correction_bias, expected.e_score_correction_bias, rtol=0, atol=0
+        )
 
 
 def test_public_gptq_and_plain_awq_roundtrip(tmp_path):

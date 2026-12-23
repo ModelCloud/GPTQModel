@@ -159,7 +159,13 @@ class GigaChat35Config(ModelingConfig):
         if self.layer_types is not None and list(self.layer_types) != derived:
             raise ValueError("layer_types must match full_attention_layers")
         self.layer_types = derived
+        if "linear_attention" in derived and (self.linear_key_head_dim < 1 or self.linear_value_head_dim < 1):
+            raise ValueError("linear_key_head_dim and linear_value_head_dim must be positive")
         if self.full_attention_layers:
+            if self.qk_rope_head_dim < 1 or self.v_head_dim < 1:
+                raise ValueError("qk_rope_head_dim and v_head_dim must be positive")
+            if self.qk_nope_head_dim < 0:
+                raise ValueError("qk_nope_head_dim must be non-negative")
             if self.num_key_value_heads != self.num_attention_heads:
                 raise ValueError("GigaChat 3.5 MLA requires num_key_value_heads to equal num_attention_heads")
             if self.kv_lora_rank is None or self.kv_lora_rank < 1:
@@ -182,6 +188,14 @@ class GigaChat35Config(ModelingConfig):
                 raise ValueError("num_experts_per_tok exceeds the selected expert groups")
 
         super().__post_init__(**kwargs)
+        if self.full_attention_layers:
+            # Each frequency rotates a pair, including the last pair of a partial prefix.
+            factor = self.rope_parameters["partial_rotary_factor"]
+            if not 0 <= factor <= 1:
+                raise ValueError("partial_rotary_factor must be between 0 and 1")
+            width = int(self.qk_rope_head_dim * factor)
+            if width + width % 2 > self.qk_rope_head_dim:
+                raise ValueError("Rotary pairs must fit within qk_rope_head_dim")
 
     @property
     def _use_pre_layernorm(self) -> bool:
