@@ -131,6 +131,10 @@ class Plamo3Attention(nn.Module):
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
+        if self.config._attn_implementation == "flex_attention" and "kernel_options" not in kwargs:
+            # FlexAttention's default decode tile (BLOCK_M=512) is incompatible
+            # with the 128-token sparse block mask used by this hybrid model.
+            kwargs["kernel_options"] = {"BLOCK_M": 128, "BLOCK_N": 128}
         context, weights = attention(
             self,
             q,
@@ -241,6 +245,8 @@ class Plamo3PreTrainedModel(TypedPreTrainedModel):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     _supports_sdpa = True
+    _supports_flash_attn = True
+    _supports_flex_attn = True
     _supports_attention_backend = True
     _no_split_modules = ["Plamo3DecoderLayer"]  # noqa: RUF012
     _skip_keys_device_placement = ["cache"]  # noqa: RUF012

@@ -536,6 +536,49 @@ assert tokenizer("hello world")["input_ids"] == [273, 270, 274, 1]
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="NVIDIA CUDA attention backends unavailable",
+)
+@pytest.mark.parametrize("implementation", ["flash_attention_2", "flex_attention"])
+def test_optional_cuda_attention_backends_match_eager(implementation):
+    from gptqmodel.models.ports.runtime import is_torch_flex_attn_available
+
+    if implementation == "flash_attention_2":
+        pytest.importorskip("flash_attn")
+    elif not is_torch_flex_attn_available():
+        pytest.skip("PyTorch flex attention unavailable")
+    assert Plamo3ForCausalLM._supports_flash_attn
+    assert Plamo3ForCausalLM._supports_flex_attn
+    # 16:1 GQA exercises flex decode with the sparse 128-token block mask.
+    overrides = {
+        "hidden_size": 1024,
+        "intermediate_size": 128,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 16,
+        "num_key_value_heads": 1,
+        "head_dim": 64,
+    }
+    eager = tiny_model(attn_implementation="eager", **overrides).to(device="cuda", dtype=torch.bfloat16)
+    backend = tiny_model(attn_implementation=implementation, **overrides).to(device="cuda", dtype=torch.bfloat16)
+    backend.load_state_dict(eager.state_dict())
+    ids = torch.tensor([[1, 5, 7, 3, 9, 2, 11, 4, 6, 8, 10, 12]], device="cuda")
+    mask = torch.ones_like(ids)
+    with torch.inference_mode():
+        expected = eager(ids, attention_mask=mask, use_cache=False).logits
+        actual = backend(ids, attention_mask=mask, use_cache=False).logits
+        expected_generation = eager.generate(
+            ids, attention_mask=mask, do_sample=False, max_new_tokens=4
+        )
+        actual_generation = backend.generate(
+            ids, attention_mask=mask, do_sample=False, max_new_tokens=4
+        )
+    assert actual.isfinite().all()
+    assert torch.equal(actual.argmax(-1), expected.argmax(-1))
+    assert torch.equal(actual_generation, expected_generation)
+    torch.testing.assert_close(actual, expected, atol=0.1, rtol=0.1)
+
+
 def test_released_checkpoint_rename_roundtrip_and_sentinel_values(tmp_path):
     model = tiny_model()
     state = model.state_dict()

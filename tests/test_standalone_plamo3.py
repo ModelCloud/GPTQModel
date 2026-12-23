@@ -10,6 +10,7 @@ import torch
 from safetensors.torch import save_file
 
 from gptqmodel import BACKEND, GPTQModel
+from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
 from gptqmodel.weight_loader import Placement, safe_open
 from tests.test_plamo3_local_port import runtime_to_reference_name, tiny_model
@@ -116,6 +117,28 @@ def test_public_dense_load_and_plain_awq_roundtrip(tmp_path, offload):
     with torch.inference_mode():
         logits = loaded.model(**calibration[0], use_cache=False).logits
     assert logits.isfinite().all()
+    # The generic fusion executor must find no eligible sibling projections in
+    # PLaMo 3's already-fused qkv/gate_up layout, even if a config is forced.
+    from gptqmodel.models.fusable import FusableConfig, LlamaFusableConfig
+
+    assert Plamo3QModel.fusable is None
+    with pytest.raises(ValueError, match="not fusable"):
+        loaded.fuse()
+    original_fusable = Plamo3QModel.fusable
+    Plamo3QModel.fusable = FusableConfig(("plamo3",)).merge(LlamaFusableConfig())
+    try:
+        plan = loaded.fuse()
+        plan_info = plan.to_dict()
+        assert plan_info["groups"] and all(not item["enabled"] for item in plan_info["groups"])
+        assert all("exactly one distinct declared projection" in item["reason"] for item in plan_info["groups"])
+        assert plan_info["fused_calls"] == 0
+        with torch.inference_mode():
+            torch.testing.assert_close(
+                loaded.model(**calibration[0], use_cache=False).logits, logits, atol=0, rtol=0
+            )
+        assert loaded.fuse(False) is None
+    finally:
+        Plamo3QModel.fusable = original_fusable
     state = {key: value.clone() for key, value in loaded.model.state_dict().items()}
     stored_keys = {name for name in state if not name.endswith(".qzeros_format")}
     for cycle in range(2):
