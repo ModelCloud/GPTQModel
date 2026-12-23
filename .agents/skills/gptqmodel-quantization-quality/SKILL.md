@@ -33,6 +33,9 @@ the previous grid. Probe immediately after load, before fitting again.
   and prove the bounds differ before loading. Transfer in both directions
   using fresh pairs. Require the source bounds, identical probe output and
   finite FP16 storage. Keep derived bounds out of the serialized state.
+- For [packed decoders](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation),
+  change the layout while preserving byte count. Check the first decode
+  after state transfer and inspect scale bits in their logical floating dtype.
 
 ## Scale candidates and checkpoint storage
 

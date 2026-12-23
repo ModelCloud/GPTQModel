@@ -98,7 +98,8 @@ and link any corresponding repository issues.
 
 - For [tied heads](../gptqmodel-regression-test-design/SKILL.md#tied-embeddings-and-independent-heads),
   trace storage and the resolved snapshot through the split, rollback,
-  looper and writer. Look for two distinct parameters sharing bytes.
+  looper and writer. Check whether casting before comparison can erase a
+  checkpoint difference. Look for two distinct parameters sharing bytes.
 - For [inherited quantizer options](../gptqmodel-regression-test-design/references/configuration-and-replay.md#inherited-quantizer-options),
   check whether a layer override bypasses global validation and how the
   loader handles previously serialized values.
@@ -130,7 +131,9 @@ and link any corresponding repository issues.
   proposing a fix. A bad output can originate in an earlier stage.
 - For changes to packed checkpoint validation, check which concrete loader the
   tests instantiate, where corrupt state enters, and how much weight data a
-  valid load expands. Use the [packed checkpoint regression guidance](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation)
+  valid load expands. Check that equal-size layout changes refresh derived
+  offsets and that scale validation reads the encoded floating values.
+  Use the [packed checkpoint regression guidance](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation)
   to select an independent control for each affected path.
 - For [re-saves](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint),
   verify which instance produced the second export and whether a changed
@@ -152,8 +155,9 @@ and link any corresponding repository issues.
   concrete checkpoint parameter or buffer. Check that the test names that
   slot independently. Iterating the rewritten class's declarations can make
   every assertion disappear with the declaration. For initializer changes,
-  check which slots still need initialization after a partial load and which
-  already hold checkpoint values. See the
+  compare the tensors used to skip each callback with every tensor it writes.
+  Can a fully loaded parent hide a missing child? Can a parent with no direct
+  parameters overwrite a supplied child? See the
   [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
