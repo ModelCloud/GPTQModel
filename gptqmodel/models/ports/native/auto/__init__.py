@@ -574,6 +574,12 @@ def _tokenizer_by_name(name):
                 # as ``RagTokenizer`` that do not derive from the framework
                 # tokenizer base class.
                 return found
+        if not isinstance(found, type):
+            from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from_name
+
+            found = tokenizer_class_from_name(candidate)
+            if isinstance(found, type):
+                return found
         if isinstance(found, type) and issubclass(found, PreTrainedTokenizerBase):
             if found.__name__ == "PythonBackend":
                 # Transformers 5.23 maps the resolved abstract Python backend to

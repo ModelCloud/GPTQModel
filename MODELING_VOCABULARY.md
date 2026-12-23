@@ -335,6 +335,7 @@ forward path use the canonical leaf.
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
 | Attention output gate | `gate` inside the attention container | The container scopes the name, so it does not collide with the feed-forward `gate`. |
+| Query gate | `query_gate` inside `self_attn` | Per-head scalar gate on the RoPE-transformed query: `weight` is `[attention_heads, head_dim]`, `bias` is `[attention_heads]`, and its sigmoid output weights two attention contexts. It is not a hidden-size linear projection. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
 | Block norms | `input_layernorm`, `post_attention_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |

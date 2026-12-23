@@ -1,0 +1,8 @@
+GPT-QModel IQuest looped Coder Transformers 5 port
+
+Implemented independently from the released IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct
+configuration and model specification. The upstream model is published under
+Apache-2.0; this package contains no trained model weights.
+
+Transformers 5 adaptation and qualification:
+Copyright 2026 ModelCloud.ai.

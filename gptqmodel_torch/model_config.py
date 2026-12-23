@@ -110,6 +110,8 @@ def _rope_config(config):
     kind = scaling.get("rope_type", scaling.get("type", "default"))
     if "type" in scaling and scaling["type"] != kind:
         raise ValueError("Conflicting rotary type declarations")
+    if config["model_type"] == "iquestloopcoder" and kind != "default":
+        raise ValueError("iquestloopcoder requires default rotary embeddings")
     linear = kind == "linear" and config["model_type"] in ("instella", "klear")
     if config["model_type"] == "instella" and kind != "default" and not linear:
         raise ValueError(f"Unsupported Instella rotary type {kind!r}")
@@ -153,7 +155,11 @@ def _rope_config(config):
         and scaling.get("partial_rotary_factor", config.get("partial_rotary_factor", 1.0)) != 1
     ):
         raise ValueError("Llama requires full-head rotary embeddings")
-    default_theta = None if config["model_type"] == "olmo_hybrid" else 10000
+    default_theta = (
+        None if config["model_type"] == "olmo_hybrid"
+        else 500000 if config["model_type"] == "iquestloopcoder"
+        else 10000
+    )
     theta = scaling.get("rope_theta", config.get("rope_theta", default_theta))
     if config["model_type"] == "olmo_hybrid" and kind == "default" and theta is None:
         return None
@@ -256,6 +262,7 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         "aria_text": "AriaText",
         "minicpm": "MiniCPM",
         "minicpm3": "MiniCPM3",
+        "iquestloopcoder": "IQuestLoopCoder",
         "minicpm5_moe": "MiniCPM5MoE",
         "ernie4_5": "Ernie4_5",
         "ernie4_5_moe": "Ernie4_5_Moe",
@@ -378,6 +385,11 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
         )
     ):
         raise ValueError(f"Standalone{title} requires the standard bias-free dense decoder")
+    if family == "iquestloopcoder" and (
+        config.get("attention_bias") or config.get("mlp_bias") or config.get("tie_word_embeddings")
+        or config.get("sliding_window") is not None
+    ):
+        raise ValueError(f"Standalone{title} requires bias-free untied projections and looped local attention")
     if (
         config.get("is_encoder_decoder")
         or config.get("rope_interleaved")
@@ -415,6 +427,15 @@ def normalize_decoder_config(config, family, *, dense_projections=False):
     head_dim = attention_head_dim(head_dim, hidden, heads)
     if head_dim % 2:
         raise ValueError("head_dim must be even for rotary embeddings")
+    if family == "iquestloopcoder":
+        loop_num = _positive_int(config.get("loop_num", 2), "loop_num")
+        window_tokens = _positive_int(config.get("loop_window_size", 64), "loop_window_size")
+        if heads * head_dim != hidden:
+            raise ValueError("iquestloopcoder requires head_dim * attention_heads == hidden_size")
+        if _positive_int(config.get("max_position_embeddings", 8192), "max_position_embeddings") < window_tokens:
+            raise ValueError("max_position_embeddings must be at least loop_window_size")
+        if loop_num < 2:
+            raise ValueError("StandaloneIQuestLoopCoder requires at least two passes")
     uniform_attention = "sliding_attention" if window else "full_attention"
     if family in ("axk2", "deepseek_v32", "glm_moe_dsa"):
         uniform_attention = "indexed_attention"
