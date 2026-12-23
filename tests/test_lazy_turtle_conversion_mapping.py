@@ -2222,6 +2222,41 @@ def test_lazy_turtle_resolves_fused_qwen3_5_moe_text_experts_through_language_mo
     ) == ("model.language_model.layers.0.mlp.experts.down_proj", 1, None, None)
 
 
+def test_lazy_turtle_applies_conversion_after_container_alias(tmp_path):
+    from gptqmodel.models.ports.nemotron_omni.checkpoint import reversed_mapping
+
+    source_key = "vision_model.radio_model.model.blocks.0.attn.proj.weight"
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        {source_key: torch.zeros(2, 2)},
+        hf_conversion_map_reversed=reversed_mapping(),
+    )
+
+    assert turtle.translator._resolve_checkpoint_tensor_source(
+        "vision_model",
+        "encoder.layer.0.self_attn.out.weight",
+    ) == (source_key, None, None, None)
+
+
+def test_lazy_turtle_resolves_canonical_fused_expert_bank(tmp_path):
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        {
+            "model.layers.0.mlp.experts.up": torch.zeros(2, 3, 4),
+            "model.layers.0.mlp.experts.down": torch.zeros(2, 4, 3),
+        },
+    )
+
+    assert turtle.translator._resolve_checkpoint_tensor_source(
+        "model.layers.0.mlp.experts.0",
+        "up.weight",
+    ) == ("model.layers.0.mlp.experts.up", 0, None, None)
+    assert turtle.translator._resolve_checkpoint_tensor_source(
+        "model.layers.0.mlp.experts.0",
+        "down.weight",
+    ) == ("model.layers.0.mlp.experts.down", 0, None, None)
+
+
 @pytest.mark.parametrize("namespace", ["model.language_model.layers", "mtp.layers"])
 @pytest.mark.parametrize("projection", ["gate_proj", "up_proj", "down_proj"])
 def test_qwen_fused_expert_quant_source_reload(tmp_path, namespace, projection):

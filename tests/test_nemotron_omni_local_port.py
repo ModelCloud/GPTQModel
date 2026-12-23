@@ -419,10 +419,10 @@ def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legac
     baseline = GPTQModel.load(str(source), dtype=torch.float16, device="cpu")
     _convert_model_with_defuser(NemotronOmniQModel, baseline.model, cleanup_original=False)
     dense = {k: v.clone() for k, v in baseline.model.state_dict().items()
-             if not k.startswith("language_model.model.layers.") or ".gate." in k or ".norm" in k or ".conv1d." in k
+             if not k.startswith("language_model.model.layers.") or ".router." in k or ".norm" in k or ".conv1d." in k
              or k.endswith(("A_log", ".D", "dt_bias"))}
     modules = {name for name, module in model.model.named_modules() if isinstance(module, torch.nn.Linear)
-               and name.startswith("language_model.model.layers.") and not name.endswith(".gate")}
+               and name.startswith("language_model.model.layers.") and not name.endswith(".router")}
     assert len(modules) == 18
     from PIL import Image
 
@@ -434,12 +434,14 @@ def test_public_awq_image_calibration_all_owners_and_two_reloads(tmp_path, legac
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
     )
+    assert not any(param.device.type == "meta" for param in model.model.parameters())
+    assert not any(buffer.device.type == "meta" for buffer in model.model.buffers())
     packed = {name for name, module in model.model.named_modules() if isinstance(module, AwqTorchLinear)}
     assert packed == modules
     assert all(not hasattr(model.model.get_submodule(name), "weight") for name in packed)
     # AWQ folds each searched scale into the layer input norms and compensates
     # the MoE router's input columns; every other unquantized tensor is intact.
-    folded = {key for key in dense if pcre.fullmatch(r"language_model\.model\.layers\.\d+\.(norm|mixer\.gate)\.weight", key)}
+    folded = {key for key in dense if pcre.fullmatch(r"language_model\.model\.layers\.\d+\.(norm|mixer\.router)\.weight", key)}
     assert len(folded) == 5
     changed = set()
     for key, value in dense.items():

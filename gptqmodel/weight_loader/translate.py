@@ -1061,6 +1061,24 @@ class CheckpointTranslator:
                 if entry not in aliased_candidates:
                     aliased_candidates.append(entry)
 
+        # Canonical containers (`mlp`, `self_attn`, `cross_attn`) renamed from a
+        # published spelling must still resolve against the released keys.
+        # Feed them through the same conversion chain as definition aliases:
+        # families such as Nemotron Omni map ``attention.o_proj`` to
+        # ``attn.proj``, which only matches after the container alias expands.
+        from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
+
+        for candidate in tuple(candidates):
+            applied = applied_renamings.get(candidate, frozenset())
+            for aliased in checkpoint_container_candidates(candidate):
+                if aliased in seen:
+                    continue
+                add(aliased)
+                applied_renamings.setdefault(aliased, applied)
+                entry = (aliased, applied)
+                if entry not in aliased_candidates:
+                    aliased_candidates.append(entry)
+
         # A definition may rename a runtime container (e.g. Granite's
         # ``mlp`` -> ``block_sparse_moe``) before the framework conversion map
         # applies. Feed those rewritten names back through the chain so
@@ -1071,14 +1089,6 @@ class CheckpointTranslator:
         for candidate, applied in aliased_candidates:
             apply_chain(candidate, forward_chain, applied)
             apply_chain(candidate, reverse_chain, applied)
-
-        # Canonical containers (`mlp`, `self_attn`, `cross_attn`) renamed from a
-        # published spelling must still resolve against the released keys.
-        from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
-
-        for candidate in tuple(candidates):
-            for aliased in checkpoint_container_candidates(candidate):
-                add(aliased)
         return candidates
 
     def _converter_direct_alias_candidates(self, name: str) -> list[str]:
@@ -1163,6 +1173,15 @@ class CheckpointTranslator:
                 separate_leaf = separate_proj if tensor_name == "weight" else f"{separate_proj}_bias"
                 separate_parts = parts[: expert_pos + 1] + [separate_leaf]
                 candidates.append((".".join(separate_parts), expert_index, None, None))
+                # Nemotron-H and other canonical ports publish the fused bank
+                # under the canonical leaf (`experts.up`, `experts.gate`), not
+                # the released `*_proj` spelling. Offer that bank as another
+                # per-expert source so a defused `experts.<i>.up` Linear does
+                # not stay on the meta device.
+                canonical_proj = {"gate_proj": "gate", "up_proj": "up"}.get(proj_name, proj_name)
+                fused_bank_leaf = canonical_proj if tensor_name == "weight" else f"{canonical_proj}_bias"
+                fused_bank_parts = parts[: expert_pos + 1] + [fused_bank_leaf]
+                candidates.append((".".join(fused_bank_parts), expert_index, None, None))
             elif proj_name in {"down_proj", "down"}:
                 # LFM2-MoE publishes the fused routed bank as ``experts.down``
                 # while most families spell it ``experts.down_proj``.
