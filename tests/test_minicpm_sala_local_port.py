@@ -620,7 +620,7 @@ def test_decode_crosses_sparse_threshold_and_initializes_compressed_state():
 @pytest.mark.parametrize("reset_in_inference_mode", [True, False])
 def test_cache_reset_allows_a_different_batch_size(reset_in_inference_mode):
     model = tiny_model(
-        sparse_config=dict(kernel_size=4, kernel_stride=2, block_size=4, window_size=4, topk=3, dense_len=8)
+        sparse_config={"kernel_size": 4, "kernel_stride": 2, "block_size": 4, "window_size": 4, "topk": 3, "dense_len": 8}
     )
     ids = torch.tensor([[1, 7, 12]])
     with torch.inference_mode():
