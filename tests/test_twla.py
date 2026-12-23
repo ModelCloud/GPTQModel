@@ -1094,6 +1094,47 @@ def test_kernel_forward_repeats_and_keeps_no_dense_weight():
     torch.testing.assert_close(kernel.dequantize_weight(), weight, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", _ACTIVATION_DEVICES)
+@pytest.mark.parametrize("kotms_enabled", [True, False], ids=["rotated", "identity"])
+def test_kernel_effective_weight_matches_forward_with_kotms_rotation(kotms_enabled, device):
+    trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
+        32, 5, group_size=16, seed=18
+    )
+    kernel = _make_kernel(
+        in_features=32, out_features=5, group_size=16, dtype=torch.float32, bias=False
+    )
+    _pack_kernel(
+        kernel, linear, trits, scales, shifts, g_idx, left, right, kotms_enabled=kotms_enabled
+    )
+    kernel = kernel.to(device)
+
+    groups = g_idx.long()
+    stored_scales = scales.half().float()[groups].T
+    stored_shifts = shifts.half().float()[groups].T
+    rotated = trits.float() * stored_scales + stored_shifts
+    model_frame = rotated.double()
+    if kotms_enabled:
+        model_frame = model_frame @ _row_major_kronecker(left.double(), right.double())
+    model_frame = model_frame.to(device)
+
+    x = torch.randn(4, 32, generator=torch.Generator().manual_seed(19)).to(device)
+    effective = kernel.effective_weight()
+    torch.testing.assert_close(effective, model_frame.float(), rtol=0, atol=1e-6)
+    torch.testing.assert_close(kernel(x), x @ effective.T, rtol=0, atol=1e-6)
+    torch.testing.assert_close(kernel.dequantize_weight(), rotated.to(device), rtol=0, atol=0)
+    torch.testing.assert_close(
+        kernel.effective_weight(dtype=torch.float64), model_frame, rtol=0, atol=1e-12
+    )
+
+    autocast_dtype = torch.bfloat16 if device == "cpu" else torch.float16
+    with torch.autocast(device, dtype=autocast_dtype):
+        effective_autocast = kernel.effective_weight()
+        explicit_dtype = kernel.effective_weight(dtype=autocast_dtype)
+        assert torch.is_autocast_enabled(device)
+    torch.testing.assert_close(effective_autocast, effective, rtol=0, atol=0)
+    torch.testing.assert_close(explicit_dtype, effective.to(autocast_dtype), rtol=0, atol=0)
+
+
 def test_kernel_bias_is_added_once():
     trits, scales, shifts, g_idx, linear, left, right = _synthetic_layer(
         32, 4, group_size=32, seed=21

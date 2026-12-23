@@ -415,8 +415,20 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
         weight = codes.to(torch.float32) * scales[g_idx].t() + shifts[g_idx].t()
         return weight if dtype is None else weight.to(dtype)
 
-    def effective_weight(self, *args, **kwargs) -> torch.Tensor:
-        return self.dequantize_weight(*args, **kwargs)
+    @torch.no_grad()
+    def effective_weight(self, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        """Return the model-frame weight with the KOTMS input rotation folded in.
+
+        Activation quantization and bias are separate forward operations.
+        """
+        decode_dtype = torch.float64 if dtype == torch.float64 else torch.float32
+        weight = self.dequantize_weight(dtype=decode_dtype)
+        if self._kotms_enabled:
+            left = self.twla_l.to(device=weight.device, dtype=weight.dtype)
+            right = self.twla_r.to(device=weight.device, dtype=weight.dtype)
+            with fp32_epilogue_context(weight.device.type):
+                weight = apply_kronecker(weight, left.mT, right.mT)
+        return weight if dtype is None else weight.to(dtype)
 
     def _can_use_fused(self, x: torch.Tensor) -> bool:
         """Whether the fused ternary GEMM serves this call.
