@@ -221,7 +221,7 @@ def test_fused_forward_keeps_packed_weight_storage():
     with torch.inference_mode():
         module(x)
 
-    packed, s_group, s_channel = module._torch_gpu_packed_cache
+    packed, s_group, s_channel = module._torch_gpu_packed_cache.tensors
     assert packed.dtype is torch.int32
     assert packed.shape == (IN_FEATURES // 8, OUT_FEATURES)
     # Four bits per weight: the packed layout is not an expanded copy.
@@ -239,6 +239,35 @@ def test_fused_forward_keeps_packed_weight_storage():
             tensor.dtype in (torch.float16, torch.bfloat16, torch.float32)
             and tensor.numel() >= IN_FEATURES * OUT_FEATURES
         ), f"{name} retains an expanded weight plane"
+
+
+@pytest.mark.parametrize(
+    ("group_size", "in_features", "out_features"),
+    [(-1, 64, 128), (GROUP_SIZE, 256, 64), (GROUP_SIZE, 256, 192)],
+)
+def test_fused_repack_matches_logical_words_at_tile_boundaries(group_size, in_features, out_features):
+    _require_fused_family()
+    module, codes, _, _ = _build(
+        group_size, torch.float16, in_features=in_features, out_features=out_features
+    )
+    # A non-contiguous checkpoint view still holds the same words.
+    module.B = module.B.t().contiguous().t()
+    x = torch.randn(1, in_features, device="cuda", dtype=torch.float16)
+    with torch.inference_mode():
+        module(x)
+
+    logical = codes if group_size != -1 else codes & 0xF
+    packed, _, _ = module._torch_gpu_packed_cache.tensors
+    torch.testing.assert_close(packed, _pack_codes(logical.to(packed.device)), rtol=0, atol=0)
+
+
+def test_fused_repack_rejects_partial_checkpoint_permutation():
+    _require_fused_family()
+    from gptqmodel.nn_modules.qlinear.qqq_gemm_triton import _repack_qqq_weight
+
+    module, _, _, _ = _build(GROUP_SIZE, torch.float16)
+    with pytest.raises(ValueError, match="complete INT32 checkpoint tiles"):
+        _repack_qqq_weight(module.B[:, :-1], module._perm_i)
 
 
 def test_fused_forward_does_not_build_the_expanded_weight(monkeypatch):
@@ -264,21 +293,20 @@ def test_fused_cache_follows_weight_and_state_changes():
     x = torch.randn(3, IN_FEATURES, device="cuda", dtype=torch.float16)
     with torch.inference_mode():
         module(x)
-    first_key = module._torch_gpu_packed_key
+    first_key = module._torch_gpu_packed_cache.key
     assert first_key is not None
 
     with torch.no_grad():
         module.B.add_(1)
     with torch.inference_mode():
         module(x)
-    assert module._torch_gpu_packed_key != first_key
+    assert module._torch_gpu_packed_cache.key != first_key
     rebuilt = _pack_codes(module._unpack_weight_codes())
-    assert torch.equal(module._torch_gpu_packed_cache[0], rebuilt)
+    assert torch.equal(module._torch_gpu_packed_cache.tensors[0], rebuilt)
 
     state = module.state_dict()
     module.clear_weight_cache()
     assert module._torch_gpu_packed_cache is None
-    assert module._torch_gpu_packed_key is None
 
     with torch.no_grad():
         module.B.zero_()
@@ -308,6 +336,42 @@ def test_fused_cache_build_orders_against_another_stream():
     expected = _oracle(module, codes, raw_scales, s_extra, x, torch.float16)
     torch.testing.assert_close(first, expected, rtol=2e-3, atol=2e-3)
     torch.testing.assert_close(second, expected, rtol=2e-3, atol=2e-3)
+
+
+@pytest.mark.parametrize("group_size", [GROUP_SIZE, -1])
+def test_compiled_forward_waits_for_packed_cache_on_another_stream(group_size):
+    _require_fused_family()
+    module, _, _, _ = _build(group_size, torch.float16)
+    x = torch.randn(4, IN_FEATURES, device="cuda", dtype=torch.float16)
+    side = torch.cuda.Stream()
+    torch.cuda.synchronize()
+
+    # Build and trace once, then delay the producer while keeping the same
+    # packed operands and readiness event. This measures execution ordering
+    # independently of the time spent compiling the graph.
+    with torch.inference_mode():
+        expected = module(x)
+        module.clear_weight_cache()
+        with torch.cuda.stream(side):
+            module._gpu_packed_weight()
+        cache = module._torch_gpu_packed_cache
+        ready = cache.event
+        packed = cache.tensors[0]
+        torch.cuda.synchronize()
+        compiled = torch.compile(module.forward, fullgraph=True, backend="inductor")
+        torch.testing.assert_close(compiled(x), expected, rtol=0, atol=0)
+
+        original = packed.clone()
+        packed.zero_()
+        torch.cuda.synchronize()
+        with torch.cuda.stream(side):
+            torch.cuda._sleep(300_000_000)
+            packed.copy_(original)
+            ready.record()
+        assert not ready.query()
+        actual = compiled(x)
+        torch.cuda.synchronize()
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_fused_forward_keeps_a_wide_bias_once():
@@ -344,17 +408,18 @@ def test_portable_torch_path_remains_the_control(monkeypatch):
     ("group_size", "warm", "bias"),
     [
         pytest.param(GROUP_SIZE, True, False, id="grouped-warm"),
+        pytest.param(GROUP_SIZE, False, False, id="grouped-cold"),
         pytest.param(-1, False, True, id="per-channel-cold-bias"),
     ],
 )
-def test_compiled_forward_keeps_the_fused_packed_path(group_size, warm, bias):
+def test_compiled_forward_keeps_the_fused_packed_path(group_size, warm, bias, monkeypatch):
     """``torch.compile`` must not expand the full INT8 weight plane.
 
     Before the compiled dispatch fix, ``dynamo_is_compiling`` disabled the
     fused W4A8 GEMM and the fallback materialised an INT8 plane plus an FP32
     intermediate on every call.  At 2048 x 2048 the expanded plane is 4 MiB
-    and the grouped FP32 intermediate is 16 MiB; the packed INT4 layout is
-    only 2 MiB, so a bounded compiled forward stays well below the expansion.
+    and the grouped FP32 intermediate is 16 MiB. The cold fused path needs
+    only a 2 MiB INT4 layout plus smaller scale, activation and output tensors.
     """
 
     _require_fused_family()
@@ -366,19 +431,30 @@ def test_compiled_forward_keeps_the_fused_packed_path(group_size, warm, bias):
     x = torch.randn(16, size, device="cuda", dtype=dtype)
     expected = _fp32_epilogue_oracle(module, codes, raw_scales, s_extra, x, dtype)
 
+    def fail():
+        raise AssertionError("QQQTorchLinear materialised the expanded INT8 weight plane")
+
+    monkeypatch.setattr(module, "_int8_weight_for_forward", fail)
     with torch.inference_mode():
         if warm:
             module(x)
         compiled = torch.compile(module.forward, fullgraph=True, backend="inductor")
+        # Exclude Inductor's compilation and kernel tuning allocations.
+        compiled(x)
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         base = torch.cuda.memory_allocated()
         actual = compiled(x)
         torch.cuda.synchronize()
         transient_peak = torch.cuda.max_memory_allocated() - base
+        if not warm:
+            # The graph owns the operands of a cold forward. A later eager
+            # forward must build and publish its own stream-ordered cache.
+            assert module._torch_gpu_packed_cache is None
+        eager = module(x)
+        torch.testing.assert_close(actual, eager, rtol=0, atol=0)
 
-    # The full INT8 plane is 4 MiB and the grouped FP32 intermediate is 16 MiB.
-    assert transient_peak < 8 * 1024 * 1024, (
+    assert transient_peak < 4 * 1024 * 1024, (
         f"compiled forward allocated {transient_peak} transient bytes"
     )
     assert actual.dtype is dtype
