@@ -1108,26 +1108,31 @@ def test_kernel_effective_weight_matches_forward_with_kotms_rotation(kotms_enabl
     )
     kernel = kernel.to(device)
 
-    codes = unpack_trits(kernel.qweight, kernel.in_features).float()
-    rotated = codes * kernel.scales.float()[kernel.g_idx.long()].t() + kernel.shifts.float()[
-        kernel.g_idx.long()
-    ].t()
-    dim_l, dim_r = kotms_factorize(kernel.in_features)
-    model_frame = rotated
+    groups = g_idx.long()
+    stored_scales = scales.half().float()[groups].T
+    stored_shifts = shifts.half().float()[groups].T
+    rotated = trits.float() * stored_scales + stored_shifts
+    model_frame = rotated.double()
     if kotms_enabled:
-        left = left.to(device)
-        right = right.to(device)
-        model_frame = (
-            left.T
-            @ rotated.reshape(kernel.out_features, dim_l, dim_r)
-            @ right.T
-        ).reshape(kernel.out_features, kernel.in_features)
+        model_frame = model_frame @ _row_major_kronecker(left.double(), right.double())
+    model_frame = model_frame.to(device)
 
     x = torch.randn(4, 32, generator=torch.Generator().manual_seed(19)).to(device)
     effective = kernel.effective_weight()
-    torch.testing.assert_close(effective, model_frame, rtol=0, atol=1e-6)
+    torch.testing.assert_close(effective, model_frame.float(), rtol=0, atol=1e-6)
     torch.testing.assert_close(kernel(x), x @ effective.T, rtol=0, atol=1e-6)
-    torch.testing.assert_close(kernel.dequantize_weight(), rotated, rtol=0, atol=0)
+    torch.testing.assert_close(kernel.dequantize_weight(), rotated.to(device), rtol=0, atol=0)
+    torch.testing.assert_close(
+        kernel.effective_weight(dtype=torch.float64), model_frame, rtol=0, atol=1e-12
+    )
+
+    autocast_dtype = torch.bfloat16 if device == "cpu" else torch.float16
+    with torch.autocast(device, dtype=autocast_dtype):
+        effective_autocast = kernel.effective_weight()
+        explicit_dtype = kernel.effective_weight(dtype=autocast_dtype)
+        assert torch.is_autocast_enabled(device)
+    torch.testing.assert_close(effective_autocast, effective, rtol=0, atol=0)
+    torch.testing.assert_close(explicit_dtype, effective.to(autocast_dtype), rtol=0, atol=0)
 
 
 def test_kernel_bias_is_added_once():
