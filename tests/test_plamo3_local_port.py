@@ -319,6 +319,23 @@ def test_real_decoder_matches_independent_source_equations(scale_embedding, tie_
     torch.testing.assert_close(actual[mask.bool()].double(), expected[mask.bool()], atol=3e-5, rtol=3e-5)
 
 
+@pytest.mark.parametrize("tie_word_embeddings", [False, True])
+def test_inputs_embeds_labels_and_logits_to_keep(tie_word_embeddings):
+    model = tiny_model(tie_word_embeddings=tie_word_embeddings)
+    if tie_word_embeddings:
+        model.lm_head.weight = model.model.token_embedding.weight
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8]])
+    with torch.inference_mode():
+        embeddings = model.model.token_embedding(ids)
+        full = model(ids, use_cache=False).logits
+        embedded = model(inputs_embeds=embeddings, use_cache=False).logits
+        kept = model(ids, use_cache=False, logits_to_keep=3).logits
+        output = model(ids, labels=ids, use_cache=False)
+    torch.testing.assert_close(embedded, full, atol=0, rtol=0)
+    torch.testing.assert_close(kept, full[:, -3:], atol=1e-5, rtol=1e-5)
+    assert output.loss.isfinite()
+
+
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("implementation", ["eager", "sdpa"])
 @pytest.mark.parametrize(
@@ -352,6 +369,38 @@ def test_dtype_cache_continuation_generation_and_causality(dtype, implementation
             cached = model.generate(ids, max_new_tokens=3, do_sample=False, num_beams=beams)
             uncached = model.generate(ids, max_new_tokens=3, do_sample=False, num_beams=beams, use_cache=False)
             assert torch.equal(cached, uncached)
+
+
+def test_attention_uses_supplied_position_embeddings():
+    model = tiny_model()
+    attention = model.model.layers[0].self_attn
+    hidden = torch.randn(2, 5, model.config.hidden_size)
+    positions = torch.arange(5).unsqueeze(0)
+    position_embeddings = model.model.rotary_emb(hidden, positions, attention.layer_type)
+    with torch.inference_mode():
+        expected, _ = attention(hidden, position_embeddings=position_embeddings)
+
+        class ExplodingRotary:
+            def __call__(self, *args, **kwargs):
+                raise AssertionError("attention must use supplied position_embeddings")
+
+        object.__setattr__(attention, "_rotary", ExplodingRotary())
+        actual, _ = attention(hidden, position_embeddings=position_embeddings)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
+def test_attention_uses_precomputed_embeddings_with_root_rotary_on_cpu():
+    model = tiny_model().to("cuda")
+    attention = model.model.layers[0].self_attn
+    hidden = torch.randn(2, 5, model.config.hidden_size, device="cuda")
+    positions = torch.arange(5, device="cuda").unsqueeze(0)
+    position_embeddings = model.model.rotary_emb(hidden, positions, attention.layer_type)
+    with torch.inference_mode():
+        expected, _ = attention(hidden, position_embeddings=position_embeddings)
+        model.model.rotary_emb.to("cpu")
+        actual, _ = attention(hidden, position_embeddings=position_embeddings)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
 def test_yarn_truncate_reads_layer_local_parameter():

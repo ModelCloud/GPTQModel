@@ -5,6 +5,7 @@
 import json
 from pathlib import Path
 
+import pytest
 import torch
 from safetensors.torch import save_file
 
@@ -30,7 +31,8 @@ def save_released(path):
     return model
 
 
-def test_public_dense_load_and_plain_awq_roundtrip(tmp_path):
+@pytest.mark.parametrize("offload", [False, True])
+def test_public_dense_load_and_plain_awq_roundtrip(tmp_path, offload):
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 
     source = tmp_path / "source"
@@ -45,10 +47,29 @@ def test_public_dense_load_and_plain_awq_roundtrip(tmp_path):
     with torch.inference_mode():
         torch.testing.assert_close(dense.model(ids, use_cache=False).logits, expected, atol=0, rtol=0)
     # Plain AWQ: no declared scale folds, all supported linears still packed.
+    # offload=True exercises CheckpointSource and the released-key mapping;
+    # offload=False exercises the direct dense-load path.
     loaded = GPTQModel.load(
-        str(source), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        str(source),
+        quantize_config=AWQConfig(
+            device="cpu",
+            group_size=16,
+            fallback=None,
+            offload_to_disk=offload,
+            offload_to_disk_path=str(tmp_path / "offload"),
+        ),
         backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager",
     )
+    assert (loaded.checkpoint_source is not None) is offload
+    if offload:
+        from gptqmodel.weight_loader.source import materialize_all_meta_from_source
+
+        materialize_all_meta_from_source(loaded.model, loaded.checkpoint_source)
+    reference_state = reference.state_dict()
+    loaded_state = loaded.model.state_dict()
+    assert set(loaded_state) == set(reference_state)
+    for key, value in loaded_state.items():
+        torch.testing.assert_close(value, reference_state[key].to(value), atol=0, rtol=0)
     calibration = [
         {"input_ids": torch.tensor([[3, 4, 5, 6, 7, 8, 3, 4]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}
         for _ in range(2)
@@ -65,6 +86,9 @@ def test_public_dense_load_and_plain_awq_roundtrip(tmp_path):
     assert packed == expected_packed
     for layer in loaded.model.model.layers:
         assert loaded.awq_fold_declarations(layer) == []
+    assert loaded.model.model.layers[0].self_attn.fused_qkv.node_name == "fused_qkv"
+    assert loaded.model.model.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.attention.fused_qkv"
+    assert loaded.model.model.layers[0].mlp.fused_gate_up.node_path == ".text.layer.0.mlp.fused_gate_up"
     with torch.inference_mode():
         logits = loaded.model(**calibration[0], use_cache=False).logits
     assert logits.isfinite().all()
@@ -79,6 +103,8 @@ def test_public_dense_load_and_plain_awq_roundtrip(tmp_path):
         assert {
             name for name, module in loaded.model.named_modules() if isinstance(module, AwqTorchLinear)
         } == expected_packed
+        assert loaded.model.model.layers[0].self_attn.fused_qkv.node_name == "fused_qkv"
+        assert loaded.model.model.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.attention.fused_qkv"
         actual = loaded.model.state_dict()
         assert set(actual) == set(state)
         for key, value in state.items():

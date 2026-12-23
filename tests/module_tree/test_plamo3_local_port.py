@@ -42,6 +42,12 @@ def test_released_checkpoint_keys_and_shapes_match_meta_model():
 
 def test_real_weight_owners_resolve_to_exact_module_plan():
     config = tiny_config()
+    assert config.layer_types == [
+        "sliding_attention",
+        "full_attention",
+        "sliding_attention",
+        "full_attention",
+    ]
     with torch.device("cpu"):
         model = Plamo3ForCausalLM(config)
     _convert_model_with_defuser(Plamo3QModel, model, cleanup_original=False)

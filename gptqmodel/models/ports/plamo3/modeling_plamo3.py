@@ -116,8 +116,18 @@ class Plamo3Attention(nn.Module):
             key, value = cache.update(key, value, self.layer_idx)
 
         key_length = key.shape[-2]
-        local_positions = torch.arange(key_length, device=key.device, dtype=torch.long).unsqueeze(0)
-        cos, sin = self._rotary(key, local_positions, self.layer_type)
+        cache_empty = cache is None or cache.get_seq_length() == 0
+        if (
+            position_embeddings is not None
+            and cache_empty
+            and position_embeddings[0].shape[-2] == key_length
+        ):
+            cos, sin = position_embeddings
+        else:
+            local_positions = torch.arange(
+                key_length, device=key.device, dtype=torch.long
+            ).unsqueeze(0)
+            cos, sin = self._rotary(key, local_positions, self.layer_type)
         cos = cos.unsqueeze(1)
         sin = sin.unsqueeze(1)
         query_cos = cos[:, :, -length:, :]
