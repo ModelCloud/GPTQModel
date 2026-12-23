@@ -12,6 +12,24 @@ Introduced by the fix for issue #4004.
 The base-type mask, the definition-override `super()` contract, and the AWQ
 typed-rotary call are covered in [layer-type replay masks](layer-type-replay-masks.md).
 
+## Phi-3-small mask capture
+
+`Phi3SmallQModel` declares the model's dense and block-sparse layer types for
+calibration replay. Capture preserves the token mask for sparse layers and
+builds the explicit causal mask for dense layers. AWQ uses the dense mask to
+keep documents separate when packing token rows. Sparse AWQ scores the fused
+QKV projection, which is the input norm's sole reader, so sampling rows for
+scale search preserves the projection's native inputs.
+
+```mermaid
+flowchart LR
+    A["StageInputsCapture records the token mask and positions"] --> B["Phi3SmallQModel declares replay layer types"]
+    B --> C["Build the dense causal mask and retain the sparse token mask"]
+    C --> D["ForwardExecutor selects the layer's mask"]
+    C --> E["AWQ dense attention scores document-isolated rows"]
+    C --> F["AWQ sparse QKV scores sampled rows at the projection"]
+```
+
 ## Why the layer-0 capture was not enough
 
 `transformers` 5 builds the attention mask *per layer type*, not once for the

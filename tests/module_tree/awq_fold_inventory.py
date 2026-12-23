@@ -161,6 +161,14 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "nemotron_h_puzzle": {"released": _released("nemotron_h_puzzle/checkpoint_config.json")},
     "nemotronh_nano_omni_reasoning_v3": {"released": _released("nemotron_omni/source_config.json")},
     "phi4mm": {"released": _released("phi4/released_config.json", "config")},
+    "phi3small": {"default": {"overrides": {
+        "vocab_size": 32, "hidden_size": 16, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "ff_intermediate_size": 12,
+        "gegelu_pad_to_256": False, "max_position_embeddings": 32,
+        "blocksparse_block_size": 4, "blocksparse_num_local_blocks": 2, "blocksparse_vert_stride": 3,
+        "embedding_dropout_prob": 0.0, "attention_dropout_prob": 0.0, "ffn_dropout_prob": 0.0,
+        "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 0,
+    }}},
     "raon1_mini": {"released": _released("raon1_mini/released_config.json")},
     "solar_open2": {
         "released": _released("solar_open2/released_config.json"),

@@ -111,6 +111,7 @@ from .ovis2_6_moe import Ovis2_6_MoeQModel
 from .ovis2_6_moe import Ovis2_6_NextQModel
 from .phi import PhiQModel
 from .phi3 import Phi3QModel
+from .phi3small import Phi3SmallQModel
 from .plamo3 import Plamo3QModel
 from .qwen import QwenQModel
 from .qwen2 import Qwen2QModel
