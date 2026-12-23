@@ -24,15 +24,19 @@ def test_calibrate_patch_backbone_save_reload(tmp_path, recipe):
         dtype=torch.float16,
         attn_implementation="eager",
     )
+    targets = {
+        n
+        for n, m in wrapper.model.named_modules()
+        if n.startswith("model.global_transformer.layers.") and isinstance(m, torch.nn.Linear)
+    }
+    assert targets
     ids = torch.tensor([[7, 9, 2, 11, 4, 19, 22, 5]])
     patches = torch.tensor([[1, 3, 2, 2]])
     rows = [{"input_ids": ids, "patch_lengths": patches}, {"input_ids": ids.flip(-1)}]
     wrapper.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
-    targets = {
-        n
-        for n, m in model.named_modules()
-        if n.startswith("model.global_transformer.layers.") and isinstance(m, torch.nn.Linear)
-    }
+    meta_params = [n for n, p in wrapper.model.named_parameters() if p.is_meta]
+    meta_buffers = [n for n, b in wrapper.model.named_buffers() if b.is_meta]
+    assert not meta_params and not meta_buffers, f"meta tensors remain: {meta_params + meta_buffers}"
     assert {n for n, m in wrapper.model.named_modules() if isinstance(m, BaseQuantLinear)} == targets
     with torch.inference_mode():
         logits = wrapper.model(ids, patch_lengths=patches, use_cache=False).logits

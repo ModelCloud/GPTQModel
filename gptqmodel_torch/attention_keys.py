@@ -159,6 +159,7 @@ _ATTENTION_CONTAINERS = {
     "attentions",
     "attn",
     "cross_attn",
+    "cross_attn_layers",
     "cross_attention",
     "crossattention",
     "encoder_attention",
