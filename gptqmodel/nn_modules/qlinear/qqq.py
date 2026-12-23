@@ -885,20 +885,18 @@ class QQQLinear(GroupedQuantLinear):
         )
 
     def forward(self, A):
-        # TODO FIXME: parent should never call us if there is no data to process
-        # check: https://github.com/ModelCloud/GPTQModel/issues/1361
-        if self.input_rows(A) == 0 or self.out_features == 0:
-            return self.empty_linear_output(A)
-
+        rows = self.input_rows(A)
         A_dtype = A.dtype
         # The kernel writes the activation dtype, so it only has 16-bit output
         # epilogues. Do not narrow FP32 here: that would change the activation's
         # range before dynamic_quant.
-        if A_dtype not in (torch.float16, torch.bfloat16):
+        if rows != 0 and A_dtype not in (torch.float16, torch.bfloat16):
             raise NotImplementedError(
                 f"{type(self).__name__} supports FP16 and BF16 activations, got {A_dtype}. "
                 "For FP32 activations, use BACKEND.QQQ_TORCH."
             )
+        if rows == 0 or self.out_features == 0:
+            return self.empty_linear_output(A)
 
         out_shape = A.shape[:-1] + (self.out_features,)
         A = A.reshape(-1, A.shape[-1])
@@ -1676,8 +1674,13 @@ class QQQTorchLinear(QQQLinear):
             return None
 
     def forward(self, A):
-        if self.input_rows(A) == 0 or self.out_features == 0:
-            return self.empty_linear_output(A)
+        rows = self.input_rows(A)
+        if rows == 0 or self.out_features == 0:
+            if rows != 0 and not A.is_floating_point():
+                raise ValueError("QQQ activation quantization requires a floating tensor")
+            return self.empty_linear_output(
+                A, operands=(getattr(self, "s_channel", None), self.bias)
+            )
 
         A_dtype = A.dtype
         out_shape = A.shape[:-1] + (self.out_features,)

@@ -16,6 +16,7 @@ import pytest
 import torch
 
 import gptqmodel.nn_modules.qlinear.qqq as qqq_module
+from gptqmodel.adapter.adapter import Lora
 from gptqmodel.nn_modules.qlinear.qqq import QQQLinear, QQQTorchLinear
 from gptqmodel.nn_modules.qlinear.sinq import SinqLinear
 from gptqmodel.utils.backend import BACKEND
@@ -87,6 +88,7 @@ def _sinq_layer(
 
 def _qqq_layer(
     *,
+    in_features: int = QQQ_IN,
     out_features: int,
     bias: bool = False,
     device: str | torch.device = "cpu",
@@ -96,7 +98,7 @@ def _qqq_layer(
         group_size=128,
         desc_act=False,
         sym=True,
-        in_features=QQQ_IN,
+        in_features=in_features,
         out_features=out_features,
         bias=bias,
         register_buffers=True,
@@ -219,6 +221,76 @@ def test_qqq_torch_zero_output_width_adapter_and_grad(dtype, device):
 
     out.sum().backward()
     _assert_zero_grad(x)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("shape", [(2, 3, 2 * QQQ_IN), (2, 0, 2 * QQQ_IN)])
+@pytest.mark.parametrize("operand_name", ["bias", "s_channel", "adapter"])
+def test_qqq_torch_empty_output_keeps_independent_gradients(device, shape, operand_name):
+    in_features = 2 * QQQ_IN  # two 128-element quantization groups
+    layer = _qqq_layer(in_features=in_features, out_features=0, bias=True, device=device)
+    x = torch.randn(shape, dtype=torch.float16, device=device)
+    if operand_name == "adapter":
+        lora_a = torch.ones(in_features, 1, dtype=x.dtype, device=device, requires_grad=True)
+        lora_b = torch.empty(1, 0, dtype=x.dtype, device=device, requires_grad=True)
+        layer.adapter = Lora(rank=1, lora_A=lora_a, lora_B=lora_b)
+        operands = (lora_a, lora_b)
+    else:
+        operands = (getattr(layer, operand_name).requires_grad_(True),)
+
+    with torch.no_grad():
+        assert not layer(x).requires_grad
+
+    out = layer(x)
+    reference = torch.nn.functional.linear(x, x.new_empty((0, in_features)))
+    torch.testing.assert_close(out, reference)
+    out.sum().backward()
+    for operand in operands:
+        _assert_zero_grad(operand)
+    assert x.grad is None
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("rows", [0, 3])
+def test_qqq_torch_zero_input_and_output_width_with_adapter(device, rows):
+    layer = _qqq_layer(in_features=0, out_features=0, device=device)
+    adapter = CountingAdapter()
+    layer.adapter = adapter
+    x = torch.empty(2, rows, 0, dtype=torch.float16, device=device, requires_grad=True)
+
+    out = layer(x)
+
+    assert out.shape == x.shape
+    assert adapter.calls == [((2 * rows, 0), (2 * rows, 0), x.dtype, x.device)]
+    out.sum().backward()
+    _assert_zero_grad(x)
+
+
+def test_qqq_torch_zero_output_width_rejects_integer_activations():
+    layer = _qqq_layer(out_features=0)
+    with pytest.raises(ValueError, match="requires a floating tensor"):
+        layer(torch.zeros((1, QQQ_IN), dtype=torch.int32))
+
+
+@pytest.mark.skipif(
+    not requires_nvidia_cuda(), reason="QQQ native kernel requires NVIDIA CUDA"
+)
+def test_qqq_native_zero_output_width_rejects_fp32_activations():
+    if not qqq_module.qqq_runtime_available():
+        pytest.skip("QQQ native runtime is unavailable")
+    layer = QQQLinear(
+        bits=4,
+        group_size=128,
+        desc_act=False,
+        sym=True,
+        in_features=QQQ_IN,
+        out_features=0,
+        bias=False,
+        backend=BACKEND.QQQ,
+    ).eval().cuda()
+    layer.post_init()
+    with pytest.raises(NotImplementedError, match="supports FP16 and BF16 activations"):
+        layer(torch.zeros((1, QQQ_IN), dtype=torch.float32, device="cuda"))
 
 
 @pytest.mark.skipif(

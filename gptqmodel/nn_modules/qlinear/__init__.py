@@ -245,15 +245,16 @@ def empty_linear_output(x: t.Tensor, out_features: int) -> t.Tensor:
     """Allocate an empty Linear output while preserving rank, dtype, device."""
 
     shape = x.shape[:-1] + (out_features,)
-    if x.requires_grad:
-        # Keep the empty path connected to the input so callers can backprop
-        # through an empty batch just like through nn.Linear (with zero grad).
+    if x.requires_grad and out_features != 0:
+        # Keep an empty batch connected to the input with a shaped zero grad.
         return x.sum(dim=-1, keepdim=True).expand(shape) * 0
-    return t.empty(
-        shape,
-        dtype=x.dtype,
-        device=x.device,
-    )
+    out = t.empty(shape, dtype=x.dtype, device=x.device)
+    if x.requires_grad:
+        # Connect a zero-width result without reducing across the activation
+        # or having the output share the input's storage.
+        empty_input, _ = x.split((0, x.shape[-1]), dim=-1)
+        out = out + empty_input
+    return out
 
 
 def detach_cpu_operand(tensor):
@@ -951,7 +952,7 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
                 ).sum()
                 out = out + zero
         if self.adapter is not None:
-            flat = x.reshape(-1, x.shape[-1])
+            flat = x.reshape(input_rows(x), self.in_features)
             out_shape = out.shape
             out = self.adapter.apply(
                 x=flat,
