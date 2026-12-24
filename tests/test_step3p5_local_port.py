@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import pytest
@@ -36,6 +37,14 @@ from gptqmodel.quantization.config import (
     QuantizeConfig,
 )
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
+
+
+_INFERENCE_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU unavailable")
+    ),
+]
 
 
 def tiny_config(**overrides):
@@ -587,6 +596,28 @@ def test_config_rejects_aliases_conflicts_and_bad_schedules():
     assert dense_only.moe_layers == ()
 
 
+def test_sliding_rotary_uses_its_attention_head_width():
+    settings = {"num_attention_heads": 6, "num_attention_groups": 2, "head_dim": 4}
+    model = tiny_model(
+        attention_other_setting=settings,
+        rope_scaling=None,
+        rope_parameters={
+            "full_attention": {"rope_type": "default"},
+            "sliding_attention": {"rope_type": "linear", "factor": 2.0},
+        },
+    )
+    expected = torch.tensor([0.5, 0.005])
+    torch.testing.assert_close(model.model.rotary_emb.sliding_attention_inv_freq, expected)
+    restored = Step3p5Config.from_dict(model.config.to_dict())
+    assert Step3p5ForCausalLM(restored).model.layers[1].self_attn.head_dim == 4
+
+    with pytest.raises(ValueError, match="RoPE width for sliding_attention"):
+        tiny_config(
+            attention_other_setting={**settings, "head_dim": 6},
+            partial_rotary_factors=[0.5] * 4,
+        )
+
+
 def test_published_meta_inventory_excludes_mtp_and_reports_prefixes():
     config = published_config()
     with torch.device("meta"):
@@ -608,6 +639,13 @@ def test_published_meta_inventory_excludes_mtp_and_reports_prefixes():
         1280,
     )
     assert state["lm_head.weight"].shape == (128896, 4096)
+
+    # Backbone keys in the pinned model.safetensors.index.json (see NOTICE).
+    released_keys = sorted(released_state_dict(model))
+    assert len(released_keys) == 753
+    assert hashlib.sha256("\n".join(released_keys).encode()).hexdigest() == (
+        "1d00f729270fc8112881fe8dd07e8ad8dcf19ccb3e9c04579268a6dd9776a645"
+    )
 
     wrapper = Step3p5QModel(model=model, quantized=False, quantize_config=None)
     assert wrapper.out_of_model_tensors == {
@@ -728,6 +766,35 @@ def test_router_bias_is_selection_only_and_ties_are_stable():
     _, weights, selected = router(hidden, torch.zeros(4))
     assert selected.tolist() == [[0, 1], [0, 1], [0, 1]]
     torch.testing.assert_close(weights, torch.full_like(weights, 1.5), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", _INFERENCE_DEVICES)
+@pytest.mark.parametrize("use_bias", [False, True], ids=["no_bias", "bias"])
+def test_softmax_router_matches_release_weighting(use_bias, device):
+    config = tiny_config(moe_router_activation="softmax", use_moe_router_bias=use_bias)
+    router = Step3p5Router(config).to(device)
+    hidden = torch.zeros(1, 1, config.hidden_size, device=device)
+    hidden[..., 0] = 1
+    raw_logits = torch.tensor([2.0, 1.0, 0.0, -1.0], device=device)
+    with torch.no_grad():
+        router.weight.zero_()
+        router.weight[:, 0] = raw_logits
+
+    if use_bias:
+        bias = torch.tensor([0.0, 0.0, 0.0, 1.0], device=device)
+        expected_indices = [[3, 0]]
+        chosen = raw_logits.double().sigmoid()[[3, 0]]
+        expected_weights = chosen / chosen.sum()
+    else:
+        bias = None
+        expected_indices = [[0, 1]]
+        expected_weights = raw_logits.double().softmax(dim=0)[:2]
+
+    _, weights, selected = router(hidden, bias)
+    assert selected.tolist() == expected_indices
+    torch.testing.assert_close(
+        weights.double(), (3.0 * expected_weights).unsqueeze(0), rtol=1e-6, atol=1e-6
+    )
 
 
 @pytest.mark.parametrize("limit", [7.0, 16.0])
@@ -966,6 +1033,30 @@ def test_prefill_chunked_and_decode_cache_match_full():
         assert cache.get_seq_length() == ids.shape[1]
         decoded = torch.cat(pieces, dim=1)
         torch.testing.assert_close(decoded, full, rtol=2e-5, atol=2e-5)
+
+
+@pytest.mark.parametrize("device", _INFERENCE_DEVICES)
+@pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])
+def test_static_cache_generation_matches_dynamic(attn_implementation, device):
+    model = tiny_model().to(device)
+    model.set_attn_implementation(attn_implementation)
+    ids = torch.tensor([[0, 0, 4, 5, 6, 7, 8], [11, 12, 13, 14, 15, 16, 17]], device=device)
+    options = {
+        "attention_mask": ids.ne(0).long(),
+        "max_new_tokens": 3,
+        "eos_token_id": None,
+        "use_cache": True,
+        "disable_compile": True,
+        "return_dict_in_generate": True,
+        "output_scores": True,
+    }
+
+    dynamic = model.generate(ids, **options)
+    static = model.generate(ids, cache_implementation="static", **options)
+
+    assert torch.equal(static.sequences, dynamic.sequences)
+    assert len(static.scores) == len(dynamic.scores) == 3
+    torch.testing.assert_close(static.scores, dynamic.scores, rtol=2e-5, atol=2e-5)
 
 
 def test_left_padding_chunked_prefill_matches_full():
@@ -1329,20 +1420,21 @@ def test_lazy_shell_materializes_dense_and_moe_layers_exactly(tmp_path):
             )
 
 
-def _quantization_fixture(tmp_path):
+def _quantization_fixture(tmp_path, *, mtp_layers=0):
     config = tiny_config(
         num_hidden_layers=2,
-        layer_types=["full_attention", "sliding_attention"],
+        num_nextn_predict_layers=mtp_layers,
+        layer_types=["full_attention", "sliding_attention"] + ["sliding_attention"] * mtp_layers,
         moe_layers_enum="1",
-        rope_theta=[5_000_000.0, 10_000.0],
-        partial_rotary_factors=[0.5, 1.0],
+        rope_theta=[5_000_000.0, 10_000.0] + [10_000.0] * mtp_layers,
+        partial_rotary_factors=[0.5, 1.0] + [1.0] * mtp_layers,
         swiglu_limits=[0.0, 7.0],
         swiglu_limits_shared=[0.0, 16.0],
     )
     torch.manual_seed(67)
     source = Step3p5ForCausalLM(config).eval()
     path = tmp_path / "source"
-    _synthetic_checkpoint(path, source)
+    _synthetic_checkpoint(path, source, mtp_layers=mtp_layers)
     samples = [
         {"input_ids": torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]])},
         {"input_ids": torch.tensor([[12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]])},
@@ -1505,7 +1597,7 @@ def test_awq_plain_fallback_quantizes_every_supported_linear(tmp_path):
 
 
 def test_gptq_quantize_save_reload_and_canonical_export(tmp_path):
-    path, _, samples = _quantization_fixture(tmp_path)
+    path, _, samples = _quantization_fixture(tmp_path, mtp_layers=1)
     qcfg = GPTQConfig(
         bits=4,
         group_size=-1,
@@ -1536,7 +1628,15 @@ def test_gptq_quantize_save_reload_and_canonical_export(tmp_path):
 
     saved = tmp_path / "saved"
     wrapper.save(str(saved))
-    saved_keys = set(load_file(saved / "model.safetensors"))
+    saved_state = load_file(saved / "model.safetensors")
+    source_state = load_file(path / "model.safetensors")
+    mtp_prefix = "model.layers.2."
+    mtp_keys = {key for key in source_state if key.startswith(mtp_prefix)}
+    assert len(mtp_keys) == 17
+    assert {key for key in saved_state if key.startswith(mtp_prefix)} == mtp_keys
+    for key in mtp_keys:
+        torch.testing.assert_close(saved_state[key], source_state[key], rtol=0, atol=0)
+    saved_keys = set(saved_state) - mtp_keys
     assert "model.token_embedding.weight" in saved_keys
     assert "model.layers.0.self_attn.q.qweight" in saved_keys
     for owner in expected:

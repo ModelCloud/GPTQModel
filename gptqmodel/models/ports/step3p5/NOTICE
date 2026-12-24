@@ -1,0 +1,10 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+Step-3.5-Flash behavioral reference and checkpoint schema
+
+Reference release: stepfun-ai/Step-3.5-Flash
+Revision: ab446a3de5e171ea341227e24bb1f090e1b771f7
+Config: config.json and configuration_step3p5.py
+Model behavior: modeling_step3p5.py
+Released tensor names: model.safetensors.index.json

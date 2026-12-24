@@ -39,7 +39,7 @@ def default_rope_frequencies(config, device=None, layer_type=None):
     """Inverse frequencies of the default rope, honoring partial rotation."""
 
     params = config.rope_parameters[layer_type] if layer_type is not None else config.rope_parameters
-    head_dim = config.head_dim or config.hidden_size // config.attention_heads
+    head_dim = params.get("head_dim") or config.head_dim or config.hidden_size // config.attention_heads
     width = int(head_dim * params.get("partial_rotary_factor", 1.0))
     powers = torch.arange(0, width, 2, dtype=torch.float32, device=device) / width
     return (params["rope_theta"] ** powers).reciprocal(), 1.0

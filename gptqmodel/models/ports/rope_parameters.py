@@ -21,6 +21,7 @@ class RopeParameters(TypedDict, total=False):
     rope_theta: float | None
     rope_type: str | None
     partial_rotary_factor: float | None
+    head_dim: int
     factor: float | None
     original_max_position_embeddings: int | None
     attention_factor: float | None
@@ -50,12 +51,16 @@ def _parameters(config, layer_type):
     return config.rope_parameters[layer_type] if layer_type is not None else config.rope_parameters
 
 
-def _head_dim(config):
-    return getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+def _head_dim(config, parameters, head_dim_key="head_dim"):
+    return (
+        parameters.get("head_dim")
+        or getattr(config, head_dim_key, None)
+        or config.hidden_size // config.num_attention_heads
+    )
 
 
 def _rope_width(config, parameters):
-    return int(_head_dim(config) * parameters.get("partial_rotary_factor", 1.0))
+    return int(_head_dim(config, parameters) * parameters.get("partial_rotary_factor", 1.0))
 
 
 def _default_inv_freq(config, parameters, device=None):
@@ -78,7 +83,7 @@ def compute_proportional_parameters(config, device=None, seq_len=None, layer_typ
 
     config = _layer_config(config, layer_type)
     parameters = _parameters(config, layer_type)
-    head_dim = getattr(config, head_dim_key, None) or config.hidden_size // config.num_attention_heads
+    head_dim = _head_dim(config, parameters, head_dim_key)
     base = parameters["rope_theta"]
     factor = parameters.get("factor", 1.0)
     rope_angles = int(parameters.get("partial_rotary_factor", 1.0) * head_dim // 2)

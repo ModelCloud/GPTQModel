@@ -117,6 +117,7 @@ def _normalize_rope_parameters(
     partial_rotary_factors: Sequence[float] | None,
     yarn_only_types: Sequence[str] | None,
     head_dim: int,
+    sliding_head_dim: int,
 ) -> tuple[dict[str, dict[str, Any]], Any, list[float] | None, list[str] | None]:
     if rope_parameters is not None and rope_scaling is not None:
         if not isinstance(rope_parameters, Mapping) or not isinstance(rope_scaling, Mapping):
@@ -238,7 +239,12 @@ def _normalize_rope_parameters(
         partial_value = float(base["partial_rotary_factor"])
         if not 0.0 < partial_value <= 1.0:
             raise ValueError(f"partial_rotary_factor for {kind} must be in (0, 1], got {partial_value}")
-        rotary_dim = int(head_dim * partial_value)
+        attention_head_dim = sliding_head_dim if kind == "sliding_attention" else head_dim
+        if "head_dim" in base and base["head_dim"] != attention_head_dim:
+            raise ValueError(f"head_dim conflicts with rope_parameters[{kind!r}]")
+        if attention_head_dim != head_dim:
+            base["head_dim"] = attention_head_dim
+        rotary_dim = int(attention_head_dim * partial_value)
         if rotary_dim <= 0 or rotary_dim % 2:
             raise ValueError(
                 f"RoPE width for {kind} must be a positive even integer, got {rotary_dim}"
@@ -469,6 +475,7 @@ class Step3p5Config(ModelingConfig):
                 else:
                     raise ValueError(f"use_rope_layers entries must be boolean, got {value!r}")
 
+        other_head_dim = head_dim
         if attention_other_setting is not None:
             if not isinstance(attention_other_setting, Mapping):
                 raise ValueError("attention_other_setting must be a mapping")
@@ -496,6 +503,7 @@ class Step3p5Config(ModelingConfig):
                 partial_rotary_factors=partial_rotary_factors,
                 yarn_only_types=yarn_only_types,
                 head_dim=head_dim,
+                sliding_head_dim=other_head_dim,
             )
         )
 

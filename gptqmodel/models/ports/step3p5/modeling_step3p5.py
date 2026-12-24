@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-import math
-
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -15,7 +13,6 @@ from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
 
 from ..model_entry import TypedPreTrainedModel
-from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -76,38 +73,6 @@ class Step3p5RMSNorm(nn.Module):
 class Step3p5RotaryEmbedding(PatternRotaryEmbedding):
     def __init__(self, config: Step3p5Config):
         super().__init__(config, layer_types=list(dict.fromkeys(config.layer_types)))
-
-    def _head_dim(self, kind: str) -> int:
-        if kind == "sliding_attention":
-            return self.config.sliding_attention_head_dim
-        return self.config.head_dim
-
-    def compute_frequencies(self, kind: str, device=None):
-        parameters = self.config.rope_parameters[kind]
-        rope_type = parameters.get("rope_type", "default")
-        head_dim = self._head_dim(kind)
-        width = int(head_dim * float(parameters.get("partial_rotary_factor", 1.0)))
-        theta = float(parameters["rope_theta"])
-
-        if rope_type == "default":
-            powers = torch.arange(0, width, 2, dtype=torch.float32, device=device) / width
-            return theta ** (-powers), 1.0
-        if rope_type == "llama3":
-            powers = torch.arange(0, width, 2, dtype=torch.float32, device=device) / width
-            inv_freq = theta ** (-powers)
-            factor = float(parameters["factor"])
-            old_context = float(parameters["original_max_position_embeddings"])
-            low_factor = float(parameters["low_freq_factor"])
-            high_factor = float(parameters["high_freq_factor"])
-            low_wavelength = old_context / low_factor
-            high_wavelength = old_context / high_factor
-            wavelength = 2.0 * math.pi / inv_freq
-            scaled = torch.where(wavelength > low_wavelength, inv_freq / factor, inv_freq)
-            smooth = (old_context / wavelength - low_factor) / (high_factor - low_factor)
-            smoothed = (1.0 - smooth) * scaled / factor + smooth * scaled
-            medium = (wavelength >= high_wavelength) & (wavelength <= low_wavelength)
-            return torch.where(medium, smoothed, scaled), 1.0
-        return ROPE_INIT_FUNCTIONS[rope_type](self.config, device=device, layer_type=kind)
 
 
 class Step3p5MLP(nn.Module):
@@ -218,7 +183,8 @@ class Step3p5Router(nn.Module):
         else:
             logits = F.linear(tokens, self.weight).float()
 
-        if self.activation == "sigmoid":
+        use_sigmoid = router_bias is not None or self.activation == "sigmoid"
+        if use_sigmoid:
             probabilities = torch.sigmoid(logits)
         else:
             probabilities = F.softmax(logits, dim=-1)
@@ -228,7 +194,8 @@ class Step3p5Router(nn.Module):
             selection = selection + router_bias.float()
         _, selected = deterministic_topk(selection, self.top_k, dim=-1)
         weights = probabilities.gather(-1, selected)
-        weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
+        if use_sigmoid:
+            weights = weights / (weights.sum(dim=-1, keepdim=True) + 1e-20)
         weights = weights * self.scaling_factor
         return logits, weights, selected
 
@@ -479,7 +446,7 @@ class Step3p5Model(Step3p5PreTrainedModel):
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | dict[str, torch.Tensor | None] | None = None,
         position_ids: torch.LongTensor | None = None,
         cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
@@ -503,22 +470,25 @@ class Step3p5Model(Step3p5PreTrainedModel):
             ).unsqueeze(0)
 
         layer_types = self.config.layer_types[: self.config.layers_hidden]
-        masks = {}
-        angles = {}
-        for kind in dict.fromkeys(layer_types):
-            mask_builder = (
-                create_sliding_window_causal_mask
-                if kind == "sliding_attention"
-                else create_causal_mask
-            )
-            masks[kind] = mask_builder(
-                self.config,
-                hidden_states,
-                attention_mask,
-                cache,
-                position_ids,
-            )
-            angles[kind] = self.rotary_emb(hidden_states, position_ids, kind)
+        kinds = tuple(dict.fromkeys(layer_types))
+        if isinstance(attention_mask, dict):
+            masks = attention_mask
+        else:
+            masks = {}
+            for kind in kinds:
+                mask_builder = (
+                    create_sliding_window_causal_mask
+                    if kind == "sliding_attention"
+                    else create_causal_mask
+                )
+                masks[kind] = mask_builder(
+                    self.config,
+                    hidden_states,
+                    attention_mask,
+                    cache,
+                    position_ids,
+                )
+        angles = {kind: self.rotary_emb(hidden_states, position_ids, kind) for kind in kinds}
 
         for layer, kind in zip(self.layers, layer_types):
             hidden_states = layer(
@@ -565,7 +535,7 @@ class Step3p5ForCausalLM(Step3p5PreTrainedModel, GenerationMixin):
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | dict[str, torch.Tensor | None] | None = None,
         position_ids: torch.LongTensor | None = None,
         cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,

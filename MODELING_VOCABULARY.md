@@ -620,7 +620,9 @@ buffer, scaling, or phase plumbing.
   `(dim, theta)` rather than a config. Vision towers never restate it.
 - The config field is `rope_parameters`, keyed by layer type for the pattern
   shape and flat for the single shape, with `rope_type` and `rope_theta` in
-  each entry.
+  each entry. A pattern whose attention head width differs from the global
+  configuration can carry its own `head_dim`. Its partial rotation and scaling
+  use that width.
 
 ## Blocks, embeddings, and routing
 
