@@ -474,7 +474,12 @@ class ErnieMlaAttention(nn.Module):
         self.gate = ErniePackedLinear(self.q_dim, self.heads * self.v_dim)
         self.wkv_a = ErniePackedLinear(config.hidden_size, self.kv_dim + self.rope_width)
         self.kv_norm = ErnieRMSNorm(self.kv_dim, config.rms_norm_eps, dtype)
-        self.wkv_b = ErniePackedLinear(self.kv_dim, self.heads * (self.nope_dim + self.v_dim))
+        self.wkv_b = ErniePackedLinear(
+            self.kv_dim,
+            self.heads * (self.nope_dim + self.v_dim),
+            groups=self.heads,
+            rounded_input=False,
+        )
         self.wo_b = ErniePackedLinear(self.heads * self.v_dim, config.hidden_size)
         self.attn_sink = nn.Parameter(torch.empty(self.heads, dtype=torch.float32))
         self.vha_u = nn.Parameter(torch.empty(self.heads, self.heads // 4, dtype=dtype))

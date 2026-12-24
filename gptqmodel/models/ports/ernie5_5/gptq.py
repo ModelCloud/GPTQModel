@@ -73,6 +73,14 @@ class ErnieGPTQLinear(nn.Module):
             dim=-1,
         ).to(x.dtype)
 
+    def decode_rows(self, start, count, dtype=None):
+        target = torch.float32 if dtype is None else dtype
+        group = start // self.rank
+        if group >= self.groups or start != group * self.rank or count != self.rank:
+            raise ValueError("ERNIE GPTQ row decoding requires one complete projection group")
+        weight = self.projections[group].dequantize_weight(dtype=target)
+        return weight.t().to(target)
+
 
 def make_gptq_projection(source, spec):
     if not isinstance(spec, dict) or set(spec) != _SPEC_FIELDS:
@@ -122,7 +130,8 @@ def _quantize_projection(model, path, module, inputs, config):
         try:
             task.quantizer.configure(perchannel=True)
             for value in inputs:
-                group = (value if groups == 1 else value[..., index, :]).to(device)
+                grouped = groups > 1 and value.ndim >= 3 and value.shape[-2] == groups
+                group = (value[..., index, :] if grouped else value).to(device)
                 task.add_batch(fp8_roundtrip(group) if rounded_input else group, None)
             quantized, scales, zeros, group_index, seconds, loss, damp, samples = task.quantize()
         finally:
@@ -208,10 +217,21 @@ def quantize_projections(wrapper, calibration, projections):
             activations[path].append(args[0].detach().to(device="cpu", copy=True))
         return capture
 
+    def capture_handle(path, module):
+        if path.endswith(".self_attn.wkv_b"):
+            attention_path = path.rpartition(".")[0]
+            norm = model.get_submodule(f"{attention_path}.kv_norm")
+
+            def capture_output(_module, _args, output):
+                activations[path].append(output.detach().to(device="cpu", copy=True))
+
+            return norm.register_forward_hook(capture_output)
+        return module.register_forward_pre_hook(hook(path))
+
     handles = []
     try:
         for path, (module, _) in selected.items():
-            handles.append(module.register_forward_pre_hook(hook(path)))
+            handles.append(capture_handle(path, module))
         for batch in batches:
             model(**batch, use_cache=False, logits_to_keep=1)
     finally:

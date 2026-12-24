@@ -15,10 +15,13 @@ from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.ernie5_5 import Ernie5_5QModel
+from gptqmodel.models.ports.ernie5_5 import gptq as ernie_gptq
 from gptqmodel.models.ports.ernie5_5.configuration import Ernie5_5Config
-from gptqmodel.models.ports.ernie5_5.gptq import ErnieGPTQLinear
+from gptqmodel.models.ports.ernie5_5.gptq import ErnieGPTQLinear, quantizable_path
 from gptqmodel.models.ports.ernie5_5.modeling import Ernie5_5ForCausalLM
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, QuantizeConfig
+from gptqmodel.quantization.gptq import GPTQ
 from gptqmodel.weight_loader import Placement
 from gptqmodel_torch.ernie5_5.attention import (
     ErnieCache,
@@ -38,11 +41,14 @@ from gptqmodel_torch.ernie5_5.layers import (
     ErnieLatentMoE,
     ErnieMHCCollapse,
     ErnieOutputHead,
+    ErniePackedLinear,
     ErnieRMSNorm,
     ErnieRouter,
+    fp8_roundtrip,
     multimax,
     situ,
 )
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 def _tiny_release_config():
@@ -116,6 +122,43 @@ def _tiny_release_config():
             "weight_block_size": [128, 128],
         },
     }
+
+
+def _tiny_quantizable_paths():
+    paths = set()
+    paths.update(
+        f"layers.0.self_attn.{name}"
+        for name in ("wq_a", "wq_b", "wkv", "wo_a", "wo_b")
+    )
+    paths.update(f"layers.0.mlp.{name}" for name in ("gate", "up", "down"))
+    paths.update(
+        f"layers.1.self_attn.{name}"
+        for name in ("wq_a", "wq_b", "wkv_a", "wkv_b", "wo_b")
+    )
+    paths.update(f"layers.2.self_attn.{name}" for name in ("wq_a", "wq_b", "wkv", "wo_a", "wo_b"))
+    for layer in (1, 2):
+        paths.update(
+            f"layers.{layer}.mlp.{name}"
+            for name in ("fc1_latent_proj", "fc2_latent_proj")
+        )
+        for expert in range(3):
+            paths.update(
+                f"layers.{layer}.mlp.experts.{expert}.{name}"
+                for name in ("gate", "up", "down")
+            )
+        paths.update(
+            f"layers.{layer}.mlp.shared_experts.{name}"
+            for name in ("gate", "up", "down")
+        )
+    return frozenset(paths)
+
+
+_TINY_QUANTIZABLE_PATHS = _tiny_quantizable_paths()
+_TINY_UNROUTED_EXPERT_PATHS = frozenset(
+    f"layers.{layer}.mlp.experts.2.{name}"
+    for layer in (1, 2)
+    for name in ("gate", "up", "down")
+)
 
 
 def _e8m0_ones(shape):
@@ -1561,3 +1604,309 @@ def test_ernie55_gptq_projection_save_reload_and_passthrough(ernie_checkpoint, t
     save_file(shard, shard_path)
     with pytest.raises(ValueError, match="v2 zero-point"):
         GPTQModel.load(output, device="cpu")
+
+
+def test_ernie55_quantization_targets_match_module_plan(ernie_model):
+    model = ernie_model.model
+    plan = ernie_model.module_plan()
+    quantizable = set()
+    excluded = set()
+    for name, module in model.named_modules():
+        if not isinstance(module, ErniePackedLinear):
+            continue
+        if name.startswith("layers."):
+            relative = name.split(".", 2)[2]
+            spec = plan.find(relative)
+            assert spec is not None, name
+            assert spec.quantize == quantizable_path(name), name
+            (quantizable if spec.quantize else excluded).add(name)
+        else:
+            assert name.startswith("mtp.")
+            assert not quantizable_path(name), name
+
+    assert quantizable == _TINY_QUANTIZABLE_PATHS
+    assert len(quantizable) == 46
+    assert excluded == {
+        "layers.0.self_attn.gate",
+        "layers.1.self_attn.gate",
+        "layers.1.self_attn.indexer.wq_b",
+        "layers.2.self_attn.gate",
+    }
+    for path in (
+        "self_attn.gate",
+        "self_attn.compressor.wkv",
+        "self_attn.compressor.wgate",
+        "self_attn.indexer.wq_b",
+        "self_attn.indexer.wk",
+        "self_attn.indexer.weights_proj",
+    ):
+        spec = plan.find(path)
+        assert spec is not None and not spec.quantize, path
+
+
+def test_ernie55_quantization_capture_replay_and_uncovered_projection(ernie_checkpoint, monkeypatch):
+    wrapped = GPTQModel.load(
+        ernie_checkpoint,
+        device="cpu",
+        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
+    )
+    paths = [
+        "layers.0.self_attn.wq_a",
+        "layers.0.self_attn.wo_a",
+        "layers.1.self_attn.wkv_b",
+        "layers.1.mlp.experts.0.gate",
+        "layers.1.mlp.shared_experts.gate",
+    ]
+    sources = {path: wrapped.model.get_submodule(path) for path in paths}
+    reference = {path: [] for path in paths}
+    handles = []
+    for path, module in sources.items():
+        if path.endswith(".self_attn.wkv_b"):
+            norm = wrapped.model.get_submodule(path.rpartition(".")[0] + ".kv_norm")
+
+            def capture_output(_module, _args, output, path=path):
+                reference[path].append(output.detach().clone())
+
+            handles.append(norm.register_forward_hook(capture_output))
+        else:
+
+            def capture_input(_module, args, path=path):
+                reference[path].append(args[0].detach().clone())
+
+            handles.append(module.register_forward_pre_hook(capture_input))
+    with torch.no_grad():
+        for active in (
+            torch.tensor([[4, 7, 8]]),
+            torch.tensor([[11, 12, 13, 14, 15]]),
+        ):
+            wrapped.model(active, use_cache=False, logits_to_keep=0)
+    for handle in handles:
+        handle.remove()
+
+    captured = {}
+    original_quantize = ernie_gptq._quantize_projection
+
+    def record_projection(model, path, module, inputs, config):
+        captured[path] = [value.detach().clone() for value in inputs]
+        return original_quantize(model, path, module, inputs, config)
+
+    replayed = []
+    original_add_batch = GPTQ.add_batch
+
+    def record_replay(self, value, *args, **kwargs):
+        replayed.append(value.detach().clone())
+        return original_add_batch(self, value, *args, **kwargs)
+
+    monkeypatch.setattr(ernie_gptq, "_quantize_projection", record_projection)
+    monkeypatch.setattr(GPTQ, "add_batch", record_replay)
+    rows = [
+        {
+            "input_ids": torch.tensor([0, 0, 4, 7, 8]),
+            "attention_mask": torch.tensor([0, 0, 1, 1, 1]),
+        },
+        {
+            "input_ids": torch.tensor([11, 12, 13, 14, 15]),
+            "attention_mask": torch.ones(5, dtype=torch.long),
+        },
+    ]
+    calibration = CalibrationConfig(dataset=rows, sort=None, batch_size=1, min_length=0)
+    report = wrapped.quantize(calibration, projections=paths)
+
+    assert set(captured) == set(paths)
+    expected_replay = []
+    for path in paths:
+        module = sources[path]
+        assert len(captured[path]) == len(reference[path]) == 2
+        for actual, expected in zip(captured[path], reference[path], strict=True):
+            torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+        for group_index in range(module.groups):
+            for value in reference[path]:
+                grouped = module.groups > 1 and value.ndim >= 3 and value.shape[-2] == module.groups
+                group = value[..., group_index, :] if grouped else value
+                expected_replay.append(fp8_roundtrip(group) if module.rounded_input else group)
+    assert len(replayed) == len(expected_replay)
+    for actual, expected in zip(replayed, expected_replay, strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    assert len(report["gptq"]) == 9
+    assert sum(entry["samples"] for entry in report["gptq"]) == 72
+    assert all(entry["samples"] > 0 and math.isfinite(entry["loss"]) for entry in report["gptq"])
+
+    missing = GPTQModel.load(
+        ernie_checkpoint,
+        device="cpu",
+        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
+    )
+    original_expert = missing.model.get_submodule("layers.1.mlp.experts.2.gate")
+    with pytest.raises(ValueError, match=r"Calibrate ERNIE 5\.5 projection layers\.1\.mlp\.experts\.2\.gate"):
+        missing.quantize(calibration, projections=["layers.1.mlp.experts.2.gate"])
+    assert not missing.quantized
+    assert missing.model.get_submodule("layers.1.mlp.experts.2.gate") is original_expert
+    assert missing.model.config.gptqmodel_ernie_projections == {}
+
+
+def test_ernie55_gptq_failure_preserves_source_model(ernie_checkpoint, monkeypatch):
+    wrapped = GPTQModel.load(
+        ernie_checkpoint,
+        device="cpu",
+        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
+    )
+    paths = ["layers.0.self_attn.wq_a", "layers.0.self_attn.wq_b"]
+    originals = {path: wrapped.model.get_submodule(path) for path in paths}
+    original_quantize = ernie_gptq._quantize_projection
+    calls = []
+
+    def fail_second(model, path, module, inputs, config):
+        calls.append(path)
+        if len(calls) == 2:
+            raise RuntimeError("injected projection failure")
+        return original_quantize(model, path, module, inputs, config)
+
+    monkeypatch.setattr(ernie_gptq, "_quantize_projection", fail_second)
+    calibration = CalibrationConfig(dataset=[[4, 7, 8, 9]], min_length=0)
+    with pytest.raises(RuntimeError, match="injected projection failure"):
+        wrapped.quantize(calibration, projections=paths)
+    assert calls == paths
+    assert not wrapped.quantized
+    assert wrapped.model.config.gptqmodel_ernie_projections == {}
+    for path, original in originals.items():
+        assert wrapped.model.get_submodule(path) is original
+
+
+def test_ernie55_gptq_full_roundtrip_forward_generate(ernie_checkpoint, tmp_path):
+    wrapped = GPTQModel.load(
+        ernie_checkpoint,
+        device="cpu",
+        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
+    )
+    tokens = torch.tensor([[4, 11, 9]])
+    with torch.no_grad():
+        dense_logits = wrapped(tokens, use_cache=False).logits
+        dense_generated = wrapped.generate(tokens, max_new_tokens=2, do_sample=False, use_cache=True)
+    assert torch.isfinite(dense_logits).all()
+    assert dense_generated.shape[0] == 1
+    assert tokens.shape[1] < dense_generated.shape[1] <= tokens.shape[1] + 2
+    assert torch.equal(dense_generated[:, : tokens.shape[1]], tokens)
+
+    selected = sorted(_TINY_QUANTIZABLE_PATHS - _TINY_UNROUTED_EXPERT_PATHS)
+    calibration = CalibrationConfig(
+        dataset=[[4, 7, 8, 9, 11, 12], [21, 20, 16, 15, 10, 13]],
+        min_length=0,
+    )
+    report = wrapped.quantize(calibration, projections=selected)
+    assert len(report["gptq"]) == 45
+    model = wrapped.model
+    actual = {
+        name: module
+        for name, module in model.named_modules()
+        if isinstance(module, ErnieGPTQLinear)
+    }
+    assert set(actual) == set(selected)
+    assert len(actual) == 40
+    assert sum(len(module.projections) for module in actual.values()) == 45
+    for name, module in actual.items():
+        assert module.projections, name
+        for projection in module.projections:
+            assert isinstance(projection, TorchLinear)
+            assert not projection.training
+            state = projection.state_dict()
+            assert {"qweight", "qzeros", "scales", "g_idx", "qzeros_format"} <= set(state)
+            assert state["qzeros_format"].item() == 2
+    for path in sorted(_TINY_UNROUTED_EXPERT_PATHS):
+        assert isinstance(model.get_submodule(path), ErniePackedLinear)
+    for path in (
+        "layers.0.self_attn.gate",
+        "layers.1.self_attn.gate",
+        "layers.1.self_attn.indexer.wq_b",
+        "layers.2.self_attn.gate",
+        "mtp.feature_projection",
+        "mtp.layers.0.self_attn.wq_a",
+    ):
+        assert isinstance(model.get_submodule(path), ErniePackedLinear)
+        assert path not in model.config.gptqmodel_ernie_projections
+    assert set(model.config.gptqmodel_ernie_projections) == set(selected)
+
+    with torch.no_grad():
+        quantized_logits = wrapped(tokens).logits
+    torch.testing.assert_close(quantized_logits, dense_logits, atol=2e-2, rtol=2e-2)
+
+    output = tmp_path / "ernie_full_gptq"
+    wrapped.save(output, max_shard_size=1_000_000)
+    filenames = {path.name for path in output.iterdir()}
+    assert "config.json" in filenames
+    assert "model.safetensors.index.json" in filenames
+    assert not any(name.endswith((".bin", ".pt", ".pth")) for name in filenames)
+    assert all(
+        name.endswith((".safetensors", ".json"))
+        or name in {"config.json", "generation_config.json"}
+        for name in filenames
+    )
+    saved_map = _read_json(output / "model.safetensors.index.json")["weight_map"]
+    for path in selected:
+        module = model.get_submodule(path)
+        assert f"{path}.weight" not in saved_map
+        for index in range(len(module.projections)):
+            assert f"{path}.projections.{index}.qweight" in saved_map
+    for source in (
+        "model.layers.1.block_sparse_moe.experts.2.w1.weight",
+        "model.layers.1.block_sparse_moe.experts.2.w1.weight_scale_inv",
+        "model.mtp.feature_projection.weight",
+    ):
+        assert source in saved_map
+
+    reloaded = GPTQModel.load(output, device="cpu")
+    assert reloaded.quantized
+    assert reloaded.model.config.gptqmodel_ernie_projections == model.config.gptqmodel_ernie_projections
+    reloaded_modules = {
+        name: module
+        for name, module in reloaded.model.named_modules()
+        if isinstance(module, ErnieGPTQLinear)
+    }
+    assert set(reloaded_modules) == set(selected)
+    assert len(reloaded_modules) == 40
+    assert sum(len(module.projections) for module in reloaded_modules.values()) == 45
+    with torch.no_grad():
+        reloaded_logits = reloaded(tokens).logits
+        generated = reloaded.generate(tokens, max_new_tokens=2, do_sample=False, use_cache=True)
+    torch.testing.assert_close(reloaded_logits, quantized_logits, atol=0, rtol=0)
+    assert torch.isfinite(reloaded_logits).all()
+    assert generated.shape[0] == 1
+    assert tokens.shape[1] < generated.shape[1] <= tokens.shape[1] + 2
+    assert torch.equal(generated[:, : tokens.shape[1]], tokens)
+
+
+@pytest.mark.cuda
+def test_ernie55_cuda_gptq_forward_generate(ernie_checkpoint):
+    if not requires_nvidia_cuda():
+        pytest.skip("requires NVIDIA CUDA")
+    wrapped = GPTQModel.load(
+        ernie_checkpoint,
+        device="cuda:0",
+        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
+    )
+    paths = [
+        "layers.0.self_attn.wq_a",
+        "layers.0.self_attn.wo_a",
+        "layers.1.self_attn.wkv_b",
+        "layers.1.mlp.experts.0.gate",
+    ]
+    calibration = CalibrationConfig(
+        dataset=[[4, 7, 8, 9, 11, 12], [21, 20, 16, 15, 10, 13]],
+        min_length=0,
+    )
+    report = wrapped.quantize(calibration, projections=paths)
+    assert len(report["gptq"]) == 8
+    for path in paths:
+        module = wrapped.model.get_submodule(path)
+        assert isinstance(module, ErnieGPTQLinear)
+        assert all(projection.qweight.device.type == "cuda" for projection in module.projections)
+    tokens = torch.tensor([[4, 11, 9]], device="cuda:0")
+    with torch.no_grad():
+        logits = wrapped(tokens).logits
+        generated = wrapped.generate(tokens, max_new_tokens=2, do_sample=False, use_cache=True)
+    assert logits.device.type == "cuda"
+    assert torch.isfinite(logits).all()
+    assert generated.device.type == "cuda"
+    assert generated.shape[0] == 1
+    assert tokens.shape[1] < generated.shape[1] <= tokens.shape[1] + 2
+    assert torch.equal(generated[:, : tokens.shape[1]], tokens)
