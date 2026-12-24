@@ -158,7 +158,7 @@ class GigaChat4QModel(BaseQModel):
                 "q_b_proj:1",
                 "kv_a_proj_with_mqa:0",
                 "kv_b_proj:1",
-                "gate:0",
+                "gate:!",
                 "in_proj_qkvz:0",
                 "in_proj_ba:!",
                 "conv1d:!",

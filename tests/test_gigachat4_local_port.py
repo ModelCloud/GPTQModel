@@ -85,6 +85,56 @@ def tiny_model(**kwargs):
     return GigaChat4ForCausalLM(GigaChat4Config(**tiny_values(**kwargs))).eval()
 
 
+def expected_tiny_quantized_paths() -> set[str]:
+    expected = set()
+    for index, layer_type in enumerate(
+        ("linear_attention", "full_attention", "linear_attention", "full_attention")
+    ):
+        prefix = f"model.layers.{index}"
+        if layer_type == "linear_attention":
+            expected.update(
+                {
+                    f"{prefix}.self_attn.in_proj_qkvz",
+                    f"{prefix}.self_attn.out",
+                }
+            )
+        else:
+            expected.update(
+                {
+                    f"{prefix}.self_attn.q_a_proj",
+                    f"{prefix}.self_attn.q_b_proj",
+                    f"{prefix}.self_attn.kv_a_proj_with_mqa",
+                    f"{prefix}.self_attn.kv_b_proj",
+                    f"{prefix}.self_attn.out",
+                }
+            )
+        if index == 0:
+            expected.update(
+                {
+                    f"{prefix}.mlp.gate",
+                    f"{prefix}.mlp.up",
+                    f"{prefix}.mlp.down",
+                }
+            )
+        else:
+            for expert in range(4):
+                expected.update(
+                    {
+                        f"{prefix}.mlp.experts.{expert}.gate",
+                        f"{prefix}.mlp.experts.{expert}.up",
+                        f"{prefix}.mlp.experts.{expert}.down",
+                    }
+                )
+            expected.update(
+                {
+                    f"{prefix}.mlp.shared_experts.gate",
+                    f"{prefix}.mlp.shared_experts.up",
+                    f"{prefix}.mlp.shared_experts.down",
+                }
+            )
+    return expected
+
+
 def write_tokenizer(path):
     tokenizer = Tokenizer(
         WordLevel(
@@ -824,6 +874,185 @@ def test_cache_continuation_chunked_generation_and_causality():
         torch.testing.assert_close(restarted, expected, atol=1e-4, rtol=1e-4)
 
 
+def test_dense_baseline_forward_and_generate():
+    model = tiny_model(first_k_dense_replace=1)
+    ids = torch.tensor(
+        [[1, 5, 7, 8, 9, 10, 11], [1, 6, 4, 3, 10, 11, 12]]
+    )
+    mask = torch.tensor(
+        [[0, 0, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1, 1]]
+    )
+    with torch.inference_mode():
+        logits = model(ids, attention_mask=mask, use_cache=False).logits
+        assert torch.isfinite(logits).all()
+        generated = model.generate(
+            ids,
+            attention_mask=mask,
+            max_new_tokens=3,
+            do_sample=False,
+            eos_token_id=None,
+            use_cache=False,
+        )
+        cached = model.generate(
+            ids,
+            attention_mask=mask,
+            max_new_tokens=3,
+            do_sample=False,
+            eos_token_id=None,
+            use_cache=True,
+        )
+        manual = ids.clone()
+        for _ in range(3):
+            growing_mask = torch.cat(
+                [
+                    mask,
+                    torch.ones(
+                        mask.shape[0],
+                        manual.shape[1] - ids.shape[1],
+                        dtype=mask.dtype,
+                    ),
+                ],
+                dim=1,
+            )
+            prediction = model(
+                manual, attention_mask=growing_mask, use_cache=False
+            ).logits[:, -1].argmax(-1)
+            manual = torch.cat((manual, prediction[:, None]), dim=1)
+    assert generated.shape == (2, ids.shape[1] + 3)
+    assert torch.equal(generated, manual)
+    assert torch.equal(cached, manual)
+
+
+def test_return_dict_false_config_keeps_causal_lm_output():
+    model = tiny_model(return_dict=False)
+    ids = torch.tensor([[1, 5, 7, 8]])
+    with torch.inference_mode():
+        as_tuple = model(ids, use_cache=False)
+        as_dict = model(ids, use_cache=False, return_dict=True)
+    assert isinstance(as_tuple, tuple)
+    assert not isinstance(as_dict, tuple)
+    assert as_dict.logits.shape == (1, ids.shape[1], model.config.vocab)
+    torch.testing.assert_close(as_tuple[0], as_dict.logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])
+@pytest.mark.parametrize("padded", [False, True])
+@pytest.mark.parametrize("explicit_positions", [False, True])
+def test_calibration_capture_and_replay_match_native_layers(
+    attn_implementation, padded, explicit_positions
+):
+    model = tiny_model(
+        first_k_dense_replace=1,
+        attn_implementation=attn_implementation,
+    )
+    ids = torch.tensor(
+        [[1, 5, 7, 8, 9, 10, 11], [1, 6, 4, 3, 10, 11, 12]]
+    )
+    mask = torch.ones_like(ids)
+    if padded:
+        mask[0, :2] = 0
+    positions = mask.cumsum(-1).sub(1).clamp_min(0) if explicit_positions else None
+    example = {"input_ids": ids, "attention_mask": mask}
+    if positions is not None:
+        example["position_ids"] = positions
+
+    wrapper = GigaChat4QModel(
+        model=model, quantized=False, quantize_config=None
+    )
+    device = torch.device("cpu")
+    native_calls = []
+    captured = {}
+    handles = []
+
+    def first_layer_hook(module, args, kwargs):
+        nonlocal captured
+        one_kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key not in ("hidden_states", "attention_mask", "position_ids")
+        }
+        one_kwargs = wrapper.capture_first_layer_input_kwargs(
+            args, kwargs, device, one_kwargs
+        )
+        captured = wrapper.capture_layer_type_replay_kwargs(
+            args, kwargs, device, one_kwargs
+        )
+
+    def record_native(module, args, kwargs):
+        native_calls.append((module, args[0].clone(), dict(kwargs)))
+
+    handles.append(
+        model.model.layers[0].register_forward_pre_hook(
+            first_layer_hook, with_kwargs=True
+        )
+    )
+    for layer in model.model.layers:
+        handles.append(
+            layer.register_forward_pre_hook(record_native, with_kwargs=True)
+        )
+
+    try:
+        wrapper.begin_input_capture_example(example, device)
+        with torch.inference_mode():
+            model(
+                input_ids=ids,
+                attention_mask=mask,
+                position_ids=positions,
+                use_cache=False,
+            )
+    finally:
+        wrapper.end_input_capture_example()
+        for handle in handles:
+            handle.remove()
+
+    assert len(native_calls) == 4
+    assert captured
+    first_native = native_calls[0][2]
+    for layer, hidden_states, native_kwargs in native_calls:
+        replay_inputs = {
+            key: value
+            for key, value in captured.items()
+            if key not in ("cache", "past_key_values", "past_key_value")
+        }
+        replay_inputs["attention_mask"] = first_native["attention_mask"]
+        replay_inputs["position_ids"] = first_native["position_ids"]
+        replay_inputs["use_cache"] = False
+        prepared = wrapper.prepare_layer_replay_kwargs(
+            layer, [hidden_states], replay_inputs, device
+        )
+
+        native_mask = native_kwargs["attention_mask"]
+        replay_mask = prepared.get("attention_mask")
+        if layer.layer_type == "linear_attention":
+            assert replay_mask is not None
+            assert replay_mask.ndim == 2
+            torch.testing.assert_close(
+                replay_mask, native_mask, rtol=0, atol=0
+            )
+        else:
+            assert native_mask.ndim == 4
+            if replay_mask is None:
+                assert attn_implementation == "sdpa"
+                assert not padded
+            else:
+                assert replay_mask.ndim == 4
+                torch.testing.assert_close(
+                    replay_mask, native_mask, rtol=0, atol=0
+                )
+
+        native_rotary = native_kwargs["position_embeddings"]
+        replay_rotary = prepared["position_embeddings"]
+        for actual, expected in zip(replay_rotary, native_rotary):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+        with torch.inference_mode():
+            expected = layer(hidden_states, **native_kwargs)
+            actual = layer(hidden_states, **prepared)
+        assert torch.isfinite(expected).all()
+        assert torch.isfinite(actual).all()
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
 def test_model_rejects_plain_dynamic_cache():
     from gptqmodel.models.ports.runtime import DynamicCache
 
@@ -888,8 +1117,11 @@ def test_cache_reorder_repeat_select_crop_and_reset():
 
 @pytest.mark.parametrize("attn_implementation", ["flex_attention", "flash_attention_2"])
 def test_dsa_rejects_non_dense_attention_backends(attn_implementation):
-    model = tiny_model(attn_implementation=attn_implementation)
-    with pytest.raises(ValueError, match="eager/sdpa"):
+    with pytest.raises(
+        ValueError,
+        match="eager/sdpa|does not support Flash Attention",
+    ):
+        model = tiny_model(attn_implementation=attn_implementation)
         model(torch.tensor([[1, 7, 9, 5]]), use_cache=False)
 
 
@@ -1348,6 +1580,8 @@ def test_public_gptq_and_plain_awq_roundtrip_preserves_mtp(tmp_path, method):
 
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
     source = tiny_model(
@@ -1410,20 +1644,37 @@ def test_public_gptq_and_plain_awq_roundtrip_preserves_mtp(tmp_path, method):
         CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
     )
-    plan = wrapper.module_plan()
-    expected = set()
-    for index, layer in enumerate(source.model.layers):
-        for name, module in layer.named_modules():
-            if isinstance(module, torch.nn.Linear):
-                spec = plan.find(name)
-                if spec is not None and spec.quantize:
-                    expected.add(f"model.layers.{index}.{name}")
+    expected = expected_tiny_quantized_paths()
+    assert len(expected) == 62
     packed = {
-        name
+        name: module
         for name, module in wrapper.model.named_modules()
         if isinstance(module, BaseQuantLinear)
     }
-    assert packed == expected, (qcfg, sorted(packed ^ expected))
+    assert set(packed) == expected, (qcfg, sorted(set(packed) ^ expected))
+    expected_type = TorchLinear if method == "gptq" else AwqTorchLinear
+    assert all(type(module) is expected_type for module in packed.values())
+    for module in packed.values():
+        assert module.qweight is not None and module.qweight.numel() > 0
+        assert module.scales is not None and module.scales.numel() > 0
+    source_linears = {
+        name
+        for name, module in source.named_modules()
+        if isinstance(module, torch.nn.Linear)
+    }
+    excluded = source_linears - expected
+    assert excluded
+    wrapper_modules = dict(wrapper.model.named_modules())
+    for name in excluded:
+        module = wrapper_modules[name]
+        assert isinstance(module, torch.nn.Linear), name
+        assert not isinstance(module, BaseQuantLinear), name
+        torch.testing.assert_close(
+            module.weight,
+            dict(source.named_modules())[name].weight.to(module.weight.dtype),
+            rtol=0,
+            atol=0,
+        )
     for key, value in wrapper.model.state_dict().items():
         if any(
             marker in key
@@ -1440,11 +1691,32 @@ def test_public_gptq_and_plain_awq_roundtrip_preserves_mtp(tmp_path, method):
                 )
 
     ids = samples[0]["input_ids"]
+    attention_mask = samples[0]["attention_mask"]
     with torch.no_grad():
         logits = wrapper.model(ids, use_cache=False).logits
         assert torch.isfinite(logits).all()
+        generated = wrapper.generate(
+            ids,
+            attention_mask=attention_mask,
+            max_new_tokens=3,
+            do_sample=False,
+            eos_token_id=None,
+            use_cache=False,
+        )
+        cached_generated = wrapper.generate(
+            ids,
+            attention_mask=attention_mask,
+            max_new_tokens=3,
+            do_sample=False,
+            eos_token_id=None,
+            use_cache=True,
+        )
+    assert torch.equal(generated, cached_generated)
     target = tmp_path / f"saved-{method}"
     wrapper.save(str(target))
+    assert list(target.glob("*.safetensors"))
+    assert not list(target.glob("*.bin"))
+    assert not list(target.glob("*.pt"))
     saved = {}
     for shard in target.glob("*.safetensors"):
         saved.update(load_file(str(shard)))
@@ -1457,6 +1729,33 @@ def test_public_gptq_and_plain_awq_roundtrip_preserves_mtp(tmp_path, method):
         device="cpu",
         offload_dir=tmp_path / f"load-{method}",
     )
+    reloaded_packed = {
+        name: module
+        for name, module in reloaded.model.named_modules()
+        if isinstance(module, BaseQuantLinear)
+    }
+    assert set(reloaded_packed) == expected
+    assert all(
+        type(module) is expected_type for module in reloaded_packed.values()
+    )
     with torch.no_grad():
         reloaded_logits = reloaded.model(ids, use_cache=False).logits
         torch.testing.assert_close(reloaded_logits, logits, rtol=0, atol=0)
+        reloaded_generated = reloaded.generate(
+            ids,
+            attention_mask=attention_mask,
+            max_new_tokens=3,
+            do_sample=False,
+            eos_token_id=None,
+            use_cache=False,
+        )
+        reloaded_cached = reloaded.generate(
+            ids,
+            attention_mask=attention_mask,
+            max_new_tokens=3,
+            do_sample=False,
+            eos_token_id=None,
+            use_cache=True,
+        )
+    assert torch.equal(reloaded_generated, generated)
+    assert torch.equal(reloaded_cached, cached_generated)

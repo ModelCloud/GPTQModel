@@ -4471,7 +4471,7 @@
         ["post_attention_layernorm:!", "post_attention_layernorm.gate_up_projection:!", "post_attention_layernorm.gate_down_projection:!"],
         ["post_self_attn_layernorm:!", "post_self_attn_layernorm.gate_up_projection:!", "post_self_attn_layernorm.gate_down_projection:!"],
         ["post_feedforward_layernorm:!", "post_feedforward_layernorm.gate_up_projection:!", "post_feedforward_layernorm.gate_down_projection:!"],
-        ["self_attn.q_a_layernorm:!", "self_attn.q_a_layernorm.gate_up_projection:!", "self_attn.q_a_layernorm.gate_down_projection:!", "self_attn.kv_a_layernorm:!", "self_attn.kv_a_layernorm.gate_up_projection:!", "self_attn.kv_a_layernorm.gate_down_projection:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.weights_proj:!", "self_attn.indexer.wk:!", "self_attn.indexer.wq_b:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.gate", "self_attn.in_proj_qkvz", "self_attn.in_proj_ba:!", "self_attn.conv1d:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.norm:!"],
+        ["self_attn.q_a_layernorm:!", "self_attn.q_a_layernorm.gate_up_projection:!", "self_attn.q_a_layernorm.gate_down_projection:!", "self_attn.kv_a_layernorm:!", "self_attn.kv_a_layernorm.gate_up_projection:!", "self_attn.kv_a_layernorm.gate_down_projection:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.weights_proj:!", "self_attn.indexer.wk:!", "self_attn.indexer.wq_b:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.gate:!", "self_attn.in_proj_qkvz", "self_attn.in_proj_ba:!", "self_attn.conv1d:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.norm:!"],
         ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
         ["self_attn.out"],
         ["mlp.gate", "mlp.up"],

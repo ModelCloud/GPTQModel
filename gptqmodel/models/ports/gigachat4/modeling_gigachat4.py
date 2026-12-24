@@ -62,6 +62,10 @@ def eager_attention_forward(
     if attention_mask is not None:
         weights = weights + attention_mask[:, :, :, : key.shape[-2]]
     weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
+    if attention_mask is not None:
+        # A fully padded query row has no eligible keys. SDPA returns a zero
+        # output for that row; match it instead of propagating softmax NaNs.
+        weights = torch.nan_to_num(weights, nan=0.0)
     weights = F.dropout(weights, p=dropout, training=module.training)
     output = torch.matmul(weights, value).transpose(1, 2).contiguous()
     return output, weights
@@ -1175,7 +1179,10 @@ class GigaChat4PreTrainedModel(TypedPreTrainedModel):
     supports_gradient_checkpointing = True
     _no_split_modules = ["GigaChat4DecoderLayer"]
     _skip_keys_device_placement = ["cache"]
-    _supports_flash_attn = True
+    # Released layers use DSA, which materializes a top-k attention mask and
+    # therefore supports only eager/SDPA. Keep flash disabled so loaders do not
+    # auto-select an incompatible backend.
+    _supports_flash_attn = False
     _supports_sdpa = True
     _supports_flex_attn = True
     _can_compile_fullgraph = False
@@ -1364,6 +1371,7 @@ class GigaChat4ForCausalLM(GigaChat4PreTrainedModel, GenerationMixin):
         if use_cache is None:
             use_cache = self.config.use_cache
         outputs = self.model(
+            return_dict=True,
             input_ids=input_ids,
             attention_mask=attention_mask,
             position_ids=position_ids,

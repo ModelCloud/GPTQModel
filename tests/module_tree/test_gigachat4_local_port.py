@@ -7,7 +7,11 @@ import torch
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.gigachat4 import GigaChat4QModel
 from gptqmodel.models.ports.gigachat4 import GigaChat4Config, GigaChat4ForCausalLM
-from tests.test_gigachat4_local_port import tiny_model, tiny_values
+from tests.test_gigachat4_local_port import (
+    expected_tiny_quantized_paths,
+    tiny_model,
+    tiny_values,
+)
 
 
 def test_model_registry_and_fusion_policy():
@@ -52,7 +56,6 @@ def test_all_live_weight_owners_have_exact_plan_tags(
         "q_b_proj",
         "kv_a_proj_with_mqa",
         "kv_b_proj",
-        "gate",
         "out",
         "in_proj_qkvz",
     }
@@ -100,3 +103,34 @@ def test_plan_rejects_undeclared_norm_attention_and_indexer_descendants():
         assert plan.find("self_attn.unknown") is None
         assert plan.find("self_attn.indexer.unknown") is None
         assert plan.find("mlp.router.unknown") is None
+
+
+def test_quantizable_linear_owners_match_explicit_target_set():
+    model = tiny_model(first_k_dense_replace=1)
+    plan = GigaChat4QModel(
+        model=model, quantized=False, quantize_config=None
+    ).module_plan()
+    expected = expected_tiny_quantized_paths()
+    actual = set()
+    excluded = set()
+    for index, layer in enumerate(model.model.layers):
+        for name, module in layer.named_modules():
+            if not isinstance(module, torch.nn.Linear):
+                continue
+            path = f"model.layers.{index}.{name}"
+            spec = plan.find(name)
+            assert spec is not None, path
+            if spec.quantize:
+                actual.add(path)
+            else:
+                excluded.add(path)
+    assert len(expected) == 62
+    assert actual == expected
+    assert excluded
+    assert not (actual & excluded)
+    assert "model.layers.1.self_attn.indexer.wq_b" in excluded
+    assert "model.layers.1.self_attn.indexer.wk" in excluded
+    assert "model.layers.1.self_attn.indexer.weights_proj" in excluded
+    assert "model.layers.1.self_attn.gate" in excluded
+    assert "model.layers.1.mlp.shared_experts.gate" in actual
+    assert "model.layers.0.input_layernorm.gate_up_projection" in excluded
