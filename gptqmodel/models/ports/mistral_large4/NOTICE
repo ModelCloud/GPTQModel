@@ -1,13 +1,29 @@
-GPT-QModel Mistral-Large-4 Transformers 5 port
+GPT-QModel Mistral Large 4 port
 
-Behavioral reference:
-  mistralai/Mistral-Large-4-1T-A52B
-  revision 6c0166e17ab8a3d504ff1553804abec9fb0993dc
-  Transformers 5.26.0 Mistral-Large-4 and Pixtral configuration/modeling.
-  Copyright 2026 The Mistral AI team and The HuggingFace Inc. team.
-  Apache-2.0; see the repository root LICENSE.
+GPT-QModel implementation and integration
+Copyright 2026 ModelCloud.ai, Apache License 2.0 (repository root LICENSE).
+The port uses the package runtime, canonical module paths, local checkpoint
+translation and GPTQ calibration replay. It includes no trained weights.
 
-The package-owned implementation was written for GPT-QModel from the pinned
-configuration, tensor inventory, and behavioral specification. It does not
-import checkpoint Python or vendor trained weights. Adaptations and
-qualification are copyright 2026 ModelCloud.ai under Apache-2.0.
+Transformers 5.26.0 behavioral references (Apache License 2.0)
+  https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models
+  mistral_large4/configuration_mistral_large4.py and modeling_mistral_large4.py
+  Copyright 2026 HuggingFace Inc. team. All rights reserved.
+  pixtral/modeling_pixtral.py
+  Copyright 2024 Mistral and the HuggingFace Inc. team. All rights reserved.
+  pixtral/configuration_pixtral.py, image_processing_pixtral.py and processing_pixtral.py
+  Copyright 2024 HuggingFace Inc. team.
+The reused Pixtral processors retain their source notices in ../native/pixtral/.
+See also ../native/NOTICE.
+
+Mistral release and configuration fixture
+  Attribution notice: 2026 - Mistral
+  https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/tree/6c0166e17ab8a3d504ff1553804abec9fb0993dc
+  tests/fixtures/ports/mistral_large4/released_config.json reproduces the
+  release config.json under the Mistral Ecosystem Open-Weight License.
+  The full terms accompany the fixture in tests/fixtures/ports/mistral_large4/LICENSE.
+  https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B/blob/6c0166e17ab8a3d504ff1553804abec9fb0993dc/LICENSE
+
+The model license covers configuration files as well as weights. Sections
+2 and 3 specify when a separate commercial license is required for licensees
+or affiliates operating a Model as a Service business and which uses are exempt.

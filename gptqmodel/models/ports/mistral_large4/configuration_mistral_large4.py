@@ -1,5 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# Transformers 5.26.0 reference: Copyright 2026 HuggingFace Inc. team. All rights reserved.
+# GPT-QModel changes include canonical names and local runtime integration. See NOTICE.
 """Normalized configuration for Mistral-Large-4 and its Pixtral vision tower."""
 
 from __future__ import annotations
