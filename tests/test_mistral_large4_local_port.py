@@ -607,6 +607,16 @@ def test_tiny_multimodal_parity_placeholder_validation_and_generation(tmp_path):
         expected_decoded = reference(torch.tensor([[4]]), cache=expected.cache)
     torch.testing.assert_close(decoded.logits, expected_decoded.logits, atol=1e-5, rtol=1e-5)
 
+    # A single merged patch must retain its token axis when split by image.
+    with torch.inference_mode():
+        single = model(
+            input_ids=input_ids[:, :3],
+            pixel_values=pixel_values[:1, :, :, :8],
+            use_cache=False,
+        )
+    torch.testing.assert_close(single.image_outputs.pooler_output[0], actual.image_outputs.pooler_output[0])
+    torch.testing.assert_close(single.logits, actual.logits[:, :3], atol=1e-5, rtol=1e-5)
+
     bad_ids = torch.tensor([[1, 10, 13, 7, 9]])
     with pytest.raises(ValueError, match="Image features and image tokens do not match"):
         with torch.inference_mode():
@@ -627,6 +637,21 @@ def test_tiny_multimodal_parity_placeholder_validation_and_generation(tmp_path):
             do_sample=False,
         )
     assert generated.shape == (1, input_ids.shape[1] + 2)
+
+
+@torch.inference_mode()
+def test_multiple_vision_layers_merge_before_concatenation():
+    model = tiny_model(vision_feature_layer=[-2, -1])
+    pixels = torch.randn(1, 3, 8, 16)
+    sizes = [[8, 16]]
+    output = model.get_image_features(pixels, image_sizes=sizes, output_hidden_states=True)
+    projector = model.model.multi_modal_projector
+    features = [
+        projector.patch_merger(projector.norm(layer[0]), sizes)
+        for layer in output.hidden_states[-2:]
+    ]
+    expected = projector.linear_2(projector.act(projector.linear_1(torch.cat(features, dim=-1))))
+    torch.testing.assert_close(output.pooler_output[0], expected)
 
 
 def test_l2_multimodal_28x56_bf16_cross_image_isolation_and_decode(tmp_path):

@@ -1071,11 +1071,17 @@ class MistralLarge4MultiModalProjector(nn.Module):
 
     def forward(
         self,
-        image_features: torch.Tensor,
+        image_features: torch.Tensor | list[torch.Tensor],
         image_sizes: torch.Tensor | list[list[int]],
     ) -> torch.Tensor:
-        image_features = self.norm(image_features)
-        image_features = self.patch_merger(image_features, image_sizes)
+        # Only linear_1 consumes the combined width of multiple vision layers.
+        if isinstance(image_features, list):
+            image_features = torch.cat(
+                [self.patch_merger(self.norm(layer), image_sizes) for layer in image_features],
+                dim=-1,
+            )
+        else:
+            image_features = self.patch_merger(self.norm(image_features), image_sizes)
         hidden_states = self.linear_1(image_features)
         hidden_states = self.act(hidden_states)
         return self.linear_2(hidden_states)
@@ -1118,19 +1124,10 @@ class MistralLarge4Model(MistralLarge4PreTrainedModel):
             **kwargs,
         )
         if isinstance(vision_feature_layer, int):
-            selected_features = image_outputs.hidden_states[vision_feature_layer]
+            selected_features = image_outputs.hidden_states[vision_feature_layer].squeeze(0)
         else:
-            selected_features = torch.cat(
-                [
-                    image_outputs.hidden_states[layer_index]
-                    for layer_index in vision_feature_layer
-                ],
-                dim=-1,
-            )
-        image_features = self.multi_modal_projector(
-            selected_features.squeeze(0),
-            image_sizes,
-        )
+            selected_features = [image_outputs.hidden_states[index].squeeze(0) for index in vision_feature_layer]
+        image_features = self.multi_modal_projector(selected_features, image_sizes)
         downsample_ratio = (
             self.vision_tower.patch_size * self.config.spatial_merge_size
         )
@@ -1139,7 +1136,7 @@ class MistralLarge4Model(MistralLarge4PreTrainedModel):
             // downsample_ratio
         ).prod(dim=-1).tolist()
         image_outputs.pooler_output = torch.split(
-            image_features.squeeze(0),
+            image_features,
             split_sizes,
         )
         return image_outputs
