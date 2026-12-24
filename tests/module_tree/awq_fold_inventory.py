@@ -162,6 +162,25 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
             "linear_attn_config": {"head_dim": 8, "num_heads": 4, "num_kv_heads": 4, "short_conv_kernel_size": 2},
         }},
     },
+    # Step-3.5-Flash requires an explicit layer schedule; its constructor
+    # defaults omit the hybrid layout, so the inventory builds a tiny schedule.
+    "step3p5": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 5,
+        "num_attention_heads": 4, "num_attention_groups": 2, "head_dim": 8, "moe_intermediate_size": 16,
+        "moe_num_experts": 3, "moe_top_k": 2, "share_expert_dim": 16, "max_seq_len": 128,
+        "max_position_embeddings": 128, "sliding_window": 4, "moe_layers_enum": "3,4",
+        "num_nextn_predict_layers": 0,
+        "layer_types": ["full_attention", "sliding_attention", "sliding_attention", "sliding_attention",
+                        "full_attention"],
+        "rope_theta": [5_000_000.0, 10_000.0, 10_000.0, 10_000.0, 5_000_000.0],
+        "partial_rotary_factors": [0.5, 1.0, 1.0, 1.0, 0.5],
+        "rope_scaling": {"rope_type": "llama3", "factor": 2.0, "original_max_position_embeddings": 131072,
+                         "low_freq_factor": 1.0, "high_freq_factor": 32.0},
+        "yarn_only_types": ["full_attention"],
+        "attention_other_setting": {"num_attention_heads": 6, "num_attention_groups": 2, "head_dim": 8},
+        "swiglu_limits": [0, 0, 0, 7, 7], "swiglu_limits_shared": [0, 0, 0, 0, 16],
+        "use_rope_layers": [], "moe_router_scaling_factor": 3.0, "pad_token_id": 0, "eos_token_id": 2,
+    }}},
     # Types whose config class defaults do not describe a buildable checkpoint.
     "cohere_compass": {"parity": _released("native_parity/cohere_compass.json", "config")},
     "deepseek_ocr2": {"parity": _released("native_parity/deepseek_ocr2.json", "config")},
