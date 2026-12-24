@@ -67,6 +67,7 @@ def test_live_defused_owners_and_module_plan_flags():
         for name in block
     }
 
+    quantized_count = 0
     for layer in model.model.layers:
         for name, module in layer.named_modules():
             if not isinstance(module, torch.nn.Linear):
@@ -77,8 +78,20 @@ def test_live_defused_owners_and_module_plan_flags():
             assert spec.quantize == expected_quantized, name
             if expected_quantized:
                 assert name in declared
+                quantized_count += 1
             else:
                 assert "!" in spec.flags
+    assert quantized_count == 64
+
+    for layer_index, layer in enumerate(model.model.layers):
+        for parameter_name, _ in layer.named_parameters():
+            owner = parameter_name
+            spec = plan.find(owner)
+            if spec is None and "." in owner:
+                owner = owner.rsplit(".", 1)[0]
+                spec = plan.find(owner)
+            assert spec is not None, f"model.layers.{layer_index}.{parameter_name}"
+            assert spec.quantize or "!" in spec.flags
 
     for norm_name in (
         "input_layernorm",

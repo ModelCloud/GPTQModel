@@ -93,6 +93,18 @@ class Step3p5QModel(BaseQModel):
 
         return []
 
+    def _declared_layer_types(self):
+        config = self._layer_type_replay_config()
+        layer_types = getattr(config, "layer_types", None)
+        if not isinstance(layer_types, (list, tuple)) or not layer_types:
+            return None
+        backbone_layers = getattr(config, "num_hidden_layers", None)
+        if isinstance(backbone_layers, int):
+            layer_types = layer_types[:backbone_layers]
+        if len(set(layer_types)) < 2:
+            return None
+        return tuple(layer_types)
+
     module_tree = [
         "model",
         "layers",

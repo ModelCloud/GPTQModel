@@ -15,6 +15,7 @@ from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 
 from gptqmodel import BACKEND, GPTQModel
+from gptqmodel.models.base import _LAYER_TYPE_REPLAY_KWARGS_KEY
 from gptqmodel.models.definitions.step3p5 import Step3p5QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.step3p5.configuration_step3p5 import Step3p5Config
@@ -26,6 +27,8 @@ from gptqmodel.models.ports.step3p5.modeling_step3p5 import (
     Step3p5Router,
 )
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import (
     AWQConfig,
     CalibrationConfig,
@@ -815,6 +818,126 @@ def test_layer_specific_swiglu_limits_are_wired():
     assert model.model.layers[4].mlp.shared_experts.limit == 16.0
 
 
+@pytest.mark.parametrize("padded", [False, True], ids=["dense", "left_padded"])
+def test_calibration_capture_replay_matches_native_hybrid_layers(padded):
+    layer_types = [
+        "full_attention",
+        "sliding_attention",
+        "sliding_attention",
+        "full_attention",
+        "sliding_attention",
+        "sliding_attention",
+    ]
+    config = tiny_config(
+        num_hidden_layers=4,
+        num_nextn_predict_layers=2,
+        layer_types=layer_types,
+        rope_theta=[5_000_000.0, 10_000.0, 10_000.0, 5_000_000.0, 10_000.0, 10_000.0],
+        partial_rotary_factors=[0.5, 1.0, 1.0, 0.5, 1.0, 1.0],
+    )
+    torch.manual_seed(314)
+    model = Step3p5ForCausalLM(config).eval()
+    wrapper = Step3p5QModel(model=model, quantized=False, quantize_config=None)
+    if padded:
+        input_ids = torch.tensor([[0, 0, 1, 2, 3, 4], [1, 2, 3, 4, 5, 6]])
+        attention_mask = torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]])
+    else:
+        input_ids = torch.tensor([[1, 2, 3, 4, 5, 6]])
+        attention_mask = torch.ones_like(input_ids)
+    position_ids = attention_mask.long().cumsum(-1) - 1
+    position_ids.masked_fill_(attention_mask == 0, 0)
+    captured = {}
+    native_outputs = []
+
+    def capture_first(module, args, kwargs):
+        replay_kwargs = {
+            key: value
+            for key, value in kwargs.items()
+            if key not in ("hidden_states", "attention_mask", "position_ids")
+        }
+        replay_kwargs = wrapper.capture_first_layer_input_kwargs(
+            args=args,
+            kwargs=kwargs,
+            batch_device=torch.device("cpu"),
+            layer_input_kwargs=replay_kwargs,
+        )
+        replay_kwargs = wrapper.capture_layer_type_replay_kwargs(
+            args=args,
+            kwargs=kwargs,
+            batch_device=torch.device("cpu"),
+            layer_input_kwargs=replay_kwargs,
+        )
+        captured["hidden_states"] = args[0].detach().clone()
+        captured["attention_mask"] = kwargs.get("attention_mask")
+        captured["kwargs"] = replay_kwargs
+
+    handles = [
+        model.model.layers[0].register_forward_pre_hook(capture_first, with_kwargs=True)
+    ]
+    handles.extend(
+        layer.register_forward_hook(
+            lambda module, args, output: native_outputs.append(output)
+        )
+        for layer in model.model.layers
+    )
+    wrapper.begin_input_capture_example(
+        {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "position_ids": position_ids,
+        },
+        torch.device("cpu"),
+    )
+    try:
+        with torch.inference_mode():
+            model(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                position_ids=position_ids,
+                use_cache=False,
+            )
+    finally:
+        for handle in handles:
+            handle.remove()
+        wrapper.end_input_capture_example()
+
+    layer_type_replay = captured["kwargs"][_LAYER_TYPE_REPLAY_KWARGS_KEY]
+    assert layer_type_replay["base_type"] == "full_attention"
+    assert set(layer_type_replay["by_type"]) == {
+        "full_attention",
+        "sliding_attention",
+    }
+    full_mask = layer_type_replay["by_type"]["full_attention"]["attention_mask"]
+    sliding_mask = layer_type_replay["by_type"]["sliding_attention"]["attention_mask"]
+    assert full_mask is not None and sliding_mask is not None
+    assert not torch.equal(full_mask, sliding_mask)
+
+    hidden_states = captured["hidden_states"]
+    for layer, expected in zip(model.model.layers, native_outputs):
+        additional_inputs = {
+            key: value
+            for key, value in captured["kwargs"].items()
+            if key not in ("past_key_values", "past_key_value")
+        }
+        additional_inputs["attention_mask"] = captured["attention_mask"]
+        additional_inputs.setdefault(
+            "position_ids",
+            position_ids,
+        )
+        additional_inputs["use_cache"] = False
+        additional_inputs = wrapper.prepare_layer_replay_kwargs(
+            layer=layer,
+            layer_input=[hidden_states],
+            additional_inputs=additional_inputs,
+            target_device=torch.device("cpu"),
+        )
+        assert not any(key.startswith("_gptqmodel") for key in additional_inputs)
+        with torch.inference_mode():
+            output = layer(hidden_states, **additional_inputs)
+        hidden_states = output[0] if isinstance(output, tuple) else output
+        torch.testing.assert_close(hidden_states, expected, rtol=0, atol=0)
+
+
 def test_prefill_chunked_and_decode_cache_match_full():
     model = tiny_model()
     ids = torch.tensor(
@@ -1227,6 +1350,32 @@ def _quantization_fixture(tmp_path):
     return path, source, samples
 
 
+def _expected_fixture_quantized_owners():
+    owners = {
+        *(f"model.layers.0.self_attn.{name}" for name in ("q", "k", "v", "out")),
+        *(f"model.layers.0.mlp.{name}" for name in ("gate", "up", "down")),
+        *(f"model.layers.1.self_attn.{name}" for name in ("q", "k", "v", "out")),
+        *(
+            f"model.layers.1.mlp.shared_experts.{name}"
+            for name in ("gate", "up", "down")
+        ),
+    }
+    for expert in range(4):
+        owners.update(
+            f"model.layers.1.mlp.experts.{expert}.{name}"
+            for name in ("gate", "up", "down")
+        )
+    return owners
+
+
+def _quantized_modules(model):
+    return {
+        name: module
+        for name, module in model.named_modules()
+        if isinstance(module, BaseQuantLinear)
+    }
+
+
 def _expected_quantized_owners(wrapper):
     plan = wrapper.module_plan()
     expected = set()
@@ -1238,6 +1387,34 @@ def _expected_quantized_owners(wrapper):
                 if spec.quantize:
                     expected.add(f"model.layers.{index}.{name}")
     return expected
+
+
+def test_dense_baseline_forward_and_generate():
+    config = tiny_config(
+        num_hidden_layers=3,
+        layer_types=["full_attention", "sliding_attention", "full_attention"],
+        moe_layers_enum="",
+        use_moe=False,
+        rope_theta=[5_000_000.0, 10_000.0, 5_000_000.0],
+        partial_rotary_factors=[0.5, 1.0, 0.5],
+        swiglu_limits=[0.0, 0.0, 0.0],
+        swiglu_limits_shared=[0.0, 0.0, 0.0],
+    )
+    torch.manual_seed(221)
+    model = Step3p5ForCausalLM(config).eval()
+    assert all(not isinstance(layer.mlp, Step3p5MoE) for layer in model.model.layers)
+    input_ids = torch.tensor([[1, 2, 3, 4, 5, 6]])
+    with torch.inference_mode():
+        logits = model(input_ids, use_cache=False).logits
+        cached = model.generate(
+            input_ids, max_new_tokens=3, do_sample=False, use_cache=True, eos_token_id=None
+        )
+        uncached = model.generate(
+            input_ids, max_new_tokens=3, do_sample=False, use_cache=False, eos_token_id=None
+        )
+    assert logits.shape == (1, 6, config.vocab)
+    assert torch.isfinite(logits).all()
+    assert torch.equal(cached, uncached)
 
 
 def test_awq_plain_fallback_quantizes_every_supported_linear(tmp_path):
@@ -1255,7 +1432,9 @@ def test_awq_plain_fallback_quantizes_every_supported_linear(tmp_path):
         backend=BACKEND.TORCH,
         dtype=torch.bfloat16,
     )
-    expected = _expected_quantized_owners(wrapper)
+    expected = _expected_fixture_quantized_owners()
+    assert _expected_quantized_owners(wrapper) == expected
+    assert len(expected) == 26
     for layer in wrapper.model.model.layers:
         assert wrapper.awq_fold_declarations(layer) == []
         assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
@@ -1263,19 +1442,66 @@ def test_awq_plain_fallback_quantizes_every_supported_linear(tmp_path):
         CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
     )
-    actual = {
-        name
-        for name, module in wrapper.model.named_modules()
-        if isinstance(module, BaseQuantLinear)
-    }
-    assert actual == expected
+    actual = _quantized_modules(wrapper.model)
+    assert set(actual) == expected
+    assert len(actual) == 26
+    assert {type(module) for module in actual.values()} == {AwqTorchLinear}
     assert "model.layers.1.mlp.router" not in actual
     assert not isinstance(wrapper.model.model.layers[0].input_layernorm, BaseQuantLinear)
     assert not isinstance(wrapper.model.model.layers[1].mlp.router, BaseQuantLinear)
-    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]])
+    for name in (
+        "model.layers.0.input_layernorm",
+        "model.layers.0.post_attention_layernorm",
+        "model.layers.0.self_attn.q_norm",
+        "model.layers.0.self_attn.k_norm",
+        "model.layers.0.self_attn.gate",
+        "model.layers.1.mlp.router",
+    ):
+        assert not isinstance(wrapper.model.get_submodule(name), BaseQuantLinear)
+    assert (
+        wrapper.model.get_parameter("model.layers.1.mlp.router_bias").dtype
+        == torch.float32
+    )
+
+    ids = torch.tensor([[1, 2, 3, 4, 5, 6]])
     with torch.inference_mode():
         logits = wrapper.model(ids, use_cache=False).logits
+        cached = wrapper.model.generate(
+            ids, max_new_tokens=2, do_sample=False, use_cache=True, eos_token_id=None
+        )
+        uncached = wrapper.model.generate(
+            ids, max_new_tokens=2, do_sample=False, use_cache=False, eos_token_id=None
+        )
     assert torch.isfinite(logits).all()
+    assert torch.equal(cached, uncached)
+
+    saved = tmp_path / "awq_saved"
+    wrapper.save(str(saved))
+    saved_keys = set(load_file(saved / "model.safetensors"))
+    for owner in expected:
+        assert f"{owner}.qweight" in saved_keys
+    reloaded = GPTQModel.load(
+        str(saved),
+        backend=BACKEND.TORCH,
+        device="cpu",
+        dtype=torch.bfloat16,
+    )
+    reloaded_modules = _quantized_modules(reloaded.model)
+    assert set(reloaded_modules) == expected
+    assert {type(module) for module in reloaded_modules.values()} == {AwqTorchLinear}
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            reloaded.model(ids, use_cache=False).logits,
+            logits,
+            rtol=1e-3,
+            atol=1e-3,
+        )
+        assert torch.equal(
+            reloaded.model.generate(
+                ids, max_new_tokens=2, do_sample=False, use_cache=True, eos_token_id=None
+            ),
+            cached,
+        )
 
 
 def test_gptq_quantize_save_reload_and_canonical_export(tmp_path):
@@ -1292,17 +1518,17 @@ def test_gptq_quantize_save_reload_and_canonical_export(tmp_path):
         backend=BACKEND.TORCH,
         dtype=torch.bfloat16,
     )
-    expected = _expected_quantized_owners(wrapper)
+    expected = _expected_fixture_quantized_owners()
+    assert _expected_quantized_owners(wrapper) == expected
+    assert len(expected) == 26
     wrapper.quantize(
         CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
     )
-    actual = {
-        name
-        for name, module in wrapper.model.named_modules()
-        if isinstance(module, BaseQuantLinear)
-    }
-    assert actual == expected
+    actual = _quantized_modules(wrapper.model)
+    assert set(actual) == expected
+    assert len(actual) == 26
+    assert {type(module) for module in actual.values()} == {TorchLinear}
     assert not any(
         name.endswith((".router", ".router_bias", ".input_layernorm", ".post_attention_layernorm"))
         for name in actual
@@ -1313,25 +1539,51 @@ def test_gptq_quantize_save_reload_and_canonical_export(tmp_path):
     saved_keys = set(load_file(saved / "model.safetensors"))
     assert "model.token_embedding.weight" in saved_keys
     assert "model.layers.0.self_attn.q.qweight" in saved_keys
+    for owner in expected:
+        assert f"{owner}.qweight" in saved_keys
+    for name in (
+        "model.layers.0.self_attn.gate.weight",
+        "model.layers.0.input_layernorm.weight",
+        "model.layers.1.mlp.router.weight",
+        "model.layers.1.mlp.router_bias",
+    ):
+        assert name in saved_keys
     assert not any(
         marker in key
         for key in saved_keys
         for marker in (".q_proj.", ".moe.", "embed_tokens", "share_expert.")
     )
 
-    ids = torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]])
+    ids = torch.tensor([[1, 2, 3, 4, 5, 6]])
     with torch.inference_mode():
         expected_logits = wrapper.model(ids, use_cache=False).logits
+        cached = wrapper.model.generate(
+            ids, max_new_tokens=2, do_sample=False, use_cache=True, eos_token_id=None
+        )
+        uncached = wrapper.model.generate(
+            ids, max_new_tokens=2, do_sample=False, use_cache=False, eos_token_id=None
+        )
+    assert torch.equal(cached, uncached)
     reloaded = GPTQModel.load(
         str(saved),
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.bfloat16,
     )
+    reloaded_modules = _quantized_modules(reloaded.model)
+    assert set(reloaded_modules) == expected
+    assert len(reloaded_modules) == 26
+    assert {type(module) for module in reloaded_modules.values()} == {TorchLinear}
     with torch.inference_mode():
         torch.testing.assert_close(
             reloaded.model(ids, use_cache=False).logits,
             expected_logits,
             rtol=1e-3,
             atol=1e-3,
+        )
+        assert torch.equal(
+            reloaded.model.generate(
+                ids, max_new_tokens=2, do_sample=False, use_cache=True, eos_token_id=None
+            ),
+            cached,
         )
