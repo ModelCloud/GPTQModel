@@ -9,6 +9,8 @@ import torch
 from torch import nn
 
 from gptqmodel_torch.ernie5_5.layers import ErniePackedLinear, fp8_roundtrip
+from gptqmodel_torch.forward_dtype_lock import ForwardDtypeLockMixin
+from gptqmodel_torch.model_nodes import inherit_module_node
 
 from ....looper.gptq_processor import clone_gptq_config_for_module
 from ....looper.loop_processor import prepare_calibration_dataset_once
@@ -30,7 +32,7 @@ def quantizable_path(path):
     return True
 
 
-class ErnieGPTQLinear(nn.Module):
+class ErnieGPTQLinear(ForwardDtypeLockMixin, nn.Module):
     def __init__(self, in_features, out_features, groups, rounded_input, bias, spec):
         super().__init__()
         self.in_features = in_features
@@ -89,7 +91,7 @@ def make_gptq_projection(source, spec):
         raise ValueError("Invalid ERNIE 5.5 GPTQ pack dtype")
     if not isinstance(source, ErniePackedLinear):
         raise ValueError(f"ERNIE GPTQ replacement requires a packed source projection, got {type(source).__name__}")
-    return ErnieGPTQLinear(
+    replacement = ErnieGPTQLinear(
         source.in_features,
         source.out_features,
         source.groups,
@@ -97,6 +99,7 @@ def make_gptq_projection(source, spec):
         False,
         spec,
     )
+    return inherit_module_node(source, replacement)
 
 
 def _projection_devices(module, config):
@@ -113,7 +116,7 @@ def _quantize_projection(model, path, module, inputs, config):
         source = source.to(device)
     groups = module.groups
     rounded_input = module.rounded_input
-    n, k = source.shape
+    k = module.in_features
     spec = {
         "bits": int(config.bits),
         "group_size": config.group_size,
@@ -121,7 +124,7 @@ def _quantize_projection(model, path, module, inputs, config):
         "desc_act": config.desc_act,
         "pack_dtype": str(config.pack_dtype).removeprefix("torch."),
     }
-    replacement = ErnieGPTQLinear(k, n, groups, rounded_input, False, spec)
+    replacement = make_gptq_projection(module, spec)
     reports = []
     for index, (kernel, weight) in enumerate(zip(replacement.projections, source.chunk(groups), strict=True)):
         dense = nn.Linear(k, weight.size(0), bias=False, device="meta", dtype=weight.dtype)

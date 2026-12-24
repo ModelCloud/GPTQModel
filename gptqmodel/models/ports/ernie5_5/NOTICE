@@ -6,4 +6,7 @@ architecture descriptions at:
 
 https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/tree/32b76b6af10728554292bfc0f53e5dbb827109b4
 
+SHA-256 of the released model.safetensors.index.json:
+8016d3e1997f4183121b775d62fca89f67cb7d946cc3bb531cdfddbe76fdc857
+
 No upstream model implementation source is vendored here.

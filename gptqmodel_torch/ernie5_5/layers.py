@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """Core operators for the ERNIE 5.5 Flash architecture."""
 
-import math
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from ..forward_dtype_lock import ForwardDtypeLockMixin
 from ..mx import decode_e2m1_rows
 
 
@@ -79,7 +79,7 @@ class ErnieRMSNorm(nn.Module):
         return (normalized * self.weight.float()).to(x.dtype)
 
 
-class ErniePackedLinear(nn.Module):
+class ErniePackedLinear(ForwardDtypeLockMixin, nn.Module):
     def __init__(
         self,
         in_features,

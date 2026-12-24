@@ -10,6 +10,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
 from torch.nn import functional as F
 from transformers import PreTrainedTokenizerFast
 
@@ -539,8 +540,8 @@ def test_ernie55_public_load_and_module_plan(ernie_checkpoint, ernie_model):
 
     plan = ernie_model.module_plan()
     assert ernie_model.extract_layers_node() == ["layers"]
-    assert ernie_model.lm_head == "head"
-    assert ernie_model.pre_lm_head_norm_module == "norm"
+    assert ernie_model.lm_head == "lm_head"
+    assert ernie_model.pre_lm_head_norm_module == "final_layernorm"
     assert plan.shared_expert_containers() == ("mlp.shared_experts",)
     assert plan.expert_root("mlp.experts.2.gate") == "mlp.experts.2"
     assert "!" not in plan.find("self_attn.wq_a").flags
@@ -608,6 +609,30 @@ def test_ernie55_explicit_tokenizer_and_hostile_auto_map(ernie_checkpoint):
     assert model.model.tokenizer.pad_token_id == 20
 
 
+def test_ernie55_loads_release_tokenizer_metadata_without_checkpoint_code(ernie_checkpoint, tmp_path):
+    config_path = ernie_checkpoint / "tokenizer_config.json"
+    config = _read_json(config_path)
+    config["tokenizer_class"] = "ErnieChatTokenizer"
+    config["auto_map"] = {"AutoTokenizer": ["tokenization_ernie.ErnieChatTokenizer", None]}
+    _write_json(config_path, config)
+    (ernie_checkpoint / "tokenization_ernie.py").write_text(
+        'raise AssertionError("checkpoint tokenizer code executed")\n', encoding="utf-8",
+    )
+    reference = Tokenizer.from_file(str(ernie_checkpoint / "tokenizer.json"))
+    reference.pre_tokenizer = Whitespace()
+    reference.save(str(ernie_checkpoint / "tokenizer.json"))
+    text = "t4 t11 t9"
+    expected_ids = reference.encode(text, add_special_tokens=False).ids
+    assert expected_ids == [4, 11, 9]
+    wrapped = GPTQModel.load(ernie_checkpoint, device="cpu")
+    assert wrapped.tokenizer.encode(text, add_special_tokens=False) == expected_ids
+    assert wrapped.tokenizer.pad_token_id == 0
+    save_dir = tmp_path / "local-tokenizer"
+    wrapped.save(save_dir)
+    reloaded = GPTQModel.load(save_dir, device="cpu")
+    assert reloaded.tokenizer.encode(text, add_special_tokens=False) == expected_ids
+
+
 def _read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -670,6 +695,23 @@ def test_ernie55_alpha_slots_must_be_complete(ernie_checkpoint):
         match=r"hyper-connection scale .* must have pre, post, and residual entries",
     ):
         GPTQModel.load(ernie_checkpoint, device="cpu")
+
+
+def test_ernie55_rejects_mixed_hyper_connection_scale_owners(ernie_checkpoint):
+    index_path = ernie_checkpoint / "model.safetensors.index.json"
+    index = _read_json(index_path)
+    main_path = ernie_checkpoint / "main.safetensors"
+    main = load_file(main_path)
+    key = "layers.0.attn_hc.scale"
+    main[key] = torch.tensor([2.0, 3.0, 4.0])
+    save_file(main, main_path)
+    for weight_map in (
+        {key: main_path.name, **index["weight_map"]},
+        {**index["weight_map"], key: main_path.name},
+    ):
+        _write_json(index_path, {**index, "weight_map": weight_map})
+        with pytest.raises(ValueError, match="Duplicate ERNIE checkpoint tensor"):
+            GPTQModel.load(ernie_checkpoint, device="cpu")
 
 
 def test_ernie55_rejects_mismatched_shapes_and_scale_codes(ernie_checkpoint):
@@ -1232,16 +1274,30 @@ def test_ernie55_mla_forward_updates_length_and_rollback(ernie_model):
     assert state.k_pe.shape[0] == tokens.shape[1]
     assert state.index_keys.shape[0] == tokens.shape[1]
     expected = (
-        state.latent[:4].clone(),
-        state.k_pe[:4].clone(),
-        state.index_keys[:4].clone(),
+        state.latent[:6].clone(),
+        state.k_pe[:6].clone(),
+        state.index_keys[:6].clone(),
     )
-    cache.rollback([4])
-    assert cache.rows[0].length == 4
-    assert state.length == 4
+    cache.rollback([6])
+    assert cache.rows[0].length == 6
+    assert state.length == 6
     torch.testing.assert_close(state.latent, expected[0], atol=0, rtol=0)
     torch.testing.assert_close(state.k_pe, expected[1], atol=0, rtol=0)
     torch.testing.assert_close(state.index_keys, expected[2], atol=0, rtol=0)
+
+
+def test_ernie55_cache_rejects_rollback_past_retained_attention_window(ernie_model):
+    tokens = torch.tensor([[4, 7, 8, 9, 11, 12, 13]])
+    cache = ernie_model(tokens).cache
+    with pytest.raises(ValueError, match="cannot reconstruct the sliding attention window"):
+        cache.rollback([5])
+    assert cache.get_seq_length() == tokens.shape[1]
+    cache.rollback([6])
+    continued = ernie_model(tokens[:, 6:], cache=cache).logits
+    full = ernie_model(tokens, use_cache=False).logits[:, -1:]
+    torch.testing.assert_close(continued, full, atol=4e-2, rtol=4e-2)
+    cache.rollback([0])
+    assert cache.get_seq_length() == 0
 
 
 def test_ernie55_full_chunked_decode_padding_and_features(ernie_model):
@@ -1355,6 +1411,66 @@ def test_ernie55_generate_uses_base_only(ernie_model):
     assert output[0, :3].tolist() == [4, 7, 8]
 
 
+def test_ernie55_kept_logits_allocate_only_requested_positions(ernie_model):
+    tokens = torch.tensor([[4, 7, 8, 9], [5, 6, 0, 0]])
+    mask = tokens.ne(0)
+    full = ernie_model(tokens, attention_mask=mask, use_cache=False).logits
+    kept = ernie_model(tokens, attention_mask=mask, use_cache=False, logits_to_keep=2).logits
+    torch.testing.assert_close(kept, full[:, -2:], atol=1e-8, rtol=1e-6)
+    allocated = kept.untyped_storage().nbytes()
+    assert allocated == kept.numel() * kept.element_size()
+
+
+def test_ernie55_packed_projection_locks_forward_dtype(ernie_model):
+    projection = ernie_model.model.layers[0].self_attn.wq_a
+    inputs = torch.ones(1, projection.in_features, dtype=torch.bfloat16)
+    expected = projection(inputs)
+    assert expected.dtype == inputs.dtype
+    with pytest.raises(RuntimeError, match="forward received torch.float32"):
+        projection(inputs.float())
+    with pytest.raises(RuntimeError, match="after the module's first forward"):
+        projection.float()
+    assert projection.weight.dtype == torch.float8_e4m3fn
+    torch.testing.assert_close(projection(inputs), expected, atol=0, rtol=0)
+
+
+@pytest.mark.gpu
+def test_ernie55_split_placement_prefill_decode_and_draft(ernie_checkpoint):
+    if torch.cuda.device_count() < 2:
+        pytest.skip("requires two accelerators")
+    first, second = torch.device("cuda:0"), torch.device("cuda:1")
+    baseline = GPTQModel.load(ernie_checkpoint, device=first)
+    split = GPTQModel.load(ernie_checkpoint, placement=Placement({
+        "": first,
+        "layers.1": second,
+        "mhc_contract": second,
+        "lm_head": second,
+        "mtp.feature_projection": second,
+        "mtp.layers.0": second,
+        "mtp.mhc_contract": second,
+        "mtp.markov_head": second,
+        "mtp.confidence_head": second,
+    }))
+    tokens = torch.tensor([[4, 7, 8, 9, 11]], device=first)
+    expected = baseline(tokens[:, :4], output_mtp_features=True)
+    actual = split(tokens[:, :4], output_mtp_features=True)
+    assert split.model.layers[1].input_layernorm.weight.device == second
+    assert actual.cache.rows[0].layers[1].latent.device == second
+    torch.testing.assert_close(actual.logits, expected.logits, atol=0, rtol=0)
+    torch.testing.assert_close(actual.mtp_features, expected.mtp_features, atol=0, rtol=0)
+    expected_draft = baseline.model.forward_spec(
+        tokens[:, 4], expected.mtp_features, cache=ErnieDraftCache(),
+    )
+    actual_draft = split.model.forward_spec(tokens[:, 4], actual.mtp_features, cache=ErnieDraftCache())
+    for actual_value, expected_value in zip(actual_draft, expected_draft, strict=True):
+        torch.testing.assert_close(actual_value, expected_value, atol=0, rtol=0)
+    torch.testing.assert_close(
+        split(tokens[:, 4:], cache=actual.cache).logits,
+        baseline(tokens[:, 4:], cache=expected.cache).logits,
+        atol=0, rtol=0,
+    )
+
+
 def test_ernie55_draft_block_markov_confidence_and_cache(ernie_checkpoint, ernie_model):
     model = ernie_model.model
     model.eval()
@@ -1398,10 +1514,10 @@ def test_ernie55_draft_block_markov_confidence_and_cache(ernie_checkpoint, ernie
             for layer in model.mtp.layers
         ]
         query_tokens = torch.tensor([7, 5, 5], dtype=torch.long)
-        embeds = model.embed(query_tokens)
+        embeds = model.token_embedding(query_tokens)
         query_positions = torch.tensor([2, 3, 4])
         collapsed, normed, _ = model.mtp.forward_block(embeds, query_positions, contexts)
-        base_logits = model.head.raw_logits(normed)
+        base_logits = model.lm_head.raw_logits(normed)
         previous = query_tokens[0]
         expected_tokens = []
         expected_logits = []
@@ -1413,8 +1529,8 @@ def test_ernie55_draft_block_markov_confidence_and_cache(ernie_checkpoint, ernie
             ).float()
             scores = multimax(
                 base_logits[step : step + 1] + bias,
-                model.head.multimax_ranges,
-                model.head.multimax_ts,
+                model.lm_head.multimax_ranges,
+                model.lm_head.multimax_ts,
             )[0]
             confidence = torch.sigmoid(
                 model.mtp.confidence_head.projection(
@@ -1562,6 +1678,7 @@ def test_ernie55_gptq_projection_save_reload_and_passthrough(ernie_checkpoint, t
     for path in paths:
         replacement = wrapped.model.get_submodule(path)
         assert isinstance(replacement, ErnieGPTQLinear)
+        assert replacement.node_name == path.rsplit(".", 1)[-1]
         assert not replacement.training
         assert all(not projection.training for projection in replacement.projections)
     assert len(wrapped.model.layers[0].self_attn.wo_a.projections) == 2
@@ -1577,25 +1694,38 @@ def test_ernie55_gptq_projection_save_reload_and_passthrough(ernie_checkpoint, t
     assert "layers.0.self_attn.wq_a.weight" not in saved_map
     assert "layers.0.self_attn.wq_a.projections.0.qweight" in saved_map
     assert "layers.0.self_attn.wo_a.projections.0.qweight" in saved_map
-    untouched = (
-        "model.embed_tokens.weight",
-        "model.layers.0.self_attn.core_attention.compressor.linear_wkv.weight",
-        "model.mtp.markov_head.markov_w1.weight",
-    )
-    for name in untouched:
-        with safe_open(ernie_checkpoint / source_map[name], framework="pt") as source, safe_open(
-            output / saved_map[name],
+    untouched = {
+        "model.embed_tokens.weight": "token_embedding.weight",
+        "model.layers.0.self_attn.core_attention.compressor.linear_wkv.weight": "layers.0.self_attn.compressor.wkv.weight",
+    }
+    for source_name, saved_name in untouched.items():
+        with safe_open(ernie_checkpoint / source_map[source_name], framework="pt") as source, safe_open(
+            output / saved_map[saved_name],
             framework="pt",
         ) as saved:
-            first, second = source.get_tensor(name), saved.get_tensor(name)
+            first = source.get_tensor(source_name)
+            second = saved.get_tensor(saved_name)
             assert (first.dtype, first.shape) == (second.dtype, second.shape)
             assert torch.equal(first.reshape(-1).view(torch.uint8), second.reshape(-1).view(torch.uint8))
+    draft_embedding = "model.mtp.markov_head.markov_w1.weight"
+    torch.testing.assert_close(
+        _source_tensor(output, "mtp.markov_head.markov_w1.weight"),
+        _source_tensor(ernie_checkpoint, draft_embedding).t(), atol=0, rtol=0,
+    )
+    assert set(saved_map) == set(wrapped.model.state_dict())
 
     reloaded = GPTQModel.load(output, device="cpu")
     assert reloaded.quantized
     assert set(reloaded.model.config.gptqmodel_ernie_projections) == set(paths)
+    for path in paths:
+        assert reloaded.model.get_submodule(path).node_path == wrapped.model.get_submodule(path).node_path
+    assert reloaded.model.layers[0].self_attn.wq_a.node_path == ".text.layer.0.attention.wq_a"
     with torch.no_grad():
         torch.testing.assert_close(reloaded(tokens).logits, expected_logits, atol=0, rtol=0)
+    resaved = tmp_path / "resaved"
+    reloaded.save(resaved)
+    assert _read_json(resaved / "model.safetensors.index.json")["weight_map"].keys() == saved_map.keys()
+    torch.testing.assert_close(GPTQModel.load(resaved, device="cpu")(tokens).logits, expected_logits, atol=0, rtol=0)
 
     qformat = next(name for name in saved_map if name.endswith(".qzeros_format"))
     shard_path = output / saved_map[qformat]
@@ -1848,9 +1978,9 @@ def test_ernie55_gptq_full_roundtrip_forward_generate(ernie_checkpoint, tmp_path
         for index in range(len(module.projections)):
             assert f"{path}.projections.{index}.qweight" in saved_map
     for source in (
-        "model.layers.1.block_sparse_moe.experts.2.w1.weight",
-        "model.layers.1.block_sparse_moe.experts.2.w1.weight_scale_inv",
-        "model.mtp.feature_projection.weight",
+        "layers.1.mlp.experts.2.gate.weight",
+        "layers.1.mlp.experts.2.gate.scale",
+        "mtp.feature_projection.weight",
     ):
         assert source in saved_map
 

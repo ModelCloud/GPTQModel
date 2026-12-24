@@ -24,12 +24,13 @@ class Ernie5_5QModel(BaseQModel):
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.ernie5_5.configuration.Ernie5_5Config",
         model_class="gptqmodel.models.ports.ernie5_5.modeling.Ernie5_5ForCausalLM",
+        tokenizer_class="gptqmodel.models.ports.runtime.TokenizersBackend",
     )
     require_trust_remote_code = False
     modality = [MODALITY.TEXT]
     layer_modules_strict = False
-    lm_head = "head"
-    pre_lm_head_norm_module = "norm"
+    lm_head = "lm_head"
+    pre_lm_head_norm_module = "final_layernorm"
     dynamic_expert_index = "experts"
 
     module_tree = ["layers", "#", {

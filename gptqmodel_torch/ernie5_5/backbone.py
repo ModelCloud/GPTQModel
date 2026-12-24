@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import torch
 from torch import nn
 
+from ..model_nodes import describe_text_model
 from .attention import ErnieCache, ErnieDraftAttention, ErnieHcaAttention, ErnieMlaAttention
 from .layers import (
     ErnieDenseMLP,
@@ -55,6 +56,9 @@ class ErnieDecoderLayer(nn.Module):
             self.mlp = ErnieLatentMoE(config, dtype)
 
     def forward(self, hidden, positions, state):
+        device = self.input_layernorm.weight.device
+        hidden = hidden.to(device)
+        positions = positions.to(device)
         pre, post, comb = self.attn_hc.mix(hidden)
         attn_input = self.input_layernorm(self.attn_hc.combine(hidden, pre))
         branch = self.self_attn(attn_input, positions, state)
@@ -88,6 +92,9 @@ class ErnieDraftLayer(nn.Module):
         self.mlp = ErnieLatentMoE(config, dtype)
 
     def forward_block(self, hidden, positions, context):
+        device = self.input_layernorm.weight.device
+        hidden = hidden.to(device)
+        positions = positions.to(device)
         pre, post, comb = self.attn_hc.mix(hidden)
         attn_input = self.input_layernorm(self.attn_hc.combine(hidden, pre))
         branch, kv = self.self_attn.forward_block(attn_input, positions, context)
@@ -132,12 +139,13 @@ class ErnieDraftModel(nn.Module):
             config.rms_norm_eps,
             config.hc_eps,
         )
-        self.norm = ErnieRMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
+        self.final_layernorm = ErnieRMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
         self.markov_head = ErnieDraftMarkovHead(config.vocab_size, config.dspark_markov_rank, dtype)
         self.confidence_head = ErnieDraftConfidenceHead(config.hidden_size + config.dspark_markov_rank)
 
     def project_features(self, features):
-        return self.feature_norm(self.feature_projection(features))
+        projected = self.feature_projection(features.to(self.feature_projection.weight.device))
+        return self.feature_norm(projected.to(self.feature_norm.weight.device))
 
     def forward_block(self, inputs_embeds, positions, contexts):
         streams = inputs_embeds.unsqueeze(-2).expand(-1, self.draft.hc_mult, -1).contiguous()
@@ -145,8 +153,8 @@ class ErnieDraftModel(nn.Module):
         for layer, context in zip(self.layers, contexts, strict=True):
             streams, kv = layer.forward_block(streams, positions, context)
             kvs.append(kv)
-        collapsed = self.mhc_contract(streams)
-        return collapsed, self.norm(collapsed), kvs
+        collapsed = self.mhc_contract(streams.to(self.mhc_contract.fn.device))
+        return collapsed, self.final_layernorm(collapsed.to(self.final_layernorm.weight.device)), kvs
 
 
 @dataclass
@@ -241,7 +249,7 @@ class ErnieBackbone:
     def init_backbone(self, config, *, dtype=None):
         dtype = dtype or config.dtype or torch.bfloat16
         ratios = tuple(config.compress_ratios)
-        self.embed = nn.Embedding(config.vocab_size, config.hidden_size, dtype=dtype)
+        self.token_embedding = nn.Embedding(config.vocab_size, config.hidden_size, dtype=dtype)
         self.layers = nn.ModuleList(
             ErnieDecoderLayer(config, dtype, index, ratio)
             for index, ratio in enumerate(ratios)
@@ -252,25 +260,26 @@ class ErnieBackbone:
             config.rms_norm_eps,
             config.hc_eps,
         )
-        self.norm = ErnieRMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
-        self.head = ErnieOutputHead(config.hidden_size, config.vocab_size, dtype)
+        self.final_layernorm = ErnieRMSNorm(config.hidden_size, config.rms_norm_eps, dtype)
+        self.lm_head = ErnieOutputHead(config.hidden_size, config.vocab_size, dtype)
         self.mtp = None
         if config.dspark_target_layer_ids:
             self.mtp = ErnieDraftModel(config, dtype)
+        describe_text_model(self)
 
     def get_input_embeddings(self):
-        return self.embed
+        return self.token_embedding
 
     def get_output_embeddings(self):
-        return self.head
+        return self.lm_head
 
     @property
     def device(self):
-        return self.embed.weight.device
+        return self.token_embedding.weight.device
 
     @property
     def dtype(self):
-        return self.embed.weight.dtype
+        return self.token_embedding.weight.dtype
 
     def _row_positions(self, attention_mask, batch, length, cache):
         if attention_mask is None:
@@ -304,9 +313,9 @@ class ErnieBackbone:
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Pass exactly one of input_ids and inputs_embeds")
         if input_ids is not None:
-            hidden = self.embed(input_ids.to(self.device))
+            hidden = self.token_embedding(input_ids.to(self.device))
         else:
-            hidden = inputs_embeds.to(self.embed.weight)
+            hidden = inputs_embeds.to(self.token_embedding.weight)
         batch, length, _ = hidden.shape
         use_cache = self.config.use_cache if use_cache is None else use_cache
         if cache is None:
@@ -323,11 +332,13 @@ class ErnieBackbone:
         snapshot = active_cache.snapshot()
         try:
             positions, mask = self._row_positions(attention_mask, batch, length, active_cache)
-            logits = hidden.new_zeros((batch, length, self.config.vocab_size), dtype=torch.float32)
+            keep_start = max(0, length - logits_to_keep) if logits_to_keep else 0
+            kept_length = length - keep_start
+            logits = hidden.new_zeros((batch, kept_length, self.config.vocab_size), dtype=torch.float32)
             target_layers = tuple(self.config.dspark_target_layer_ids)
             features = (
-                hidden.new_zeros((batch, length, self.config.hidden_size * len(target_layers)))
-                if output_mtp_features and self.config.dspark_target_layer_ids
+                hidden.new_zeros((batch, kept_length, self.config.hidden_size * len(target_layers)))
+                if output_mtp_features and target_layers
                 else None
             )
             for row in range(batch):
@@ -344,24 +355,19 @@ class ErnieBackbone:
                     state = active_cache.rows[row].layers[index]
                     streams = layer(streams, row_positions, state)
                     if features is not None and index in target_layers:
-                        taps[index] = streams.mean(dim=1).to(hidden.dtype)
-                collapsed = self.mhc_contract(streams)
-                if features is not None:
-                    feature_row = torch.cat([taps[index] for index in target_layers], dim=-1)
-                    features[row, active] = feature_row
-                if logits_to_keep:
-                    keep_start = max(0, length - logits_to_keep)
-                    keep_mask = active >= keep_start
-                    kept_active = active[keep_mask]
-                    if kept_active.numel():
-                        logits[row, kept_active] = self.head(self.norm(collapsed[keep_mask])).float()
-                else:
-                    logits[row, active] = self.head(self.norm(collapsed)).float()
+                        taps[index] = streams.mean(dim=1).to(hidden.device)
+                keep_mask = active >= keep_start
+                kept_active = active[keep_mask] - keep_start
+                if kept_active.numel():
+                    if features is not None:
+                        features[row, kept_active] = torch.cat(
+                            [taps[index][keep_mask] for index in target_layers], dim=-1,
+                        )
+                    streams = streams[keep_mask.to(streams.device)]
+                    collapsed = self.mhc_contract(streams.to(self.mhc_contract.fn.device))
+                    normed = self.final_layernorm(collapsed.to(self.final_layernorm.weight.device))
+                    logits[row, kept_active] = self.lm_head(normed.to(self.lm_head.weight.device)).to(logits)
                 active_cache.rows[row].length = row_positions[-1].item() + 1
-            if logits_to_keep:
-                logits = logits[:, -logits_to_keep:]
-                if features is not None:
-                    features = features[:, -logits_to_keep:]
             return self.backbone_output(
                 logits=logits,
                 cache=active_cache if use_cache else None,
@@ -438,7 +444,8 @@ class ErnieBackbone:
                     projected = self.mtp.project_features(features)
                     context_positions = torch.arange(row_start, row_start + count, device=self.device)
                     for index, layer in enumerate(self.mtp.layers):
-                        kv = layer.self_attn.context_kv(projected, context_positions)
+                        device = layer.input_layernorm.weight.device
+                        kv = layer.self_attn.context_kv(projected.to(device), context_positions.to(device))
                         merged = (
                             torch.cat((state.context[index], kv), dim=0)
                             if state.context[index].numel()
@@ -450,27 +457,28 @@ class ErnieBackbone:
                     state.length += count
                 query_tokens = query_blocks[row_index].to(self.device)
                 query_positions = torch.arange(state.length, state.length + block, device=self.device)
-                embeds = self.embed(query_tokens)
+                embeds = self.token_embedding(query_tokens)
                 collapsed, normed, kvs = self.mtp.forward_block(embeds, query_positions, state.context)
-                base_logits = self.head.raw_logits(normed)
+                base_logits = self.lm_head.raw_logits(normed.to(self.lm_head.weight.device))
+                markov_head = self.mtp.markov_head
+                confidence_head = self.mtp.confidence_head.projection
                 previous = query_tokens[0]
                 sampled = []
                 step_logits = []
                 confidences = []
                 for step in range(block):
-                    markov = self.mtp.markov_head.markov_w1(previous.reshape(1))
-                    bias = self.mtp.markov_head.markov_w2(
-                        markov.to(self.mtp.markov_head.markov_w2.weight.dtype),
-                    ).float().to(base_logits.dtype)
+                    markov = markov_head.markov_w1(previous.reshape(1).to(markov_head.markov_w1.weight.device))
+                    bias = markov_head.markov_w2(markov.to(markov_head.markov_w2.weight)).to(base_logits)
                     scores = multimax(
                         base_logits[step : step + 1] + bias,
-                        self.head.multimax_ranges,
-                        self.head.multimax_ts,
+                        self.lm_head.multimax_ranges,
+                        self.lm_head.multimax_ts,
                     )[0]
                     confidence = torch.sigmoid(
-                        self.mtp.confidence_head.projection(
-                            torch.cat((collapsed[step].float(), markov[0].float()), dim=-1)
-                        )
+                        confidence_head(torch.cat((
+                            collapsed[step].to(confidence_head.weight),
+                            markov[0].to(confidence_head.weight),
+                        ), dim=-1))
                     )[0]
                     if temperature > 0:
                         next_token = torch.multinomial((scores.float() / temperature).softmax(-1), 1)[0]
@@ -482,9 +490,9 @@ class ErnieBackbone:
                     previous = next_token
                 state.pending = [kv.clone() for kv in kvs]
                 state.accepted = 0
-                tokens_out.append(torch.stack(sampled))
-                logits_out.append(torch.stack(step_logits))
-                confidence_out.append(torch.stack(confidences))
+                tokens_out.append(torch.stack(sampled).to(self.device))
+                logits_out.append(torch.stack(step_logits).to(self.device))
+                confidence_out.append(torch.stack(confidences).to(self.device))
             return torch.stack(tokens_out), torch.stack(logits_out), torch.stack(confidence_out)
         except Exception:
             cache.restore(snapshot)

@@ -10,13 +10,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from .layers import ErniePackedLinear, ErnieRMSNorm, fp8_roundtrip
+from .layers import ErniePackedLinear, ErnieRMSNorm
 
 
 @dataclass
 class HcaState:
     length: int = 0
     window: torch.Tensor | None = None
+    window_size: int = 0
     compressed: torch.Tensor | None = None
     block_ends: list[int] = field(default_factory=list)
     pending_start: int = 0
@@ -32,6 +33,9 @@ class HcaState:
         window = self.window
         if self.window is not None:
             start = self.length - self.window.shape[0]
+            needed = min(length, max(0, self.window_size - 1))
+            if needed and length - needed < start:
+                raise ValueError("ERNIE HCA rollback cannot reconstruct the sliding attention window")
             if length <= start:
                 window = None
             else:
@@ -375,6 +379,7 @@ class ErnieHcaAttention(nn.Module):
         attended = self._attend(query, raw, length, positions, compressed, block_ends)
         kept = raw[-self.window :].clone()
         state.window = kept
+        state.window_size = self.window
         state.length = length + hidden.shape[0]
 
         mixed = vha_mix(attended, self.vha_u, self.vha_v)
@@ -489,7 +494,6 @@ class ErnieMlaAttention(nn.Module):
 
     def _select(self, query, weights, positions, state):
         keys = state.index_keys
-        length = keys.shape[0]
         selected = []
         candidate_end = positions - self.window
         available = candidate_end + 1

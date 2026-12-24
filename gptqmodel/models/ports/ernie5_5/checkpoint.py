@@ -150,15 +150,13 @@ def _map_layer_suffix(suffix):
 
 def source_to_runtime(name):
     if name == "model.embed_tokens.weight":
-        return "embed.weight", "identity"
+        return "token_embedding.weight", "identity"
     if name == "model.norm.weight":
-        return "norm.weight", "identity"
-    if name == "lm_head.weight":
-        return "head.weight", "identity"
+        return "final_layernorm.weight", "identity"
     if name == "model.lm_head.multimax_ranges":
-        return "head.multimax_ranges", "identity"
+        return "lm_head.multimax_ranges", "identity"
     if name == "model.lm_head.multimax_ts":
-        return "head.multimax_ts", "identity"
+        return "lm_head.multimax_ts", "identity"
     if name == "model.mhc_contract.hc_head_fn":
         return "mhc_contract.fn", "transpose"
     if name == "model.mhc_contract.hc_head_base":
@@ -181,7 +179,9 @@ def source_to_runtime(name):
             if rest == "feature_projection.weight_scale_inv":
                 return "mtp.feature_projection.scale", "identity"
             return "mtp." + rest, "identity"
-        if rest.startswith(("feature_norm.", "norm.")):
+        if rest == "norm.weight":
+            return "mtp.final_layernorm.weight", "identity"
+        if rest.startswith("feature_norm."):
             return "mtp." + rest, "identity"
         if rest == "mhc_contract.hc_head_fn":
             return "mtp.mhc_contract.fn", "transpose"
@@ -202,14 +202,15 @@ def source_to_runtime(name):
             raise ValueError(f"Unsupported ERNIE draft tensor {name}")
         target, transform = mapped
         return f"mtp.layers.{index}.{target}", transform
+    if name.startswith("mtp.norm."):
+        return name.replace("mtp.norm.", "mtp.final_layernorm.", 1), "identity"
+    base, _, leaf = name.partition(".")
+    legacy_roots = {"embed": "token_embedding", "norm": "final_layernorm", "head": "lm_head"}
+    if base in legacy_roots:
+        return f"{legacy_roots[base]}.{leaf}", "identity"
+    if base in ("layers", "mtp", "token_embedding", "final_layernorm", "lm_head", "mhc_contract"):
+        return name, "identity"
     raise ValueError(f"Unsupported ERNIE checkpoint tensor {name}")
-
-
-def runtime_key(name):
-    if name.startswith(("layers.", "mtp.", "embed.", "norm.", "head.", "mhc_contract.")):
-        return name
-    target, _ = source_to_runtime(name)
-    return target
 
 
 def _checkpoint_tensors(index, expected):
@@ -217,16 +218,13 @@ def _checkpoint_tensors(index, expected):
     mapped = set()
     slots = defaultdict(set)
     for source, shard in index["weight_map"].items():
-        if source.startswith(("layers.", "mtp.")) or source in expected:
-            target, transform = source, "identity"
-        else:
-            target, transform = source_to_runtime(source)
+        target, transform = source_to_runtime(source)
         if Path(shard).name != shard or "\\" in shard or not shard.endswith(".safetensors"):
             raise ValueError(f"Invalid ERNIE shard name {shard!r}")
         if target not in expected:
             raise ValueError(f"Unexpected ERNIE checkpoint tensor {source}")
         slot = transform[1] if isinstance(transform, tuple) and transform[0] == "alpha" else None
-        if slot is None and target in mapped:
+        if target in mapped and (slot is None or target not in slots):
             raise ValueError(f"Duplicate ERNIE checkpoint tensor {source}")
         if slot is not None:
             if slot in slots[target]:
@@ -309,7 +307,7 @@ def _convert(value, slot, transform):
     return value
 
 
-_HEAD_UNITS = ("norm", "head")
+_HEAD_UNITS = ("final_layernorm", "lm_head")
 
 
 def _placement_units(model):
@@ -395,6 +393,7 @@ def _device_targets(model, expected, device, placement):
     else:
         if not placement.is_bound:
             raise ValueError("ERNIE 5.5 binds only whole-model policies (`accel:auto` or a budget).")
+        placement.check_rules(model)
         units = None
 
     targets = {}
@@ -493,13 +492,8 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
             model.get_submodule(path).post_init()
     model.hf_device_map = published
     model.source_weight_map = index["weight_map"]
-    source_keys = {}
-    for source in index["weight_map"]:
-        target = runtime_key(source)
-        source_keys.setdefault(target, source)
-    model.source_key_map = source_keys
     model.source_shards = files
     return model.eval(), str(index_path.parent), selection
 
 
-__all__ = ["load_checkpoint", "runtime_key", "source_to_runtime"]
+__all__ = ["load_checkpoint", "source_to_runtime"]

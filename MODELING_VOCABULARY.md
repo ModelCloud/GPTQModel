@@ -586,6 +586,9 @@ external spelling.
 | `short_mscale`, `long_mscale` | LongRoPE multipliers for both cosine and sine tables within and beyond the original context limit, respectively. |
 | `latent_projection` | MLA geometry. Use `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, and `query_rank` for the shared projection config. A resolved `query_rank=None` selects a direct query projection. |
 | `indexer`, `candidate_selection` | An auxiliary operator that selects attention positions or groups, and the DeepSeek V4.1 policy for reusing selected blocks. |
+| `wq_a`, `wq_b` | ERNIE low-rank query projection stages. `wq_a` maps hidden states to the query rank and `wq_b` expands the normalized latent query to per-head channels. |
+| `wkv`, `wkv_a`, `wkv_b` | ERNIE shared key/value projections. HCA uses one shared `wkv` projection. MLA uses `wkv_a` for the latent key/value and positional key channels and `wkv_b` for per-head latent key and value maps. |
+| `wo_a`, `wo_b` | ERNIE output projection stages. HCA uses `wo_a` to reduce each head group to its own rank, then mixes the gated groups with `wo_b`. MLA uses `wo_b` to project the gated head outputs back to the hidden width. |
 
 Register `self.q`, `self.k`, and `self.v` directly for split projections.
 Register `self.fused_qkv` for a fused projection and `self.out` for the attention

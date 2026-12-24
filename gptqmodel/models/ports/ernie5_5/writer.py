@@ -11,16 +11,22 @@ from ....quantization.config import FORMAT, METHOD
 from ....utils.model import OffloadTensorRef, TensorSource, streaming_state_dict_to_shards
 from ....utils.offload import _read_safetensors_header
 from ...writer import _parse_max_shard_size, _torch_dtype_from_safetensors_name
-from .checkpoint import runtime_key
+from .checkpoint import source_to_runtime
 
 
 def _checkpoint_sources(model):
     replaced = model.config.gptqmodel_ernie_projections
     payload = {}
     headers = {}
+    state = model.state_dict()
     for name, shard in model.source_weight_map.items():
-        owner = runtime_key(name).rpartition(".")[0]
+        target, transform = source_to_runtime(name)
+        owner = target.rpartition(".")[0]
         if owner in replaced or owner.rpartition(".projections.")[0] in replaced:
+            continue
+        if transform != "identity":
+            tensor = state[target]
+            payload[target] = TensorSource(target, tensor.dtype, tuple(tensor.shape), tensor)
             continue
         path = model.source_shards[shard]
         if path not in headers:
@@ -33,7 +39,7 @@ def _checkpoint_sources(model):
         ref = OffloadTensorRef(path, dtype, shape, "safetensors", name, (base + start, base + end))
         if start < 0 or end - start != ref.num_bytes:
             raise ValueError(f"Invalid ERNIE 5.5 checkpoint extent for {name}")
-        payload[name] = TensorSource(name, dtype, shape, ref)
+        payload[target] = TensorSource(target, dtype, shape, ref)
     for path in replaced:
         for leaf, tensor in model.get_submodule(path).state_dict().items():
             name = f"{path}.{leaf}"
