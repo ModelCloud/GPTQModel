@@ -3258,6 +3258,7 @@ def ModelWriter(cls):
                 _canonicalize_checkpoint_dynamic(self, model, qcfg, self.checkpoint_file_name)
             modules = _select_export_shell_modules(
                 self, model, qcfg, config, checkpoint_dir=model_id_or_path,
+                checkpoint=self.checkpoint_file_name,
             )
 
             make_quant(

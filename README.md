@@ -408,7 +408,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | MiniCPM5 MoE | `minicpm5_moe` |
 | MiniCPM-SALA | `minicpm_sala` |
 | MiniMax M2 / M3-VL | `minimax`, `minimax_m2`, `minimax_m3_vl`, `minimax_m3_vl_text` |
-| Mistral / Mistral 3 / Ministral / Ministral 3 | `mistral`, `mistral3`, `ministral3`, `ministral` |
+| Mistral / Mistral 3 / Mistral Large 4 / Ministral / Ministral 3 | `mistral`, `mistral3`, `mistral_large4`, `ministral3`, `ministral` |
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | ModernBERT Decoder | `modernbert-decoder` |

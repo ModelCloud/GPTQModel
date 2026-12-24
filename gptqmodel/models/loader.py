@@ -853,6 +853,7 @@ def configure_native_floatx_source_quantization(
             source_format.upper(),
         )
         quantize_config.offload_to_disk = True
+    quantize_config._ensure_offload_temp_dir()
 
     log.info(
         "Loader: detected native %s source; automatically enabled %s auto_module_decoder for %s.",
@@ -2097,7 +2098,9 @@ def _defuse_export_shell(cls, model) -> None:
     _materialize_meta_expert_linears(model)
 
 
-def _select_export_shell_modules(owner, model, qcfg, config, *, checkpoint_dir, module_tree_context=None):
+def _select_export_shell_modules(
+    owner, model, qcfg, config, *, checkpoint_dir, checkpoint=None, module_tree_context=None,
+):
     """Return the modules ``make_quant`` turns into quantized slots for a checkpoint.
 
     Shared by ``from_quantized`` and ``get_model_with_quantize`` so the load
@@ -2106,6 +2109,22 @@ def _select_export_shell_modules(owner, model, qcfg, config, *, checkpoint_dir, 
     ``module_tree_context``; an instance already binds its effective tree to
     them. ``should_quantize_module`` runs outside that context.
     """
+
+    if qcfg.method == METHOD.FP8 and getattr(owner, "fp8_modules_from_checkpoint", False):
+        from ..utils.model import _checkpoint_tensor_headers
+
+        modules = find_modules(model)
+        convert = _checkpoint_key_converter(owner, model, to_runtime=True)
+        selected = {}
+        for key, (_, storage_dtype) in _checkpoint_tensor_headers(checkpoint).items():
+            if not key.endswith(".weight") or storage_dtype not in ("F8_E4M3", "F8_E5M2"):
+                continue
+            path = convert(key).removesuffix(".weight")
+            if path in modules:
+                selected[path] = modules[path]
+        if not selected:
+            raise ValueError("FP8 checkpoint has no packed projections for the model.")
+        return selected
 
     with module_tree_context or nullcontext():
         modules = find_modules(model)
@@ -3768,6 +3787,7 @@ def ModelLoader(cls):
                     target_model=model,
                     checkpoint_aliases=getattr(cls, "lazy_checkpoint_aliases", ()),
                     zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
+                    checkpoint_key_for_load=getattr(cls, "checkpoint_key_for_lazy_load", None),
                 )
 
                 if checkpoint_source is None:
@@ -4304,6 +4324,7 @@ def ModelLoader(cls):
                 possible_model_basenames = ["model"]
             else:
                 possible_model_basenames = _quantized_checkpoint_basenames(qcfg)
+                possible_model_basenames.extend(getattr(cls, "checkpoint_basenames", ()))
 
             extensions = [".safetensors"]
 
@@ -4444,6 +4465,7 @@ def ModelLoader(cls):
         modules = _select_export_shell_modules(
             cls, model, qcfg, config,
             checkpoint_dir=checkpoint_dir,
+            checkpoint=model_save_name,
             module_tree_context=cls._module_tree_context(effective_module_tree),
         )
 

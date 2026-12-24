@@ -218,6 +218,7 @@
     "ministral3": "Ministral3GPTQ",
     "mistral": "LlamaQModel",
     "mistral3": "Mistral3GPTQ",
+    "mistral_large4": "MistralLarge4QModel",
     "mixtral": "MixtralQModel",
     "mllama": "MLlamaQModel",
     "mllama_text_model": "MLlamaTextQModel",
@@ -4334,6 +4335,22 @@
         ["self_attn.q", "self_attn.k", "self_attn.v"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "MistralLarge4QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.kv_a_layernorm:!", "self_attn.kv_b_proj:!", "self_attn.softmax_scaling:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.q_input_norm:!", "self_attn.indexer.softmax_scaling:!", "self_attn.indexer.weights_proj:!", "self_attn.indexer.k:!", "self_attn.kv_a_proj_with_mqa:!", "self_attn.q", "self_attn.indexer.q:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
