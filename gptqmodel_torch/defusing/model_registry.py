@@ -163,6 +163,14 @@ MODEL_CONFIG = {
     },
     "qwen3_5_moe": {},
     "qwen3_5_moe_text": {},
+    "step3p5": {
+        PATCH.EXPERTS_DEFUSE: [
+            {
+                "module_class": "gptqmodel.models.ports.step3p5.modeling_step3p5.Step3p5Experts",
+                "forward_impl": "linear_loop",
+            }
+        ],
+    },
     "qwen3_next": {
         PATCH.REPLACE_MODULE: [
             (

@@ -133,6 +133,7 @@ from .solar_open import SolarOpenQModel
 from .solar_open2 import SolarOpen2QModel
 from .spark2_5 import Spark2_5QModel
 from .starcoder2 import Starcoder2QModel
+from .step3p5 import Step3p5QModel
 from .telechat2 import TeleChat2QModel
 from .unlimited_ocr import UnlimitedOCRQModel
 from .xing4_0 import Xing4_0QModel

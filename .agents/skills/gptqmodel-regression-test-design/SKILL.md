@@ -386,6 +386,10 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   `update`, even when the base layer returns early. Assert the untouched
   layer's length and storage stay empty, and keep an initialized control that
   still mutates the cached state.
+- For hybrid attention, exercise static-cache `generate()` across prefill and
+  decode. Generation can supply a dictionary of prebuilt masks keyed by layer
+  type. Compare scores with dynamic-cache generation on a left-padded prompt
+  longer than the sliding window.
 - For changed configuration, test [inherited options](references/configuration-and-replay.md#inherited-quantizer-options)
   globally and per layer. Give the override and default different observable
   effects and follow resolution into dispatch. For calibration replay, preserve
