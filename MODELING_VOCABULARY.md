@@ -332,6 +332,7 @@ forward path use the canonical leaf.
 | Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` is an external spelling only. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
+| Gated DeltaNet combined projections | `in_proj_qkvz`, `in_proj_ba` | Each key-head group stores query, key, value and output gate rows in `in_proj_qkvz`. The matching `in_proj_ba` group stores update-rate and decay input rows. |
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
 | Attention context norm | `o_norm` | Normalize the context produced by attention before its output projection. |
@@ -433,6 +434,9 @@ name before matching the receiving tensor.
 
 Alias matching belongs in the checkpoint loader. Modeling code must not try
 several spellings or inspect whether a module exists.
+
+GigaChat 4's attention indexer registers `indexer.q` and `indexer.k`. Its
+released `indexer.wq_b` and `indexer.wk` spellings resolve at checkpoint ingress.
 
 ### Known runtime deviations
 

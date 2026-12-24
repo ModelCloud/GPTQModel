@@ -158,6 +158,39 @@ def _block_sets_to_macros(source):
     return "".join(parts)
 
 
+def _join_adjacent_jinja_literals(source):
+    """Give Tokenicer the single decoded literal that Jinja sees."""
+    from jinja2 import Environment, TemplateSyntaxError
+
+    parts, literals, whitespace = [], [], []
+    combined = False
+    try:
+        for _, kind, value in Environment(keep_trailing_newline=True).lex(source):
+            if kind == "string":
+                literals.append(value)
+                whitespace.clear()
+                continue
+            if kind == "whitespace" and literals:
+                whitespace.append(value)
+                continue
+            if len(literals) == 1:
+                parts.extend(literals)
+            elif literals:
+                combined = True
+                joined = "".join(
+                    literal[1:-1].encode("ascii", "backslashreplace").decode("unicode-escape")
+                    for literal in literals
+                )
+                parts.append(json.dumps(joined, ensure_ascii=False))
+            parts.extend(whitespace)
+            parts.append(value)
+            literals.clear()
+            whitespace.clear()
+    except TemplateSyntaxError:
+        return source
+    return "".join(parts) if combined else source
+
+
 def _inspect_template(source, origin):
     def reject(reason):
         raise UnsafeModelArtifactError(f"Unsafe chat template in {origin!r}: {reason}")
@@ -176,8 +209,17 @@ def _inspect_template(source, origin):
     from tokenicer.chat_template import Unsupported
     from tokenicer.chat_template import parse as parse_chat_template
 
+    inspection_source = _block_sets_to_macros(source)
     try:
-        tree = parse_chat_template(_block_sets_to_macros(source))
+        try:
+            tree = parse_chat_template(inspection_source)
+        except Unsupported:
+            # Jinja concatenates adjacent string literals before building its AST.
+            # Inspect the concatenated value with the same checks as any literal.
+            joined = _join_adjacent_jinja_literals(inspection_source)
+            if joined == inspection_source:
+                raise
+            tree = parse_chat_template(joined)
     except (TypeError, RecursionError, ValueError, OverflowError, Unsupported):
         raise UnsafeModelArtifactError(f"Unsafe chat template in {origin!r}: cannot parse template") from None
     for node in _walk(tree):
