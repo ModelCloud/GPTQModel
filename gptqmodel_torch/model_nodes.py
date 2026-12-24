@@ -9,8 +9,8 @@
 _LOGICAL_ATTENTION_NAMES = {"self_attn": "attention"}
 
 
-def describe_text_model(model, *, backbone="model"):
-    """Assign root-relative node metadata for a text model with one layer stack."""
+def describe_text_model(model, *, backbone="model", vision_backbone=None):
+    """Assign root-relative node metadata for a text model and its optional vision tower."""
     for registered_path, module in model.named_modules():
         if not registered_path:
             module.node_name = "model"
@@ -18,13 +18,17 @@ def describe_text_model(model, *, backbone="model"):
             continue
         parts = registered_path.split(".")
         module.node_name = parts[-1]
-        if parts[0] == backbone:
+        tower = "text"
+        if parts[0] == vision_backbone:
+            tower = "vision"
+            parts = parts[1:]
+        elif parts[0] == backbone:
             parts = parts[1:]
         if parts and parts[0] == "layers":
             parts[0] = "layer"
             if len(parts) > 2:
                 parts[2] = _LOGICAL_ATTENTION_NAMES.get(parts[2], parts[2])
-        module.node_path = "." + ".".join(("text", *parts))
+        module.node_path = "." + ".".join((tower, *parts))
 
 
 def describe_multimodal_model(model, *, tower_paths):

@@ -3386,6 +3386,25 @@
       }
     }
   },
+  "step5": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-47", "groups": []}
+        ]
+      }
+    }
+  },
+  "step5_vl": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-47", "groups": []}
+        ]
+      }
+    }
+  },
+
   "step3p5": {
     "default": {
       "spec": {"overrides": {"attention_other_setting": {"head_dim": 8, "num_attention_groups": 2, "num_attention_heads": 6}, "eos_token_id": 2, "head_dim": 8, "hidden_size": 32, "intermediate_size": 64, "layer_types": ["full_attention", "sliding_attention", "sliding_attention", "sliding_attention", "full_attention"], "max_position_embeddings": 128, "max_seq_len": 128, "moe_intermediate_size": 16, "moe_layers_enum": "3,4", "moe_num_experts": 3, "moe_router_scaling_factor": 3.0, "moe_top_k": 2, "num_attention_groups": 2, "num_attention_heads": 4, "num_hidden_layers": 5, "num_nextn_predict_layers": 0, "pad_token_id": 0, "partial_rotary_factors": [0.5, 1.0, 1.0, 1.0, 0.5], "rope_scaling": {"factor": 2.0, "high_freq_factor": 32.0, "low_freq_factor": 1.0, "original_max_position_embeddings": 131072, "rope_type": "llama3"}, "rope_theta": [5000000.0, 10000.0, 10000.0, 10000.0, 5000000.0], "share_expert_dim": 16, "sliding_window": 4, "swiglu_limits": [0, 0, 0, 7, 7], "swiglu_limits_shared": [0, 0, 0, 0, 16], "use_rope_layers": [], "vocab_size": 64, "yarn_only_types": ["full_attention"]}},

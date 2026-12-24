@@ -1,0 +1,36 @@
+Step-5 Preview independent local port for GPT-QModel.
+
+Architecture, configuration and checkpoint-layout references:
+- stepfun-ai/Step-5-Preview-BF16 @ 7734b7ffac118d70d8398bfa3eb0fab007eb45b1
+  https://huggingface.co/stepfun-ai/Step-5-Preview-BF16/tree/7734b7ffac118d70d8398bfa3eb0fab007eb45b1
+  Model card: https://huggingface.co/stepfun-ai/Step-5-Preview-BF16
+- StepFun technical notes, "Inside Step-5 Preview"
+  https://platform.stepfun.com/blog/inside-step-5-preview
+- SGLang Step-5 implementation @ 3d6d75b35641bebc3ccf8557c4d18d76477da12b
+  https://github.com/sgl-project/sglang
+- vLLM Step-5 implementation @ e4671562b8563fcb4f9a114a6b7d813376f6e303
+  https://github.com/vllm-project/vllm
+
+StepFun model materials
+Copyright (c) 2026 StepFun AI
+The StepFun Model License 1.0 covers the upstream weights, parameters,
+configuration, tokenizer, model-specific code and documentation, except
+where separate terms are marked. For example, inference/vision_encoder.py
+is marked Apache-2.0, Copyright 2025 The StepFun and HuggingFace Inc. team.
+https://huggingface.co/stepfun-ai/Step-5-Preview-BF16/blob/7734b7ffac118d70d8398bfa3eb0fab007eb45b1/LICENSE.txt
+
+This port does not bundle StepFun weights, tokenizer files, the released
+config.json or upstream inference scripts. Its Apache-2.0 license does not
+relicense those materials. For redistribution of the model or a derivative
+such as a quantized checkpoint, see Section 2(a) of the StepFun license.
+A link alone does not replace the required license copy. Sections 2(b)
+and 2(c) describe additional attribution and commercial licensing conditions.
+
+Apache-2.0 implementation references (see the repository root LICENSE)
+- SGLang: python/sglang/srt/{configs,models}/step5.py
+- vLLM: vllm/models/step5/common/config.py and nvidia/{model,vl}.py
+  Copyright contributors to the vLLM project
+
+GPT-QModel independently implements the configuration, checkpoint mapping,
+model and synthetic tests. No SGLang or vLLM source files are bundled.
+Copyright 2026 ModelCloud.ai, Apache-2.0.

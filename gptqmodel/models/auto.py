@@ -292,6 +292,7 @@ from .definitions.smolvlm import SmolVLMQModel  # noqa: E402
 from .definitions.spark2_5 import Spark2_5QModel  # noqa: E402
 from .definitions.starcoder2 import Starcoder2QModel  # noqa: E402
 from .definitions.step3p5 import Step3p5QModel  # noqa: E402
+from .definitions.step5 import Step5TextQModel, Step5VLQModel  # noqa: E402
 from .definitions.telechat2 import TeleChat2QModel
 from .definitions.unlimited_ocr import UnlimitedOCRQModel  # noqa: E402
 from .definitions.voxtral import VoxtralGPTQ  # noqa: E402
@@ -753,6 +754,8 @@ MODEL_MAP["qwen3_5_moe"] = Qwen3_5_MoeQModel
 MODEL_MAP["qwen3_5_moe_text"] = Qwen3_5_MoeTextQModel
 MODEL_MAP["step3p5"] = Step3p5QModel
 MODEL_MAP["zdtaichu5_0"] = ZDTaichu5QModel
+MODEL_MAP["step5_vl"] = Step5VLQModel
+MODEL_MAP["step5"] = Step5TextQModel
 
 SUPPORTED_MODELS = list(MODEL_MAP.keys())
 
