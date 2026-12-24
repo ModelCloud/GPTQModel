@@ -8,3 +8,13 @@ Revision: ab446a3de5e171ea341227e24bb1f090e1b771f7
 Config: config.json and configuration_step3p5.py
 Model behavior: modeling_step3p5.py
 Released tensor names: model.safetensors.index.json
+
+The pinned StepFun model card declares Apache-2.0:
+https://huggingface.co/stepfun-ai/Step-3.5-Flash/blob/ab446a3de5e171ea341227e24bb1f090e1b771f7/README.md
+
+The upstream modeling_step3p5.py carries this Apache-2.0 attribution:
+Copyright 2025 The LLAMA4 and HuggingFace Inc. team. All rights reserved.
+
+GPT-QModel implements the decoder with its own module names, cache handling,
+rotary embeddings and expert routing. The package includes the Apache License,
+Version 2.0 in LICENSE. This port distributes no checkpoint weights.

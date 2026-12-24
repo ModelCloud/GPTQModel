@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+# See NOTICE for the pinned StepFun reference and its upstream attribution.
 """Step-3.5-Flash decoder implemented for GPT-QModel's native runtime."""
 
 from __future__ import annotations
