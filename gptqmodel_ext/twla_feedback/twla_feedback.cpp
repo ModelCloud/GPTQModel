@@ -13,8 +13,6 @@
 
 namespace twla_feedback {
 
-namespace {
-
 void check_tensors(
     const at::Tensor& work,
     const at::Tensor& recon,
@@ -32,6 +30,10 @@ void check_tensors(
               "TWLA feedback expects contiguous columns");
   const int64_t rows = work.size(0);
   const int64_t columns = work.size(1);
+  TORCH_CHECK(rows <= 1 || work.stride(0) >= columns,
+              "TWLA feedback cannot update overlapping work rows");
+  TORCH_CHECK(!work.is_alias_of(recon) && !work.is_alias_of(hinv),
+              "TWLA feedback requires separate work storage");
   TORCH_CHECK(recon.size(0) == rows && hinv.size(0) == columns
               && hinv.size(1) == columns,
               "TWLA feedback operand shapes do not match");
@@ -40,8 +42,6 @@ void check_tensors(
   TORCH_CHECK(recon.size(1) == end - start,
               "TWLA feedback reconstruction width does not match the block");
 }
-
-}  // namespace
 
 void column_feedback_cpu(
     at::Tensor work,

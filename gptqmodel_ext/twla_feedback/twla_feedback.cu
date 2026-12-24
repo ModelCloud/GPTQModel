@@ -89,24 +89,11 @@ void column_feedback_cuda(
     const at::Tensor& hinv,
     int64_t start,
     int64_t end) {
-  TORCH_CHECK(work.dim() == 2 && recon.dim() == 2 && hinv.dim() == 2,
-              "TWLA feedback expects 2D work, reconstruction and factor tensors");
-  TORCH_CHECK(work.scalar_type() == at::kFloat && recon.scalar_type() == at::kFloat
-              && hinv.scalar_type() == at::kFloat,
-              "TWLA feedback expects float32 tensors");
-  TORCH_CHECK(work.device() == recon.device() && work.device() == hinv.device(),
-              "TWLA feedback tensors must share one device");
+  check_tensors(work, recon, hinv, start, end);
   TORCH_CHECK(work.device().is_cuda(), "TWLA CUDA feedback requires CUDA tensors");
-  TORCH_CHECK(work.stride(1) == 1 && recon.stride(1) == 1,
-              "TWLA feedback expects contiguous columns");
   const int64_t rows = work.size(0);
   const int64_t columns = work.size(1);
   const int64_t count = end - start;
-  TORCH_CHECK(recon.size(0) == rows && recon.size(1) == count
-              && hinv.size(0) == columns && hinv.size(1) == columns,
-              "TWLA feedback operand shapes do not match");
-  TORCH_CHECK(start >= 0 && end > start && end <= columns,
-              "TWLA feedback block is outside the weight width");
   TORCH_CHECK(count <= kMaxBlockColumns,
               "TWLA CUDA feedback supports blocks up to 1024 columns");
   if (rows == 0) {

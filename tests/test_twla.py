@@ -846,8 +846,10 @@ def test_twla_feedback_does_not_dispatch_per_column():
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
-@pytest.mark.parametrize("columns,group_size", ((37, 16), (64, 32), (64, 64)))
-def test_twla_feedback_native_path_matches_serial_reference(device, columns, group_size):
+@pytest.mark.parametrize("columns,group_size,transposed", (
+    (37, 16, False), (64, 32, False), (64, 64, False), (48, 16, True),
+))
+def test_twla_feedback_native_path_matches_serial_reference(device, columns, group_size, transposed):
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("requires CUDA or ROCm")
     from gptqmodel.quantization import twla as twla_module
@@ -858,6 +860,8 @@ def test_twla_feedback_native_path_matches_serial_reference(device, columns, gro
 
     generator = torch.Generator().manual_seed(172)
     weight = torch.randn(9, columns, generator=generator).to(device)
+    if transposed:
+        weight = weight.t().contiguous().t()
     matrix = torch.randn(columns, columns, generator=generator).to(device)
     hessian = matrix @ matrix.t() + torch.eye(columns, device=device) * 4.0
     hinv = torch.linalg.cholesky(
@@ -950,6 +954,12 @@ def test_twla_feedback_native_handles_empty_rows_and_rejects_bad_bounds(device):
         ops.column_feedback(work, torch.zeros((0, 31), device=device), hinv, 0, 32)
     with pytest.raises(RuntimeError):
         ops.column_feedback(work.float(), recon, hinv.double(), 0, 32)
+    shared = torch.zeros(2, 64, device=device)
+    with pytest.raises(RuntimeError, match="separate work storage"):
+        ops.column_feedback(shared, shared[:, 32:], hinv, 0, 32)
+    overlapping = torch.zeros(1, 64, device=device).expand(2, -1)
+    with pytest.raises(RuntimeError, match="overlapping"):
+        ops.column_feedback(overlapping, torch.zeros(2, 32, device=device), hinv, 0, 32)
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))
@@ -1000,6 +1010,13 @@ def test_twla_independent_groups_batch_e2m_calls(monkeypatch):
         weight, None, None, group_size=16, blocksize=16, e2m_iters=2
     )
     assert calls == [(32, 16)]
+
+    # Flattening a transposed view would change the reduction layout.
+    calls.clear()
+    twla_block_quantize(
+        weight.t().contiguous().t(), None, None, group_size=16, blocksize=16, e2m_iters=2
+    )
+    assert calls == [(8, 16)] * 4
 
 
 @pytest.mark.parametrize("device", ("cpu", "cuda"))

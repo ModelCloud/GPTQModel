@@ -643,6 +643,7 @@ def twla_block_quantize(
     if (
         use_native_feedback
         and hinv is not None
+        and w.stride(1) == 1
         and w.dtype == torch.float32
         and hinv.dtype == torch.float32
     ):
@@ -659,6 +660,8 @@ def twla_block_quantize(
     batch_groups = (
         hinv is None
         and hessian is None
+        and w.stride(1) == 1
+        and cols > 0
         and cols % blocksize == 0
         and rows > 0
         and not bool(
