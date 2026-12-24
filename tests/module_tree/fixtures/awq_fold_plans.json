@@ -3364,6 +3364,24 @@
       }
     }
   },
+  "step5": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-47", "groups": []}
+        ]
+      }
+    }
+  },
+  "step5_vl": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-47", "groups": []}
+        ]
+      }
+    }
+  },
   "telechat": {
     "default": {
       "layers": {
