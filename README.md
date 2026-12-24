@@ -375,7 +375,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Intern S1 / S2 Preview | `interns1`, `intern_s2_preview` |
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
-| IQuest-Coder | `iquestcoder` |
+| IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |

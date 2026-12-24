@@ -78,7 +78,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Intern S1 / S2 Preview | `interns1`, `intern_s2_preview` |
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
-| IQuest-Coder | `iquestcoder` |
+| IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |
