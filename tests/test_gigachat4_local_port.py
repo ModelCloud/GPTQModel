@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import copy
+import hashlib
 import json
 import math
-from pathlib import Path
 
 import pytest
 import torch
@@ -1345,36 +1345,35 @@ def test_offloaded_leaf_matches_resident_prefill_and_decode(tmp_path, child_path
     )
 
 
-def test_mtp_layer_key_mapping_and_forward():
-    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
-    from tests.port_assets import read_port_json
+def _inventory_config():
+    # Only the geometry and forward options needed by the two inventory tests.
+    return GigaChat4Config(
+        hidden_size=2560, intermediate_size=8192, moe_intermediate_size=768,
+        num_hidden_layers=32, num_nextn_predict_layers=1, first_k_dense_replace=1,
+        n_routed_experts=192, num_attention_heads=32, num_key_value_heads=32,
+        full_attention_layers=list(range(3, 32, 4)),
+        linear_num_key_heads=16, linear_num_value_heads=32,
+        index_n_heads=64, index_head_dim=128, index_topk=2048,
+        swiglu_limit=10.0, final_logit_softcapping=30.0,
+        initializer_range=0.006,
+        rope_parameters={
+            "rope_type": "yarn", "factor": 32.0, "original_max_position_embeddings": 32768,
+            "beta_fast": 32, "beta_slow": 1, "mscale": 1.0, "mscale_all_dim": 1.0,
+        },
+    )
 
-    base = (
-        Path(__file__).resolve().parents[1]
-        / "gptqmodel/models/ports/gigachat4/fixtures"
-    )
-    released = read_port_json(
-        base / "released_shapes.json"
-    )
-    config = GigaChat4ConfigFromReleased()
+
+def _inventory_digest(module):
+    # Reference digests come from ai-sage/GigaChat4-37B-A4B at 1b4ca599016ae8171b67e288811146219c93eea7.
+    # Split layer 32 from the backbone, omit FP8 inverse scales and map released names to canonical paths.
+    shapes = {key: list(value.shape) for key, value in module.state_dict().items()}
+    return len(shapes), hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
+
+
+def test_mtp_layer_key_mapping_and_forward():
+    config = _inventory_config()
     layer = GigaChat4MTPLayer(config)
-    actual = {key: list(value.shape) for key, value in layer.state_dict().items()}
-    expected = {}
-    for key, entry in released.items():
-        if not key.startswith("model.layers.32."):
-            continue
-        if "weight_scale_inv" in key:
-            continue
-        name = key.removeprefix("model.layers.32.")
-        if name == "embed_tokens.weight":
-            runtime = "token_embedding.weight"
-        elif name == "shared_head.head.weight":
-            runtime = "shared_head.lm_head.weight"
-        else:
-            runtime = canonicalize_checkpoint_key(name).replace("self_attn.indexer.wq_b.", "self_attn.indexer.q.")
-        expected[runtime] = entry["shape"]
-    assert actual == expected
-    assert len(actual) == 43
+    assert _inventory_digest(layer) == (43, "1fedab724b0587cd7c4a467d1d8b91a6af8d236df98c38f7868e5eeae86a3499")
 
     ids = torch.tensor([[7]])
     previous = torch.randn(1, 1, config.hidden_size)
@@ -1386,41 +1385,14 @@ def test_mtp_layer_key_mapping_and_forward():
     assert logits.abs().max() <= config.final_logit_softcapping + 1e-3
 
 
-def GigaChat4ConfigFromReleased():
-    from tests.port_assets import read_port_json
-
-    path = (
-        Path(__file__).resolve().parents[1]
-        / "gptqmodel/models/ports/gigachat4/fixtures/released_config.json"
-    )
-    return GigaChat4Config.from_dict(read_port_json(path))
-
-
 def test_released_meta_model_matches_pinned_inventory_and_ignores_mtp():
-    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
-    from tests.port_assets import read_port_json
-
-    base = (
-        Path(__file__).resolve().parents[1]
-        / "gptqmodel/models/ports/gigachat4/fixtures"
-    )
-    config = GigaChat4ConfigFromReleased()
+    config = _inventory_config()
     assert config.layer_types[3] == "full_attention"
     assert config.layer_types.count("full_attention") == 8
     assert config.num_nextn_predict_layers == 1
     with torch.device("meta"):
         model = GigaChat4ForCausalLM(config)
-    released = read_port_json(base / "released_shapes.json")
-    assert len(released) == 36700
-    expected = {
-        canonicalize_checkpoint_key(key).replace("self_attn.indexer.wq_b.", "self_attn.indexer.q."): value["shape"]
-        for key, value in released.items()
-        if "weight_scale_inv" not in key
-        and not key.startswith("model.layers.32.")
-    }
-    actual = {key: list(value.shape) for key, value in model.state_dict().items()}
-    assert actual == expected
-    assert len(actual) == 18699
+    assert _inventory_digest(model) == (18699, "7bab656714194a4bb16fd5a75993a3a0989adf9794f39f3160284a1cf23e2c9a")
 
 
 def _write_tiny_fp8_checkpoint(tmp_path):

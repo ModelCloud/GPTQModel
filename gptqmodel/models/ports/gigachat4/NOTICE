@@ -10,12 +10,17 @@ upstream Python files, or trained weights.
 GigaChat 4 release
 https://huggingface.co/ai-sage/GigaChat4-37B-A4B/tree/1b4ca599016ae8171b67e288811146219c93eea7
 
-The upstream code and model weights are offered under the Noncommercial
-License 1.0 (Copyright (c) 2026 Giga; LICENSE.txt in the released checkpoint).
-That license permits noncommercial use and restricts commercial use and
-redistribution. It is distinct from the Apache-2.0 license of GPT-QModel's
-independently authored port code. Users of the released checkpoint must
-review and comply with the upstream license.
+Copyright (c) 2026 Giga
+Noncommercial License 1.0
+https://huggingface.co/ai-sage/GigaChat4-37B-A4B/blob/1b4ca599016ae8171b67e288811146219c93eea7/LICENSE.txt
+
+The upstream terms cover the released code, configuration, tokenizer,
+templates, weights and model derivatives, including quantized checkpoints.
+Use must be noncommercial, including testing and output generation.
+Redistribution of covered materials requires the full terms, retention
+of copyright and license notices and the same license offer for covered
+contributions. GPT-QModel's Apache-2.0 license grants no rights to those
+materials. Review the full terms before using or redistributing them.
 
 The behavioral reference for the released configuration and forward pass is
 the pinned revision above, including configuration_gigachat4.py and
@@ -27,9 +32,6 @@ https://github.com/sgl-project/sglang
 SGLang's MTP draft path was consulted as a behavioral reference for the
 standalone GigaChat4MTPLayer. No upstream code was copied into this port.
 
-The test fixtures under tests/fixtures/ports/gigachat4/fixtures/ retain a
-subset of released config.json in released_config.json and compact tensor
-metadata derived from the checkpoint inventory in released_shapes.json.
-They are GPT-QModel test metadata; built distributions exclude them. The
-fixtures do not include upstream checkpoint Python, trained weights, or
-tokenizer assets.
+The offline tests use a locally constructed model and pinned digests of
+canonical tensor names and shapes. No release configuration file, tensor
+inventory, tokenizer assets or model weights are bundled with the tests.
