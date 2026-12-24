@@ -1988,8 +1988,45 @@ class Step5ForConditionalGeneration(
             max_cache_length,
         )
 
-    def prepare_inputs_for_generation(self, *args, **kwargs):
-        result = super().prepare_inputs_for_generation(*args, **kwargs)
+    def _image_slots(self, input_ids, inputs_embeds):
+        if inputs_embeds is None:
+            return input_ids.eq(self.config.image_token_id)
+        image_vector = self.model.token_embedding.weight[self.config.image_token_id]
+        return inputs_embeds.eq(image_vector).all(dim=-1)
+
+    def _expand_inputs_for_generation(
+        self, expand_size=1, is_encoder_decoder=False, input_ids=None, **model_kwargs
+    ):
+        pixels = model_kwargs.pop("pixel_values", None)
+        if pixels is not None and expand_size > 1:
+            # Each row of the rectangular pixel batch produces the same number
+            # of slots. Repeat whole prompt groups in the order of the text beams.
+            slots = self._image_slots(input_ids, model_kwargs.get("inputs_embeds"))
+            counts = slots.sum(dim=-1).tolist()
+            if not len(pixels) or sum(counts) % len(pixels):
+                raise ValueError("Image token count must match the image batch")
+            width = sum(counts) // len(pixels)
+            if not width or any(count % width for count in counts):
+                raise ValueError("Each prompt must contain complete image token groups")
+            groups = pixels.split([count // width for count in counts])
+            pixels = torch.cat([group for group in groups for _ in range(expand_size)])
+        input_ids, model_kwargs = super()._expand_inputs_for_generation(
+            expand_size=expand_size, is_encoder_decoder=is_encoder_decoder,
+            input_ids=input_ids, **model_kwargs,
+        )
+        if pixels is not None:
+            model_kwargs["pixel_values"] = pixels
+        return input_ids, model_kwargs
+
+    def prepare_inputs_for_generation(
+        self, input_ids, next_sequence_length=None, cache=None, attention_mask=None,
+        inputs_embeds=None, is_first_iteration=False, **kwargs,
+    ):
+        result = super().prepare_inputs_for_generation(
+            input_ids, next_sequence_length=next_sequence_length, cache=cache,
+            attention_mask=attention_mask, inputs_embeds=inputs_embeds,
+            is_first_iteration=is_first_iteration, **kwargs,
+        )
         cache = result.get("cache")
         if cache is not None and cache.get_seq_length():
             result.pop("pixel_values", None)
@@ -2019,13 +2056,7 @@ class Step5ForConditionalGeneration(
             else inputs_embeds
         )
         if pixel_values is not None:
-            if input_ids is not None:
-                image_slots = input_ids.eq(self.config.image_token_id)
-            else:
-                image_vector = self.model.token_embedding.weight[
-                    self.config.image_token_id
-                ]
-                image_slots = embeddings.eq(image_vector).all(dim=-1)
+            image_slots = self._image_slots(input_ids, inputs_embeds)
             vision_dtype = self.vision_model.patch_embedding.weight.dtype
             image_features = self.modality_projector(
                 self.vision_model(pixel_values.to(dtype=vision_dtype))

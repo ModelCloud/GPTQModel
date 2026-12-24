@@ -973,6 +973,28 @@ def test_multimodal_multiple_images_and_cache_pixel_cleanup():
     assert "pixel_values" not in prepared
 
 
+@pytest.mark.parametrize("use_embeds", [False, True])
+@torch.no_grad()
+def test_multimodal_beams_preserve_image_groups(use_embeds):
+    torch.manual_seed(32)
+    model = Step5ForConditionalGeneration(Step5Config(
+        text_config=_tiny_text_config(),
+        vision_config=_tiny_vision_config(),
+        image_token_id=30,
+        image_token_len=1,
+        patch_token_len=1,
+    )).eval()
+    ids = torch.tensor([[1, 30, 2, 30, 3], [1, 2, 30, 4, 5]])
+    pixels = torch.randn(3, 3, 8, 8)
+    expected = model(ids, pixel_values=pixels).logits[:, -1]
+    inputs = {"inputs_embeds": model.get_input_embeddings()(ids)} if use_embeds else {"input_ids": ids}
+    result = model.generate(
+        **inputs, pixel_values=pixels, num_beams=2, max_new_tokens=1,
+        do_sample=False, output_logits=True, return_dict_in_generate=True,
+    )
+    torch.testing.assert_close(result.logits[0], expected.repeat_interleave(2, dim=0))
+
+
 def test_text_checkpoint_strict_load_save_and_mtp_ignore():
     torch.manual_seed(101)
     config = _tiny_text_config(
