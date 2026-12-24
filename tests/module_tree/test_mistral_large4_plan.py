@@ -24,23 +24,38 @@ FIXTURE = (
 
 def _assert_layer_ownership(model, config):
     plan = ModulePlan.from_tree(MistralLarge4QModel.module_tree)
-    quantized = {
-        name
-        for block in MistralLarge4QModel.simple_layer_modules(
-            config, SimpleNamespace(dynamic=None)
-        )
-        for name in block
-    }
     for layer_idx, layer in enumerate(model.model.language_model.layers):
+        expected = (
+            {
+                "self_attn.q",
+                "self_attn.out",
+                "mlp.gate",
+                "mlp.up",
+                "mlp.down",
+            }
+            if layer_idx == 0
+            else {
+                "self_attn.q",
+                "self_attn.out",
+                "mlp.experts",
+                "mlp.shared_experts.gate",
+                "mlp.shared_experts.up",
+                "mlp.shared_experts.down",
+            }
+        )
+        actual = {
+            owner
+            for owner in {
+                name.rsplit(".", 1)[0] for name in layer.state_dict()
+            }
+            if plan.find(owner).quantize
+        }
+        assert actual == expected, (layer_idx, actual, expected)
         for name in layer.state_dict():
             owner = name.rsplit(".", 1)[0]
             spec = plan.find(owner)
             assert spec is not None, (layer_idx, owner)
-            expected_quantize = owner in quantized or (
-                owner == "mlp.experts"
-                and any(path.startswith("mlp.experts.") for path in quantized)
-            )
-            assert spec.quantize == expected_quantize, (layer_idx, owner)
+            assert spec.quantize == (owner in expected), (layer_idx, owner)
             if owner.startswith(
                 (
                     "input_layernorm",
@@ -74,6 +89,37 @@ def test_tiny_shared_layers_keep_only_their_own_state_and_quantize_selected_modu
     with torch.device("meta"):
         model = MistralLarge4ForConditionalGeneration(config)
     _assert_layer_ownership(model, config.text_config)
+    declared = {
+        name
+        for block in MistralLarge4QModel.simple_layer_modules(
+            config.text_config, SimpleNamespace(dynamic=None)
+        )
+        for name in block
+    }
+    expected_declared = {
+        "self_attn.q",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+        "mlp.shared_experts.gate",
+        "mlp.shared_experts.up",
+        "mlp.shared_experts.down",
+    }
+    for expert_idx in range(config.text_config.n_routed_experts):
+        expected_declared.update(
+            {
+                f"mlp.experts.{expert_idx}.gate",
+                f"mlp.experts.{expert_idx}.up",
+                f"mlp.experts.{expert_idx}.down",
+            }
+        )
+    assert declared == expected_declared
+    assert not any(
+        marker in name
+        for name in declared
+        for marker in ("router", "indexer", "kv_a", "kv_b", "softmax")
+    )
 
     shared_kv = model.model.language_model.layers[2]
     assert "kv_a_proj_with_mqa.weight" not in shared_kv.self_attn.state_dict()

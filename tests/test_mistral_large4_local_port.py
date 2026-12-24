@@ -921,7 +921,10 @@ def test_fused_experts_defuse_without_changing_outputs():
         )
 
 
-def test_awq_policy_is_explicitly_rejected():
+def test_awq_policy_is_explicitly_rejected(tmp_path):
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.quantization import AWQConfig
+
     model = tiny_model()
     wrapper = object.__new__(MistralLarge4QModel)
     assert MistralLarge4QModel.fusable is None
@@ -931,8 +934,39 @@ def test_awq_policy_is_explicitly_rejected():
     with pytest.raises(NotImplementedError, match="Mistral-Large-4 AWQ"):
         MistralLarge4QModel.awq_get_modules_for_scaling(wrapper, layer, {}, None)
 
+    source = tmp_path / "source"
+    model.save_pretrained(source)
+    tiny_processor().save_pretrained(source)
+    awq = GPTQModel.load(
+        str(source),
+        quantize_config=AWQConfig(
+            bits=4,
+            group_size=16,
+            device="cpu",
+            offload_to_disk=False,
+            fallback=None,
+        ),
+        backend=BACKEND.TORCH,
+        dtype=torch.float16,
+        attn_implementation="eager",
+    )
+    with pytest.raises(NotImplementedError, match="Mistral-Large-4 AWQ"):
+        awq.quantize(
+            CalibrationConfig(
+                dataset=[
+                    {
+                        "input_ids": torch.tensor([[1, 7, 12, 3, 9, 5, 8, 4]]),
+                        "attention_mask": torch.ones(1, 8, dtype=torch.long),
+                    }
+                ],
+                batch_size=1,
+                min_length=1,
+            ),
+            backend=BACKEND.TORCH,
+        )
 
-def test_gptq_quantization_save_reload_and_exclusions(tmp_path):
+
+def test_gptq_quantization_save_reload_and_exclusions(tmp_path, monkeypatch):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.quantization import QuantizeConfig
@@ -956,6 +990,68 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path):
         dtype=torch.float16,
         attn_implementation="eager",
     )
+    ids = torch.tensor([[1, 7, 12, 3, 9, 5, 8, 4]])
+    with torch.inference_mode():
+        dense_logits = wrapper.model(ids, use_cache=False).logits
+        dense_generated = wrapper.model.generate(
+            ids,
+            max_new_tokens=2,
+            do_sample=False,
+            use_cache=True,
+            eos_token_id=None,
+            pad_token_id=0,
+        )
+    assert torch.isfinite(dense_logits).all()
+    assert dense_generated.shape == (1, ids.shape[1] + 2)
+
+    capture_calls = []
+    layer_type_capture_calls = []
+    original_capture = wrapper.capture_first_layer_input_kwargs
+    original_layer_type_capture = wrapper.capture_layer_type_replay_kwargs
+
+    def spy_capture(*args, **kwargs):
+        capture_calls.append(1)
+        return original_capture(*args, **kwargs)
+
+    def spy_layer_type_capture(*args, **kwargs):
+        layer_type_capture_calls.append(1)
+        return original_layer_type_capture(*args, **kwargs)
+
+    monkeypatch.setattr(wrapper, "capture_first_layer_input_kwargs", spy_capture)
+    monkeypatch.setattr(
+        wrapper,
+        "capture_layer_type_replay_kwargs",
+        spy_layer_type_capture,
+    )
+
+    layers = list(wrapper.model.model.language_model.layers)
+    replay_events = []
+
+    def make_layer_hook(layer_index):
+        def hook(module, args, kwargs):
+            shared = kwargs.get("shared_kv_states")
+            previous = kwargs.get("prev_topk_indices")
+            replay_events.append(
+                {
+                    "layer": layer_index,
+                    "shared_keys": (
+                        tuple(sorted(shared.keys())) if shared is not None else None
+                    ),
+                    "previous_shape": (
+                        tuple(previous.shape) if torch.is_tensor(previous) else None
+                    ),
+                }
+            )
+
+        return hook
+
+    handles = [
+        layer.register_forward_pre_hook(
+            make_layer_hook(layer_index),
+            with_kwargs=True,
+        )
+        for layer_index, layer in enumerate(layers)
+    ]
     rows = [
         {
             "input_ids": torch.tensor([[1, 7, 12, 3, 9, 5, 8, 4]]),
@@ -966,15 +1062,41 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path):
             "attention_mask": torch.ones(1, 8, dtype=torch.long),
         },
     ]
-    wrapper.quantize(
-        CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
-        backend=BACKEND.TORCH,
+    try:
+        wrapper.quantize(
+            CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
+            backend=BACKEND.TORCH,
+        )
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    assert len(capture_calls) == 2
+    assert len(layer_type_capture_calls) == 2
+    assert any(
+        event["layer"] == 0 and event["shared_keys"] == ()
+        for event in replay_events
     )
-    packed = {
-        name
+    shared_kv_events = [
+        event for event in replay_events if event["layer"] in (2, 3)
+    ]
+    assert shared_kv_events
+    assert all("nope" in event["shared_keys"] for event in shared_kv_events)
+    shared_indexer_events = [
+        event for event in replay_events if event["layer"] in (1, 3)
+    ]
+    assert shared_indexer_events
+    assert all(
+        event["previous_shape"] == (1, 8, 10)
+        for event in shared_indexer_events
+    )
+
+    packed_modules = {
+        name: module
         for name, module in wrapper.model.named_modules()
         if isinstance(module, TorchLinear)
     }
+    packed = set(packed_modules)
     expected = {
         "model.language_model.layers.0.self_attn.q",
         "model.language_model.layers.0.self_attn.out",
@@ -999,6 +1121,16 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path):
                     f"{prefix}.mlp.experts.{expert_idx}.{projection}"
                 )
     assert packed == expected
+    assert len(packed_modules) == 56
+    assert {type(module).__name__ for module in packed_modules.values()} == {
+        "TorchLinear"
+    }
+    assert all(
+        module.qweight.numel() > 0
+        and module.qzeros.numel() > 0
+        and module.scales.numel() > 0
+        for module in packed_modules.values()
+    )
     assert not any(
         marker in name
         for name in packed
@@ -1016,8 +1148,14 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path):
     preserved = {
         "model.vision_tower.patch_embedding.weight",
         "model.multi_modal_projector.linear_1.weight",
+        "model.language_model.token_embedding.weight",
+        "model.language_model.layers.0.self_attn.kv_a_layernorm.weight",
+        "model.language_model.layers.0.self_attn.softmax_scaling.scale",
+        "model.language_model.layers.0.self_attn.indexer.wk.weight",
         "model.language_model.layers.1.self_attn.kv_a_proj_with_mqa.weight",
         "model.language_model.layers.1.self_attn.kv_b_proj.weight",
+        "model.language_model.layers.1.mlp.router.weight",
+        "model.language_model.rotary_emb.alpha",
         "model.language_model.norm.weight",
         "lm_head.weight",
     }
@@ -1026,12 +1164,25 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path):
         for name, tensor in wrapper.model.state_dict().items()
         if name in preserved
     }
-    ids = rows[0]["input_ids"]
     with torch.inference_mode():
         reference = wrapper.model(ids, use_cache=False).logits
+    assert torch.isfinite(reference).all()
+    assert reference.shape == dense_logits.shape
+    assert (reference - dense_logits).abs().max().item() > 0.0
 
     destination = tmp_path / "quantized"
     wrapper.save(str(destination))
+    saved_file = destination / "model.safetensors"
+    assert saved_file.is_file()
+    saved_tensors = load_file(saved_file)
+    assert sum(name.endswith(".qweight") for name in saved_tensors) == len(
+        packed_modules
+    )
+    assert any(
+        name.endswith("kv_a_proj_with_mqa.weight")
+        or name.endswith("wkv_a_with_mqa.weight")
+        for name in saved_tensors
+    )
     restored = GPTQModel.load(
         str(destination),
         backend=BACKEND.TORCH,
@@ -1045,6 +1196,25 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path):
         if isinstance(module, TorchLinear)
     }
     assert restored_packed == packed
+    with torch.inference_mode():
+        generated = wrapper.model.generate(
+            ids,
+            max_new_tokens=2,
+            do_sample=False,
+            use_cache=True,
+            eos_token_id=None,
+            pad_token_id=0,
+        )
+        restored_generated = restored.model.generate(
+            ids,
+            max_new_tokens=2,
+            do_sample=False,
+            use_cache=True,
+            eos_token_id=None,
+            pad_token_id=0,
+        )
+    assert generated.shape == (1, ids.shape[1] + 2)
+    assert torch.equal(restored_generated, generated)
     restored_state = restored.model.state_dict()
     for name, expected_tensor in quantized_state.items():
         torch.testing.assert_close(restored_state[name], expected_tensor, atol=0, rtol=0)
@@ -1055,6 +1225,99 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path):
             atol=0,
             rtol=0,
         )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_tiny_gptq_cuda_quantization_reload_forward_and_generate(tmp_path):
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.quantization import QuantizeConfig
+
+    source = tmp_path / "source"
+    model = tiny_model(seed=73)
+    model.save_pretrained(source)
+    tiny_processor().save_pretrained(source)
+
+    wrapper = GPTQModel.load(
+        str(source),
+        quantize_config=QuantizeConfig(
+            bits=4,
+            group_size=16,
+            desc_act=False,
+            device="cuda:0",
+            offload_to_disk=False,
+        ),
+        backend=BACKEND.TORCH,
+        dtype=torch.float16,
+        attn_implementation="eager",
+    )
+    rows = [
+        {
+            "input_ids": torch.tensor([[1, 7, 12, 3, 9, 5, 8, 4]]),
+            "attention_mask": torch.ones(1, 8, dtype=torch.long),
+        },
+        {
+            "input_ids": torch.tensor([[2, 4, 8, 6, 0, 11, 1, 3]]),
+            "attention_mask": torch.ones(1, 8, dtype=torch.long),
+        },
+    ]
+    wrapper.quantize(
+        CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    packed = {
+        name: module
+        for name, module in wrapper.model.named_modules()
+        if isinstance(module, TorchLinear)
+    }
+    assert len(packed) == 56
+    assert {type(module).__name__ for module in packed.values()} == {
+        "TorchLinear"
+    }
+
+    wrapper.model.to("cuda:0")
+    assert all(module.qweight.device.type == "cuda" for module in packed.values())
+    ids = rows[0]["input_ids"].to("cuda:0")
+    with torch.inference_mode():
+        logits = wrapper.model(ids, use_cache=False).logits
+        generated = wrapper.model.generate(
+            ids,
+            max_new_tokens=2,
+            do_sample=False,
+            use_cache=True,
+            eos_token_id=None,
+            pad_token_id=0,
+        )
+    assert logits.device.type == "cuda"
+    assert torch.isfinite(logits).all()
+    assert generated.shape == (1, ids.shape[1] + 2)
+
+    destination = tmp_path / "quantized"
+    wrapper.save(str(destination))
+    restored = GPTQModel.load(
+        str(destination),
+        backend=BACKEND.TORCH,
+        device="cuda:0",
+        dtype=torch.float16,
+        attn_implementation="eager",
+    )
+    restored_packed = [
+        module
+        for module in restored.model.modules()
+        if isinstance(module, TorchLinear)
+    ]
+    assert len(restored_packed) == 56
+    assert all(module.qweight.device.type == "cuda" for module in restored_packed)
+    with torch.inference_mode():
+        restored_generated = restored.model.generate(
+            ids,
+            max_new_tokens=2,
+            do_sample=False,
+            use_cache=True,
+            eos_token_id=None,
+            pad_token_id=0,
+        )
+    assert torch.equal(restored_generated, generated)
 
 
 def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp_path):
