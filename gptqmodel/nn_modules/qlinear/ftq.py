@@ -53,6 +53,14 @@ def _check_tensor(tensor, shape, dtype, name):
         raise ValueError(f"FTQ {name} must have shape {shape} and dtype {dtype}")
 
 
+def _loaded_bias(state_dict, prefix, local_metadata, current):
+    bias = state_dict.get(prefix + "bias", current)
+    if bias is not None and current is not None and not local_metadata.get("assign_to_params_buffers"):
+        # Copy loading narrows to the destination dtype before the first forward.
+        return bias.to(dtype=current.dtype)
+    return bias
+
+
 def _validate_scales(scales: torch.Tensor, *, prefix: str = "FTQ") -> None:
     if scales.device.type == "meta":
         return
@@ -108,7 +116,8 @@ def _validate_reconstructed_finite(payload, scales, lut, rate, delta, padded_col
     lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
     max_decoded = lut_values.abs().max() + delta * ((1 << fine_bits) - 1) / 2
     safe_limit = torch.finfo(torch.float32).max / max_decoded * (1 - 2**-20)
-    at_risk = scales.double() > safe_limit
+    # Fine residuals are decoded in FP32 before even a zero row scale is applied.
+    at_risk = scales.double().clamp_min(1) > safe_limit
     if not at_risk.any():
         return
 
@@ -149,7 +158,7 @@ def _validate_band_reconstructed_finite(payload, scales, lut, bands, padded_cols
         if float(max_decoded) != 0.0:
             safe_limit = torch.finfo(torch.float32).max / max_decoded * (1 - 2**-20)
             band_scales = scales[row : row + 16]
-            if bool((band_scales.double() > safe_limit).any()):
+            if bool((band_scales.double().clamp_min(1) > safe_limit).any()):
                 tiles = payload[start:end].view(-1, 4 * rate)
                 weights = _decode_tiles(tiles, rate, delta, lut)
                 weights = (
@@ -423,8 +432,6 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         if flags & _CUSTOM_LUT:
             dtype = torch.int8 if lut_kind < 2 else torch.float16
             _check_tensor(lut, (512 if lut_kind & 1 else 1024, 2), dtype, "lut")
-            if not torch.isfinite(lut).all() or (lut < 0).any():
-                raise ValueError("FTQ codebook magnitudes must be finite and nonnegative")
         else:
             if lut is not None:
                 raise ValueError("FTQ embedded codebooks require the custom codebook flag")
@@ -469,11 +476,8 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         lut = self.lut if lut is None else lut
         if bias is None:
             bias = getattr(self, "bias", None)
-        if self._flags & _CUSTOM_LUT:
-            if lut.device.type != "meta" and (
-                not bool(torch.isfinite(lut).all()) or bool((lut < 0).any())
-            ):
-                raise ValueError("FTQ codebook magnitudes must be finite and nonnegative")
+        if lut.device.type != "meta" and not bool((torch.isfinite(lut) & (lut >= 0)).all()):
+            raise ValueError("FTQ codebook magnitudes must be finite and nonnegative")
         if bias is not None and bias.device.type != "meta":
             if not bool(torch.isfinite(bias).all()):
                 raise ValueError("FTQ bias must be finite")
@@ -497,10 +501,15 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
     def _load_from_state_dict(
         self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
     ):
-        if self._flags & _VAR_RATE and any(prefix + name in state_dict for name in self._buffers):
+        if not any(prefix + name in state_dict for name in self._buffers):
+            return super()._load_from_state_dict(
+                state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+            )
+        bands = None
+        payload = state_dict.get(f"{prefix}payload", self.payload)
+        if self._flags & _VAR_RATE:
             require_no_forward(self, "load FTQ weights")
             row_meta = state_dict.get(f"{prefix}row_meta", self.row_meta)
-            payload = state_dict.get(f"{prefix}payload", self.payload)
             try:
                 _check_tensor(row_meta, (self._padded_rows // 16, 16), torch.uint8, "row_meta")
                 if not isinstance(payload, torch.Tensor) or payload.ndim != 1 or payload.dtype != torch.uint8:
@@ -523,90 +532,26 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
                     f"but the destination has {self.payload.numel()}"
                 )
                 return
-            try:
-                scales_wire = state_dict.get(f"{prefix}_scales_wire", self._scales_wire)
-                _check_tensor(
-                    scales_wire,
-                    (self._padded_rows,),
-                    self._scales_wire.dtype,
-                    "_scales_wire",
-                )
-                candidate_scales = scales_wire.view(
-                    (torch.float16, torch.float32)[self._scale_kind]
-                )
-                _validate_scales(candidate_scales)
-                lut_wire = state_dict.get(f"{prefix}_lut_wire", self._lut_wire)
-                candidate_lut = (
-                    lut_wire.view(torch.float16) if self._lut_kind >= 2 else lut_wire
-                )
-                if self._flags & _CUSTOM_LUT:
-                    _check_tensor(
-                        candidate_lut, self.lut.shape, self.lut.dtype, "lut"
-                    )
-                else:
-                    candidate_lut = self.lut
-                candidate_bias = state_dict.get(
-                    f"{prefix}bias", getattr(self, "bias", None)
-                )
-                self._validate_loaded_state(
-                    payload=payload,
-                    scales=candidate_scales,
-                    lut=candidate_lut,
-                    bias=candidate_bias,
-                    bands=bands,
-                )
-            except ValueError as exc:
-                error_msgs.append(f"{self.__class__.__name__}: {exc}")
-                return
-            super()._load_from_state_dict(
-                state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        try:
+            _check_tensor(payload, self.payload.shape, torch.uint8, "payload")
+            scales_wire = state_dict.get(f"{prefix}_scales_wire", self._scales_wire)
+            _check_tensor(scales_wire, self._scales_wire.shape, self._scales_wire.dtype, "_scales_wire")
+            scales = scales_wire.view(self.scales.dtype)
+            _validate_scales(scales)
+            # Built-in tables are persistent buffers too. Validate the bytes PyTorch will install.
+            lut_wire = state_dict.get(f"{prefix}_lut_wire", self._lut_wire)
+            _check_tensor(lut_wire, self._lut_wire.shape, self._lut_wire.dtype, "_lut_wire")
+            bias = _loaded_bias(state_dict, prefix, local_metadata, self.bias)
+            self._validate_loaded_state(
+                payload=payload, scales=scales, lut=lut_wire.view(self.lut.dtype), bias=bias, bands=bands,
             )
-            self._bands = bands
+        except ValueError as exc:
+            error_msgs.append(f"{self.__class__.__name__}: {exc}")
             return
-        if any(prefix + name in state_dict for name in self._buffers):
-            try:
-                candidate_payload = state_dict.get(
-                    f"{prefix}payload", self.payload
-                )
-                _check_tensor(
-                    candidate_payload, self.payload.shape, torch.uint8, "payload"
-                )
-                scales_wire = state_dict.get(f"{prefix}_scales_wire", self._scales_wire)
-                _check_tensor(
-                    scales_wire,
-                    (self._padded_rows,),
-                    self._scales_wire.dtype,
-                    "_scales_wire",
-                )
-                candidate_scales = scales_wire.view(
-                    (torch.float16, torch.float32)[self._scale_kind]
-                )
-                _validate_scales(candidate_scales)
-                lut_wire = state_dict.get(f"{prefix}_lut_wire", self._lut_wire)
-                candidate_lut = (
-                    lut_wire.view(torch.float16) if self._lut_kind >= 2 else lut_wire
-                )
-                if self._flags & _CUSTOM_LUT:
-                    _check_tensor(
-                        candidate_lut, self.lut.shape, self.lut.dtype, "lut"
-                    )
-                else:
-                    candidate_lut = self.lut
-                candidate_bias = state_dict.get(
-                    f"{prefix}bias", getattr(self, "bias", None)
-                )
-                self._validate_loaded_state(
-                    payload=candidate_payload,
-                    scales=candidate_scales,
-                    lut=candidate_lut,
-                    bias=candidate_bias,
-                )
-            except ValueError as exc:
-                error_msgs.append(f"{self.__class__.__name__}: {exc}")
-                return
         super()._load_from_state_dict(
             state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
         )
+        self._bands = bands
 
     @classmethod
     @torch.no_grad()
@@ -886,7 +831,7 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         if any(key in state_dict for key in (scale_key, payload_key, bias_key)):
             scales_wire = state_dict.get(scale_key, self.ftq_scales)
             payload = state_dict.get(payload_key, self.ftq_payload)
-            bias = state_dict.get(bias_key, getattr(self, "bias", None))
+            bias = _loaded_bias(state_dict, prefix, local_metadata, getattr(self, "bias", None))
             try:
                 # PyTorch can cast on copy or replace the dtype on assignment.
                 _check_tensor(scales_wire, (self._padded_rows,), torch.int32, "ftq_scales")

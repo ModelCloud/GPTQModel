@@ -325,3 +325,66 @@ def test_twla_rejects_scaled_finite_rotation_factor():
     module.twla_l.copy_(torch.eye(module.twla_l.shape[0]) * 1.01)
     with pytest.raises(ValueError, match="orthogonal"):
         module.post_init()
+
+
+@pytest.mark.parametrize("variable", [False, True])
+def test_ftq_validates_incoming_builtin_lut(variable):
+    target = _variable_ftq_layer() if variable else FTQLinear(
+        shape=(16, 16), rate_q3=40, payload=torch.zeros(160, dtype=torch.uint8),
+        scales=torch.ones(16), lut_kind=2, fine_delta=0.0,
+    )
+    state = _clone_state(target)
+    state["_lut_wire"].view(torch.float16).fill_(float("nan"))
+    with pytest.raises(RuntimeError, match="codebook"):
+        target.load_state_dict(state)
+    assert torch.isfinite(target.lut).all()
+
+
+def test_ftq_fixed_zero_scale_cannot_hide_fine_overflow():
+    with pytest.raises(ValueError, match="FP32"):
+        FTQLinear(
+            shape=(16, 16), rate_q3=40, payload=torch.zeros(160, dtype=torch.uint8),
+            scales=torch.zeros(16), lut_kind=2, fine_delta=_FP32_MAX,
+        )
+
+
+def test_ftq_variable_zero_scale_cannot_hide_fine_overflow():
+    target = _variable_ftq_layer()
+    state = _clone_state(target)
+    state["row_meta"][1, 8:12] = torch.tensor(list(struct.pack("<f", _FP32_MAX)))
+    state["_scales_wire"].zero_()
+    state["payload"].zero_()
+    with pytest.raises(RuntimeError, match="FP32"):
+        target.load_state_dict(state)
+
+
+def test_ftq_rejects_bias_overflow_on_copy():
+    target = FTQLinear(
+        shape=(16, 16), rate_q3=40, payload=torch.zeros(160, dtype=torch.uint8),
+        scales=torch.ones(16), lut_kind=2, fine_delta=0.0, bias=torch.zeros(16, dtype=torch.float16),
+    )
+    state = _clone_state(target)
+    state["bias"] = torch.full((16,), 65536.0)
+    with pytest.raises(RuntimeError, match="bias"):
+        target.load_state_dict(state)
+    target.load_state_dict(state, assign=True)
+    torch.testing.assert_close(target.bias, state["bias"])
+
+
+def test_cptc_unused_table_entry_does_not_overflow():
+    target, state, _ = _cptc_overflow()
+    # Zero trellis states select entry zero. Only the unused entry exceeds one.
+    state["cptc_table"].zero_()
+    state["cptc_table"][1] = 64
+    target.load_state_dict(state)
+    target.post_init()
+    torch.testing.assert_close(target(torch.ones(1, 16)), torch.zeros(1, 4))
+
+
+def test_ftq_model_rejects_bias_overflow_on_copy():
+    target = FTQModelLinear(4, 32, 4, bias=True, register_buffers=True)
+    state = _clone_state(target)
+    state["bias"] = torch.full((4,), 1e40, dtype=torch.float64)
+    with pytest.raises(RuntimeError, match="bias"):
+        target.load_state_dict(state)
+    assert torch.isfinite(target.bias).all()

@@ -284,17 +284,6 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 f"{type(self).__name__} `{self.name}`: buffer `cptc_table` contains the "
                 f"non-finite codebook entry at index {index}."
             )
-        if (
-            scale_max is not None
-            and table.numel()
-            and scale_max.device.type != "meta"
-            and table.device.type != "meta"
-        ):
-            if not bool(torch.isfinite(table.abs().amax() * scale_max)):
-                raise ValueError(
-                    f"{type(self).__name__} `{self.name}`: decoded weights exceed the "
-                    "finite FP32 range."
-                )
         self._fp16_table_exact = torch.equal(table, table.half().float())
         expected = self.spec.coefficients()
         actual = tuple(int(value) for value in self.cptc_coeffs.tolist())
@@ -303,6 +292,16 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 f"{type(self).__name__} `{self.name}`: buffer `cptc_coeffs` must be "
                 f"{expected}, got {actual}."
             )
+        if scale_max is not None and not bool(torch.isfinite(table.abs().amax() * scale_max)):
+            # The largest table entry need not occur in the block with the largest scale.
+            rows = max(1, (1 << 20) // (self.in_features * self.tile_rows)) * self.tile_rows
+            for start in range(0, self.out_features, rows):
+                end = min(start + rows, self.out_features)
+                decoded = self._decode_rows(start, end, self.cptc_packed.device, ops=None)
+                if not bool(torch.isfinite(decoded).all()):
+                    raise ValueError(
+                        f"{type(self).__name__} `{self.name}`: decoded weights exceed the finite FP32 range."
+                    )
         if self.yaqa:
             for name in self.YAQA_BUFFERS:
                 signs = getattr(self, name)
