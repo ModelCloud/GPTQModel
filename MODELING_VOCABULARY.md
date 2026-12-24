@@ -584,6 +584,7 @@ external spelling.
 | `sliding_attention` | Geometry specific to sliding-window attention. `sliding_window` counts tokens in the window. |
 | `block_sparse_attention` | Phi-3-small visibility pattern. `blocksparse_block_size` counts tokens per block, `blocksparse_num_local_blocks` counts nearby causal blocks including the current one, and `blocksparse_vert_stride` is the period in key blocks. `blocksparse_homo_head_pattern` selects a shared phase across heads. |
 | `short_mscale`, `long_mscale` | LongRoPE multipliers for both cosine and sine tables within and beyond the original context limit, respectively. |
+| `softmax_scaling` | Per-head query scaling applied before attention or indexer scoring. The module owns `scale` and `bias` of shape `(heads,)`; each query head is multiplied by `scale[h] * log(position + 1) + bias[h]`. `head_dim_first` selects the tensor layout. |
 | `latent_projection` | MLA geometry. Use `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, and `query_rank` for the shared projection config. A resolved `query_rank=None` selects a direct query projection. |
 | `indexer`, `candidate_selection` | An auxiliary operator that selects attention positions or groups, and the DeepSeek V4.1 policy for reusing selected blocks. |
 

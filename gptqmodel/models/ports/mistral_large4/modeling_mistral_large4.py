@@ -88,8 +88,8 @@ class MistralLarge4TextRotaryEmbedding(RotaryEmbedding):
 class MistralLarge4TextSoftmaxScaling(nn.Module):
     def __init__(self, heads: int):
         super().__init__()
-        self.scale = nn.Parameter(torch.empty(heads))
-        self.bias = nn.Parameter(torch.empty(heads))
+        self.scale = nn.Parameter(torch.zeros(heads))
+        self.bias = nn.Parameter(torch.ones(heads))
 
     def forward(
         self,
@@ -97,14 +97,14 @@ class MistralLarge4TextSoftmaxScaling(nn.Module):
         position_ids: torch.Tensor,
         head_dim_first: bool,
     ) -> torch.Tensor:
-        log_pos = (position_ids + 1).float().log()
-        log_pos = log_pos.to(query_states.dtype)
-        scale = self.scale.to(query_states.dtype)
-        bias = self.bias.to(query_states.dtype)
+        dtype = query_states.dtype
+        log_pos = torch.log(position_ids.to(torch.float32) + 1.0).to(dtype)
+        scale = self.scale.to(dtype)
+        bias = self.bias.to(dtype)
         if head_dim_first:
-            factor = scale[None, :, None] * log_pos[:, None, :] + bias[None, :, None]
+            factor = scale.view(1, -1, 1) * log_pos.unsqueeze(1) + bias.view(1, -1, 1)
         else:
-            factor = scale[None, None, :] * log_pos[:, :, None] + bias[None, None, :]
+            factor = scale.view(1, 1, -1) * log_pos.unsqueeze(-1) + bias.view(1, 1, -1)
         return query_states * factor.unsqueeze(-1)
 
 
@@ -422,39 +422,40 @@ class MistralLarge4TextExperts(nn.Module):
 class MistralLarge4TextMoE(nn.Module):
     def __init__(self, config: MistralLarge4TextConfig):
         super().__init__()
-        self.config = config
-        self.experts = MistralLarge4TextExperts(config)
-        self.router = MistralLarge4TextTopkRouter(config)
-        self.shared_experts = MistralLarge4TextMLP(
+        experts = MistralLarge4TextExperts(config)
+        router = MistralLarge4TextTopkRouter(config)
+        shared_width = config.moe_intermediate_size * config.n_shared_experts
+        shared_experts = MistralLarge4TextMLP(
             config=config,
-            intermediate_size=config.moe_intermediate_size * config.n_shared_experts,
+            intermediate_size=shared_width,
         )
+        self.config = config
+        self.experts = experts
+        self.router = router
+        self.shared_experts = shared_experts
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        tokens = hidden_states.flatten(0, 1)
-        _, weights, routes = self.router(hidden_states)
-        mixture = self.experts(tokens, routes, weights)
-        return mixture.reshape_as(hidden_states) + self.shared_experts(hidden_states)
+        tokens = hidden_states.reshape(-1, hidden_states.shape[-1])
+        _logits, weights, routes = self.router(hidden_states)
+        mixture = self.experts(tokens, routes, weights).reshape(hidden_states.shape)
+        shared = self.shared_experts(hidden_states)
+        return (mixture + shared).to(hidden_states.dtype)
 
 
 class MistralLarge4TextDecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: MistralLarge4TextConfig, layer_idx: int):
         super().__init__()
-        self.hidden_size = config.hidden_size
-        self.self_attn = MistralLarge4TextAttention(config, layer_idx)
-        self.mlp = (
-            MistralLarge4TextMoE(config)
-            if config.mlp_layer_types[layer_idx] == "sparse"
-            else MistralLarge4TextMLP(config)
-        )
-        self.input_layernorm = MistralLarge4RMSNorm(
-            config.hidden_size,
-            eps=config.rms_norm_eps,
-        )
-        self.post_attention_layernorm = MistralLarge4RMSNorm(
-            config.hidden_size,
-            eps=config.rms_norm_eps,
-        )
+        hidden_size = config.hidden_size
+        attention = MistralLarge4TextAttention(config, layer_idx)
+        is_sparse = config.mlp_layer_types[layer_idx] == "sparse"
+        mlp = MistralLarge4TextMoE(config) if is_sparse else MistralLarge4TextMLP(config)
+        input_norm = MistralLarge4RMSNorm(hidden_size, eps=config.rms_norm_eps)
+        post_attention_norm = MistralLarge4RMSNorm(hidden_size, eps=config.rms_norm_eps)
+        self.hidden_size = hidden_size
+        self.self_attn = attention
+        self.mlp = mlp
+        self.input_layernorm = input_norm
+        self.post_attention_layernorm = post_attention_norm
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
@@ -469,8 +470,9 @@ class MistralLarge4TextDecoderLayer(GradientCheckpointingLayer):
         prev_topk_indices: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        normalized = self.input_layernorm(hidden_states)
         update, _, routes = self.self_attn(
-            self.input_layernorm(hidden_states),
+            normalized,
             shared_kv_states=shared_kv_states,
             prev_topk_indices=prev_topk_indices,
             attention_mask=attention_mask,
@@ -481,7 +483,8 @@ class MistralLarge4TextDecoderLayer(GradientCheckpointingLayer):
             **kwargs,
         )
         stream = hidden_states + update
-        return stream + self.mlp(self.post_attention_layernorm(stream)), routes
+        output = stream + self.mlp(self.post_attention_layernorm(stream))
+        return output, routes
 
 
 class MistralLarge4PreTrainedModel(TypedPreTrainedModel):
