@@ -1,0 +1,35 @@
+GigaChat 4 source and license notices
+
+GPT-QModel implementation
+Copyright 2026 ModelCloud.ai. Apache-2.0, see the repository root LICENSE.
+
+GPT-QModel independently implements the configuration and modeling code for
+the Transformers 5.26 ABI. It does not redistribute the upstream checkpoint,
+upstream Python files, or trained weights.
+
+GigaChat 4 release
+https://huggingface.co/ai-sage/GigaChat4-37B-A4B/tree/1b4ca599016ae8171b67e288811146219c93eea7
+
+The upstream code and model weights are offered under the Noncommercial
+License 1.0 (Copyright (c) 2026 Giga; LICENSE.txt in the released checkpoint).
+That license permits noncommercial use and restricts commercial use and
+redistribution. It is distinct from the Apache-2.0 license of GPT-QModel's
+independently authored port code. Users of the released checkpoint must
+review and comply with the upstream license.
+
+The behavioral reference for the released configuration and forward pass is
+the pinned revision above, including configuration_gigachat4.py and
+modeling_gigachat4.py in the upstream checkpoint repository.
+
+SGLang
+https://github.com/sgl-project/sglang
+
+SGLang's MTP draft path was consulted as a behavioral reference for the
+standalone GigaChat4MTPLayer. No upstream code was copied into this port.
+
+The test fixtures under tests/fixtures/ports/gigachat4/fixtures/ retain a
+subset of released config.json in released_config.json and compact tensor
+metadata derived from the checkpoint inventory in released_shapes.json.
+They are GPT-QModel test metadata; built distributions exclude them. The
+fixtures do not include upstream checkpoint Python, trained weights, or
+tokenizer assets.

@@ -250,6 +250,7 @@ layout alone does not authorize it.
 | `fuyu` | `FuyuQModel` | Definition does not opt this model type into projection fusion. |
 | `gemma3n` | `Gemma3nForConditionalGenerationGPTQ` | Multimodal constructor needs optional timm/torchvision; text-only MLP is qualified separately. |
 | `gigachat3_5` | `GigaChat35QModel` | Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor. |
+| `gigachat4` | `GigaChat4QModel` | Hybrid MLA/DSA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor. |
 | `git` | `GitQModel` | Definition does not opt this model type into projection fusion. |
 | `glm` | `GlmQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `glm4` | `GlmQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
