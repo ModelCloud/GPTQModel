@@ -497,4 +497,3 @@ class ErnieBackbone:
         except Exception:
             cache.restore(snapshot)
             raise
-
