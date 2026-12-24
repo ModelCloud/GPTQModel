@@ -663,20 +663,36 @@ def test_looped_capture_records_both_invocations_per_layer():
     wrapper = IQuestLoopCoderQModel(
         model=model, quantized=False, quantize_config=QuantizeConfig(bits=4, group_size=16)
     )
-    ids = torch.tensor([[3, 4, 5, 6]])
+    rows = [torch.tensor([[3, 4, 5, 6]]), torch.tensor([[6, 5, 4, 3]])]
     cache = wrapper.build_quantization_input_cache(
         layers=list(model.model.layers),
-        calibration_data=[{"input_ids": ids, "attention_mask": torch.ones_like(ids)}],
+        calibration_data=[
+            {"input_ids": ids, "attention_mask": torch.ones_like(ids)} for ids in rows
+        ],
         use_cache=False,
         layer_names=["model.layers.0", "model.layers.1"],
     )
-    assert [len(bucket["layer_inputs"]) for bucket in wrapper._looped_per_layer.values()] == [2, 2]
-    assert [kwargs["pass_index"] for kwargs in cache.layer_input_kwargs] == [0, 1]
-    assert "replay_global_key_value" in cache.layer_input_kwargs[1]
+    assert [len(bucket["layer_inputs"]) for bucket in wrapper._looped_per_layer.values()] == [4, 4]
+    assert [kwargs["pass_index"] for kwargs in cache.layer_input_kwargs] == [0, 1, 0, 1]
+    for kwargs in cache.layer_input_kwargs[1::2]:
+        assert "replay_global_key_value" in kwargs
+        assert "replay_local_key_value" not in kwargs
 
 
 @pytest.mark.parametrize("method", ["awq", "gptq"])
-def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path, method):
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda:0",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(), reason="requires CUDA or ROCm accelerator"
+            ),
+        ),
+    ],
+)
+def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path, method, device):
     from tokenizers import Tokenizer, models
     from transformers import PreTrainedTokenizerFast
 
@@ -707,14 +723,26 @@ def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path,
     }
     (source / "tokenizer_config.json").write_text(json.dumps(tokenizer_config))
 
-    options = {"bits": 4, "group_size": 16, "device": "cpu", "offload_to_disk_path": str(tmp_path / "offload")}
+    options = {"bits": 4, "group_size": 16, "device": device, "offload_to_disk": False}
     if method == "awq":
         qconfig = AWQConfig(**options, sym=False, fallback=None)
         packed_type = AwqTorchLinear
     else:
         qconfig = QuantizeConfig(**options)
         packed_type = TorchLinear
-    wrapper = GPTQModel.load(str(source), quantize_config=qconfig, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(
+        str(source), quantize_config=qconfig, backend=BACKEND.TORCH, dtype=torch.float16
+    )
+    wrapper.model.to(device)
+    ids_cpu = torch.tensor([[3, 4, 5, 6]])
+    ids = ids_cpu.to(device)
+    generation = {"max_new_tokens": 4, "do_sample": False, "eos_token_id": None}
+    with torch.inference_mode():
+        dense_logits = wrapper.model(ids, use_cache=False).logits
+        dense_generated = wrapper.model.generate(ids, **generation)
+    assert torch.isfinite(dense_logits).all()
+    assert dense_generated.shape == (1, ids.shape[1] + generation["max_new_tokens"])
+
     wrapper.quantize(
         CalibrationConfig(
             dataset=[
@@ -735,23 +763,32 @@ def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path,
             "mlp.gate", "mlp.up", "mlp.down",
         )
     }
-    assert {
+    packed_names = {
         name for name, module in wrapper.model.named_modules()
         if isinstance(module, packed_type)
-    } == expected
+    }
+    assert packed_names == expected
+    assert len(packed_names) == 14
     for index, layer in enumerate(wrapper.model.model.layers):
         assert layer.self_attn.q.node_name == "q"
         assert layer.self_attn.q.node_path == f".text.layer.{index}.attention.q"
         assert type(layer.self_attn.query_gate).__name__ == "QueryGate"
         assert not isinstance(layer.self_attn.query_gate, torch.nn.Linear)
         assert not isinstance(layer.input_layernorm, torch.nn.Linear)
+        assert wrapper.awq_fold_declarations(layer) == []
 
-    wrapper.model.to("cpu")
-    ids = torch.tensor([[3, 4, 5, 6]])
+    wrapper.model.to(device)
     with torch.inference_mode():
         reference = wrapper.model(ids, use_cache=False).logits
+        generated = wrapper.model.generate(ids, **generation)
+        cacheless_generated = wrapper.model.generate(ids, use_cache=False, **generation)
+    assert torch.isfinite(reference).all()
+    assert generated.shape == dense_generated.shape
+    assert torch.equal(generated, cacheless_generated)
+
     saved = tmp_path / "saved"
     wrapper.save(str(saved))
+    assert (saved / "model.safetensors").is_file()
     with safe_open(saved / "model.safetensors", framework="pt") as checkpoint:
         keys = set(checkpoint.keys())
         assert {key for key in keys if key.endswith(".qweight")} == {
@@ -762,13 +799,17 @@ def test_plain_quantization_keeps_gate_and_norms_dense_and_round_trips(tmp_path,
         for index, layer in enumerate(model.model.layers):
             key = f"model.layers.{index}.self_attn.query_gate.weight"
             torch.testing.assert_close(checkpoint.get_tensor(key), layer.self_attn.query_gate.weight, atol=0, rtol=0)
-    reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, dtype=torch.float16, device="cpu")
+    reloaded = GPTQModel.load(
+        str(saved), backend=BACKEND.TORCH, dtype=torch.float16, device=device
+    )
     standalone = load_checkpoint(saved, dtype=torch.float16)
     with torch.inference_mode():
         actual = reloaded.model(ids, use_cache=False).logits
-        portable = standalone(ids).logits
+        reloaded_generated = reloaded.model.generate(ids, **generation)
+        portable = standalone(ids_cpu).logits
     torch.testing.assert_close(actual, reference, atol=0, rtol=0)
-    torch.testing.assert_close(portable, reference, atol=2e-3, rtol=2e-3)
+    assert torch.equal(reloaded_generated, generated)
+    torch.testing.assert_close(portable, reference.cpu(), atol=2e-3, rtol=2e-3)
 
 
 @torch.inference_mode()
