@@ -41,7 +41,6 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Any, Dict, Optional, Tuple
 
 import torch
@@ -52,6 +51,7 @@ from gptqmodel_torch.conv1d import Conv1D
 from ..looper.named_module import NamedModule
 from ..utils.arch import rocm_arch
 from ..utils.logger import setup_logger
+from ..utils.macaq_hadamard import make_hadamard as make_hadamard
 from ..utils.p2p import safe_move_to
 from ..utils.python import is_free_threading_build
 from ..utils.quant_metrics import relative_error_from_energies
@@ -98,44 +98,6 @@ def _device_const(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
 # ---------------------------------------------------------------------------
 # Hadamard rotation
 # ---------------------------------------------------------------------------
-def _resolve_hadamard_device(device: Optional[torch.device]) -> torch.device:
-    return torch.empty(0, dtype=torch.float32, device=device).device
-
-
-def _build_hadamard(n: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-    matrix = torch.ones((1, 1), dtype=dtype, device=device)
-    while matrix.shape[0] < n:
-        matrix = torch.cat(
-            (
-                torch.cat((matrix, matrix), dim=1),
-                torch.cat((matrix, -matrix), dim=1),
-            ),
-            dim=0,
-        )
-    return matrix / math.sqrt(n)
-
-
-@lru_cache(maxsize=16)
-def _cached_hadamard(n: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-    return _build_hadamard(n, device, dtype)
-
-
-def make_hadamard(n: int, device: Optional[torch.device] = None, dtype: torch.dtype = torch.float32) -> torch.Tensor:
-    """Return the normalized ``n x n`` Sylvester Hadamard matrix.
-
-    ``H[i, j] = (-1) ** popcount(i & j) / sqrt(n)`` is orthogonal
-    (``H @ H.T == I``).  MACaQ applies it block-diagonally over 32-wide
-    MXFP4 groups so the rotation never mixes two scale groups.
-
-    Matrices are cached by size, concrete device and dtype. Treat the
-    returned tensor as read-only; callers that mutate a matrix must clone it.
-    """
-
-    if n <= 0 or n & (n - 1):
-        raise ValueError(f"MACaQ: Hadamard size must be a positive power of two, got {n}.")
-    return _cached_hadamard(n, _resolve_hadamard_device(device), dtype)
-
-
 def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:
     """Right-multiply ``x`` by the block-diagonal Hadamard matrix on the last axis."""
 

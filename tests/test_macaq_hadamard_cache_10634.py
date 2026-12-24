@@ -5,6 +5,7 @@
 
 import math
 
+import pytest
 import torch
 
 from gptqmodel.nn_modules.qlinear.macaq import MacaqLinear
@@ -101,3 +102,36 @@ def test_macaq_layers_do_not_share_mutable_bh_buffer():
     assert first.BH.data_ptr() != second.BH.data_ptr()
     first.BH.zero_()
     assert torch.equal(second.BH, expected)
+
+
+@pytest.mark.parametrize("api", [macaq, macaq_triton])
+def test_inference_warmup_allows_backward(api):
+    with torch.inference_mode():
+        api.make_hadamard(8, device="cpu")
+
+    x = torch.ones(1, 8, requires_grad=True)
+    api.rotate_blocks(x, api.make_hadamard(8, device="cpu")).sum().backward()
+    expected = _oracle_hadamard(8, dtype=x.dtype, device=x.device)
+    torch.testing.assert_close(x.grad, expected.sum(dim=1).unsqueeze(0))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires GPU streams")
+@pytest.mark.parametrize("api", [macaq, macaq_triton])
+def test_hadamard_stream_isolation(api):
+    with torch.cuda.stream(torch.cuda.Stream()):
+        first = api.make_hadamard(16, device="cuda")
+    with torch.cuda.stream(torch.cuda.Stream()):
+        second = api.make_hadamard(16, device="cuda")
+        assert second is api.make_hadamard(16, device=second.device)
+        snapshot = second.clone().cpu()
+    assert second is not first
+    assert torch.equal(snapshot, _oracle_hadamard(16, dtype=snapshot.dtype, device=snapshot.device))
+
+
+def test_fake_hadamard_does_not_escape_to_eager():
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    with FakeTensorMode():
+        macaq.make_hadamard(4, device="cpu")
+    actual = macaq.make_hadamard(4, device="cpu")
+    assert torch.equal(actual, _oracle_hadamard(4, dtype=actual.dtype, device=actual.device))
