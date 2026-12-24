@@ -357,8 +357,9 @@ def _add_moe(tensors, prefix, config, generator):
         )
 
 
-def _write_tiny_checkpoint(root):
+def _write_tiny_checkpoint(root, *, o_groups=2):
     config = _tiny_release_config()
+    config["o_groups"] = o_groups
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     generator = torch.Generator().manual_seed(20261224)
@@ -1591,6 +1592,41 @@ def test_ernie55_draft_block_markov_confidence_and_cache(ernie_checkpoint, ernie
     cache.reorder_cache(torch.tensor([1, 0]))
     assert cache.rows[0].context[0][0, 0].item() == 2
     assert cache.rows[1].context[0][0, 0].item() == 1
+
+
+def test_ernie55_single_output_group_prefill_and_draft(tmp_path):
+    model = GPTQModel.load(_write_tiny_checkpoint(tmp_path, o_groups=1), device="cpu").model
+    tokens = torch.tensor([[1, 4, 7, 9]])
+    full = model(tokens, output_mtp_features=True)
+    assert full.logits.shape == (1, 4, model.config.vocab_size)
+    prefix = model(tokens[:, :-1], use_cache=True)
+    step = model(tokens[:, -1:], cache=prefix.cache, use_cache=True)
+    torch.testing.assert_close(step.logits, full.logits[:, -1:])
+    _, logits, _ = model.forward_spec(tokens[:, -1], full.mtp_features, cache=ErnieDraftCache())
+    assert logits.shape == (1, model.config.dspark_block_size, model.config.vocab_size)
+
+
+def test_ernie55_draft_rollback_after_eviction(ernie_model):
+    model = ernie_model.model
+    tokens = torch.tensor([[1, 4, 7, 9, 6, 3]])
+    features = model(tokens, output_mtp_features=True).mtp_features
+    anchor = tokens[:, -1]
+    cache = ErnieDraftCache(window=4)
+    expected = model.forward_spec(anchor, features, cache=cache)
+    with pytest.raises(ValueError, match="retained window"):
+        cache.rollback([5])
+    assert cache.rows[0].length == 6
+    cache.commit([1])
+    actual = model.forward_spec(anchor, features[:, :0], cache=cache)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    # An extra retained token permits one step of rollback.
+    cache = ErnieDraftCache(window=5)
+    model.forward_spec(anchor, features, cache=cache)
+    cache.rollback([5])
+    actual = model.forward_spec(anchor, features[:, :0], cache=cache)
+    expected = model.forward_spec(anchor, features[:, :5], cache=ErnieDraftCache())
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
 def test_ernie55_draft_ragged_batch_and_explicit_query_blocks(ernie_model):

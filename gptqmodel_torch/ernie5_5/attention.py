@@ -384,8 +384,11 @@ class ErnieHcaAttention(nn.Module):
 
         mixed = vha_mix(attended, self.vha_u, self.vha_v)
         mixed = interleaved_rotate(mixed, cos, sin, self.rope_width, inverse=True)
+        return self._project_output(mixed, gate)
+
+    def _project_output(self, mixed, gate):
         grouped = mixed.reshape(mixed.shape[0], self.groups, -1)
-        projected = self.wo_a(grouped)
+        projected = self.wo_a(grouped.squeeze(1) if self.groups == 1 else grouped)
         projected = projected * torch.sigmoid(gate.float()).to(projected.dtype)
         return self.wo_b(projected)
 
@@ -585,7 +588,4 @@ class ErnieDraftAttention(ErnieHcaAttention):
         attended = torch.einsum("thk,kd->thd", probs, bank.float()).to(query.dtype)
         mixed = vha_mix(attended, self.vha_u, self.vha_v)
         mixed = interleaved_rotate(mixed, cos, sin, self.rope_width, inverse=True)
-        grouped = mixed.reshape(mixed.shape[0], self.groups, -1)
-        projected = self.wo_a(grouped)
-        projected = projected * torch.sigmoid(gate.float()).to(projected.dtype)
-        return self.wo_b(projected)
+        return self._project_output(mixed, gate)

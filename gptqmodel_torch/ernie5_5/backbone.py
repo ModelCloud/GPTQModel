@@ -163,6 +163,7 @@ class DraftRowState:
     pending: list | None = None
     length: int = 0
     accepted: int = 0
+    window_size: int = 0
 
 
 class ErnieDraftCache:
@@ -215,7 +216,9 @@ class ErnieDraftCache:
                     raise ValueError("ERNIE draft rollback target is outside the cached prefix")
                 stored = row.context[0].shape[0] if row.context else 0
                 start = row.length - stored
-                if target < start:
+                # Draft attention reads a full window of preceding context before the query block.
+                needed = min(target, row.window_size)
+                if target - needed < start:
                     raise ValueError("ERNIE draft rollback leaves the retained window")
             for row, target in zip(self.rows, lengths, strict=True):
                 stored = row.context[0].shape[0] if row.context else 0
@@ -439,6 +442,7 @@ class ErnieBackbone:
                     raise ValueError("ERNIE draft context must extend the cached prefix")
                 if len(state.context) != len(self.mtp.layers):
                     state.context = [torch.empty(0)] * len(self.mtp.layers)
+                state.window_size = min(cache.window, self.config.sliding_window)
                 count = features.shape[0]
                 if count:
                     projected = self.mtp.project_features(features)
