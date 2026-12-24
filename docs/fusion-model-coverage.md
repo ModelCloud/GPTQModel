@@ -241,6 +241,7 @@ layout alone does not authorize it.
 | `ergo` | `ErgoQModel` | Definition does not opt this model type into projection fusion. |
 | `ernie` | `ErnieDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `ernie4_5_moe_vl` | `Ernie4_5_VLMoeQModel` | Package-owned native ERNIE VL legacy alias; QKV executor admission has not been qualified for this alias. |
+| `ernie5_5_moe` | `Ernie5_5QModel` | Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor. |
 | `exaone` | `ExaOneQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
 | `exaone4_5_text` | `Exaone4QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
 | `exaone_moe` | `ExaoneMoeQModel` | Definition does not opt this model type into projection fusion. |

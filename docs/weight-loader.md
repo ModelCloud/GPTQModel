@@ -177,6 +177,39 @@ applies the placement. With no `device` and no `placement` a dense load binds
 explicit placement to the meta model) and execute it through the same loader
 and hooks.
 
+### ERNIE 5.5 Flash placement and prefill
+
+The ERNIE checkpoint index assigns each decoder block, draft block, and
+top-level component to a resident device. Decoder and draft blocks receive
+hidden states and positions on the device of their input norm. Each layer
+keeps its attention cache on that device across calls. The final norm and
+output head receive activations on their own devices, and the model returns
+logits on the embedding device.
+
+The loader translates released tensor names at ingress. Exports use the
+registered tensor names and stream layout-compatible source bytes. The writer
+uses the loaded tensor for transposed weights and merged hyper-connection scales.
+
+| Path | Before the review fix | With the fix |
+| --- | --- | --- |
+| Split placement | Weights were placed by block and activations stayed on the embedding device. | Each block receives its input on the device that owns its weights. |
+| `logits_to_keep > 0` | The output buffer covered the full prompt. | `forward_backbone` allocates the output buffer for the requested suffix. |
+| HCA rollback after local KV eviction | Decode could resume with an incomplete local window. | Rollback fails and restores the previous cache if the next query would need evicted local KV. |
+
+```mermaid
+flowchart TD
+    Load["load_checkpoint resolves resident devices"] --> Prefill["forward_backbone reads the prompt on the embedding device"]
+    Prefill --> Layer["ErnieDecoderLayer moves hidden states and positions to its device"]
+    Layer --> Cache["Attention updates the layer-local cache"]
+    Cache --> More{"More decoder blocks?"}
+    More -->|Yes| Layer
+    More -->|No| Output["Project retained positions on the output head device"]
+    Output --> Return["Return logits on the embedding device"]
+    Cache --> Rollback["ErnieCache.rollback checks retained HCA history"]
+    Rollback -->|Complete window| Resume["Resume from the requested prefix"]
+    Rollback -->|Evicted history| Error["Restore the existing cache and raise"]
+```
+
 ### Accelerate scope
 
 The HF bridge (`hf_select_quant_linear*`, `hf_gptqmodel_post_init`) is what

@@ -432,6 +432,10 @@
       "definition": "DeepSeekV41FlashQModel",
       "reason": "The published FP8 and FP4 weights use dedicated projection modules."
     },
+    "ernie5_5_moe": {
+      "definition": "Ernie5_5QModel",
+      "reason": "Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor."
+    },
     "deepseek_vl": {
       "definition": "DeepSeekVLQModel",
       "profiles": {
