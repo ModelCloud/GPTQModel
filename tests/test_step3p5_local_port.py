@@ -474,6 +474,19 @@ def test_constructor_defaults_and_hybrid_policy_are_not_guessed():
         Step3p5ForCausalLM(config)
 
 
+def test_sliding_window_required_only_for_sliding_backbone():
+    with pytest.raises(ValueError, match="sliding_window"):
+        tiny_model(sliding_window=None)
+
+    model = tiny_model(
+        layer_types=["full_attention"] * 4,
+        rope_theta=10_000.0,
+        partial_rotary_factors=[0.5] * 4,
+        sliding_window=None,
+    )
+    assert model(torch.tensor([[1, 2]]), use_cache=True).logits.shape == (1, 2, 48)
+
+
 def test_config_rejects_aliases_conflicts_and_bad_schedules():
     assert Step3p5Config(num_attention_groups=4).key_value_heads == 4
     assert Step3p5Config(num_key_value_heads=4).key_value_heads == 4

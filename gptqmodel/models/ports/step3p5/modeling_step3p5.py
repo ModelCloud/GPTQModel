@@ -419,6 +419,8 @@ class Step3p5Model(Step3p5PreTrainedModel):
             raise ValueError("Step3p5 requires an explicit layer_types schedule")
         if len(config.layer_types) < config.layers_hidden:
             raise ValueError("Step3p5 layer_types does not cover every backbone layer")
+        if config.sliding_window is None and "sliding_attention" in config.layer_types[: config.layers_hidden]:
+            raise ValueError("Step3p5 sliding attention requires a positive sliding_window")
 
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
