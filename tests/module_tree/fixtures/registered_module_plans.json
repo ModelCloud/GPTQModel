@@ -123,6 +123,7 @@
     "ernie4_5_moe": "Ernie4_5_MoeQModel",
     "ernie4_5_moe_vl": "Ernie4_5_VLMoeQModel",
     "ernie4_5_vl_moe": "Ernie4_5_VLMoeQModel",
+    "ernie5_5_moe": "Ernie5_5QModel",
     "exaone": "ExaOneQModel",
     "exaone4": "Exaone4QModel",
     "exaone4_5": "Exaone4_5QModel",
@@ -3988,6 +3989,26 @@
         ["mlp.shared_experts.down"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
+      ]
+    },
+    "Ernie5_5QModel/gptq": {
+      "layers": ["layers"],
+      "blocks": [
+        ["attn_hc:!"],
+        ["input_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.wq_a", "self_attn.q_norm:!", "self_attn.wq_b", "self_attn.gate:!", "self_attn.wkv", "self_attn.kv_norm:!", "self_attn.wo_a", "self_attn.wo_b", "self_attn.wkv_a", "self_attn.wkv_b", "self_attn.attn_sink:!", "self_attn.vha_u:!", "self_attn.vha_v:!"],
+        ["self_attn.compressor:!"],
+        ["self_attn.compressor.wkv:!", "self_attn.compressor.wgate:!", "self_attn.compressor.ape:!", "self_attn.compressor.norm:!"],
+        ["self_attn.indexer:!"],
+        ["self_attn.indexer.wq_b:!", "self_attn.indexer.wk:!", "self_attn.indexer.weights_proj:!", "self_attn.indexer.k_norm:!"],
+        ["post_attention_layernorm:!"],
+        ["ffn_hc:!"],
+        ["mlp.fc1_latent_proj", "mlp.fc2_latent_proj", "mlp.gate", "mlp.up", "mlp.down"],
+        ["mlp.router:!"],
+        ["mlp.latent_norm:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up", "mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up", "mlp.shared_experts.down"]
       ]
     },
     "Ernie4_5_VLMoeQModel/gptq": {

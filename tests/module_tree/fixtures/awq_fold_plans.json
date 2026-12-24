@@ -554,6 +554,8 @@
   },
   "deepseek_v41": {
   },
+  "ernie5_5_moe": {
+  },
   "deepseek_vl": {
     "default": {
       "layers": {

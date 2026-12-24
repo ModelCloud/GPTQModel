@@ -1,0 +1,9 @@
+ERNIE 5.5 Flash Preview support
+
+The configuration, modeling, cache, and checkpoint-adapter code in this port is
+independently implemented for GPT-QModel from the public release metadata and
+architecture descriptions at:
+
+https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/tree/32b76b6af10728554292bfc0f53e5dbb827109b4
+
+No upstream model implementation source is vendored here.
