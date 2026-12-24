@@ -375,10 +375,12 @@ class MistralLarge4Config(ModelingConfig):
             raise ValueError("spatial_merge_size must be a positive integer")
         if not isinstance(self.projector_hidden_act, str) or not self.projector_hidden_act:
             raise ValueError("projector_hidden_act must be a non-empty activation name")
+        if isinstance(self.vision_feature_layer, tuple):
+            self.vision_feature_layer = list(self.vision_feature_layer)
         feature_layers = self.vision_feature_layer
         if isinstance(feature_layers, int):
             feature_layers = [feature_layers]
-        if not isinstance(feature_layers, (list, tuple)) or not feature_layers or any(
+        if not isinstance(feature_layers, list) or not feature_layers or any(
             not isinstance(layer, int) or isinstance(layer, bool) for layer in feature_layers
         ):
             raise ValueError("vision_feature_layer must be an integer or a non-empty list of integers")

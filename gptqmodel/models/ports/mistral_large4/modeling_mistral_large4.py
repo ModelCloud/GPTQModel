@@ -16,9 +16,15 @@ from torch.nn import functional as F
 from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward
-from gptqmodel_torch.llama_layers import LlamaRMSNorm
+from gptqmodel_torch.llama_layers import GatedMLP, LlamaRMSNorm
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
-from gptqmodel_torch.pixtral_layers import PixtralVisionRotaryEmbedding
+from gptqmodel_torch.nn import apply_rotary_prefix, softcap_logits
+from gptqmodel_torch.pixtral_layers import (
+    Mistral3MultiModalProjector,
+    Mistral3PatchMerger,
+    PixtralMLP,
+    PixtralVisionRotaryEmbedding,
+)
 
 from ..model_entry import TypedPreTrainedModel
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
@@ -102,31 +108,10 @@ class MistralLarge4TextSoftmaxScaling(nn.Module):
         return query_states * factor.unsqueeze(-1)
 
 
-def _apply_rotary_interleaved(
-    query: torch.Tensor,
-    key: torch.Tensor | None,
-    cos: torch.Tensor,
-    sin: torch.Tensor,
-    unsqueeze_dim: int = 1,
-) -> tuple[torch.Tensor, torch.Tensor | None]:
-    half = cos.shape[-1] // 2
-    cos = cos[..., :half].unsqueeze(unsqueeze_dim)
-    sin = sin[..., :half].unsqueeze(unsqueeze_dim)
-
-    query_even, query_odd = query[..., 0::2], query[..., 1::2]
-    rotated_query = torch.cat(
-        (query_even * cos - query_odd * sin, query_odd * cos + query_even * sin),
-        dim=-1,
-    )
-    if key is None:
-        return rotated_query, None
-
-    key_even, key_odd = key[..., 0::2], key[..., 1::2]
-    rotated_key = torch.cat(
-        (key_even * cos - key_odd * sin, key_odd * cos + key_even * sin),
-        dim=-1,
-    )
-    return rotated_query, rotated_key
+def _embed_tokens(embedding, input_ids, inputs_embeds):
+    if (input_ids is None) == (inputs_embeds is None):
+        raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
+    return embedding(input_ids) if inputs_embeds is None else inputs_embeds
 
 
 def _prepare_indexer_keys(keys: torch.Tensor, attention_mask: torch.Tensor) -> torch.Tensor:
@@ -200,44 +185,26 @@ class MistralLarge4TextIndexer(nn.Module):
         cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> torch.Tensor:
-        batch_size, seq_length, _ = hidden_states.shape
-        query = self.q_input_norm(hidden_states)
-        query = self.q(query).view(batch_size, seq_length, self.n_heads, self.head_dim)
-        query = self.softmax_scaling(query, position_ids, head_dim_first=False)
-
-        key = self.k_norm(self.k(hidden_states)).unsqueeze(2)
+        seq_length = hidden_states.size(1)
+        heads = self.q(self.q_input_norm(hidden_states)).unflatten(-1, (self.n_heads, self.head_dim))
+        query = self.softmax_scaling(heads, position_ids, head_dim_first=False)
+        key = self.k_norm(self.k(hidden_states))
         if self.use_rope:
+            # Index keys have one vector per token, shared by all query heads.
             cos, sin = position_embeddings
-            query_rot, query_pass = torch.split(
-                query,
-                [self.qk_rope_head_dim, self.head_dim - self.qk_rope_head_dim],
-                dim=-1,
-            )
-            key_rot, key_pass = torch.split(
-                key,
-                [self.qk_rope_head_dim, self.head_dim - self.qk_rope_head_dim],
-                dim=-1,
-            )
-            query_rot, key_rot = _apply_rotary_interleaved(
-                query_rot,
-                key_rot,
-                cos,
-                sin,
-                unsqueeze_dim=2,
-            )
-            query = torch.cat((query_rot, query_pass), dim=-1)
-            key = torch.cat((key_rot, key_pass), dim=-1)
-        key = key.squeeze(2)
+            key = apply_rotary_prefix(key, cos, sin, input_interleaved=True)
+            query = apply_rotary_prefix(query, cos.unsqueeze(2), sin.unsqueeze(2), input_interleaved=True)
         key = _prepare_indexer_keys(key, attention_mask)
         if cache is not None:
             key = cache.update_compressed_states(key, self.layer_idx, attention_mask, seq_length)
 
-        scores = torch.matmul(query.float(), key.transpose(-1, -2).float().unsqueeze(1))
-        scores = F.relu(scores * self.softmax_scale)
-        weights = self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype)).float()
-        weights = weights * self.n_heads**-0.5
-        scores = torch.matmul(weights.unsqueeze(-2), scores).squeeze(-2)
-        return _select_indexer_tokens(scores, attention_mask, self.index_topk)
+        # A single key bank serves all query heads. Reduce their positive
+        # correlations with the per-token learned mixing coefficients.
+        correlations = query.float() @ key.float().transpose(1, 2)[:, None]
+        positive = (correlations * self.softmax_scale).relu()
+        mixing = self.weights_proj(hidden_states.to(self.weights_proj.weight.dtype)).float()
+        mixed = (mixing * self.n_heads**-0.5).unsqueeze(2) @ positive
+        return _select_indexer_tokens(mixed.squeeze(2), attention_mask, self.index_topk)
 
 
 class MistralLarge4TextAttention(nn.Module):
@@ -296,32 +263,32 @@ class MistralLarge4TextAttention(nn.Module):
             self.qk_head_dim**-0.5,
         )
 
-    def _expand_kv(
-        self,
-        kv_nope: torch.Tensor,
-        k_rot: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        batch_size, _, seq_length, _ = kv_nope.shape
-        key_shape = (
-            batch_size,
-            seq_length,
-            -1,
-            self.qk_nope_head_dim + self.v_head_dim,
-        )
-        expanded = self.kv_b_proj(kv_nope).view(key_shape).transpose(1, 2)
-        k_nope, values = torch.split(
-            expanded,
-            [self.qk_nope_head_dim, self.v_head_dim],
-            dim=-1,
-        )
-        k_rot = k_rot.expand(-1, k_nope.shape[1], -1, -1)
-        keys = expanded.new_empty(
-            *expanded.shape[:-1],
-            self.qk_nope_head_dim + self.qk_rope_head_dim,
-        )
-        keys[..., : self.qk_nope_head_dim].copy_(k_nope)
-        keys[..., self.qk_nope_head_dim :].copy_(k_rot)
-        return keys, values
+    def _latent_pair(self, hidden_states, tables, shared, cache, kwargs):
+        # The producer owns normalization, rotation and the only cache write.
+        if self.is_kv_shared_layer:
+            return shared[self.kv_source]
+
+        packed = self.kv_a_proj_with_mqa(hidden_states)
+        latent = self.kv_a_layernorm(packed[..., :self.kv_lora_rank]).unsqueeze(1)
+        position = packed[..., self.kv_lora_rank:].unsqueeze(1)
+        if self.use_rope:
+            position = apply_rotary_prefix(position, *tables, input_interleaved=True)
+        pair = (latent, position)
+        if cache is not None:
+            pair = cache.update(latent, position, self.layer_idx, kwargs=kwargs)
+        if self.store_full_length_kv:
+            shared[self.kv_source] = pair
+        return pair
+
+    def _expand_kv(self, latent, position):
+        # Each reader has independent projection weights, even for shared latents.
+        width = self.qk_nope_head_dim + self.v_head_dim
+        heads = self.kv_b_proj(latent).squeeze(1).unflatten(-1, (self.num_heads, width)).transpose(1, 2)
+        content = heads[..., :self.qk_nope_head_dim]
+        values = heads[..., self.qk_nope_head_dim:]
+        if not self.use_rope:
+            return content.contiguous(), values
+        return torch.cat((content, position.expand(-1, self.num_heads, -1, -1)), dim=-1), values
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
@@ -335,61 +302,25 @@ class MistralLarge4TextAttention(nn.Module):
         prev_topk_indices: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None]:
-        batch_size, seq_length = hidden_states.shape[:-1]
-        query_shape = (batch_size, seq_length, -1, self.qk_head_dim)
-        queries = self.q(hidden_states).view(query_shape).transpose(1, 2)
-        query_nope, query_rot = torch.split(
-            queries,
-            [self.qk_nope_head_dim, self.qk_rope_head_dim],
-            dim=-1,
-        )
-
-        if self.is_kv_shared_layer:
-            k_nope, k_rot = shared_kv_states[self.kv_source]
-        else:
-            compressed_kv = self.kv_a_proj_with_mqa(hidden_states)
-            kv_nope, k_rot = torch.split(
-                compressed_kv,
-                [self.kv_lora_rank, self.qk_rope_head_dim],
-                dim=-1,
-            )
-            k_nope = self.kv_a_layernorm(kv_nope).view(
-                batch_size,
-                1,
-                seq_length,
-                self.kv_lora_rank,
-            )
-            k_rot = k_rot.view(batch_size, 1, seq_length, self.qk_rope_head_dim)
-
+        query = self.q(hidden_states).unflatten(-1, (self.num_heads, self.qk_head_dim)).transpose(1, 2)
+        tables = None
         if self.use_rope:
-            cos, sin = position_embeddings
-            if self.is_kv_shared_layer:
-                query_rot, _ = _apply_rotary_interleaved(query_rot, None, cos, sin)
-            else:
-                query_rot, k_rot = _apply_rotary_interleaved(query_rot, k_rot, cos, sin)
+            tables = tuple(table.unsqueeze(1) for table in position_embeddings)
+            offset = self.qk_nope_head_dim
+            rotated = apply_rotary_prefix(query[..., offset:], *tables, input_interleaved=True)
+            query = torch.cat((query[..., :offset], rotated), dim=-1)
+        query_states = self.softmax_scaling(query, position_ids, head_dim_first=True)
+        pair = self._latent_pair(hidden_states, tables, shared_kv_states, cache, kwargs)
+        key_states, value_states = self._expand_kv(*pair)
 
-        if cache is not None and not self.is_kv_shared_layer:
-            k_nope, k_rot = cache.update(k_nope, k_rot, self.layer_idx, kwargs=kwargs)
-        if self.store_full_length_kv:
-            shared_kv_states[self.kv_source] = (k_nope, k_rot)
-
-        query_states = torch.cat((query_nope, query_rot), dim=-1)
-        query_states = self.softmax_scaling(query_states, position_ids, head_dim_first=True)
-        key_states, value_states = self._expand_kv(k_nope, k_rot)
-
-        if self.indexer is not None:
-            topk_indices = self.indexer(
-                hidden_states=hidden_states,
-                position_embeddings=position_embeddings,
-                position_ids=position_ids,
-                attention_mask=attention_mask,
-                cache=cache,
-                **kwargs,
-            )
-        else:
-            if prev_topk_indices is None:
+        topk_indices = prev_topk_indices
+        if self.skip_topk:
+            if topk_indices is None:
                 raise ValueError("Shared DSA layers require top-k indices from a previous full indexer layer.")
-            topk_indices = prev_topk_indices
+        else:
+            topk_indices = self.indexer(
+                hidden_states, position_embeddings, position_ids, attention_mask, cache=cache, **kwargs
+            )
 
         topk_mask = build_attention_mask_from_topk(
             self.config,
@@ -413,23 +344,18 @@ class MistralLarge4TextAttention(nn.Module):
             position_ids=position_ids,
             **kwargs,
         )
-        attention_output = attention_output.reshape(batch_size, seq_length, -1).contiguous()
+        attention_output = attention_output.flatten(2).contiguous()
         return self.out(attention_output), attention_weights, topk_indices
 
 
-class MistralLarge4TextMLP(nn.Module):
+class MistralLarge4TextMLP(GatedMLP):
     def __init__(self, config: MistralLarge4TextConfig, intermediate_size: int | None = None):
-        super().__init__()
         width = config.intermediate_size if intermediate_size is None else intermediate_size
-        self.hidden_size = config.hidden_size
-        self.intermediate_size = width
-        self.gate = nn.Linear(config.hidden_size, width, bias=False)
-        self.up = nn.Linear(config.hidden_size, width, bias=False)
-        self.down = nn.Linear(width, config.hidden_size, bias=False)
+        super().__init__(config.hidden_size, width, bias=False, linear=nn.Linear)
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.down(self.act_fn(self.gate(hidden_states)) * self.up(hidden_states))
+        return super().forward(hidden_states, self.act_fn)
 
 
 class MistralLarge4TextTopkRouter(nn.Module):
@@ -442,66 +368,24 @@ class MistralLarge4TextTopkRouter(nn.Module):
             torch.zeros(self.num_experts, self.hidden_dim, dtype=torch.float32)
         )
         self.routed_scaling_factor = config.routed_scaling_factor
-        self.num_group = config.n_group
-        self.topk_group = config.topk_group
 
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        flat = hidden_states.view(-1, self.hidden_dim)
-        router_logits = F.linear(flat.float(), self.weight.float())
-        scores = router_logits.softmax(-1)
-        per_group = self.num_experts // self.num_group
-        grouped = scores.view(-1, self.num_group, per_group)
-        group_scores = deterministic_topk(grouped, 2, dim=-1, largest=True)[0].sum(dim=-1)
-        group_indices = deterministic_topk(
-            group_scores,
-            self.topk_group,
-            dim=-1,
-            largest=True,
-        )[1]
-        group_mask = torch.zeros_like(group_scores)
-        group_mask.scatter_(1, group_indices, 1)
-        score_mask = (
-            group_mask.unsqueeze(-1)
-            .expand(-1, self.num_group, per_group)
-            .reshape(-1, self.num_experts)
-        )
-        candidate_scores = scores.masked_fill(~score_mask.bool(), 0.0)
-        topk_indices = deterministic_topk(
-            candidate_scores,
-            self.top_k,
-            dim=-1,
-            largest=True,
-        )[1]
-        topk_weights = scores.gather(1, topk_indices)
-        topk_weights = topk_weights / (topk_weights.sum(dim=-1, keepdim=True) + 1e-20)
-        topk_weights = topk_weights * self.routed_scaling_factor
-        return router_logits, topk_weights, topk_indices
+    def forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        # Config validation guarantees a single group containing every expert.
+        tokens = hidden_states.reshape(-1, self.hidden_dim)
+        logits = F.linear(tokens.float(), self.weight.float())
+        weights, routes = deterministic_topk(logits.softmax(-1), self.top_k, dim=-1)
+        normalized = weights / (weights.sum(-1, keepdim=True) + 1e-20)
+        return logits, normalized * self.routed_scaling_factor, routes
 
 
 @use_experts_implementation
 class MistralLarge4TextExperts(nn.Module):
     def __init__(self, config: MistralLarge4TextConfig):
         super().__init__()
-        self.num_experts = config.n_routed_experts
-        self.hidden_dim = config.hidden_size
-        self.intermediate_dim = config.moe_intermediate_size
-        self.gate_up_proj = nn.Parameter(
-            torch.empty(
-                self.num_experts,
-                2 * self.intermediate_dim,
-                self.hidden_dim,
-            )
-        )
-        self.down_proj = nn.Parameter(
-            torch.empty(
-                self.num_experts,
-                self.hidden_dim,
-                self.intermediate_dim,
-            )
-        )
+        count, width, inner = config.n_routed_experts, config.hidden_size, config.moe_intermediate_size
+        self.num_experts, self.hidden_dim, self.intermediate_dim = count, width, inner
+        self.gate_up_proj = nn.Parameter(torch.empty(count, inner * 2, width))
+        self.down_proj = nn.Parameter(torch.empty(count, width, inner))
         self.act_fn = ACT2FN[config.hidden_act]
 
     def forward(
@@ -510,33 +394,29 @@ class MistralLarge4TextExperts(nn.Module):
         top_k_index: torch.Tensor,
         top_k_weights: torch.Tensor,
     ) -> torch.Tensor:
-        final_hidden_states = torch.zeros_like(hidden_states)
-        with torch.no_grad():
-            expert_mask = F.one_hot(top_k_index, num_classes=self.num_experts + 1)
-            expert_mask = expert_mask.permute(2, 1, 0)
-            expert_hit = torch.greater(expert_mask.sum(dim=(-1, -2)), 0).nonzero()
-
-        for expert_idx in expert_hit:
-            expert_idx = expert_idx[0]
-            if expert_idx == self.num_experts:
-                continue
-            top_k_pos, token_idx = torch.where(expert_mask[expert_idx])
-            current_state = hidden_states[token_idx]
-            gate, up = F.linear(current_state, self.gate_up_proj[expert_idx]).chunk(2, dim=-1)
-            current_hidden_states = self.act_fn(gate) * up
-            current_hidden_states = F.linear(
-                current_hidden_states,
-                self.down_proj[expert_idx],
-            )
-            current_hidden_states = (
-                current_hidden_states * top_k_weights[token_idx, top_k_pos, None]
-            )
-            final_hidden_states.index_add_(
-                0,
-                token_idx,
-                current_hidden_states.to(final_hidden_states.dtype),
-            )
-        return final_hidden_states
+        # Group only actual routes. The slot order determines the weight lookup,
+        # while ascending expert order determines accumulation in activation dtype.
+        routes = top_k_index.flatten()
+        experts, order = routes.sort(stable=True)
+        owners, lengths = torch.unique_consecutive(experts, return_counts=True)
+        groups = torch.stack((owners, lengths)).T.tolist()
+        if groups and (groups[0][0] < 0 or groups[-1][0] > self.num_experts):
+            raise ValueError("Invalid expert route")
+        result = torch.zeros_like(hidden_states)
+        start = 0
+        for expert, count in groups:
+            if expert == self.num_experts:  # Padding route
+                break
+            slots = order.narrow(0, start, count)
+            start += count
+            rows = slots // top_k_index.size(1)
+            inputs = hidden_states.index_select(0, rows)
+            projected = F.linear(inputs, self.gate_up_proj[expert])
+            gate, up = projected.split(self.intermediate_dim, dim=-1)
+            values = F.linear(self.act_fn(gate) * up, self.down_proj[expert])
+            weights = top_k_weights.reshape(-1, 1).index_select(0, slots)
+            result.index_add_(0, rows, (values * weights).to(result.dtype))
+        return result
 
 
 class MistralLarge4TextMoE(nn.Module):
@@ -551,15 +431,10 @@ class MistralLarge4TextMoE(nn.Module):
         )
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        residuals = hidden_states
-        original_shape = hidden_states.shape
-        _, topk_weights, topk_indices = self.router(hidden_states)
-        routed = self.experts(
-            hidden_states.view(-1, hidden_states.shape[-1]),
-            topk_indices,
-            topk_weights,
-        ).view(*original_shape)
-        return routed + self.shared_experts(residuals)
+        tokens = hidden_states.flatten(0, 1)
+        _, weights, routes = self.router(hidden_states)
+        mixture = self.experts(tokens, routes, weights)
+        return mixture.reshape_as(hidden_states) + self.shared_experts(hidden_states)
 
 
 class MistralLarge4TextDecoderLayer(GradientCheckpointingLayer):
@@ -594,26 +469,19 @@ class MistralLarge4TextDecoderLayer(GradientCheckpointingLayer):
         prev_topk_indices: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        residual = hidden_states
-        hidden_states = self.input_layernorm(hidden_states)
-        hidden_states, _, topk_indices = self.self_attn(
-            hidden_states=hidden_states,
-            position_embeddings=position_embeddings,
-            attention_mask=attention_mask,
+        update, _, routes = self.self_attn(
+            self.input_layernorm(hidden_states),
             shared_kv_states=shared_kv_states,
-            position_ids=position_ids,
-            cache=cache,
             prev_topk_indices=prev_topk_indices,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            position_embeddings=position_embeddings,
             use_cache=use_cache,
+            cache=cache,
             **kwargs,
         )
-        hidden_states = residual + hidden_states
-
-        residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
-        hidden_states = self.mlp(hidden_states)
-        hidden_states = residual + hidden_states
-        return hidden_states, topk_indices
+        stream = hidden_states + update
+        return stream + self.mlp(self.post_attention_layernorm(stream)), routes
 
 
 class MistralLarge4PreTrainedModel(TypedPreTrainedModel):
@@ -640,33 +508,10 @@ class MistralLarge4PreTrainedModel(TypedPreTrainedModel):
 
     def _init_weights(self, module):
         super()._init_weights(module)
-        if isinstance(module, MistralLarge4TextTopkRouter):
-            initializer_range = (
-                self.config.initializer_range
-                if isinstance(self.config, MistralLarge4TextConfig)
-                else self.config.text_config.initializer_range
-            )
-            init.normal_(
-                module.weight,
-                mean=0.0,
-                std=initializer_range,
-            )
-        elif isinstance(module, MistralLarge4TextExperts):
-            initializer_range = (
-                self.config.initializer_range
-                if isinstance(self.config, MistralLarge4TextConfig)
-                else self.config.text_config.initializer_range
-            )
-            init.normal_(
-                module.gate_up_proj,
-                mean=0.0,
-                std=initializer_range,
-            )
-            init.normal_(
-                module.down_proj,
-                mean=0.0,
-                std=initializer_range,
-            )
+        if isinstance(module, (MistralLarge4TextTopkRouter, MistralLarge4TextExperts)):
+            text = self.config if isinstance(self.config, MistralLarge4TextConfig) else self.config.text_config
+            for weight in module.parameters(recurse=False):
+                init.normal_(weight, mean=0.0, std=text.initializer_range)
         elif isinstance(module, MistralLarge4TextRotaryEmbedding):
             init.zeros_(module.alpha)
         elif isinstance(module, MistralLarge4TextSoftmaxScaling):
@@ -722,53 +567,31 @@ class MistralLarge4TextModel(MistralLarge4PreTrainedModel):
         use_cache: bool | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> MoeModelOutputWithPast:
-        if (input_ids is None) ^ (inputs_embeds is not None):
-            raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if inputs_embeds is None:
-            inputs_embeds = self.token_embedding(input_ids)
-        if use_cache and cache is None:
+        stream = _embed_tokens(self.token_embedding, input_ids, inputs_embeds)
+        if cache is None and use_cache:
             cache = DynamicCache(config=self.config)
-
         if position_ids is None:
-            past_seen_tokens = cache.get_seq_length() if cache is not None else 0
-            position_ids = (
-                torch.arange(inputs_embeds.shape[1], device=inputs_embeds.device)
-                + past_seen_tokens
-            ).unsqueeze(0)
+            start = 0 if cache is None else cache.get_seq_length()
+            position_ids = torch.arange(start, start + stream.size(1), device=stream.device)[None]
 
-        if not isinstance(attention_mask, dict):
-            attention_mask = create_compression_mask(
-                config=self.config,
-                inputs_embeds=inputs_embeds,
-                attention_mask=attention_mask,
-                cache=cache,
-                **kwargs,
-            )
-            causal_mask_mapping = {"indexed_attention": attention_mask}
+        if isinstance(attention_mask, dict):
+            mask = attention_mask["indexed_attention"]
         else:
-            causal_mask_mapping = attention_mask
-
-        shared_kv_states = KVSharingDict()
-        hidden_states = inputs_embeds
-        position_embeddings = self.rotary_emb(hidden_states, position_ids=position_ids)
-        topk_indices = None
-        for decoder_layer in self.layers[: self.config.layers_hidden]:
-            hidden_states, topk_indices = decoder_layer(
-                hidden_states,
-                attention_mask=causal_mask_mapping["indexed_attention"],
-                position_embeddings=position_embeddings,
-                position_ids=position_ids,
-                cache=cache,
-                shared_kv_states=shared_kv_states,
-                use_cache=use_cache,
-                prev_topk_indices=topk_indices,
-                **kwargs,
+            mask = create_compression_mask(
+                config=self.config, inputs_embeds=stream, attention_mask=attention_mask, cache=cache, **kwargs
             )
-        hidden_states = self.norm(hidden_states)
-        return MoeModelOutputWithPast(
-            last_hidden_state=hidden_states,
-            cache=cache,
-        )
+        context = {
+            "shared_kv_states": KVSharingDict(),
+            "position_ids": position_ids,
+            "position_embeddings": self.rotary_emb(stream, position_ids=position_ids),
+            "attention_mask": mask,
+            "use_cache": use_cache,
+            "cache": cache,
+        }
+        routes = None
+        for layer in self.layers:
+            stream, routes = layer(stream, prev_topk_indices=routes, **context, **kwargs)
+        return MoeModelOutputWithPast(last_hidden_state=self.norm(stream), cache=cache)
 
 
 @dataclass
@@ -820,27 +643,12 @@ class MistralLarge4VisionAttention(nn.Module):
         position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        batch_size, patches, _ = hidden_states.shape
-        queries = self.q(hidden_states).view(
-            batch_size,
-            patches,
-            self.num_heads,
-            self.head_dim,
-        ).transpose(1, 2)
-        keys = self.k(hidden_states).view(
-            batch_size,
-            patches,
-            self.num_heads,
-            self.head_dim,
-        ).transpose(1, 2)
-        values = self.v(hidden_states).view(
-            batch_size,
-            patches,
-            self.num_heads,
-            self.head_dim,
-        ).transpose(1, 2)
-        cos, sin = position_embeddings
-        queries, keys = _apply_rotary_interleaved(queries, keys, cos, sin, unsqueeze_dim=0)
+        def project(linear):
+            return linear(hidden_states).unflatten(-1, (self.num_heads, self.head_dim)).transpose(1, 2)
+
+        queries = apply_rotary_prefix(project(self.q), *position_embeddings, input_interleaved=True)
+        keys = apply_rotary_prefix(project(self.k), *position_embeddings, input_interleaved=True)
+        values = project(self.v)
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation,
             eager_gqa_forward,
@@ -855,20 +663,8 @@ class MistralLarge4VisionAttention(nn.Module):
             scaling=self.scaling,
             **kwargs,
         )
-        attention_output = attention_output.reshape(batch_size, patches, -1).contiguous()
+        attention_output = attention_output.flatten(2).contiguous()
         return self.out(attention_output), attention_weights
-
-
-class MistralLarge4VisionMLP(nn.Module):
-    def __init__(self, config: MistralLarge4VisionConfig):
-        super().__init__()
-        self.gate = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
-        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
-        self.act_fn = ACT2FN[config.hidden_act]
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self.down(self.act_fn(self.gate(hidden_states)) * self.up(hidden_states))
 
 
 class MistralLarge4VisionLayer(GradientCheckpointingLayer):
@@ -883,7 +679,7 @@ class MistralLarge4VisionLayer(GradientCheckpointingLayer):
             config.hidden_size,
             eps=VISION_NORM_EPS,
         )
-        self.mlp = MistralLarge4VisionMLP(config)
+        self.mlp = PixtralMLP(config)
 
     def forward(
         self,
@@ -892,19 +688,14 @@ class MistralLarge4VisionLayer(GradientCheckpointingLayer):
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         **kwargs: Unpack[TransformersKwargs],
     ) -> torch.Tensor:
-        residual = hidden_states
-        hidden_states = self.input_layernorm(hidden_states)
-        hidden_states, _ = self.self_attn(
-            hidden_states=hidden_states,
-            attention_mask=attention_mask,
+        update, _ = self.self_attn(
+            self.input_layernorm(hidden_states),
             position_embeddings=position_embeddings,
+            attention_mask=attention_mask,
             **kwargs,
         )
-        hidden_states = residual + hidden_states
-        residual = hidden_states
-        hidden_states = self.post_attention_layernorm(hidden_states)
-        hidden_states = self.mlp(hidden_states)
-        return residual + hidden_states
+        stream = hidden_states + update
+        return stream + self.mlp(self.post_attention_layernorm(stream))
 
 
 class MistralLarge4VisionModel(MistralLarge4PreTrainedModel):
@@ -948,45 +739,24 @@ class MistralLarge4VisionModel(MistralLarge4PreTrainedModel):
         image_sizes: torch.Tensor | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> BaseModelOutputWithPooling:
+        maps = self.patch_embedding(pixel_values.to(dtype=self.patch_embedding.weight.dtype))
         if image_sizes is None:
-            batch_size, _, height, width = pixel_values.shape
-            image_sizes = [(height, width)] * batch_size
-        target_dtype = self.patch_embedding.weight.dtype
-        patch_embeds = self.patch_embedding(pixel_values.to(dtype=target_dtype))
-        patch_embeds_list = [
-            embed[
-                ...,
-                : (int(size[0]) // self.patch_size),
-                : (int(size[1]) // self.patch_size),
-            ]
-            for embed, size in zip(patch_embeds, image_sizes)
-        ]
-        patches = torch.cat([patch.flatten(1).T for patch in patch_embeds_list], dim=0).unsqueeze(0)
-        hidden_states = self.input_layernorm(patches)
+            grids = [maps.shape[-2:]] * len(maps)
+        else:
+            grids = (torch.as_tensor(image_sizes) // self.patch_size).tolist()
 
-        position_ids = []
-        offsets = []
-        for patch in patch_embeds_list:
-            height, width = patch.shape[-2:]
-            row_positions, column_positions = torch.meshgrid(
-                torch.arange(height, device=patch.device),
-                torch.arange(width, device=patch.device),
-                indexing="ij",
-            )
-            position_ids.append(
-                torch.stack(
-                    (row_positions.flatten(), column_positions.flatten()),
-                    dim=-1,
-                )
-            )
-            offsets.append(torch.arange(height * width, device=patch.device))
-        positions = torch.cat(position_ids, dim=0)
-        position_embeddings = self.rotary_emb(hidden_states, positions)
+        # Restart the attention position at each image boundary. The same
+        # row-major index supplies the two coordinates for axial rotation.
+        sequences, offsets, coordinates = [], [], []
+        for feature_map, (height, width) in zip(maps, grids, strict=True):
+            sequences.append(feature_map[:, :height, :width].flatten(1).T)
+            index = torch.arange(height * width, device=maps.device)
+            offsets.append(index)
+            coordinates.append(torch.stack((index // width, index % width), dim=1))
+        hidden_states = self.input_layernorm(torch.cat(sequences)[None])
+        position_embeddings = self.rotary_emb(hidden_states, torch.cat(coordinates))
         attention_mask = create_bidirectional_mask(
-            self.config,
-            hidden_states,
-            attention_mask=None,
-            position_ids=torch.cat(offsets).unsqueeze(0),
+            self.config, hidden_states, attention_mask=None, position_ids=torch.cat(offsets)[None]
         )
         for layer in self.layers:
             hidden_states = layer(
@@ -998,95 +768,17 @@ class MistralLarge4VisionModel(MistralLarge4PreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=hidden_states)
 
 
-class MistralLarge4PatchMerger(nn.Module):
-    def __init__(self, config: MistralLarge4Config):
-        super().__init__()
-        self.config = config
-        self.spatial_merge_size = config.spatial_merge_size
-        self.patch_size = config.vision_config.patch_size
-        hidden_size = config.vision_config.hidden_size
-        self.merging_layer = nn.Linear(
-            hidden_size * self.spatial_merge_size**2,
-            hidden_size,
-            bias=False,
-        )
-
-    def forward(
-        self,
-        image_features: torch.Tensor,
-        image_sizes: torch.Tensor | list[list[int]],
-    ) -> torch.Tensor:
-        grids = [
-            (int(size[0]) // self.patch_size, int(size[1]) // self.patch_size)
-            for size in image_sizes
-        ]
-        tokens_per_image = [height * width for height, width in grids]
-        width = image_features.shape[-1]
-        permuted_tensors = []
-        for image_index, image_tokens in enumerate(
-            image_features.split(tokens_per_image, dim=0)
-        ):
-            height, width_grid = grids[image_index]
-            image_grid = (
-                image_tokens.view(height, width_grid, width)
-                .permute(2, 0, 1)
-                .unsqueeze(0)
-            )
-            patches = F.unfold(
-                image_grid,
-                kernel_size=self.spatial_merge_size,
-                stride=self.spatial_merge_size,
-            )
-            patches = patches.view(
-                width * self.spatial_merge_size**2,
-                -1,
-            ).t()
-            permuted_tensors.append(patches)
-        merged = torch.cat(permuted_tensors, dim=0)
-        return self.merging_layer(merged)
+MistralLarge4PatchMerger = Mistral3PatchMerger
 
 
-class MistralLarge4MultiModalProjector(nn.Module):
-    def __init__(self, config: MistralLarge4Config):
-        super().__init__()
-        self.norm = MistralLarge4RMSNorm(
-            config.vision_config.hidden_size,
-            eps=config.text_config.rms_norm_eps,
-        )
-        self.patch_merger = MistralLarge4PatchMerger(config)
-        self.num_feature_layers = (
-            1
-            if isinstance(config.vision_feature_layer, int)
-            else len(config.vision_feature_layer)
-        )
-        self.linear_1 = nn.Linear(
-            config.vision_config.hidden_size * self.num_feature_layers,
-            config.text_config.hidden_size,
-            bias=config.multimodal_projector_bias,
-        )
-        self.act = ACT2FN[config.projector_hidden_act]
-        self.linear_2 = nn.Linear(
-            config.text_config.hidden_size,
-            config.text_config.hidden_size,
-            bias=config.multimodal_projector_bias,
-        )
-
-    def forward(
-        self,
-        image_features: torch.Tensor | list[torch.Tensor],
-        image_sizes: torch.Tensor | list[list[int]],
-    ) -> torch.Tensor:
-        # Only linear_1 consumes the combined width of multiple vision layers.
-        if isinstance(image_features, list):
-            image_features = torch.cat(
-                [self.patch_merger(self.norm(layer), image_sizes) for layer in image_features],
-                dim=-1,
-            )
-        else:
-            image_features = self.patch_merger(self.norm(image_features), image_sizes)
-        hidden_states = self.linear_1(image_features)
-        hidden_states = self.act(hidden_states)
-        return self.linear_2(hidden_states)
+class MistralLarge4MultiModalProjector(Mistral3MultiModalProjector):
+    def forward(self, image_features, image_sizes):
+        if isinstance(image_features, torch.Tensor):
+            return super().forward(image_features, image_sizes)
+        # Only the input projection spans more than one vision layer.
+        blocks = [self.patch_merger(self.norm(layer), image_sizes) for layer in image_features]
+        projected = self.linear_1(torch.cat(blocks, dim=-1))
+        return self.linear_2(self.act(projected))
 
 
 class MistralLarge4Model(MistralLarge4PreTrainedModel):
@@ -1116,32 +808,18 @@ class MistralLarge4Model(MistralLarge4PreTrainedModel):
         vision_feature_layer: int | list[int] | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> BaseModelOutputWithPooling:
-        if image_sizes is None:
-            height, width = pixel_values.shape[-2:]
-            image_sizes = [(height, width)] * pixel_values.shape[0]
-        image_outputs = self.vision_tower(
-            pixel_values,
-            image_sizes=image_sizes,
-            return_dict=True,
-            **kwargs,
-        )
-        if isinstance(vision_feature_layer, int):
-            selected_features = image_outputs.hidden_states[vision_feature_layer].squeeze(0)
-        else:
-            selected_features = [image_outputs.hidden_states[index].squeeze(0) for index in vision_feature_layer]
-        image_features = self.multi_modal_projector(selected_features, image_sizes)
-        downsample_ratio = (
-            self.vision_tower.patch_size * self.config.spatial_merge_size
-        )
-        split_sizes = (
-            torch.as_tensor(image_sizes, device=image_features.device)
-            // downsample_ratio
-        ).prod(dim=-1).tolist()
-        image_outputs.pooler_output = torch.split(
-            image_features,
-            split_sizes,
-        )
-        return image_outputs
+        sizes = image_sizes
+        if sizes is None:
+            sizes = [tuple(pixel_values.shape[-2:])] * len(pixel_values)
+        vision = self.vision_tower(pixel_values, image_sizes=sizes, return_dict=True, **kwargs)
+        layers = [vision_feature_layer] if isinstance(vision_feature_layer, int) else vision_feature_layer
+        patches = [vision.hidden_states[index][0] for index in layers]
+        merged = self.multi_modal_projector(patches[0] if len(patches) == 1 else patches, sizes)
+        stride = self.config.spatial_merge_size * self.vision_tower.patch_size
+        grid = torch.as_tensor(sizes) // stride
+        counts = grid.prod(-1).tolist()
+        vision.pooler_output = merged.split(counts)
+        return vision
 
     def get_placeholder_mask(
         self,
@@ -1149,31 +827,18 @@ class MistralLarge4Model(MistralLarge4PreTrainedModel):
         inputs_embeds: torch.Tensor,
         image_features: torch.Tensor,
     ) -> torch.Tensor:
-        if input_ids is None:
-            image_token = torch.full(
-                (),
-                self.config.image_token_index,
-                dtype=torch.long,
-                device=inputs_embeds.device,
-            )
-            special_image_mask = (
-                inputs_embeds == self.get_input_embeddings()(image_token)
-            ).all(-1)
+        marker = self.config.image_token_index
+        if input_ids is not None:
+            locations = input_ids.eq(marker).to(inputs_embeds.device)
         else:
-            special_image_mask = input_ids == self.config.image_token_index
-        n_image_tokens = special_image_mask.sum()
-        n_image_features = image_features.shape[0] * image_features.shape[1]
-        special_image_mask = special_image_mask.unsqueeze(-1).to(
-            inputs_embeds.device
-        )
+            token = torch.tensor(marker, device=inputs_embeds.device)
+            locations = inputs_embeds.eq(self.get_input_embeddings()(token)).all(dim=-1)
+        count = locations.sum()
         torch_compilable_check(
-            n_image_tokens * inputs_embeds.shape[-1] == image_features.numel(),
-            (
-                "Image features and image tokens do not match, "
-                f"tokens: {n_image_tokens}, features: {n_image_features}"
-            ),
+            (count == image_features.size(0)) & (inputs_embeds.size(-1) == image_features.size(-1)),
+            f"Image features and image tokens do not match, tokens: {count}, features: {image_features.size(0)}",
         )
-        return special_image_mask
+        return locations[..., None]
 
     @merge_with_config_defaults
     @can_return_tuple
@@ -1192,56 +857,24 @@ class MistralLarge4Model(MistralLarge4PreTrainedModel):
         mm_encoder_outputs: dict[str, BaseModelOutputWithPooling] | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> MistralLarge4ModelOutputWithPast:
-        if (input_ids is None) ^ (inputs_embeds is not None):
-            raise ValueError("You must specify exactly one of input_ids or inputs_embeds")
-        if pixel_values is not None and mm_encoder_outputs is not None:
-            raise ValueError(
-                "You cannot specify both pixel_values and mm_encoder_outputs at the same time"
+        tokens = _embed_tokens(self.get_input_embeddings(), input_ids, inputs_embeds)
+        image = None if mm_encoder_outputs is None else mm_encoder_outputs.get("image")
+        if pixel_values is not None:
+            if mm_encoder_outputs is not None:
+                raise ValueError("You cannot specify both pixel_values and mm_encoder_outputs at the same time")
+            image = self.get_image_features(
+                pixel_values, image_sizes=image_sizes, vision_feature_layer=vision_feature_layer, return_dict=True
             )
-        if inputs_embeds is None:
-            inputs_embeds = self.get_input_embeddings()(input_ids)
+        if image is not None:
+            patches = torch.cat(image.pooler_output).to(tokens)
+            locations = self.get_placeholder_mask(input_ids, tokens, patches)
+            tokens = tokens.masked_scatter(locations, patches)
 
-        encoder_outputs = (
-            mm_encoder_outputs if mm_encoder_outputs is not None else {}
+        text = self.language_model(
+            inputs_embeds=tokens, cache=cache, use_cache=use_cache,
+            attention_mask=attention_mask, position_ids=position_ids, **kwargs,
         )
-        if encoder_outputs.get("image") is None and pixel_values is not None:
-            encoder_outputs["image"] = self.get_image_features(
-                pixel_values=pixel_values,
-                vision_feature_layer=vision_feature_layer,
-                image_sizes=image_sizes,
-                return_dict=True,
-            )
-
-        if encoder_outputs.get("image") is not None:
-            image_features = torch.cat(
-                encoder_outputs["image"].pooler_output,
-                dim=0,
-            ).to(
-                inputs_embeds.device,
-                inputs_embeds.dtype,
-            )
-            special_image_mask = self.get_placeholder_mask(
-                input_ids,
-                inputs_embeds=inputs_embeds,
-                image_features=image_features,
-            )
-            inputs_embeds = inputs_embeds.masked_scatter(
-                special_image_mask,
-                image_features,
-            )
-
-        outputs = self.language_model(
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            **kwargs,
-        )
-        return MistralLarge4ModelOutputWithPast(
-            **outputs,
-            image_outputs=encoder_outputs.get("image"),
-        )
+        return MistralLarge4ModelOutputWithPast(image_outputs=image, **text)
 
 
 @dataclass
@@ -1333,38 +966,16 @@ class MistralLarge4ForConditionalGeneration(MistralLarge4PreTrainedModel, Genera
         **kwargs: Unpack[TransformersKwargs],
     ) -> MistralLarge4CausalLMOutputWithPast:
         outputs = self.model(
-            input_ids=input_ids,
-            pixel_values=pixel_values,
-            attention_mask=attention_mask,
-            position_ids=position_ids,
-            cache=cache,
-            inputs_embeds=inputs_embeds,
-            use_cache=use_cache,
-            image_sizes=image_sizes,
-            mm_encoder_outputs=mm_encoder_outputs,
-            **kwargs,
+            input_ids, inputs_embeds=inputs_embeds, position_ids=position_ids, attention_mask=attention_mask,
+            cache=cache, use_cache=use_cache, pixel_values=pixel_values, image_sizes=image_sizes,
+            mm_encoder_outputs=mm_encoder_outputs, **kwargs,
         )
-        hidden_states = slice_logits_to_keep(
-            outputs.last_hidden_state,
-            logits_to_keep,
-        )
-        logits = self.lm_head(hidden_states)
-        if (
-            self.final_logit_softcapping is not None
-            and self.final_logit_softcapping > 0
-        ):
-            logits = torch.tanh(
-                logits / self.final_logit_softcapping
-            ) * self.final_logit_softcapping
-
+        selected = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
+        cap = self.final_logit_softcapping
+        logits = softcap_logits(self.lm_head(selected), cap if cap and cap > 0 else None)
         loss = None
         if labels is not None:
-            loss = self.loss_function(
-                logits=logits,
-                labels=labels,
-                vocab_size=self.config.text_config.vocab,
-                **kwargs,
-            )
+            loss = self.loss_function(logits=logits, labels=labels, vocab_size=self.config.text_config.vocab, **kwargs)
         return MistralLarge4CausalLMOutputWithPast(
             loss=loss,
             logits=logits,

@@ -465,6 +465,28 @@ flowchart TD
     H -->|No| J["Raise a checkpoint error"]
 ```
 
+### Mistral Large 4 expert banks
+
+The eager path applies to a fused bank before defusion. GPTQ calibration
+uses separate expert projections after defusion.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Select experts | Score groups before selecting routes | Select directly from the single group allowed by the config |
+| Dispatch tokens | Expand every slot into a one-hot vector over all experts | Stably group the selected slots by expert ID |
+| Accumulate | Add each weighted output in activation precision | Keep the same precision and ascending expert order |
+
+```mermaid
+flowchart TD
+    A["MistralLarge4TextTopkRouter"] --> B["Select slots and normalize probabilities"]
+    B --> C["MistralLarge4TextExperts groups flattened slots"]
+    C --> D{"Expert ID"}
+    D -->|Invalid| E["Raise ValueError"]
+    D -->|Padding| F["Skip the slot"]
+    D -->|Active| G["Gather token rows and apply gate, up and down projections"]
+    G --> H["Weight by original slot and add to the token row"]
+```
+
 ## Canonical names after native checkpoint conversion
 
 Native model loads match the instantiated parameter tree after the framework's

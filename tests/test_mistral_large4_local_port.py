@@ -617,6 +617,14 @@ def test_tiny_multimodal_parity_placeholder_validation_and_generation(tmp_path):
     torch.testing.assert_close(single.image_outputs.pooler_output[0], actual.image_outputs.pooler_output[0])
     torch.testing.assert_close(single.logits, actual.logits[:, :3], atol=1e-5, rtol=1e-5)
 
+    with torch.inference_mode():
+        reused = model(
+            inputs_embeds=model.get_input_embeddings()(input_ids),
+            mm_encoder_outputs={"image": actual.image_outputs},
+            use_cache=False,
+        )
+    torch.testing.assert_close(reused.logits, actual.logits, atol=1e-5, rtol=1e-5)
+
     bad_ids = torch.tensor([[1, 10, 13, 7, 9]])
     with pytest.raises(ValueError, match="Image features and image tokens do not match"):
         with torch.inference_mode():
@@ -907,6 +915,33 @@ def test_released_checkpoint_round_trip_and_ignored_draft_branch(tmp_path):
             atol=1e-5,
             rtol=1e-5,
         )
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="Requires accelerator support",
+))])
+@torch.inference_mode()
+def test_eager_expert_routes_preserve_slots_and_padding(device):
+    bank = tiny_model().model.language_model.layers[1].mlp.experts.to(device=device, dtype=torch.bfloat16)
+    bank.config._experts_implementation = "eager"
+    bank.gate_up_proj.zero_()
+    bank.down_proj.zero_()
+    for expert in (0, 3):
+        bank.gate_up_proj[expert, 0, 0] = 1 + expert
+        bank.gate_up_proj[expert, bank.intermediate_dim, 1] = 2
+        bank.down_proj[expert, 2, 0] = 1
+    tokens = torch.zeros(3, bank.hidden_dim, dtype=torch.bfloat16, device=device)
+    tokens[:, 0] = 1
+    tokens[:, 1] = torch.tensor([1, 2, 3], device=device)
+    routes = torch.tensor([[3, 0], [0, 4], [4, 4]], device=device)
+    weights = torch.tensor([[0.37, 0.63], [0.81, 0.19], [0.25, 0.75]], device=device)
+    expected = torch.zeros_like(tokens)
+    for row, slot, gate in ((0, 1, 1), (0, 0, 4), (1, 0, 1)):
+        activated = torch.nn.functional.silu(tokens.new_tensor(gate))
+        value = activated * (2 * tokens[row, 1])
+        expected[row, 2] += (value * weights[row, slot]).to(tokens.dtype)
+    torch.testing.assert_close(bank(tokens, routes, weights), expected, rtol=0, atol=0)
+    assert bank(tokens[:0], routes[:0], weights[:0]).shape == (0, bank.hidden_dim)
 
 
 def test_fused_experts_defuse_without_changing_outputs():
@@ -1205,6 +1240,7 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path, monkeypatch):
     )
     restored = GPTQModel.load(
         str(destination),
+        offload_dir=str(tmp_path / "loader-scratch"),
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float16,
@@ -1316,6 +1352,7 @@ def test_tiny_gptq_cuda_quantization_reload_forward_and_generate(tmp_path):
     wrapper.save(str(destination))
     restored = GPTQModel.load(
         str(destination),
+        offload_dir=str(tmp_path / "loader-scratch"),
         backend=BACKEND.TORCH,
         device="cuda:0",
         dtype=torch.float16,
@@ -1531,7 +1568,9 @@ def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp
     (fp8_source / "config.json").write_text(json.dumps(fp8_config))
 
     loaded = GPTQModel.load(
-        str(fp8_source), backend=BACKEND.TORCH, device="cpu",
+        str(fp8_source),
+        offload_dir=str(tmp_path / "loader-scratch"),
+        backend=BACKEND.TORCH, device="cpu",
         dtype=torch.bfloat16, attn_implementation="eager",
     )
     projection = loaded.model.model.language_model.layers[0].self_attn.q
@@ -1604,7 +1643,9 @@ def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp
     output_dir = tmp_path / "requantized"
     source_model.save(str(output_dir))
     reopened = GPTQModel.load(
-        str(output_dir), backend=BACKEND.TORCH, device="cpu",
+        str(output_dir),
+        offload_dir=str(tmp_path / "loader-scratch"),
+        backend=BACKEND.TORCH, device="cpu",
         dtype=torch.bfloat16, attn_implementation="eager",
     )
     assert isinstance(reopened.model.model.language_model.layers[0].self_attn.q, TorchLinear)
