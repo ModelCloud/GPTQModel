@@ -43,6 +43,30 @@ valid. The portable Torch kernels are useful for establishing a working baseline
 An FP8 **source checkpoint** decoded for requantization is also distinct from
 choosing an FP8 **output recipe**.
 
+### Requantizing a native floatx checkpoint
+
+The lazy loader resolves FP16 or BF16 before constructing the model. It uses
+that dtype for dense weights and for the dense sources decoded from floatx
+weights. An explicit `AutoModuleDecoderConfig.target_dtype` must match it.
+
+```mermaid
+flowchart LR
+    A["Resolved model dtype"] --> B["Dense model weights and activations"]
+    A --> C["configure_native_floatx_source_quantization"]
+    C -- "supported and matching" --> D["AutoModuleDecoderConfig.target_dtype"]
+    C -- "incompatible" --> E["Raise before model construction"]
+    D --> F["Decode each source projection for quantization"]
+    B --> G["Calibration and replay"]
+    F --> G
+    classDef failure fill:#f8d7da,stroke:#b42318,color:#111
+    class E failure
+```
+
+| Stage | Before | After |
+| --- | --- | --- |
+| Requantizing an FP8 source in FP16 | The dense source defaulted to BF16 and replay received FP16 activations. | The loader decodes the FP8 source in FP16 and uses one activation dtype throughout replay. |
+| Saving a normalized RoPE config | Merging source metadata could restore `rope_scaling` beside `rope_parameters`. | The export retains `rope_parameters` and preserves `rope_scaling` for configs that use the legacy field alone. |
+
 ## Quantize, save, reload, and generate
 
 Copy this complete example into a Python file. It produces a GPTQ W4A16

@@ -332,11 +332,15 @@ forward path use the canonical leaf.
 | Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` is an external spelling only. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
+| Gated DeltaNet combined projections | `in_proj_qkvz`, `in_proj_ba` | Each key-head group stores query, key, value and output gate rows in `in_proj_qkvz`. The matching `in_proj_ba` group stores update-rate and decay input rows. |
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
+| Attention context norm | `o_norm` | Normalize the context produced by attention before its output projection. |
 | Attention output gate | `gate` inside the attention container | The container scopes the name, so it does not collide with the feed-forward `gate`. |
+| Query gate | `query_gate` inside `self_attn` | Per-head scalar gate on the RoPE-transformed query: `weight` is `[attention_heads, head_dim]`, `bias` is `[attention_heads]`, and its sigmoid output weights two attention contexts. It is not a hidden-size linear projection. |
 | Feed-forward projections | `gate`, `up`, `down` | Use `fused_gate_up` for a fused gate/up module with a defined layout. |
-| Block norms | `input_layernorm`, `post_attention_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. |
+| Block norms | `input_layernorm`, `post_attention_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
+| Norm gate projections | `gate_up_projection`, `gate_down_projection` | Low-rank projections owned by a gated norm. They remain inside the norm container and are never quantized as ordinary block projections. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |
 | Position embedding | `position_embedding`, `rotary_embeddings` | Use the first for a learned position table and the second for rotary tables. |
 | Output head | `lm_head` | A task-specific classifier uses a qualified head name. |
@@ -430,6 +434,9 @@ name before matching the receiving tensor.
 
 Alias matching belongs in the checkpoint loader. Modeling code must not try
 several spellings or inspect whether a module exists.
+
+GigaChat 4's attention indexer registers `indexer.q` and `indexer.k`. Its
+released `indexer.wq_b` and `indexer.wk` spellings resolve at checkpoint ingress.
 
 ### Known runtime deviations
 
@@ -539,6 +546,8 @@ that knows the family's external field names.
 | `vocabulary` | `embedding_rows`, `output_rows`, `visible_tokens` |
 | `latent_projection` | `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, `query_rank` |
 | `sliding_attention` | `attention_heads`, `key_value_heads`, `head_dim` |
+| `lightning` | MiniCPM-SALA Lightning attention's `attention_heads`, `key_value_heads`, `head_dim`, query `scale`, and the `use_rope`, `qk_norm`, `output_norm`, `output_gate` flags |
+| `sparse_config` | MiniCPM-SALA InfLLM-v2 selection geometry. `kernel_size` and `kernel_stride` count tokens per compression window and step. `block_size`, `window_size`, and `dense_len` count tokens per selected block, in the local window, and at the dense-to-sparse threshold. `topk` and `init_blocks` count additional selection slots and pinned initial blocks. |
 | `expert_selection` | `groups`, `selected_groups`, `experts_per_token`, `normalize_weights`, `scale` |
 | `delta_net` | `key_heads`, `value_heads`, `key_head_dim`, `value_head_dim`, `conv_kernel_dim` |
 | `mixer` | Mixer-specific `expand`, `state_size`, `conv_kernel`, `time_step_rank`, `conv_bias`, `projection_bias`, `heads`, `groups`, and `chunk_size` |
@@ -577,8 +586,14 @@ external spelling.
 | `attention_mask`, `scores`, `weights`, `context` | Attention visibility or additive bias, pre-softmax scores, normalized attention weights, and the weighted sum of V. Document boolean mask polarity and tensor axis order at each operator boundary. |
 | `attend`, `project_output` | Calculate attention context and apply the attention output projection, respectively. |
 | `sliding_attention` | Geometry specific to sliding-window attention. `sliding_window` counts tokens in the window. |
+| `block_sparse_attention` | Phi-3-small visibility pattern. `blocksparse_block_size` counts tokens per block, `blocksparse_num_local_blocks` counts nearby causal blocks including the current one, and `blocksparse_vert_stride` is the period in key blocks. `blocksparse_homo_head_pattern` selects a shared phase across heads. |
+| `short_mscale`, `long_mscale` | LongRoPE multipliers for both cosine and sine tables within and beyond the original context limit, respectively. |
+| `softmax_scaling` | Per-head query scaling applied before attention or indexer scoring. The module owns `scale` and `bias` of shape `(heads,)`; each query head is multiplied by `scale[h] * log(position + 1) + bias[h]`. `head_dim_first` selects the tensor layout. |
 | `latent_projection` | MLA geometry. Use `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, and `query_rank` for the shared projection config. A resolved `query_rank=None` selects a direct query projection. |
 | `indexer`, `candidate_selection` | An auxiliary operator that selects attention positions or groups, and the DeepSeek V4.1 policy for reusing selected blocks. |
+| `wq_a`, `wq_b` | ERNIE low-rank query projection stages. `wq_a` maps hidden states to the query rank and `wq_b` expands the normalized latent query to per-head channels. |
+| `wkv`, `wkv_a`, `wkv_b` | ERNIE shared key/value projections. HCA uses one shared `wkv` projection. MLA uses `wkv_a` for the latent key/value and positional key channels and `wkv_b` for per-head latent key and value maps. |
+| `wo_a`, `wo_b` | ERNIE output projection stages. HCA uses `wo_a` to reduce each head group to its own rank, then mixes the gated groups with `wo_b`. MLA uses `wo_b` to project the gated head outputs back to the hidden width. |
 
 Register `self.q`, `self.k`, and `self.v` directly for split projections.
 Register `self.fused_qkv` for a fused projection and `self.out` for the attention
@@ -632,6 +647,9 @@ buffer, scaling, or phase plumbing.
 | `hidden` | Hidden activations in a block or between blocks. Use `residual` for the saved residual branch. |
 | `token_embedding`, `embed` | The token embedding module and the operation that embeds `input_ids`. Use `get_input_embeddings` for the framework hook. |
 | `lm_head`, `project_logits`, `logits` | The token output head, the operation that applies it, and its scores before softmax. |
+| `dummy_tokens_mask` | Boolean vector of length `vocab`. True entries suppress unused output IDs before sampling. |
+| `mup_embedding_multiplier`, `mup_attn_multiplier`, `mup_width_multiplier` | Phi-3-small MuP factors for multiplying input embeddings, scaling attention scores relative to `1 / head_dim`, and dividing output logits, respectively. |
+| `gegelu` | Phi-3-small gated activation over interleaved gate and up channels. `gegelu_limit` bounds the gate above and the linear branch on both sides before gating. |
 | `input_layernorm`, `post_attention_layernorm`, `rms_norm_eps` | Norm of the block input, norm at the attention/MLP boundary where used, and epsilon for RMS normalization. |
 | `mlp`, `gate`, `up`, `down` | The feed-forward block and the logical projections used in it. Use `gate_up` for a fused gate/up projection with a defined layout. |
 | `router`, `experts`, `shared_experts`, `experts_per_token` | The routing operation or module, the routed and shared expert populations, and the number of selected experts per token. |
@@ -647,6 +665,7 @@ buffer, scaling, or phase plumbing.
 | `cached_kv`, `update_kv` | Obtain the K/V tensors for attention using the cache, and write K/V to the owning cache entry. |
 | `conv`, `kernel_size`, `stride` | Convolution, kernel extent, and stride along its documented axes. |
 | `conv_state`, `recurrent_state` | Short-convolution history and the state updated by a recurrent scan or recurrence. |
+| `compressed_k1`, `compressed_k2` | InfLLM-v2 fine and coarse key means, each stored per sequence and KV head with one row per complete key window. |
 | `mixer`, `delta_net`, `recurrent_attention` | State-space mixer settings, shared gated DeltaNet settings, and Raon recurrent-attention settings. The recurrence determines the state layout. |
 | `prefill`, `decode` | Process a prompt to establish cache state, and continue from the state as new tokens arrive. |
 | `loop`, `dspark` | Inkling's physical repeated-layer interval and DeepSeek V4.1's draft settings. |

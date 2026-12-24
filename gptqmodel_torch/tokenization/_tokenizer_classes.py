@@ -20,11 +20,13 @@ _LEAF_TOKENIZER_CLASSES = {
     "TokenizersBackend": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
     "PreTrainedTokenizerFast": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
     "LlamaTokenizer": ("gptqmodel_torch.tokenization.legacy_llama", "LlamaTokenizer"),
+    "IQuestCoderTokenizer": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
     "LlamaTokenizerFast": ("gptqmodel_torch.tokenization.legacy_llama", "LlamaTokenizer"),
     "GemmaTokenizer": ("gptqmodel_torch.tokenization.legacy_gemma", "GemmaTokenizer"),
     "GPT2Tokenizer": ("gptqmodel_torch.tokenization.legacy_gpt2", "GPT2Tokenizer"),
     "RobertaTokenizer": ("gptqmodel_torch.tokenization.legacy_roberta", "RobertaTokenizer"),
     "RobertaTokenizerFast": ("gptqmodel_torch.tokenization.legacy_roberta", "RobertaTokenizer"),
+    "Plamo3Tokenizer": ("gptqmodel_torch.tokenization.plamo3", "Plamo3Tokenizer"),
 }
 
 
@@ -152,6 +154,7 @@ TOKENIZER_MAPPING_NAMES = {
     "electra": "BertTokenizer",
     "emu3": "GPT2Tokenizer",
     "ergo": "ErgoTokenizer",
+    "plamo3": "Plamo3Tokenizer",
     "ernie": "BertTokenizer",
     "esm": "EsmTokenizer",
     "esmc": "EsmcTokenizer",
@@ -408,6 +411,7 @@ TOKENIZER_MAPPING_NAMES = {
     "jamba": "TokenizersBackend",
     "hyperclovax": "TokenizersBackend",
     "iquestcoder": "TokenizersBackend",
+    "iquestloopcoder": "TokenizersBackend",
     "ernie4_5_moe": "TokenizersBackend",
     "phimoe": "TokenizersBackend",
     "llava_next": "TokenizersBackend",

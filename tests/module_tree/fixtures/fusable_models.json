@@ -432,6 +432,10 @@
       "definition": "DeepSeekV41FlashQModel",
       "reason": "The published FP8 and FP4 weights use dedicated projection modules."
     },
+    "ernie5_5_moe": {
+      "definition": "Ernie5_5QModel",
+      "reason": "Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor."
+    },
     "deepseek_vl": {
       "definition": "DeepSeekVLQModel",
       "profiles": {
@@ -3054,6 +3058,10 @@
         "qkv"
       ]
     },
+    "mistral_large4": {
+      "definition": "MistralLarge4QModel",
+      "reason": "Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified."
+    },
     "mixtral": {
       "definition": "MixtralQModel",
       "loader": "AutoModelForCausalLM",
@@ -3555,6 +3563,10 @@
       "definition": "OuroQModel",
       "reason": "Package-owned Ouro recurrent shared decoder with sandwich norms and token-wise exit selection; fusion executor has not been qualified."
     },
+    "iquestloopcoder": {
+      "definition": "IQuestLoopCoderQModel",
+      "reason": "Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified."
+    },
     "ovis": {
       "definition": "OvisQModel",
       "reason": "Package-owned Ovis 1.x visual-vocabulary wrapper with native Llama/Qwen2/Gemma2 decoder; fusion executor has not been qualified."
@@ -3672,6 +3684,10 @@
       "definition": "Phi3QModel",
       "reason": "No compatible native projection forward: projections already combined, conditional, or preprocessed."
     },
+    "phi3small": {
+      "definition": "Phi3SmallQModel",
+      "reason": "Per-KV-group QKV layout and interleaved gate/up activation are not qualified for the projection fusion executor."
+    },
     "phi4mm": {
       "definition": "Phi4MMGPTQ",
       "reason": "Package-owned legacy Phi-4 multimodal LoRA/vision/audio binding with packed QKV and gate-up; fusion executor has not been qualified."
@@ -3714,6 +3730,10 @@
           "parent_type": "gptqmodel.models.ports.native.phimoe.modeling_phimoe.PhimoeAttention"
         }
       ]
+    },
+    "plamo3": {
+      "definition": "Plamo3QModel",
+      "reason": "Package-owned PLaMo 3 offset-norm hybrid sliding/full decoder; fusion executor has not been qualified."
     },
     "qwen": {
       "definition": "QwenQModel",
@@ -5406,6 +5426,14 @@
       "definition": "GraniteMoeSharedQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "gigachat3_5": {
+      "definition": "GigaChat35QModel",
+      "reason": "Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
+    },
+    "gigachat4": {
+      "definition": "GigaChat4QModel",
+      "reason": "Hybrid MLA/DSA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
+    },
     "hy_v4": {
       "definition": "HYV4QModel",
       "reason": "Definition does not opt this model type into projection fusion."
@@ -5497,6 +5525,10 @@
     "minicpm5_moe": {
       "definition": "MiniCPM5MoeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "minicpm_sala": {
+      "definition": "MiniCPMSALAQModel",
+      "reason": "Package-owned hybrid sparse/linear attention decoder; fusion executor and recurrent/sparse replay remain unqualified."
     },
     "minimax_m3_vl_text": {
       "definition": "MiniMaxM3VLTextQModel",

@@ -534,11 +534,39 @@ from that configuration, so the pre-quantization shell, checkpoint and
 calibration agree. Standalone MPT retains its existing fourfold admission
 requirement.
 
+## PLaMo 3 rotary placement
+
+GPT-QModel provides Apache-2.0 compatibility code for PLaMo 3.
+PFN's model code, tokenizer and weights have separate terms under the
+[PLaMo Community License Agreement](https://plamo.preferredai.jp/info/plamo-community-license-en).
+See the [port notice](../gptqmodel/models/ports/plamo3/NOTICE) for the
+reference revisions and the provenance of the test outputs.
+
+`Plamo3Model.forward` prepares a rotary table for each active attention
+pattern. A cached forward uses the visible key length from
+`cache.get_mask_sizes`. A sliding layer sees the retained window and the
+current chunk. Each layer receives its mask and rotary table through the
+same placement and replay hooks as its activations.
+
+| Step | Before | After |
+| --- | --- | --- |
+| Cached prefill and continuation | Attention could recompute the phase from backbone buffers on a separate device | The backbone builds each table before the decoder layers run |
+| Uncached calibration replay | Layers consume captured tables when available | Layers receive the same rotary input as a regular forward |
+
+```mermaid
+flowchart LR
+    F["Plamo3Model.forward"] --> G["Read the visible key length per pattern"]
+    G --> R["Build masks and local rotary tables"]
+    R --> D["Place decoder inputs"]
+    D --> A["Plamo3Attention updates the cache and rotates Q and K"]
+```
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
 | --- | --- | --- |
 | `Raon1MiniQModel` / `raon1_mini` | Owned RDA/MLA, mHC and SiTU-MoE | Persistent byte weights/scales only; no trained quality, GPU, native MXFP8 GEMM, extended context, fusion or performance qualification |
+| `Plamo3QModel` / `plamo3` | Offset-norm hybrid sliding/full decoder and unigram tokenizer | Dense cached generation across split placement and Torch AWQ/GPTQ checkpoint round trips verified; CPU, single-GPU CUDA/ROCm and free-threaded dual-GPU paths, native CUDA AWQ/GPTQ kernels, dual-GPU BALANCED quantization, concurrent greedy generation, FlashAttention-2/flex attention and fail-closed fusion verified; fusion executor finds zero eligible groups because qkv/gate_up are already fused; no benchmarked translation quality, 262144 context or actual fusion execution |
 | `Spark2_5QModel` / `spark2_5` | Owned packed-QKV/head-gated hybrid decoder | No trained quality, GPU, model disk placement, extended context, fusion or concurrent-execution qualification |
 | `RwgQModel`, `FalconQModel` | Native Falcon, historical RW config adapter and local ALiBi repair | RW1B source/meta only; 180B config inaccessible. No trained quality, GPU/FlashAttention, extended context or fusion qualification |
 | `TeleChat2QModel` / `telechat` | Owned TeleChat/TeleChat2 decoder and source tokenizer dialects | Apache code notices do not grant model-artifact commercial rights; later model cards reference community terms. Original requested 7B endpoint inaccessible; no trained/GPU/fusion qualification |
@@ -548,6 +576,7 @@ requirement.
 | `OvisQModel` / `ovis` | Package-owned Ovis 1.0/1.5/1.6 visual vocabulary and pinned Apache notices | Native Ovis2 is separate; no trained weights, GPU, fusion, concurrent execution, foreign cache or AWQ fold/search qualification |
 | `Qwen3QModel` / `qwen3`, released Marin-32B | Exact native Qwen3 and pinned Qwen/Marin assets and licenses | Raw `marin` fails explicitly; no trained weights, GPU, new fusion, foreign cache, parallel or full-context qualification |
 | `QwenQModel` / original `qwen` | Owned fused-QKV/TikToken port, pinned sources and separate code/release licenses | Code Apache; separate Tongyi release and 1.8B research terms retained. No trained weights, GPU, fusion, foreign caches or parallel execution qualification |
+| `Phi3SmallQModel` / `phi3small` | Independent Phi-3-small-8k decoder and cl100k tokenizer. [Microsoft MIT notice and asset provenance](../gptqmodel/models/ports/phi3small/NOTICE) | Sparse layers support prefill and single-token decode with a growing cache. SDPA handles partial blocks without the release kernel's training padding. |
 | `Phi4MMGPTQ` / legacy `phi4mm` | Owned LoRA/vision/audio binding, pinned MIT source and assets | Native `phi4_multimodal` remains distinct; no trained weights, GPU, fusion, foreign caches, whole-model offload or parallel execution qualification |
 | `Qwen2VLQModel`, `Qwen2VLTextQModel` / `qwen2_vl`, `qwen2_vl_text` | Exact native composite/headless selection and Apache provenance | Headless feature extraction rejects generation; no trained weights, GPU, new fusion or foreign-cache qualification |
 | `Qwen2_5_VLQModel`, `Qwen2_5_VLTextQModel` / `qwen2_5_vl`, `qwen2_5_vl_text` | Exact native composite/headless selection, Apache source and retained Qwen3B research license | Headless generation rejected; published width 37 cannot satisfy TorchAWQ packing. No trained weights, GPU or new fusion qualification |
@@ -597,12 +626,44 @@ requirement.
 | `MageVLQModel` / `mage_vl` | Pinned Microsoft source, Apache/MIT licenses and notices | Neural DCVC rejected; traditional codec lifecycle fixture only; optional StreamMind gate unqualified; no trained weights, GPU, concurrent execution or fusion qualification |
 | `MiniCPMGPTQ` / `minicpm` | Original MiniCPM scaled dense/8x2B MoE port, Apache-2.0 | Uses the bundled legacy serialized-BPE normalization; no trained weights, actual 128k execution, GPU or fusion qualification |
 | `MiniCPMVQModel` / `minicpmv` | Six legacy MiniCPM-V vision/resampler/decoder layouts, Apache-2.0 | Native MiniCPM-V 4.6 remains separate; no trained weights, GPU, foreign-cache or fusion qualification |
+| `MiniCPMSALAQModel` / `minicpm_sala` | Pinned OpenBMB MiniCPM-SALA hybrid sparse/linear decoder, Apache-2.0 | Pure-PyTorch sparse selection and hybrid cache. See [attention masks and cache](#minicpm-sala-attention-masks-and-cache). |
 | `MiniMaxQModel`, `MiniMaxM2GPTQ` | Owned Text-01 hybrid attention/cache and exact native M2, MIT/Apache notices | No trained weights, GPU, long-context RoPE or fusion qualification |
 | `MimoV2QModel` / `mimo_v2` | Source-matched XiaomiMiMo hybrid decoder, pinned provenance and MIT notices | Separate from original MiMo and native MiMo-V2-Flash; no trained weights, GPU or fusion qualification |
 | `MobileLLMQModel` / `mobilellm` | Clean-room Apache-2.0 implementation from a behavioral specification (see the port's NOTICE); checkpoint-format compatible | Official HF assets returned HTTP 401: architecture qualification only; no released-checkpoint/tokenizer or trained-weight quality claim; published weights keep their own license terms |
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## MiniCPM-SALA attention masks and cache
+
+Lightning layers use a two-dimensional padding mask with one sequence per
+batch row. Each forward slices it to the incoming tokens, including
+single-token cache updates. A padding mask covering only the incoming tokens
+assumes a visible cached prefix. Full and Lightning layers use the same
+alignment. A custom four-dimensional mask requires a full-attention-only
+configuration.
+
+```mermaid
+flowchart LR
+    F["MiniCPMSALAModel.forward"] --> A{"Sparse path eligible?"}
+    A -->|Dense| M["create_causal_mask"]
+    A -->|Sparse| B["MiniCPMSALAAttention._sparse_batch"]
+    B -->|Enough valid keys| S["sparse_gqa_attention"]
+    B -->|Short sequence| D["MiniCPMSALAAttention._dense_sequence"]
+    F --> L["MiniCPMSALALightningAttention uses local padding mask"]
+```
+
+| Scenario | Initial port | Current behavior |
+| --- | --- | --- |
+| Dense attention weights requested under SDPA | The SDPA mask could be implicit during the eager fallback. | The eager computation receives an explicit causal mask. |
+| Long prefill with padding | The decoder allocated a batch-wide causal mask before sparse dispatch. | Sparse dispatch uses the padding mask. Short rows build their own dense causal scores. |
+| Masked single-token input | The recurrent-mask helper skipped the padding check. | The Lightning cache preserves the masked row's recurrent state. |
+| Hybrid cache reset | Zeroing Lightning state retained the old batch shape and could fail outside inference mode. | Reset releases the recurrent state along with the dense and compressed keys. The next prefill determines the batch size. |
+| K1/K2 cache update | Each rolling tail could share the backing storage of the full prefill. | The update mean-pools completed windows and stores each tail in compact storage. |
+
+Validation uses randomly initialized models at the released sparse cutoff.
+Trained-weight numerics, maximum-context memory and performance, foreign
+caches, and fusion remain unqualified.
 
 ## Falcon grouped-query attention
 

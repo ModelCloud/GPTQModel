@@ -132,6 +132,7 @@ from .definitions.dream import DreamQModel  # noqa: E402
 from .definitions.ernie4_5 import Ernie4_5QModel  # noqa: E402
 from .definitions.ernie4_5_moe import Ernie4_5_MoeQModel  # noqa: E402
 from .definitions.ernie4_5_vl_moe import Ernie4_5_VLMoeQModel  # noqa: E402
+from .definitions.ernie5_5 import Ernie5_5QModel  # noqa: E402
 from .definitions.exaone import ExaOneQModel  # noqa: E402
 from .definitions.exaone4 import Exaone4QModel, Exaone4_5QModel  # noqa: E402
 from .definitions.falcon_h1 import FalconH1QModel  # noqa: E402
@@ -141,6 +142,8 @@ from .definitions.gemma3 import Gemma3ForConditionalGenerationGPTQ, Gemma3QModel
 from .definitions.gemma3n import Gemma3nForConditionalGenerationGPTQ, Gemma3nTextQModel  # noqa: E402
 from .definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel  # noqa: E402
 from .definitions.gemma4_unified import Gemma4UnifiedForConditionalGenerationGPTQ, Gemma4UnifiedTextQModel  # noqa: E402
+from .definitions.gigachat35 import GigaChat35QModel  # noqa: E402
+from .definitions.gigachat4 import GigaChat4QModel  # noqa: E402
 from .definitions.glm import GlmQModel  # noqa: E402
 from .definitions.glm4_moe import GLM4MoEGPTQ  # noqa: E402
 from .definitions.glm4_moe_lite import Glm4MoeLiteQModel  # noqa: E402
@@ -223,10 +226,12 @@ from .definitions.minicpm3 import MiniCpm3QModel  # noqa: E402
 from .definitions.minicpm_o import MiniCPMOQModel  # noqa: E402
 from .definitions.minicpmv import MiniCPMVQModel  # noqa: E402
 from .definitions.minicpmv_4_6 import MiniCPMV4_6QModel  # noqa: E402
+from .definitions.minicpm_sala import MiniCPMSALAQModel  # noqa: E402
 from .definitions.minimax_m2 import MiniMaxM2GPTQ, MiniMaxQModel  # noqa: E402
 from .definitions.minimax_m3_vl import MiniMaxM3VLGPTQ  # noqa: E402
 from .definitions.ministral3 import Ministral3GPTQ  # noqa: E402
 from .definitions.mistral3 import Mistral3GPTQ
+from .definitions.mistral_large4 import MistralLarge4QModel  # noqa: E402
 from .definitions.mixtral import MixtralQModel  # noqa: E402
 from .definitions.mllama import MLlamaQModel, MLlamaTextQModel  # noqa: E402
 from .definitions.mobilellm import MobileLLMQModel  # noqa: E402
@@ -246,6 +251,7 @@ from .definitions.olmoe import OlmoeQModel  # noqa: E402
 from .definitions.openvla import OpenVLAQModel  # noqa: E402
 from .definitions.opt import OptQModel  # noqa: E402
 from .definitions.ouro import OuroQModel  # noqa: E402
+from .definitions.iquestloopcoder import IQuestLoopCoderQModel  # noqa: E402
 from .definitions.ovis import OvisQModel  # noqa: E402
 from .definitions.ovis2 import Ovis2QModel  # noqa: E402
 from .definitions.ovis2_5 import Ovis2_5QModel  # noqa: E402
@@ -254,7 +260,9 @@ from .definitions.ovis2_6_moe import Ovis2_6_NextQModel  # noqa: E402
 from .definitions.pangu_alpha import PanguAlphaQModel  # noqa: E402
 from .definitions.phi import PhiQModel  # noqa: E402
 from .definitions.phi3 import Phi3QModel, PhiMoEGPTQForCausalLM  # noqa: E402
+from .definitions.phi3small import Phi3SmallQModel  # noqa: E402
 from .definitions.phi4 import Phi4MMGPTQ  # noqa: E402
+from .definitions.plamo3 import Plamo3QModel  # noqa: E402
 from .definitions.qwen import QwenQModel  # noqa: E402
 from .definitions.qwen2 import Qwen2QModel  # noqa: E402
 from .definitions.qwen2_5_omni import Qwen2_5_OmniGPTQ
@@ -474,6 +482,7 @@ MODEL_MAP = {
     "persimmon": PersimmonQModel,
     "phi4_multimodal": Phi4MultimodalQModel,
     "plbart": PLBartQModel,
+    "plamo3": Plamo3QModel,
     "prophetnet": ProphetNetQModel,
     "recurrent_gemma": RecurrentGemmaQModel,
     "reformer": ReformerQModel,
@@ -603,8 +612,11 @@ MODEL_MAP = {
     "gemma4": Gemma4ForConditionalGenerationGPTQ,
     "gemma4_unified_text": Gemma4UnifiedTextQModel,
     "gemma4_unified": Gemma4UnifiedForConditionalGenerationGPTQ,
+    "gigachat3_5": GigaChat35QModel,
+    "gigachat4": GigaChat4QModel,
     "phi": PhiQModel,
     "phi3": Phi3QModel,
+    "phi3small": Phi3SmallQModel,
     "phi4mm": Phi4MMGPTQ,
     "phimoe": PhiMoEGPTQForCausalLM,
     "mpt": MptQModel,
@@ -613,6 +625,7 @@ MODEL_MAP = {
     "minicpmo": MiniCPMOQModel,
     "minicpmv": MiniCPMVQModel,
     "minicpmv4_6": MiniCPMV4_6QModel,
+    "minicpm_sala": MiniCPMSALAQModel,
     "minimax": MiniMaxQModel,
     "minimax_m2": MiniMaxM2GPTQ,
     "minimax_m3_vl": MiniMaxM3VLGPTQ,
@@ -679,6 +692,7 @@ MODEL_MAP = {
     "olmoe": OlmoeQModel,
     "openvla": OpenVLAQModel,
     "ouro": OuroQModel,
+    "iquestloopcoder": IQuestLoopCoderQModel,
     "ovis": OvisQModel,
     "ovis2": Ovis2QModel,
     "ovis2_5": Ovis2_5QModel,
@@ -699,6 +713,7 @@ MODEL_MAP = {
     "ernie4_5_moe": Ernie4_5_MoeQModel,
     "ernie4_5_moe_vl": Ernie4_5_VLMoeQModel, # Backward Compatibility alias
     "ernie4_5_vl_moe": Ernie4_5_VLMoeQModel,
+    "ernie5_5_moe": Ernie5_5QModel,
     "seed_oss": LlamaQModel, # 100% llama clone
     "solar_open": SolarOpenQModel,
     "solar_open2": SolarOpen2QModel,
@@ -723,6 +738,7 @@ MODEL_MAP = {
     "lfm3_vl": LFM3VLQModel,
     "llada2_moe": LLaDA2MoeQModel,
     "mistral3": Mistral3GPTQ,
+    "mistral_large4": MistralLarge4QModel,
     "afmoe": AfMoeQModel,
     # The published baidu/Unlimited-OCR config uses `unlimited_ocr`; keep the
     # hyphenated key so older local configs keep resolving.

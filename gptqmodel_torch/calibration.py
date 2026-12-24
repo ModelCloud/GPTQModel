@@ -995,6 +995,10 @@ def calibration_plan(model_type, *, config=None):
         from .sensenova_loop_calibration import SENSENOVA_LOOP_PLAN
 
         return SENSENOVA_LOOP_PLAN
+    if family == "iquestloopcoder":
+        from .iquestloopcoder_calibration import IQUEST_LOOP_CALIBRATION
+
+        return IQUEST_LOOP_CALIBRATION
     return _CALIBRATION_PLANS.get(family)
 
 

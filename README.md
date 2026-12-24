@@ -344,12 +344,14 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | ELECTRA | `electra` |
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |
 | Ergo | `ergo` |
-| ERNIE decoder / 4.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie` |
+| ERNIE decoder / 4.5 / 5.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie5_5_moe`, `ernie` |
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
+| GigaChat 3.5 432B-A28B | `gigachat3_5` |
+| GigaChat 4 37B-A4B ([noncommercial model license](https://huggingface.co/ai-sage/GigaChat4-37B-A4B/blob/1b4ca599016ae8171b67e288811146219c93eea7/LICENSE.txt)) | `gigachat4` |
 | GIT | `git` |
 | GLM / GLM4 / GLM4V / GLM5 / OCR / ASR | `glm`, `glm4`, `glm4_moe`, `glm4_moe_lite`, `glm4v`, `glm4v_moe`, `glm4v_moe_text`, `glm5_next`, `glm_moe_dsa`, `glm_ocr`, `glmasr` |
 | GOT-OCR 2.0 | `got_ocr2` |
@@ -374,7 +376,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Intern S1 / S2 Preview | `interns1`, `intern_s2_preview` |
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
-| IQuest-Coder | `iquestcoder` |
+| IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |
@@ -405,8 +407,9 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
 | MiniCPM / MiniCPM3 / MiniCPM-O / MiniCPM-V | `minicpm`, `minicpm3`, `minicpmo`, `minicpmv`, `minicpmv4_6` |
 | MiniCPM5 MoE | `minicpm5_moe` |
+| MiniCPM-SALA | `minicpm_sala` |
 | MiniMax M2 / M3-VL | `minimax`, `minimax_m2`, `minimax_m3_vl`, `minimax_m3_vl_text` |
-| Mistral / Mistral 3 / Ministral / Ministral 3 | `mistral`, `mistral3`, `ministral3`, `ministral` |
+| Mistral / Mistral 3 / Mistral Large 4 / Ministral / Ministral 3 | `mistral`, `mistral3`, `mistral_large4`, `ministral3`, `ministral` |
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | ModernBERT Decoder | `modernbert-decoder` |
@@ -428,10 +431,11 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PanGu-α | `gpt_pangu` |
+| PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
 | Pegasus | `pegasus` |
 | Persimmon | `persimmon` |
-| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi4mm`, `phimoe`, `phi4_multimodal` |
+| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
 | ProphetNet | `prophetnet` |
 | Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`, `qwen4_dense_text`, `qwen4moe`, `qwen4dense`, `qwen4_exp`, `qwen4_exp_text` |
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
@@ -554,8 +558,8 @@ dropped quantization payloads; see
 [`docs/quantized-moe-resave-defuse.md`](docs/quantized-moe-resave-defuse.md).
 In-session QQQ kernel rehoming and cache initialization are documented in
 [docs/qqq-kernel-selection.md](docs/qqq-kernel-selection.md).
-Caller-owned KV cache rollback guards and their exact layer kinds are
-documented in [runtime KV cache rollback](docs/runtime-cache-rollback.md).
+[Runtime KV cache rollback](docs/runtime-cache-rollback.md) covers caller-owned
+cache guards and the draft history used by IQuest Loop Coder.
 QQQ's shared-memory staging of the per-group scales and the reduction-scratch
 ordering are documented in
 [docs/qqq-group-scale-staging.md](docs/qqq-group-scale-staging.md).

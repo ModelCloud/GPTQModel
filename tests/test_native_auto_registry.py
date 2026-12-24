@@ -114,3 +114,10 @@ def test_composite_task_class_keeps_the_composite_config():
     model_class = auto.NativeModel._model_class(config)
     assert model_class.config_class is type(config)
     assert auto.NativeModel._task_config(model_class, config) is config
+
+
+def test_tokenizer_alias_lookup_does_not_accept_processor_classes(tmp_path):
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
+    path = _checkpoint(tmp_path, "iquestloopcoder", tokenizer_class="Glm46VProcessor")
+    assert auto.NativeTokenizer.tokenizer_class(str(path)) is TokenizersBackend

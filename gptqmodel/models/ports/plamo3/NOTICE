@@ -1,0 +1,32 @@
+PLaMo 3 compatibility in GPT-QModel
+
+Copyright 2026 ModelCloud.ai. The GPT-QModel implementation in this directory
+and gptqmodel_torch/tokenization/plamo3.py is licensed under Apache-2.0
+(see the repository root LICENSE). It implements the decoder, configuration,
+checkpoint mapping and unigram tokenizer for the Transformers 5.26 ABI.
+
+Behavioral references
+
+- Preferred Networks, Inc. (PFN), pfnet/plamo-3-translate-0.8b
+  https://huggingface.co/pfnet/plamo-3-translate-0.8b/tree/81cf269eda669a128657aae7337fe6518eda772a
+  Reference files include config.json, modeling_plamo.py,
+  tokenization_plamo.py and tokenizer.jsonl.
+- vLLM, Copyright contributors to the vLLM project, Apache-2.0
+  https://github.com/vllm-project/vllm/blob/aeb679f1/vllm/model_executor/models/plamo3.py
+
+PFN materials
+
+PFN distributes its model code, tokenizer, weights and supplemental
+materials under the PLaMo Community License Agreement. GPT-QModel's
+Apache-2.0 license does not grant rights to those materials. This port
+ships no PFN weights, upstream Python files or released vocabulary.
+Consult the agreement before using or distributing PFN materials or
+derived models, including its commercial use and redistribution terms.
+https://plamo.preferredai.jp/info/plamo-community-license-en
+
+The checkout-only tests/fixtures/ports/plamo3 directory uses a minimal
+configuration expressing checkpoint dimensions and rotary parameters,
+a synthetic vocabulary and test token settings. The reference logits
+in parity.json are PLaMo 3 outputs from the pinned reference with
+deterministic test weights. Article 5 of the agreement applies to outputs
+and subjects models trained using those outputs to the agreement.

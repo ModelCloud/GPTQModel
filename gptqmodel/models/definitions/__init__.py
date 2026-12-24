@@ -37,6 +37,7 @@ from .exaone4 import Exaone4QModel, Exaone4_5QModel
 from .ernie4_5 import Ernie4_5QModel
 from .ernie4_5_moe import Ernie4_5_MoeQModel
 from .ernie4_5_vl_moe import Ernie4_5_VLMoeQModel
+from .ernie5_5 import Ernie5_5QModel
 from .gemma2 import Gemma2QModel
 from .gemma3 import Gemma3QModel
 from .gemma3n import Gemma3nForConditionalGenerationGPTQ, Gemma3nTextQModel
@@ -70,6 +71,7 @@ from .internlm2 import InternLM2QModel
 from .intern_s2_preview import InternS2PreviewQModel
 from .interns1 import InternS1QModel
 from .internvl import InternVLQModel
+from .iquestloopcoder import IQuestLoopCoderQModel
 from .internvl_chat import InternVLChatQModel
 from .k2_horizon import K2HorizonGPTQ, K2HorizonQModel
 from .kimi_k3 import KimiK3QModel, KimiLinearQModel
@@ -84,6 +86,7 @@ from .minicpm3 import MiniCpm3QModel
 from .minicpm_o import MiniCPMOQModel
 from .minicpmv import MiniCPMVQModel
 from .minicpmv_4_6 import MiniCPMV4_6QModel
+from .minicpm_sala import MiniCPMSALAQModel
 from .minimax_m2 import MiniMaxM2GPTQ
 from .minimax_m3_vl import MiniMaxM3VLGPTQ
 from .ministral3 import Ministral3GPTQ
@@ -110,6 +113,8 @@ from .ovis2_6_moe import Ovis2_6_MoeQModel
 from .ovis2_6_moe import Ovis2_6_NextQModel
 from .phi import PhiQModel
 from .phi3 import Phi3QModel
+from .phi3small import Phi3SmallQModel
+from .plamo3 import Plamo3QModel
 from .qwen import QwenQModel
 from .qwen2 import Qwen2QModel
 from .qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel
@@ -151,6 +156,7 @@ from .llava_qwen2 import LlavaQwen2QModel
 from .nemotron_h import NemotronHQModel
 from .qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from .mistral3 import Mistral3GPTQ
+from .mistral_large4 import MistralLarge4QModel
 from .afmoe import AfMoeQModel
 from .agnes import AgnesQModel
 from .glm4v import Glm4vGPTQ

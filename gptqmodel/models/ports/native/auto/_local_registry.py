@@ -70,6 +70,7 @@ _APERTUS = {"apertus1p5": "Apertus1p5", "apertus1p5_text": "Apertus1p5Text",
 
 # Decoder families whose three public classes share the same module and class prefix.
 _DECODERS = {
+    "iquestloopcoder": "iquestloopcoder.IQuestLoopCoder",
     "aria_text": "aria_text.AriaText",
     "bamba": "bamba.Bamba",
     "biogpt": "biogpt.BioGpt",
@@ -95,6 +96,7 @@ _DECODERS = {
     "moshi": "moshi.Moshi",
     "nanochat": "nanochat.NanoChat",
     "persimmon": "persimmon.Persimmon",
+    "phi3small": "phi3small.Phi3Small",
     "recurrent_gemma": "recurrent_gemma.RecurrentGemma",
     "rwkv": "rwkv.Rwkv",
     "xglm": "xglm.XGLM",
@@ -301,6 +303,8 @@ VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
 }) | {key: vendored.VIDEO_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
 TOKENIZER = vendored.TOKENIZER | _entries({
     "ergo": "ergo.ErgoTokenizer",
+    "phi3small": "phi3small.Phi3SmallTokenizer",
+    "plamo3": "plamo3.Plamo3Tokenizer",
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "aria": "aria.processing.AriaImageProcessor",

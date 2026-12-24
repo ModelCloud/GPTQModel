@@ -5,6 +5,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
+
 # GLM2/3/4 store gate and up rows in one matrix. The generic FFN alias
 # dense_h_to_4h -> up identifies a different layout in other families.
 CHATGLM_FUSED_GATE_UP = ".mlp.fused_gate_up."
@@ -386,6 +387,17 @@ def canonicalize_checkpoint_key(name):
     return canonicalize_checkpoint_leaf(
         canonicalize_moe_router(canonicalize_attention_key(canonicalize_container_key(name)))
     )
+
+
+def iquestloopcoder_checkpoint_key_for_load(name):
+    """Resolve the released gate bank and the usual dense projection spellings."""
+    from .attention_keys import canonicalize_attention_key
+
+    prefix = "model.gate_projections."
+    if name.startswith(prefix):
+        layer, _, leaf = name[len(prefix):].partition(".")
+        return f"model.layers.{layer}.self_attn.query_gate.{leaf}"
+    return canonicalize_checkpoint_leaf(canonicalize_attention_key(name))
 
 
 def moe_router_checkpoint_candidates(name):

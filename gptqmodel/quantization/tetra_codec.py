@@ -43,6 +43,10 @@ LABEL_MASK = (1 << LABEL_BITS) - 1
 # the ``[B, 3, 8]`` gather index tensors cache-resident; a single whole-vector
 # gather was slower on CPU at the sizes the runtime decodes.
 _DECODE_POINT_BLOCK = 1024
+# Maximum block rows evaluated together when the search grid is batched.
+# The section search materializes ``[rows, 128, 8]`` intermediates, so this
+# bounds the working set while still amortizing per-configuration dispatch.
+_ENCODE_ROW_BUDGET = 16384
 
 # QR generator of the (24, 12, 8) Golay code.  The parity bit is bit 23.
 GOLAY_GENERATOR = 0xC75
@@ -338,6 +342,10 @@ def _python_tables() -> Dict[str, object]:
     )
     if len(pattern_bytes) != 128:
         raise AssertionError("the trellis does not admit 128 pattern bytes")
+    pattern_bits = [
+        [(byte >> coordinate) & 1 for coordinate in range(SECTION)]
+        for byte in pattern_bytes
+    ]
     position = {byte: index for index, byte in enumerate(pattern_bytes)}
     # Bytes outside the trellis are never gathered; map them to zero so the
     # table stays a dense 256-entry lookup.
@@ -360,6 +368,7 @@ def _python_tables() -> Dict[str, object]:
         "suffix_mask": suffix_mask,
         "branch_mask": branch_mask,
         "pattern_bytes": pattern_bytes,
+        "pattern_bits": pattern_bits,
         "pattern_index": pattern_index,
     }
 
@@ -384,6 +393,7 @@ class TetraTables:
     suffix_mask: torch.Tensor
     branch_mask: torch.Tensor
     pattern_bytes: torch.Tensor
+    pattern_bits: torch.Tensor
     pattern_index: torch.Tensor
 
     def to(self, device: torch.device | str) -> "TetraTables":
@@ -404,6 +414,7 @@ class TetraTables:
             suffix_mask=self.suffix_mask.to(device),
             branch_mask=self.branch_mask.to(device),
             pattern_bytes=self.pattern_bytes.to(device),
+            pattern_bits=self.pattern_bits.to(device),
             pattern_index=self.pattern_index.to(device),
         )
 
@@ -435,6 +446,7 @@ def tetra_tables(device: torch.device | str | None = None) -> TetraTables:
         suffix_mask=torch.tensor(data["suffix_mask"], dtype=torch.bool, device=target),
         branch_mask=torch.tensor(data["branch_mask"], dtype=torch.bool, device=target),
         pattern_bytes=torch.tensor(data["pattern_bytes"], dtype=torch.int64, device=target),
+        pattern_bits=torch.tensor(data["pattern_bits"], dtype=torch.int64, device=target),
         pattern_index=torch.tensor(data["pattern_index"], dtype=torch.int64, device=target),
     )
 
@@ -523,6 +535,8 @@ def tetra_decode_words(
     row_scales: torch.Tensor,
     gain_centroids: torch.Tensor,
     tables: TetraTables,
+    *,
+    dtype: torch.dtype = torch.float32,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Decode ``[N]`` words into ``(weights [N, 24], points [N, 24])``."""
 
@@ -538,7 +552,7 @@ def tetra_decode_words(
     point = torch.empty_like(point_trio)
     point.scatter_(1, tables.order.unsqueeze(0).expand(point_trio.shape[0], -1), point_trio)
 
-    point_f = point.to(torch.float32)
+    point_f = point.to(dtype)
     norm_sq = point_f.square().sum(dim=1)
     norm = torch.sqrt(norm_sq.clamp_min(1.0))
     # A block's norm may exceed float32 even when each decoded weight fits.
@@ -612,18 +626,29 @@ def _nearest_rank(target: torch.Tensor, offset: torch.Tensor) -> Tuple[torch.Ten
 
 def _section_costs(
     target: torch.Tensor,
-    parity: int,
+    parity: int | torch.Tensor,
     tables: TetraTables,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Return squared distances and rank classes for the 128 pattern bytes."""
+    """Return squared distances and rank classes for the 128 pattern bytes.
+
+    Each coordinate only takes two offsets, ``parity`` and ``parity + 2``.
+    Evaluate the nearest rank for those two offsets once per coordinate, then
+    select the per-pattern result, instead of repeating the search for every
+    pattern byte. The selected distances and classes are summed in the same
+    coordinate order as the direct evaluation.
+    """
 
     device = target.device
-    patterns = tables.pattern_bytes
-    bits = (patterns.unsqueeze(-1) >> torch.arange(SECTION, device=device)) & 1
-    offsets = parity + 2 * bits
-    ranks, dist = _nearest_rank(target.unsqueeze(1), offsets.unsqueeze(0))
+    offsets = torch.arange(2, device=device).view(1, 2, 1)
+    if torch.is_tensor(parity):
+        parity = parity.reshape(-1, 1, 1)
+    offsets = parity + 2 * offsets
+    ranks, dist = _nearest_rank(target.unsqueeze(1), offsets)
+    index = tables.pattern_bits.unsqueeze(0).expand(target.shape[0], -1, -1)
+    distances = torch.gather(dist, 1, index)
+    ranks = torch.gather(ranks, 1, index)
     class_bit = tables.rank_class[ranks]
-    return dist.sum(dim=-1), class_bit.sum(dim=-1) & 1
+    return distances.sum(dim=-1), class_bit.sum(dim=-1) & 1
 
 
 def _gather_pattern(costs: torch.Tensor, patterns: torch.Tensor, tables: TetraTables) -> torch.Tensor:
@@ -685,17 +710,22 @@ def _best_path(
     e2_byte: torch.Tensor,
     e3_byte: torch.Tensor,
     next_state: torch.Tensor,
-    parity: int,
+    parity: int | torch.Tensor,
 ) -> Tuple[torch.Tensor, ...]:
     """Join the three sections and return the cheapest path."""
 
     num_blocks = e1.shape[0]
+    if not torch.is_tensor(parity):
+        parity = torch.full((num_blocks,), parity, dtype=torch.int64, device=e1.device)
     costs = []
     for r in range(2):
         for delta in range(2):
             r3 = parity ^ r ^ delta
             e3_selected = torch.gather(
-                e3[:, r3, :].unsqueeze(-1).expand(-1, -1, 16),
+                e3, 1, r3.view(-1, 1, 1).expand(num_blocks, 1, e3.shape[-1])
+            ).squeeze(1)
+            e3_selected = torch.gather(
+                e3_selected.unsqueeze(-1).expand(-1, -1, 16),
                 1,
                 next_state.reshape(1, -1, 16).expand(num_blocks, -1, -1),
             )
@@ -723,7 +753,7 @@ def _best_path(
 
 def _repair_ranks(
     target: torch.Tensor,
-    parity: int,
+    parity: int | torch.Tensor,
     byte: torch.Tensor,
     required_class: torch.Tensor,
     rank_limit: torch.Tensor,
@@ -742,6 +772,7 @@ def _repair_ranks(
 
     device = target.device
     coords = torch.arange(SECTION, device=device)
+    parity = parity.unsqueeze(-1) if torch.is_tensor(parity) else parity
     offset_all = parity + 2 * ((byte.unsqueeze(-1) >> coords) & 1)
     base, _ = _nearest_rank(target, offset_all)
     num = target.shape[0]
@@ -844,7 +875,7 @@ def _repair_deltas(device: torch.device, wide: bool) -> torch.Tensor:
 
 
 def _pack_word(
-    parity: int,
+    parity: int | torch.Tensor,
     r: torch.Tensor,
     state: torch.Tensor,
     branch: torch.Tensor,
@@ -915,13 +946,17 @@ def _where(better: torch.Tensor, value: torch.Tensor, other: torch.Tensor) -> to
 def _encode_scale_parity(
     x: torch.Tensor,
     target: torch.Tensor,
-    parity: int,
+    parity: int | torch.Tensor,
     tables: TetraTables,
 ) -> Dict[str, torch.Tensor]:
-    """Run the trellis join and rank repair for one scale and parity."""
+    """Run the trellis join and rank repair for one scale and per-row parity."""
 
     device = x.device
     num_blocks = x.shape[0]
+    if torch.is_tensor(parity):
+        parity = parity.to(device=device)
+    else:
+        parity = torch.full((num_blocks,), parity, dtype=torch.int64, device=device)
     costs = []
     classes = []
     for section in range(SECTIONS):
@@ -954,9 +989,9 @@ def _encode_scale_parity(
     )
 
     coords = torch.arange(SECTION, device=device)
-    offsets1 = parity + 2 * ((byte1.unsqueeze(-1) >> coords) & 1)
-    offsets2 = parity + 2 * ((byte2.unsqueeze(-1) >> coords) & 1)
-    offsets3 = parity + 2 * ((byte3.unsqueeze(-1) >> coords) & 1)
+    offsets1 = parity.unsqueeze(-1) + 2 * ((byte1.unsqueeze(-1) >> coords) & 1)
+    offsets2 = parity.unsqueeze(-1) + 2 * ((byte2.unsqueeze(-1) >> coords) & 1)
+    offsets3 = parity.unsqueeze(-1) + 2 * ((byte3.unsqueeze(-1) >> coords) & 1)
     point_trio = torch.stack(
         (
             tables.values[offsets1, rank1],
@@ -976,7 +1011,7 @@ def _encode_scale_parity(
         "t": projection,
         "dist": dist1 + dist2 + dist3,
         "point": point,
-        "parity": torch.full((num_blocks,), parity, dtype=torch.int64, device=device),
+        "parity": parity,
         "r": r,
         "delta": delta,
         "state": state,
@@ -1033,42 +1068,60 @@ def tetra_encode_blocks(
     best_point = torch.zeros((num_blocks, DIM), dtype=torch.int64, device=device)
     best_gain = torch.zeros(num_blocks, dtype=torch.int64, device=device)
 
+    configs = []
     for ratio in scale_ratios:
         scale = lower * ratio
         for shrink in shrinks:
             search_scale = scale / shrink
-            target = (x / search_scale.unsqueeze(1))[:, tables.order].reshape(
-                num_blocks, SECTIONS, SECTION
-            )
-            for parity in range(2):
-                candidate = _encode_scale_parity(x, target, parity, tables)
-                projection = candidate["t"]
-                gain = (projection.unsqueeze(1) - gain_levels).abs().argmin(dim=1)
-                word = _pack_word(
-                    parity=candidate["parity"],
-                    r=candidate["r"],
-                    state=candidate["state"],
-                    branch=candidate["branch"],
-                    r3=candidate["r3"],
-                    s16=candidate["s16"],
-                    byte1=candidate["byte1"],
-                    byte2=candidate["byte2"],
-                    byte3=candidate["byte3"],
-                    rank1=candidate["rank1"],
-                    rank2=candidate["rank2"],
-                    rank3=candidate["rank3"],
-                    gain=gain,
-                    tables=tables,
-                )
-                point_f = candidate["point"].to(torch.float32)
-                point_norm = torch.sqrt((point_f * point_f).sum(dim=1).clamp_min(1e-12))
-                strength = gain_levels.gather(1, gain.unsqueeze(1))
-                recon = point_f * (strength / point_norm.unsqueeze(1))
-                error = (recon - x).square().sum(dim=1)
-                better = error < best_error
-                best_error = torch.where(better, error, best_error)
-                best_point = _where(better, candidate["point"], best_point)
-                best_gain = torch.where(better, gain, best_gain)
-                best_word = torch.where(better, word, best_word)
+            configs.append((search_scale, 0))
+            configs.append((search_scale, 1))
+
+    max_configs = max(1, _ENCODE_ROW_BUDGET // max(1, num_blocks))
+    for start in range(0, len(configs), max_configs):
+        chunk = configs[start : start + max_configs]
+        count = len(chunk)
+        search_scales = torch.stack([config[0] for config in chunk], dim=0)
+        parities = torch.tensor(
+            [config[1] for config in chunk], dtype=torch.int64, device=device
+        ).repeat_interleave(num_blocks)
+        x_chunk = x.repeat(count, 1)
+        target = (x_chunk / search_scales.reshape(-1).unsqueeze(1))[
+            :, tables.order
+        ].reshape(count * num_blocks, SECTIONS, SECTION)
+        candidate = _encode_scale_parity(x_chunk, target, parities, tables)
+        gain_levels_chunk = gain_levels.repeat(count, 1)
+        gain = (candidate["t"].unsqueeze(1) - gain_levels_chunk).abs().argmin(dim=1)
+        word = _pack_word(
+            parity=candidate["parity"],
+            r=candidate["r"],
+            state=candidate["state"],
+            branch=candidate["branch"],
+            r3=candidate["r3"],
+            s16=candidate["s16"],
+            byte1=candidate["byte1"],
+            byte2=candidate["byte2"],
+            byte3=candidate["byte3"],
+            rank1=candidate["rank1"],
+            rank2=candidate["rank2"],
+            rank3=candidate["rank3"],
+            gain=gain,
+            tables=tables,
+        )
+        point_f = candidate["point"].to(torch.float32)
+        point_norm = torch.sqrt((point_f * point_f).sum(dim=1).clamp_min(1e-12))
+        strength = gain_levels_chunk.gather(1, gain.unsqueeze(1))
+        recon = point_f * (strength / point_norm.unsqueeze(1))
+        error = (recon - x_chunk).square().sum(dim=1)
+
+        errors = error.reshape(count, num_blocks)
+        words = word.reshape(count, num_blocks)
+        points = candidate["point"].reshape(count, num_blocks, DIM)
+        gains = gain.reshape(count, num_blocks)
+        for index in range(count):
+            better = errors[index] < best_error
+            best_error = torch.where(better, errors[index], best_error)
+            best_point = _where(better, points[index], best_point)
+            best_gain = torch.where(better, gains[index], best_gain)
+            best_word = torch.where(better, words[index], best_word)
 
     return best_word, best_point, best_gain

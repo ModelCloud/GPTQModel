@@ -1,0 +1,27 @@
+GigaChat 3.5 source and license notices
+
+GPT-QModel implementation
+Copyright 2026 ModelCloud.ai. Apache-2.0, see the repository root LICENSE.
+
+GPT-QModel independently implements the configuration and model for the
+Transformers 5.26 ABI. The behavioral references are listed below.
+
+GigaChat 3.5 release
+https://huggingface.co/ai-sage/GigaChat3.5-432B-A28B/tree/d10dcaeccb04ca3186fdfa3bb3874b4474e6b41b
+
+The ai-sage model card declares MIT. This revision contains no separate
+license file or copyright notice in configuration_gigachat3_5.py or
+modeling_gigachat3_5.py. LICENSE-MIT contains the standard MIT terms
+with the release attribution added here.
+
+The test fixtures under tests/fixtures/ports/gigachat35/fixtures/ retain
+a subset of config.json in released_config.json and compact tensor metadata
+from the checkpoint index and safetensors headers in released_shapes.json.
+The distribution excludes these test fixtures, checkpoint Python, trained
+weights and tokenizer assets.
+
+SGLang
+https://github.com/sgl-project/sglang/blob/215710f142d1b4e64bd996da585a7fbb824469e9/python/sglang/srt/models/gigachat35.py
+
+The Apache-2.0 SGLang implementation served as a behavioral reference.
+The first integration was b63f8416b3b73bafdec029005c5db36bad207b44.

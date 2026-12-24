@@ -177,6 +177,39 @@ applies the placement. With no `device` and no `placement` a dense load binds
 explicit placement to the meta model) and execute it through the same loader
 and hooks.
 
+### ERNIE 5.5 Flash placement and prefill
+
+The ERNIE checkpoint index assigns each decoder block, draft block, and
+top-level component to a resident device. Decoder and draft blocks receive
+hidden states and positions on the device of their input norm. Each layer
+keeps its attention cache on that device across calls. The final norm and
+output head receive activations on their own devices, and the model returns
+logits on the embedding device.
+
+The loader translates released tensor names at ingress. Exports use the
+registered tensor names and stream layout-compatible source bytes. The writer
+uses the loaded tensor for transposed weights and merged hyper-connection scales.
+
+| Path | Before the review fix | With the fix |
+| --- | --- | --- |
+| Split placement | Weights were placed by block and activations stayed on the embedding device. | Each block receives its input on the device that owns its weights. |
+| `logits_to_keep > 0` | The output buffer covered the full prompt. | `forward_backbone` allocates the output buffer for the requested suffix. |
+| HCA rollback after local KV eviction | Decode could resume with an incomplete local window. | Rollback fails and restores the previous cache if the next query would need evicted local KV. |
+
+```mermaid
+flowchart TD
+    Load["load_checkpoint resolves resident devices"] --> Prefill["forward_backbone reads the prompt on the embedding device"]
+    Prefill --> Layer["ErnieDecoderLayer moves hidden states and positions to its device"]
+    Layer --> Cache["Attention updates the layer-local cache"]
+    Cache --> More{"More decoder blocks?"}
+    More -->|Yes| Layer
+    More -->|No| Output["Project retained positions on the output head device"]
+    Output --> Return["Return logits on the embedding device"]
+    Cache --> Rollback["ErnieCache.rollback checks retained HCA history"]
+    Rollback -->|Complete window| Resume["Resume from the requested prefix"]
+    Rollback -->|Evicted history| Error["Restore the existing cache and raise"]
+```
+
 ### Accelerate scope
 
 The HF bridge (`hf_select_quant_linear*`, `hf_gptqmodel_post_init`) is what
@@ -282,15 +315,18 @@ buffer name when a buffer cannot be reconstructed. See
 - No hook ever empties a device cache.
 - An execution device is always given explicitly.
 - In mixed-device quantized dispatch, `simple_dispatch_model` moves
-  shell-created nonpersistent buffers covered by the resident root rule.
-  More specific placements and declared CPU-only module paths take priority.
+  shell-created nonpersistent buffers named by resident tensor rules, including
+  when the placement omits a root rule. A resident root rule covers other
+  buffers outside explicit subtrees and declared CPU-only modules. Buffers
+  shared by several owners retain one copy per target device.
 
 ```mermaid
 flowchart TD
-    A["simple_dispatch_model"] --> B{"Resident root rule in mixed placement?"}
-    B -- Yes --> C["_place_non_persistent_buffers applies the root target"]
-    C --> D["Explicit execution hooks place their own subtrees"]
-    B -- No --> D
+    A["simple_dispatch_model with mixed placement"] --> B["Place explicitly named resident buffers"]
+    B --> C{"Resident root rule?"}
+    C -- Yes --> D["Place other buffers covered by the root rule"]
+    D --> E["Install execution hooks for module rules"]
+    C -- No --> E
 ```
 
 - On a quantized load (`simple_dispatch_model`), every entry returns its
@@ -433,6 +469,56 @@ through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
 `CheckpointTranslator` (runtime name -> checkpoint source, HF v5 conversion
 maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
 See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
+
+### Mistral Large 4 block-FP8
+
+The Mistral Large 4 release uses a consolidated shard index and stores
+E4M3 projections with sibling `qscale_weight` block multipliers. The release
+includes packed indexer queries, which the GPTQ calibration plan excludes
+from requantization. Vision attention uses the release's interleaved Q/K row
+layout for both the public loader and lazy materialization.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Select the checkpoint | Probe GPT-QModel and legacy GPTQ basenames | Also accept the Mistral consolidated basename |
+| Choose FP8 owners | Reuse the GPTQ module plan | Read packed projection dtypes from the selected shard headers |
+| Resolve scales | Require the runtime `weight_scale_inv` name | Map released `qscale_weight` to the runtime multiplier buffer |
+| Feed GPTQ calibration | Search conversion aliases for each source tensor | Index released tensor names once, then read each packed projection and its scale on demand |
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load"] --> B["Resolve the safetensors file or consolidated index"]
+    B --> C{"Target quantization config supplied?"}
+    C -->|Yes| D["CheckpointSource indexes released names and reads a projection on demand"]
+    D --> E["Decode the module for calibration and packing"]
+    C -->|No| F["_select_export_shell_modules reads the FP8 projection headers"]
+    F --> G["Map released paths to runtime linears and multiplier buffers"]
+    G --> H{"Required FP8 payloads present?"}
+    H -->|Yes| I["Load packed weights and scales"]
+    H -->|No| J["Raise a checkpoint error"]
+```
+
+### Mistral Large 4 expert banks
+
+The eager path applies to a fused bank before defusion. GPTQ calibration
+uses separate expert projections after defusion.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Select experts | Score groups before selecting routes | Select directly from the single group allowed by the config |
+| Dispatch tokens | Expand every slot into a one-hot vector over all experts | Stably group the selected slots by expert ID |
+| Accumulate | Add each weighted output in activation precision | Keep the same precision and ascending expert order |
+
+```mermaid
+flowchart TD
+    A["MistralLarge4TextTopkRouter"] --> B["Select slots and normalize probabilities"]
+    B --> C["MistralLarge4TextExperts groups flattened slots"]
+    C --> D{"Expert ID"}
+    D -->|Invalid| E["Raise ValueError"]
+    D -->|Padding| F["Skip the slot"]
+    D -->|Active| G["Gather token rows and apply gate, up and down projections"]
+    G --> H["Weight by original slot and add to the token row"]
+```
 
 ## Canonical names after native checkpoint conversion
 
