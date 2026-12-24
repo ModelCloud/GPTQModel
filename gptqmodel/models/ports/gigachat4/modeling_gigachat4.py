@@ -60,12 +60,18 @@ def eager_attention_forward(
     value = repeat_kv(value, module.num_key_value_groups)
     weights = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
-        weights = weights + attention_mask[:, :, :, : key.shape[-2]]
+        mask = attention_mask[..., : key.shape[-2]]
+        if mask.dtype == torch.bool:
+            fully_masked = ~mask.any(dim=-1, keepdim=True)
+            weights = weights.masked_fill(~mask, -torch.inf)
+        else:
+            fully_masked = (mask <= torch.finfo(mask.dtype).min).all(dim=-1, keepdim=True)
+            weights = weights + mask
+        # Softmax on an all-infinite row produces NaNs in the backward pass.
+        weights = weights.masked_fill(fully_masked, 0.0)
     weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
     if attention_mask is not None:
-        # A fully padded query row has no eligible keys. SDPA returns a zero
-        # output for that row; match it instead of propagating softmax NaNs.
-        weights = torch.nan_to_num(weights, nan=0.0)
+        weights = weights.masked_fill(fully_masked, 0.0)
     weights = F.dropout(weights, p=dropout, training=module.training)
     output = torch.matmul(weights, value).transpose(1, 2).contiguous()
     return output, weights
@@ -276,7 +282,7 @@ class GigaChat4FullAttentionLayer(DynamicLayer):
 
     def prefetch(self):
         super().prefetch()
-        if self.index_keys is not None and self.index_keys.device != self.device:
+        if self.is_initialized and self.index_keys is not None and self.index_keys.device != self.device:
             self.index_keys = self.index_keys.to(self.device, non_blocking=True)
 
     def reset(self) -> None:
@@ -309,6 +315,9 @@ class GigaChat4FullAttentionLayer(DynamicLayer):
 
 
 class GigaChat4LinearAttentionLayer(LinearAttentionLayer):
+    # Gated DeltaNet publishes only the final recurrent state of each forward.
+    is_croppable = False
+
     def batch_repeat_interleave(self, repeats: int) -> None:
         for state_idx in range(self.number_of_states):
             if self.is_conv_states_initialized[state_idx]:
@@ -379,12 +388,29 @@ class GigaChat4DynamicCache(DynamicCache):
         value = Cache.get_seq_length(self, layer_idx)
         return int(value) if isinstance(value, torch.Tensor) else value
 
+    def crop(self, tokens_to_remove: int) -> None:
+        if not self.is_croppable:
+            if tokens_to_remove:
+                raise ValueError("GigaChat 4 cache cannot roll back recurrent layers; reset and replay the retained prefix")
+            return
+        super().crop(tokens_to_remove)
+
+    def activate_past_recording(self, **kwargs):
+        if not self.is_croppable:
+            raise ValueError("GigaChat 4 cache cannot roll back recurrent layers; reset and replay the retained prefix")
+        super().activate_past_recording(**kwargs)
+
     def update_index_k(self, index_k: torch.Tensor, layer_idx: int) -> torch.Tensor:
         layer = self.layers[layer_idx]
         if not isinstance(layer, GigaChat4FullAttentionLayer):
             raise TypeError(
                 f"Layer {layer_idx} does not own a DSA index-key cache"
             )
+        if self.offloading:
+            torch.cuda.default_stream(index_k.device).wait_stream(self.prefetch_stream)
+            # The shared cache prefetches the next layer. Bring the current
+            # layer back here as well if it is the only attention layer.
+            layer.prefetch()
         return layer.update_index_k(index_k)
 
 
@@ -400,10 +426,10 @@ class GigaChat4DSAIndexer(nn.Module):
         q_input_dim = (
             config.hidden_size if config.q_lora_rank is None else config.q_lora_rank
         )
-        self.wq_b = nn.Linear(
+        self.q = nn.Linear(
             q_input_dim, self.n_heads * self.head_dim, bias=False
         )
-        self.wk = nn.Linear(config.hidden_size, self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, self.head_dim, bias=False)
         self.k_norm = _build_indexer_norm(config, self.head_dim)
         self.weights_proj = nn.Linear(
             config.hidden_size, self.n_heads, bias=False
@@ -417,10 +443,10 @@ class GigaChat4DSAIndexer(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         batch, seq_len = hidden_states.shape[:-1]
         cos, sin = position_embeddings
-        q = self.wq_b(q_input).view(
+        q = self.q(q_input).view(
             batch, seq_len, self.n_heads, self.head_dim
         )
-        k = self.k_norm(self.wk(hidden_states))
+        k = self.k_norm(self.k(hidden_states))
         q_rot, q_pass = torch.split(
             q, [self.rope_head_dim, self.head_dim - self.rope_head_dim], dim=-1
         )
@@ -464,13 +490,12 @@ class GigaChat4DSAIndexer(nn.Module):
         batch, q_len, kv_len = scores.shape
         topk = min(self.index_topk, kv_len)
         top_scores, top_indices = deterministic_topk(scores, topk, dim=-1)
-        fmin = torch.finfo(dtype).min
         selected = torch.where(
             top_scores > float("-inf"),
             torch.zeros_like(top_scores, dtype=dtype),
-            torch.full_like(top_scores, fmin, dtype=dtype),
+            torch.full_like(top_scores, -torch.inf, dtype=dtype),
         )
-        mask = scores.new_full((batch, q_len, kv_len), fmin, dtype=dtype)
+        mask = scores.new_full((batch, q_len, kv_len), -torch.inf, dtype=dtype)
         mask.scatter_(-1, top_indices, selected)
         return mask.unsqueeze(1)
 
@@ -750,9 +775,7 @@ class GigaChat4Attention(nn.Module):
         dsa_mask = self.indexer.build_index_mask(scores, idx_q.dtype)
         if base_mask is not None:
             if base_mask.dtype == torch.bool:
-                dsa_mask = dsa_mask.masked_fill(
-                    ~base_mask, torch.finfo(dsa_mask.dtype).min
-                )
+                dsa_mask = dsa_mask.masked_fill(~base_mask, -torch.inf)
             else:
                 dsa_mask = base_mask + dsa_mask
         return dsa_mask
@@ -823,12 +846,12 @@ class GigaChat4Attention(nn.Module):
 
         query_states = torch.cat((q_pass, q_rot), dim=-1)
         key_states = torch.cat((k_pass, k_rot), dim=-1)
-        if cache is not None:
-            key_states, value_states = cache.update(
-                key_states, value_states, self.layer_idx
-            )
-
         if self.use_dsa:
+            kv_len = key_states.shape[-2]
+            if cache is not None:
+                kv_len += cache.get_seq_length(self.layer_idx)
+            # Append and consume index keys before the KV update offloads all
+            # three tensors together.
             attention_mask = self._dsa_attention_mask(
                 hidden_states,
                 dsa_q_input,
@@ -836,7 +859,11 @@ class GigaChat4Attention(nn.Module):
                 attention_mask,
                 cache,
                 position_ids,
-                key_states.shape[-2],
+                kv_len,
+            )
+        if cache is not None:
+            key_states, value_states = cache.update(
+                key_states, value_states, self.layer_idx
             )
 
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
@@ -1003,7 +1030,7 @@ class GigaChat4GatedDeltaNet(nn.Module):
         if attention_mask is not None and attention_mask.ndim == 2:
             if attention_mask.shape[1] > seq_len:
                 attention_mask = attention_mask[:, -seq_len:]
-            if attention_mask.shape[1] == seq_len and attention_mask.shape[1] > 1:
+            if attention_mask.shape[1] == seq_len:
                 hidden_states = hidden_states * attention_mask[:, :, None].to(
                     hidden_states.dtype
                 )

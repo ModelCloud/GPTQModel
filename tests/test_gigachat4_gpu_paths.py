@@ -6,6 +6,7 @@ import torch
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.models._const import DEVICE
+from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import GigaChat4DynamicCache
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -106,6 +107,25 @@ def test_gpu_dense_baseline_forward_and_generate():
         )
     assert uncached.shape == (2, ids.shape[1] + 2)
     assert torch.equal(uncached, cached)
+
+
+@pytest.mark.parametrize("full_attention_layers", [[1], [1, 2]])
+def test_dsa_index_keys_follow_offloaded_kv_cache(full_attention_layers):
+    model = tiny_model(
+        **(GPU_TINY_OPTIONS | {"num_hidden_layers": 3, "full_attention_layers": full_attention_layers})
+    ).to("cuda:0", dtype=torch.float16)
+    ids = torch.tensor([[1, 5, 7, 8, 9]], device="cuda:0")
+    cache = GigaChat4DynamicCache(model.config, offloading=True)
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits
+        for start, end in ((0, 3), (3, 4), (4, 5)):
+            actual = model(ids[:, start:end], cache=cache, use_cache=True).logits
+            torch.testing.assert_close(actual, expected[:, start:end], atol=2e-3, rtol=2e-3)
+        for layer_idx in full_attention_layers:
+            layer = cache.layers[layer_idx]
+            assert layer.keys.device == layer.index_keys.device
+            assert layer.keys.shape[-2] == layer.index_keys.shape[1] == ids.shape[1]
+        assert cache.layers[full_attention_layers[-1]].index_keys.device.type == "cpu"
 
 
 @pytest.mark.parametrize("method", ["gptq", "awq"])

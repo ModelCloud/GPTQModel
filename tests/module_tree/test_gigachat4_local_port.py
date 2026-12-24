@@ -128,8 +128,8 @@ def test_quantizable_linear_owners_match_explicit_target_set():
     assert actual == expected
     assert excluded
     assert not (actual & excluded)
-    assert "model.layers.1.self_attn.indexer.wq_b" in excluded
-    assert "model.layers.1.self_attn.indexer.wk" in excluded
+    assert "model.layers.1.self_attn.indexer.q" in excluded
+    assert "model.layers.1.self_attn.indexer.k" in excluded
     assert "model.layers.1.self_attn.indexer.weights_proj" in excluded
     assert "model.layers.1.self_attn.gate" in excluded
     assert "model.layers.1.mlp.shared_experts.gate" in actual

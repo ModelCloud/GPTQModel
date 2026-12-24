@@ -9,6 +9,17 @@ from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
+_INDEXER_PROJECTIONS = {"wq_b": "q", "wk": "k"}
+
+
+def _indexer_key_for_load(name: str) -> str:
+    parent, indexer, suffix = name.partition("indexer.")
+    if not indexer or (parent and not parent.endswith(".")):
+        return name
+    projection, dot, tail = suffix.partition(".")
+    return f"{parent}{indexer}{_INDEXER_PROJECTIONS.get(projection, projection)}{dot}{tail}"
+
+
 def _ignored_layer_patterns(model) -> tuple[str, ...]:
     quantization = getattr(model.config, "quantization_config", None)
     if quantization is None:
@@ -24,7 +35,7 @@ def _ignored_layer_patterns(model) -> tuple[str, ...]:
             key = key[: -len(".weight")]
         elif key.endswith(".bias"):
             key = key[: -len(".bias")]
-        patterns.append(canonicalize_checkpoint_key(key))
+        patterns.append(canonicalize_checkpoint_key(_indexer_key_for_load(key)))
     return tuple(patterns)
 
 
@@ -43,6 +54,12 @@ class GigaChat4QModel(BaseQModel):
         config_class="gptqmodel.models.ports.gigachat4.GigaChat4Config",
         model_class="gptqmodel.models.ports.gigachat4.GigaChat4ForCausalLM",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=_indexer_key_for_load,
+    )
+    checkpoint_key_for_load = staticmethod(_indexer_key_for_load)
+    lazy_checkpoint_aliases = tuple(
+        (rf"\.indexer\.{runtime}\.", f".indexer.{released}.")
+        for released, runtime in _INDEXER_PROJECTIONS.items()
     )
     fusable = None
 
@@ -91,9 +108,9 @@ class GigaChat4QModel(BaseQModel):
             quantize_config is not None
             and quantize_config.method == METHOD.FP8
         ):
-            # The released FP8 checkpoint stores indexer.wq_b as an FP8 slot,
+            # The released FP8 checkpoint stores the indexer query projection as FP8,
             # although it is deliberately outside the GPTQ/AWQ candidate plan.
-            modules = [*modules, ["self_attn.indexer.wq_b"]]
+            modules = [*modules, ["self_attn.indexer.q"]]
         return modules
 
     @classmethod
@@ -148,11 +165,11 @@ class GigaChat4QModel(BaseQModel):
                 "kv_a_layernorm.gate_up_projection:!",
                 "kv_a_layernorm.gate_down_projection:!",
                 # DSA indexer weights are never GPTQ/AWQ candidates. The
-                # released FP8 load path adds only indexer.wq_b separately.
+                # released FP8 load path selects only indexer.q separately.
                 "indexer.k_norm:!",
                 "indexer.weights_proj:!",
-                "indexer.wk:!",
-                "indexer.wq_b:!",
+                "indexer.k:!",
+                "indexer.q:!",
                 "q:0",
                 "q_a_proj:0",
                 "q_b_proj:1",

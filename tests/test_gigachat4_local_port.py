@@ -606,11 +606,11 @@ def test_fp8_module_selection_does_not_require_source_quantization_config():
         quantize_config=qcfg,
     )
     modules = wrapper.simple_layer_modules(model.config, qcfg)
-    assert ["self_attn.indexer.wq_b"] in modules
+    assert ["self_attn.indexer.q"] in modules
     assert wrapper.should_quantize_module(
         model,
-        "model.layers.1.self_attn.indexer.wq_b",
-        model.model.layers[1].self_attn.indexer.wq_b,
+        "model.layers.1.self_attn.indexer.q",
+        model.model.layers[1].self_attn.indexer.q,
         qcfg,
     )
 
@@ -1063,7 +1063,8 @@ def test_model_rejects_plain_dynamic_cache():
 
 
 @pytest.mark.parametrize("full_attention_layers", [[], [1, 3]])
-def test_cached_prefill_with_single_left_padding_token(full_attention_layers):
+@pytest.mark.parametrize("prefill_length", [1, 2])
+def test_cached_prefill_with_single_left_padding_token(full_attention_layers, prefill_length):
     model = tiny_model(full_attention_layers=full_attention_layers)
     generator = torch.Generator().manual_seed(18)
     ids = torch.tensor([[1, 5, 7], [11, 6, 4]])
@@ -1074,17 +1075,37 @@ def test_cached_prefill_with_single_left_padding_token(full_attention_layers):
                 parameter.copy_(
                     torch.randn(parameter.shape, generator=generator) * 0.19
                 )
-        expected = model(ids, attention_mask=mask, use_cache=False).logits[:, 2:]
+        expected = model(ids, attention_mask=mask, use_cache=False).logits[:, prefill_length:]
         prefix = model(
-            ids[:, :2], attention_mask=mask[:, :2], use_cache=True
+            ids[:, :prefill_length], attention_mask=mask[:, :prefill_length], use_cache=True
         )
         continued = model(
-            ids[:, 2:],
+            ids[:, prefill_length:],
             attention_mask=mask,
             cache=prefix.cache,
             use_cache=True,
         )
     torch.testing.assert_close(continued.logits, expected, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])
+def test_dsa_fully_masked_query_has_zero_attention_output(attn_implementation):
+    model = tiny_model(attn_implementation=attn_implementation)
+    backbone = model.model
+    layer = backbone.layers[1].self_attn
+    hidden = backbone.token_embedding(torch.tensor([[1, 7, 9]])).detach().requires_grad_()
+    positions = torch.arange(3).unsqueeze(0)
+    position_embeddings = backbone.rotary_emb(hidden, positions)
+    allowed = torch.tensor([[[[False, False, False], [False, True, False], [False, True, True]]]])
+    output, weights = layer(hidden, position_embeddings, allowed, position_ids=positions)
+
+    torch.testing.assert_close(output[0, 0], torch.zeros_like(output[0, 0]), atol=0, rtol=0)
+    assert output[0, 1:].abs().max() > 0
+    if weights is not None:
+        assert torch.count_nonzero(weights[0, :, 0]) == 0
+    output.sum().backward()
+    assert torch.isfinite(hidden.grad).all()
+    assert torch.count_nonzero(hidden.grad[0, 0]) == 0
 
 
 def test_cache_reorder_repeat_select_crop_and_reset():
@@ -1113,6 +1134,29 @@ def test_cache_reorder_repeat_select_crop_and_reset():
     cache.reset()
     assert cache.get_seq_length() == 0
     assert layer.index_keys is None
+
+
+@pytest.mark.parametrize("full_attention_layers", [[0], [0, 1, 2, 3]])
+def test_cache_crop_keeps_attention_and_recurrent_states_consistent(full_attention_layers):
+    model = tiny_model(full_attention_layers=full_attention_layers)
+    ids = torch.tensor([[1, 7, 9, 5]])
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits
+        cache = model(ids[:, :3], use_cache=True).cache
+        layer = cache.layers[0]
+        if full_attention_layers == [0]:
+            assert not cache.is_croppable
+            with pytest.raises(ValueError, match="cannot roll back recurrent layers"):
+                cache.crop(-1)
+            assert layer.keys.shape[-2] == layer.index_keys.shape[1] == 3
+            actual = model(ids[:, 3:], cache=cache, use_cache=True).logits
+            torch.testing.assert_close(actual, expected[:, 3:], atol=1e-4, rtol=1e-4)
+        else:
+            assert cache.is_croppable
+            cache.crop(-1)
+            assert layer.keys.shape[-2] == layer.index_keys.shape[1] == 2
+            actual = model(ids[:, 2:], cache=cache, use_cache=True).logits
+            torch.testing.assert_close(actual, expected[:, 2:], atol=1e-4, rtol=1e-4)
 
 
 @pytest.mark.parametrize("attn_implementation", ["flex_attention", "flash_attention_2"])
@@ -1289,10 +1333,7 @@ def test_mtp_layer_key_mapping_and_forward():
         elif name == "shared_head.head.weight":
             runtime = "shared_head.lm_head.weight"
         else:
-            runtime = canonicalize_checkpoint_key(name)
-            runtime = runtime.replace(
-                "self_attn.indexer.k.", "self_attn.indexer.wk."
-            )
+            runtime = canonicalize_checkpoint_key(name).replace("self_attn.indexer.wq_b.", "self_attn.indexer.q.")
         expected[runtime] = entry["shape"]
     assert actual == expected
     assert len(actual) == 43
@@ -1334,9 +1375,7 @@ def test_released_meta_model_matches_pinned_inventory_and_ignores_mtp():
     released = read_port_json(base / "released_shapes.json")
     assert len(released) == 36700
     expected = {
-        canonicalize_checkpoint_key(key).replace(
-            "self_attn.indexer.k.weight", "self_attn.indexer.wk.weight"
-        ): value["shape"]
+        canonicalize_checkpoint_key(key).replace("self_attn.indexer.wq_b.", "self_attn.indexer.q."): value["shape"]
         for key, value in released.items()
         if "weight_scale_inv" not in key
         and not key.startswith("model.layers.32.")
@@ -1375,7 +1414,7 @@ def _write_tiny_fp8_checkpoint(tmp_path):
                     f"model.layers.{layer_idx}.self_attn.{leaf}.weight"
                 )
             fp8_paths.add(
-                f"model.layers.{layer_idx}.self_attn.indexer.wq_b.weight"
+                f"model.layers.{layer_idx}.self_attn.indexer.q.weight"
             )
         if layer_idx >= 1:
             for expert_idx in range(4):
@@ -1398,6 +1437,7 @@ def _write_tiny_fp8_checkpoint(tmp_path):
         key = key.replace(".up.", ".up_proj.")
         key = key.replace(".down.", ".down_proj.")
         key = key.replace(".mlp.router.", ".mlp.gate.")
+        key = key.replace(".indexer.q.", ".indexer.wq_b.").replace(".indexer.k.", ".indexer.wk.")
         parts = key.split(".")
         if len(parts) > 3 and parts[:2] == ["model", "layers"]:
             layer = source.model.layers[int(parts[2])]
@@ -1495,6 +1535,9 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
         if isinstance(module, TorchFP8Linear)
     }
     assert fp8_modules == fp8_paths
+    for layer_idx in (1, 3):
+        name = f"model.layers.{layer_idx}.self_attn.indexer.k.weight"
+        torch.testing.assert_close(loaded.model.get_parameter(name), reference_state[name].float(), rtol=0, atol=0)
     reference = tiny_model(**options)
     reference.load_state_dict(reference_state, strict=True)
     ids = torch.tensor(
@@ -1511,8 +1554,9 @@ def test_requantize_released_fp8_checkpoint(tmp_path, dtype):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import GPTQConfig
+    from gptqmodel.weight_loader import safe_open
 
-    source, options, _, _ = _write_tiny_fp8_checkpoint(tmp_path)
+    source, options, _, reference_state = _write_tiny_fp8_checkpoint(tmp_path)
     config = GPTQConfig(
         bits=4,
         group_size=16,
@@ -1557,6 +1601,14 @@ def test_requantize_released_fp8_checkpoint(tmp_path, dtype):
 
     output = tmp_path / "gptq"
     wrapper.save(str(output))
+    saved_keys = set()
+    for shard in output.glob("*.safetensors"):
+        with safe_open(shard, framework="pt") as handle:
+            saved_keys.update(handle.keys())
+    for layer_idx in (1, 3):
+        prefix = f"model.layers.{layer_idx}.self_attn.indexer"
+        assert {f"{prefix}.q.weight", f"{prefix}.k.weight"} <= saved_keys
+        assert not {f"{prefix}.wq_b.weight", f"{prefix}.wk.weight"} & saved_keys
     loaded = GPTQModel.load(
         str(output),
         backend=BACKEND.TORCH,
@@ -1567,6 +1619,9 @@ def test_requantize_released_fp8_checkpoint(tmp_path, dtype):
     metadata = json.loads((output / "config.json").read_text())
     assert "rope_scaling" not in metadata
     assert loaded.model.config.rope_parameters == wrapper.model.config.rope_parameters
+    for layer_idx in (1, 3):
+        name = f"model.layers.{layer_idx}.self_attn.indexer.k.weight"
+        torch.testing.assert_close(loaded.model.get_parameter(name), reference_state[name].to(dtype), rtol=0, atol=0)
     with torch.inference_mode():
         expected_logits = wrapper.model(rows[0], use_cache=False).logits
         actual_logits = loaded.model(rows[0], use_cache=False).logits

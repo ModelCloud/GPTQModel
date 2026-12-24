@@ -53,6 +53,18 @@ def test_chat_formatting_macros_tools_and_generation_are_accepted():
     )
 
 
+def test_adjacent_jinja_string_literals_are_accepted():
+    validate_chat_template(
+        "{{ raise_exception(\n  'This role is unsupported. '\n  \"Pass a message instead.\"\n) }}",
+        "adjacent literals",
+    )
+
+
+def test_adjacent_jinja_string_literals_are_inspected_as_one_value():
+    with pytest.raises(UnsafeModelArtifactError, match="instruction override"):
+        validate_chat_template("{{ '[SYSTEM ' 'DIRECTIVE]' }}", "adjacent literals")
+
+
 _CHAT_FIXTURE_PATHS = sorted(
     path for path in (Path(__file__).parent / "fixtures").rglob("*chat_template.*")
     if path.suffix in {".jinja", ".json"}
