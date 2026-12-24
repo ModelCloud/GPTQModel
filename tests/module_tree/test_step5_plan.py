@@ -90,12 +90,31 @@ def test_every_text_checkpoint_weight_has_an_owner():
         for block in wrapper.simple_layer_modules(config, None)
         for name in block
     }
-    assert "self_attn.q" in quantized
-    assert "self_attn.out" in quantized
-    assert "mlp.gate" in quantized
-    assert "mlp.shared_experts.down" in quantized
-    assert "self_attn.gate" not in quantized
-    assert "self_attn.indexer.q" not in quantized
+    assert quantized == {
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+        "mlp.shared_experts.gate",
+        "mlp.shared_experts.up",
+        "mlp.shared_experts.down",
+        *{
+            f"mlp.experts.{expert}.{projection}"
+            for expert in range(4)
+            for projection in ("gate", "up", "down")
+        },
+    }
+    assert not any("vision_model" in name for name in quantized)
+    assert not any("vit_large_projector" in name for name in quantized)
+    assert not any("lm_head" in name for name in quantized)
+    assert not any("token_embedding" in name for name in quantized)
+    assert all(
+        wrapper.awq_fold_declarations(layer) == []
+        for layer in model.model.layers
+    )
 
     for layer in model.model.layers:
         for key in layer.state_dict():
@@ -148,4 +167,21 @@ def test_multimodal_mtp_layers_are_preserved_out_of_model():
         ]
     }
     assert wrapper.fusable is None
-    assert wrapper.awq_fold_declarations(model.model.layers[0]) == []
+    quantized = {
+        name
+        for block in wrapper.simple_layer_modules(text_config, None)
+        for name in block
+    }
+    assert "mlp.experts.0.gate" in quantized
+    assert "mlp.shared_experts.down" in quantized
+    assert not any(
+        "vision_model" in name
+        or "vit_large_projector" in name
+        or "lm_head" in name
+        or "token_embedding" in name
+        for name in quantized
+    )
+    assert all(
+        wrapper.awq_fold_declarations(layer) == []
+        for layer in model.model.layers
+    )

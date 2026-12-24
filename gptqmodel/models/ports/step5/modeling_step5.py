@@ -2038,8 +2038,9 @@ class Step5ForConditionalGeneration(
                     self.config.image_token_id
                 ]
                 image_slots = embeddings.eq(image_vector).all(dim=-1)
+            vision_dtype = self.vision_model.conv1.weight.dtype
             image_features = self.vit_large_projector(
-                self.vision_model(pixel_values)
+                self.vision_model(pixel_values.to(dtype=vision_dtype))
             ).reshape(-1, self.config.text_config.hidden_size)
             image_features = image_features.to(
                 device=embeddings.device, dtype=embeddings.dtype
