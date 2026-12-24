@@ -16,6 +16,7 @@ keeps a dense weight copy.
 
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 from typing import Optional
 
@@ -330,6 +331,26 @@ class TwlaTorchLinear(WeightOnlyQuantLinear):
                 raise ValueError(
                     f"{type(self).__name__} `{self.name}`: buffer `{name}` contains "
                     "non-finite values."
+                )
+        bias = getattr(self, "bias", None)
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `bias` contains "
+                    "non-finite values."
+                )
+        for name in ("twla_l", "twla_r"):
+            matrix = getattr(self, name)
+            if matrix.device.type == "meta":
+                continue
+            matrix = matrix.to(torch.float32)
+            eye = torch.eye(matrix.shape[0], dtype=matrix.dtype, device=matrix.device)
+            gram = matrix @ matrix.T
+            tolerance = 1e-3 * math.sqrt(matrix.shape[0])
+            if not bool(((gram - eye).abs().max() <= tolerance).item()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: buffer `{name}` must be "
+                    f"orthogonal within tolerance {tolerance:.3g}."
                 )
         if self.dim_l * self.dim_r != self.in_features:
             raise ValueError(
