@@ -13,7 +13,7 @@ from torch import nn
 from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
-from gptqmodel_torch.nn import apply_rotary_pos_emb, apply_rotary_prefix
+from gptqmodel_torch.nn import apply_rotary_prefix
 from gptqmodel_torch.qwen_delta import (
     torch_chunk_gated_delta_rule,
     torch_recurrent_gated_delta_rule,
@@ -421,7 +421,6 @@ class GigaChat4DSAIndexer(nn.Module):
         super().__init__()
         self.n_heads = config.index_n_heads
         self.head_dim = config.index_head_dim
-        self.rope_head_dim = config.qk_rope_head_dim
         self.index_topk = config.index_topk
         q_input_dim = (
             config.hidden_size if config.q_lora_rank is None else config.q_lora_rank
@@ -447,17 +446,8 @@ class GigaChat4DSAIndexer(nn.Module):
             batch, seq_len, self.n_heads, self.head_dim
         )
         k = self.k_norm(self.k(hidden_states))
-        q_rot, q_pass = torch.split(
-            q, [self.rope_head_dim, self.head_dim - self.rope_head_dim], dim=-1
-        )
-        k_rot, k_pass = torch.split(
-            k, [self.rope_head_dim, self.head_dim - self.rope_head_dim], dim=-1
-        )
-        q_rot, k_rot = apply_rotary_pos_emb(
-            q_rot.transpose(1, 2), k_rot.unsqueeze(1), cos, sin
-        )
-        q = torch.cat((q_rot.transpose(1, 2), q_pass), dim=-1)
-        k = torch.cat((k_rot.squeeze(1), k_pass), dim=-1)
+        q = apply_rotary_prefix(q, cos.unsqueeze(2), sin.unsqueeze(2))
+        k = apply_rotary_prefix(k, cos, sin)
         weights = self.weights_proj(hidden_states) * self.n_heads**-0.5
         return q, k, weights
 
@@ -540,7 +530,7 @@ class GigaChat4TopkRouter(nn.Module):
             )
             .reshape(-1, self.n_routed_experts)
         )
-        choice = choice.masked_fill(score_mask == 0, 0.0)
+        choice = choice.masked_fill(score_mask == 0, -torch.inf)
         return deterministic_topk(
             choice, min(self.top_k, self.n_routed_experts), dim=-1
         )[1]

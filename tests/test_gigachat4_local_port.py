@@ -212,7 +212,7 @@ def router_oracle(x, module, config):
         .expand(-1, config.n_group, config.n_routed_experts // config.n_group)
         .reshape(-1, config.n_routed_experts)
     )
-    choice = choice.masked_fill(score_mask == 0, 0.0)
+    choice = choice.masked_fill(score_mask == 0, -torch.inf)
     indices = choice.topk(config.experts_per_token, dim=-1, sorted=False).indices
     weights = scores.gather(1, indices)
     if config.norm_topk_prob:
@@ -810,6 +810,33 @@ def test_swiglu_clamp_limits_gate_and_up():
     assert gate.max() > 0.5 and up.abs().max() > 0.5
 
 
+@torch.inference_mode()
+def test_dsa_partial_rotary_preserves_unrotated_channels_and_cached_logits():
+    model = tiny_model(partial_rotary_factor=0.5, index_head_dim=12)
+    ids = torch.tensor([[1, 7, 9, 5]])
+    hidden = model.model.token_embedding(ids)
+    tables = model.model.rotary_emb(hidden, torch.arange(ids.shape[1]).unsqueeze(0))
+    cos, sin = tables
+    assert cos.shape[-1] == 4
+    indexer = model.model.layers[1].self_attn.indexer
+    latent = torch.randn(1, ids.shape[1], model.config.q_lora_rank)
+    q, k, _ = indexer(hidden, latent, tables)
+    for actual, raw in (
+        (q, indexer.q(latent).view_as(q)),
+        (k.unsqueeze(2), indexer.k_norm(indexer.k(hidden)).unsqueeze(2)),
+    ):
+        left, right = raw[..., :2], raw[..., 2:4]
+        rotated = torch.cat((-right, left), dim=-1)
+        expected = raw[..., :4] * cos.unsqueeze(2) + rotated * sin.unsqueeze(2)
+        torch.testing.assert_close(actual[..., :4], expected)
+        assert torch.equal(actual[..., 4:], raw[..., 4:])
+
+    expected = model(ids, use_cache=False).logits
+    cache = model(ids[:, :3], use_cache=True).cache
+    decoded = model(ids[:, 3:], cache=cache, use_cache=True).logits
+    torch.testing.assert_close(decoded, expected[:, 3:], atol=1e-4, rtol=1e-4)
+
+
 def test_dsa_indexer_scores_and_deterministic_mask():
     config = GigaChat4Config(
         **tiny_args(index_topk=2, index_n_heads=2, index_head_dim=8)
@@ -829,6 +856,17 @@ def test_dsa_indexer_scores_and_deterministic_mask():
         top = torch.topk(eligible_scores, 2).indices
         allowed = (mask[0, 0, query] == 0)
         assert torch.equal(allowed, torch.zeros(5, dtype=torch.bool).scatter_(0, top, True))
+
+
+@torch.inference_mode()
+def test_grouped_router_excludes_unselected_experts_with_negative_corrected_scores():
+    config = GigaChat4Config(**tiny_values(n_group=2, topk_group=1))
+    router = GigaChat4TopkRouter(config)
+    router.weight.zero_()
+    router.e_score_correction_bias.copy_(torch.tensor([-2.0, -2.0, -0.6, -0.7]))
+    indices, weights = router(torch.ones(1, config.hidden_size))
+    assert indices.tolist() == [[2, 3]]
+    torch.testing.assert_close(weights, torch.full_like(weights, config.routed_scaling_factor / 2))
 
 
 def test_router_and_indexer_ties_choose_lower_indices():
