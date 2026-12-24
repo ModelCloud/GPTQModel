@@ -850,17 +850,65 @@ def test_generation_with_recurrent_cache_matches_manual_greedy_loop():
     assert torch.equal(generated, manual)
 
 
-def test_tiny_awq_quantization_saves_and_reloads(tmp_path):
+@pytest.mark.parametrize(
+    "mixer_types",
+    [
+        ["minicpm4", "lightning-attn", "minicpm4", "lightning-attn"],
+        ["lightning-attn", "minicpm4", "lightning-attn", "minicpm4"],
+    ],
+)
+@pytest.mark.parametrize("drop_captured_mask", [False, True], ids=["captured-mask", "dropped-mask"])
+def test_calibration_capture_and_replay_match_native_for_padded_rows(
+    mixer_types, drop_captured_mask
+):
+    from tests.test_layer_type_replay import _capture_and_replay, _native_forward
+
+    model = tiny_model(mixer_types=mixer_types, attention_bias=True)
+    input_ids = torch.tensor([[1, 7, 12, 3, 9, 5], [2, 4, 8, 6, 9, 5]])
+    attention_mask = torch.tensor([[1, 1, 1, 1, 1, 1], [1, 1, 1, 1, 0, 0]])
+
+    native, outputs = _native_forward(model, input_ids, attention_mask)
+    replayed, hidden = _capture_and_replay(
+        model,
+        MiniCPMSALAQModel,
+        input_ids,
+        attention_mask,
+        drop_captured_mask=drop_captured_mask,
+    )
+
+    last_native = outputs[-1]
+    last_native = last_native[0] if isinstance(last_native, tuple) else last_native
+    torch.testing.assert_close(hidden, last_native, rtol=0, atol=0)
+
+    for index, layer in enumerate(model.model.layers):
+        layer_type = layer.layer_type
+        native_mask = native[index]["attention_mask"]
+        replay_mask = replayed[index].get("attention_mask")
+        if layer_type == "linear_attention":
+            # The port consumes the raw 2-D mask as a boolean padding mask.
+            assert (native_mask is None) == (replay_mask is None)
+            if native_mask is not None:
+                assert torch.equal(native_mask.bool(), replay_mask.bool())
+        else:
+            assert (native_mask is None) == (replay_mask is None)
+            if native_mask is not None:
+                assert torch.equal(native_mask, replay_mask)
+
+        native_pe = native[index]["position_embeddings"]
+        replay_pe = replayed[index].get("position_embeddings")
+        assert native_pe is not None and replay_pe is not None
+        for native_component, replay_component in zip(native_pe, replay_pe):
+            assert torch.equal(native_component, replay_component)
+
+
+def _write_tiny_source(path, *, mixer_types=None):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-    from gptqmodel.quantization.config import AWQConfig
+    overrides = {} if mixer_types is None else {"mixer_types": mixer_types}
+    tiny_model(**overrides).save_pretrained(path)
 
-    source = tmp_path / "source"
-    tiny_model().save_pretrained(source)
     vocab = {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3}
     vocab.update({f"t{i}": i for i in range(4, 64)})
     tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
@@ -870,59 +918,188 @@ def test_tiny_awq_quantization_saves_and_reloads(tmp_path):
         bos_token="[BOS]",
         eos_token="[EOS]",
         unk_token="[UNK]",
-    ).save_pretrained(source)
+    ).save_pretrained(path)
+
+
+@pytest.mark.parametrize("recipe", ["gptq", "awq"])
+@pytest.mark.parametrize(
+    "device",
+    [
+        "cpu",
+        pytest.param(
+            "cuda:0",
+            marks=pytest.mark.skipif(
+                not torch.cuda.is_available(),
+                reason="requires CUDA or ROCm",
+            ),
+        ),
+    ],
+)
+def test_tiny_quantization_capture_save_reload_forward_and_generate(
+    tmp_path, recipe, device
+):
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel.quantization.config import AWQConfig, GPTQConfig
+
+    mixer_types = ["minicpm4", "lightning-attn", "minicpm4", "lightning-attn"]
+    source = tmp_path / "source"
+    _write_tiny_source(source, mixer_types=mixer_types)
+
+    if recipe == "gptq":
+        qcfg = GPTQConfig(
+            device=device, bits=4, group_size=16, fallback=None, offload_to_disk=False
+        )
+        expected_type = TorchLinear
+    else:
+        qcfg = AWQConfig(
+            device=device, bits=4, group_size=16, fallback=None, offload_to_disk=False
+        )
+        expected_type = AwqTorchLinear
+
+    wrapper = GPTQModel.load(
+        str(source),
+        quantize_config=qcfg,
+        backend=BACKEND.TORCH,
+        dtype=torch.float16,
+        attn_implementation="eager",
+    )
+    dense_state = {
+        name: value.detach().clone() for name, value in wrapper.model.state_dict().items()
+    }
 
     rows = [
         {
-            "input_ids": torch.tensor([[1, 7, 12, 3, 9, 5, 8, 4, 6, 2, 10, 13]]),
-            "attention_mask": torch.ones(1, 12, dtype=torch.long),
+            "input_ids": torch.tensor([[1, 7, 12, 3, 9, 5]]),
+            "attention_mask": torch.ones(1, 6, dtype=torch.long),
         },
         {
-            "input_ids": torch.tensor([[2, 4, 8, 6, 0, 11, 1, 3, 7, 10, 12, 13]]),
-            "attention_mask": torch.ones(1, 12, dtype=torch.long),
+            "input_ids": torch.tensor([[2, 4, 8, 6]]),
+            "attention_mask": torch.ones(1, 4, dtype=torch.long),
+        },
+        {
+            "input_ids": torch.tensor([[3, 9, 5, 8, 4, 6, 2]]),
+            "attention_mask": torch.ones(1, 7, dtype=torch.long),
+        },
+        {
+            "input_ids": torch.tensor([[7, 1, 9, 5]]),
+            "attention_mask": torch.ones(1, 4, dtype=torch.long),
         },
     ]
-    wrapper = GPTQModel.load(
-        str(source),
-        quantize_config=AWQConfig(
-            device="cpu", group_size=16, fallback=None, offload_to_disk=False
-        ),
-        backend=BACKEND.TORCH,
-        dtype=torch.float16,
-        attn_implementation="eager",
-    )
     wrapper.quantize(
-        CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
+        CalibrationConfig(dataset=rows, batch_size=2, min_length=1),
         backend=BACKEND.TORCH,
     )
-    packed = {
-        name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)
+
+    expected_names = {
+        f"model.layers.{layer}.{suffix}"
+        for layer in range(4)
+        for suffix in (
+            "self_attn.q",
+            "self_attn.k",
+            "self_attn.v",
+            "self_attn.gate",
+            "self_attn.out",
+            "mlp.gate",
+            "mlp.up",
+            "mlp.down",
+        )
     }
+    packed = {
+        name: module
+        for name, module in wrapper.model.named_modules()
+        if isinstance(module, BaseQuantLinear)
+    }
+    assert set(packed) == expected_names
     assert len(packed) == 32
+    assert all(type(module) is expected_type for module in packed.values())
+
+    excluded = {
+        "model.token_embedding",
+        "model.final_layernorm",
+        "lm_head",
+        *(
+            f"model.layers.{layer}.{suffix}"
+            for layer in range(4)
+            for suffix in ("input_layernorm", "post_attention_layernorm")
+        ),
+        *(
+            f"model.layers.{layer}.self_attn.{suffix}"
+            for layer, mixer in enumerate(mixer_types)
+            if mixer == "lightning-attn"
+            for suffix in ("q_norm", "k_norm", "o_norm")
+        ),
+    }
+    for name in excluded:
+        assert not isinstance(wrapper.model.get_submodule(name), BaseQuantLinear), name
+
+    quantized_state = wrapper.model.state_dict()
+    for name, value in dense_state.items():
+        if any(name.startswith(f"{packed_name}.") for packed_name in packed):
+            continue
+        if name in quantized_state:
+            torch.testing.assert_close(quantized_state[name], value, rtol=0, atol=0)
+
+    wrapper.model.to(device)
+    assert next(wrapper.model.parameters()).device == torch.device(device)
+    ids = torch.tensor([[1, 7, 12, 3, 9, 5]], device=device)
+    attention_mask = torch.tensor([[1, 1, 1, 1, 0, 0]], device=device)
     with torch.inference_mode():
         expected = wrapper.model(
-            rows[0]["input_ids"], attention_mask=rows[0]["attention_mask"], use_cache=False
+            ids, attention_mask=attention_mask, use_cache=False
         ).logits
-    assert torch.isfinite(expected).all()
+        assert torch.isfinite(expected).all()
+        generated = wrapper.model.generate(
+            ids,
+            attention_mask=attention_mask,
+            max_new_tokens=2,
+            do_sample=False,
+            eos_token_id=None,
+            pad_token_id=0,
+        )
+    assert generated.shape == (1, ids.shape[1] + 2)
 
     destination = tmp_path / "quantized"
     wrapper.save(str(destination))
+    assert list(destination.glob("*.safetensors"))
+    assert not list(destination.glob("*.bin"))
+    assert not list(destination.glob("*.pt"))
+
     restored = GPTQModel.load(
         str(destination),
         backend=BACKEND.TORCH,
-        device="cpu",
+        device=device,
         dtype=torch.float16,
         attn_implementation="eager",
     )
+    assert type(restored.model) is MiniCPMSALAForCausalLM
+    assert next(restored.model.parameters()).device == torch.device(device)
     restored_packed = {
-        name for name, module in restored.model.named_modules() if isinstance(module, AwqTorchLinear)
+        name: module
+        for name, module in restored.model.named_modules()
+        if isinstance(module, BaseQuantLinear)
     }
-    assert restored_packed == packed
+    assert set(restored_packed) == set(packed)
+    assert all(type(module) is expected_type for module in restored_packed.values())
+    assert restored.model.state_dict().keys() == wrapper.model.state_dict().keys()
+    for name, value in wrapper.model.state_dict().items():
+        torch.testing.assert_close(restored.model.state_dict()[name], value, rtol=0, atol=0)
     with torch.inference_mode():
         actual = restored.model(
-            rows[0]["input_ids"], attention_mask=rows[0]["attention_mask"], use_cache=False
+            ids, attention_mask=attention_mask, use_cache=False
         ).logits
+        regenerated = restored.model.generate(
+            ids,
+            attention_mask=attention_mask,
+            max_new_tokens=2,
+            do_sample=False,
+            eos_token_id=None,
+            pad_token_id=0,
+        )
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert torch.equal(regenerated, generated)
 
 
 def test_released_checkpoint_inventory_matches_pinned_digest():

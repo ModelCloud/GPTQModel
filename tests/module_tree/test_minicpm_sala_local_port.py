@@ -76,6 +76,64 @@ def test_tiny_layer_owners_and_quantization_flags(device, mixer_types):
                 assert isinstance(layer.get_submodule(owner), nn.Linear)
 
 
+@pytest.mark.parametrize(
+    "mixer_types",
+    [
+        ["minicpm4", "lightning-attn", "lightning-attn", "minicpm4"],
+        ["lightning-attn", "minicpm4", "lightning-attn", "minicpm4"],
+    ],
+)
+def test_quantization_targets_and_exclusions_are_exact(mixer_types):
+    config = tiny_config(mixer_types=mixer_types, attention_bias=True)
+    model = MiniCPMSALAForCausalLM(config)
+    plan = ModulePlan.from_tree(MiniCPMSALAQModel.module_tree)
+    blocks = MiniCPMSALAQModel.simple_layer_modules(config, SimpleNamespace(dynamic=None))
+    quantized = {name for block in blocks for name in block}
+    expected_targets = {
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.gate",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+    }
+    assert quantized == expected_targets
+
+    excluded = {
+        "input_layernorm",
+        "post_attention_layernorm",
+        "self_attn.q_norm",
+        "self_attn.k_norm",
+        "self_attn.o_norm",
+    }
+    for path in excluded:
+        spec = plan.find(path)
+        assert spec is not None, path
+        assert not spec.quantize, path
+
+    for layer_index, layer in enumerate(model.model.layers):
+        layer_type = config.mixer_types[layer_index]
+        for path in excluded:
+            module = None
+            try:
+                module = layer.get_submodule(path)
+            except AttributeError:
+                pass
+            if module is None:
+                continue
+            if path.endswith("_norm"):
+                assert layer_type == "lightning-attn"
+            assert not isinstance(module, nn.Linear)
+        for path in expected_targets:
+            assert isinstance(layer.get_submodule(path), nn.Linear)
+
+    assert not isinstance(model.get_submodule("model.token_embedding"), nn.Linear)
+    assert not isinstance(model.get_submodule("model.final_layernorm"), nn.Linear)
+    assert isinstance(model.get_submodule("lm_head"), nn.Linear)
+
+
 def test_checkpoint_key_mapping_is_bijective_for_released_layout():
     config = MiniCPMSALAConfig.from_pretrained(FIXTURE)
     with torch.device("meta"):
