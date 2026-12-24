@@ -724,8 +724,10 @@ def _awq_symmetric_code_bound(
     # device tensor for every candidate group.
     limit = float(torch.finfo(decode_dtype).max)
     bound = torch.floor(limit / wide_stored).clamp(max=max_code)
+    # `bound` lives on the host for MPS, so recheck against the host copy of
+    # the stored scales; mixing it with the device-side `stored` raises.
     bound = torch.where(
-        torch.isfinite(bound.to(decode_dtype) * stored), bound, bound - 1
+        torch.isfinite(bound.to(decode_dtype) * stored.to(device=bound.device)), bound, bound - 1
     )
     return bound.clamp_(min=0).to(device=scales.device, dtype=scales.dtype)
 
