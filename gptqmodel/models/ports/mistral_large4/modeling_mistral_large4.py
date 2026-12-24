@@ -15,7 +15,7 @@ from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
-from gptqmodel_torch.nn import apply_rotary_pos_emb
+from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
 from gptqmodel_torch.pixtral_layers import PixtralVisionRotaryEmbedding
 
 from ..model_entry import TypedPreTrainedModel
@@ -180,8 +180,8 @@ class MistralLarge4TextIndexer(nn.Module):
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.index_topk = config.index_topk
         self.use_rope = bool(config.no_rope_layers[layer_idx])
-        self.wq_b = nn.Linear(config.hidden_size, self.n_heads * self.head_dim, bias=False)
-        self.wk = nn.Linear(config.hidden_size, self.head_dim, bias=False)
+        self.q = nn.Linear(config.hidden_size, self.n_heads * self.head_dim, bias=False)
+        self.k = nn.Linear(config.hidden_size, self.head_dim, bias=False)
         self.k_norm = nn.LayerNorm(self.head_dim, eps=1e-6)
         self.weights_proj = nn.Linear(config.hidden_size, self.n_heads, bias=False)
         self.softmax_scale = self.head_dim**-0.5
@@ -200,10 +200,10 @@ class MistralLarge4TextIndexer(nn.Module):
     ) -> torch.Tensor:
         batch_size, seq_length, _ = hidden_states.shape
         query = self.q_input_norm(hidden_states)
-        query = self.wq_b(query).view(batch_size, seq_length, self.n_heads, self.head_dim)
+        query = self.q(query).view(batch_size, seq_length, self.n_heads, self.head_dim)
         query = self.softmax_scaling(query, position_ids, head_dim_first=False)
 
-        key = self.k_norm(self.wk(hidden_states)).unsqueeze(2)
+        key = self.k_norm(self.k(hidden_states)).unsqueeze(2)
         if self.use_rope:
             cos, sin = position_embeddings
             query_rot, query_pass = torch.split(
@@ -245,7 +245,9 @@ class MistralLarge4TextAttention(nn.Module):
         self.layer_idx = layer_idx
         self.use_rope = bool(config.no_rope_layers[layer_idx])
         sharing_mode = config.kv_sharing_modes[layer_idx]
-        self.is_kv_shared_layer = sharing_mode in ("reuse", "reuse_but_indexer")
+        source_layer = config.kv_source_layers[layer_idx]
+        self.kv_source = str(source_layer)
+        self.is_kv_shared_layer = source_layer != layer_idx
         self.store_full_length_kv = sharing_mode == "store"
         self.attention_dropout = config.attention_dropout
         self.hidden_size = config.hidden_size
@@ -341,7 +343,7 @@ class MistralLarge4TextAttention(nn.Module):
         )
 
         if self.is_kv_shared_layer:
-            k_nope, k_rot = shared_kv_states["rope" if self.use_rope else "nope"]
+            k_nope, k_rot = shared_kv_states[self.kv_source]
         else:
             compressed_kv = self.kv_a_proj_with_mqa(hidden_states)
             kv_nope, k_rot = torch.split(
@@ -367,7 +369,7 @@ class MistralLarge4TextAttention(nn.Module):
         if cache is not None and not self.is_kv_shared_layer:
             k_nope, k_rot = cache.update(k_nope, k_rot, self.layer_idx, kwargs=kwargs)
         if self.store_full_length_kv:
-            shared_kv_states["rope" if self.use_rope else "nope"] = (k_nope, k_rot)
+            shared_kv_states[self.kv_source] = (k_nope, k_rot)
 
         query_states = torch.cat((query_nope, query_rot), dim=-1)
         query_states = self.softmax_scaling(query_states, position_ids, head_dim_first=True)
@@ -631,6 +633,9 @@ class MistralLarge4PreTrainedModel(TypedPreTrainedModel):
         self._weight_conversions = get_model_conversion_mapping(self, add_legacy=False)
     input_modalities = ("text", "image")
 
+    def save_pretrained(self, *args, save_original_format=False, **kwargs):
+        return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
+
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, MistralLarge4TextTopkRouter):
@@ -694,12 +699,13 @@ class MistralLarge4TextModel(MistralLarge4PreTrainedModel):
         self.rotary_emb = MistralLarge4TextRotaryEmbedding(config=config)
         self.gradient_checkpointing = False
         self.post_init()
+        describe_text_model(self)
 
     def get_input_embeddings(self):
         return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.token_embedding = value
+        self.token_embedding = inherit_module_node(self.token_embedding, value)
 
     @merge_with_config_defaults
     @capture_outputs
@@ -767,7 +773,7 @@ class MistralLarge4TextModel(MistralLarge4PreTrainedModel):
 class MistralLarge4ModelOutputWithPast(MultimodalMoeBaseModelOutputWithPast):
     @property
     def image_hidden_states(self):
-        return self.image_outputs.pooler_output
+        return None if self.image_outputs is None else self.image_outputs.pooler_output
 
 
 class MistralLarge4VisionRotaryEmbedding(PixtralVisionRotaryEmbedding):
@@ -832,7 +838,7 @@ class MistralLarge4VisionAttention(nn.Module):
             self.head_dim,
         ).transpose(1, 2)
         cos, sin = position_embeddings
-        queries, keys = apply_rotary_pos_emb(queries, keys, cos, sin, unsqueeze_dim=0)
+        queries, keys = _apply_rotary_interleaved(queries, keys, cos, sin, unsqueeze_dim=0)
         attention_interface: Callable = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation,
             eager_gqa_forward,
@@ -1084,6 +1090,7 @@ class MistralLarge4Model(MistralLarge4PreTrainedModel):
         self.multi_modal_projector = MistralLarge4MultiModalProjector(config)
         self.language_model = MistralLarge4TextModel(config.text_config)
         self.post_init()
+        describe_multimodal_model(self, tower_paths={"language_model": "text", "vision_tower": "vision"})
 
     def get_input_embeddings(self):
         return self.language_model.token_embedding
@@ -1242,7 +1249,7 @@ class MistralLarge4Model(MistralLarge4PreTrainedModel):
 class MistralLarge4CausalLMOutputWithPast(MultimodalMoeCausalLMOutputWithPast):
     @property
     def image_hidden_states(self):
-        return self.image_outputs.pooler_output
+        return None if self.image_outputs is None else self.image_outputs.pooler_output
 
 
 class MistralLarge4ForConditionalGeneration(MistralLarge4PreTrainedModel, GenerationMixin):
@@ -1263,6 +1270,9 @@ class MistralLarge4ForConditionalGeneration(MistralLarge4PreTrainedModel, Genera
             config.text_config.final_logit_softcapping
         )
         self.post_init()
+        describe_multimodal_model(
+            self, tower_paths={"model.language_model": "text", "model.vision_tower": "vision"}
+        )
 
     def get_output_embeddings(self):
         return self.lm_head

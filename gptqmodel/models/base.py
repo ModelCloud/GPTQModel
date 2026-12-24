@@ -1818,11 +1818,8 @@ def _qcfg_field(config, *names):
 
 def _direct_scale(checkpoint_tensors):
     """Return the checkpoint's direct weight scale under either stored name."""
-    for name in ("weight_scale", "scale", "qscale_weight"):
-        scale = checkpoint_tensors.get(name)
-        if isinstance(scale, torch.Tensor):
-            return scale
-    return None
+    scale = checkpoint_tensors.get("weight_scale")
+    return scale if isinstance(scale, torch.Tensor) else checkpoint_tensors.get("scale")
 
 
 _UNSUPPORTED_MODEL_MESSAGE = (

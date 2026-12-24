@@ -634,6 +634,12 @@ def _unfuse_experts_weights_inplace(
         for proj_name, linears in proj_linears.items():
             setattr(container, _CANONICAL_EXPERT_PROJECTION.get(proj_name, proj_name), linears[expert_idx])
         module.add_module(str(expert_idx), container)
+        if "node_path" in vars(module):
+            container.node_name = str(expert_idx)
+            container.node_path = f"{module.node_path}.{expert_idx}"
+            for name, linear in container.named_children():
+                linear.node_name = name
+                linear.node_path = f"{container.node_path}.{name}"
 
     # Ensure num_experts is set
     if not hasattr(module, "num_experts"):

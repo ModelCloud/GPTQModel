@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
+import pcre
+
 from ..inkling2_loop.conversion import CheckpointRename as _CheckpointRename
 from ..runtime import (
     Concatenate,
     MergeModulelist,
-    PermuteForRope,
     WeightConverter,
     register_checkpoint_conversion_mapping,
 )
@@ -47,6 +48,8 @@ def _text_mapping() -> list:
         CheckpointRename(r"\.self_attn\.wkv_b\.", ".self_attn.kv_b_proj."),
         CheckpointRename(r"\.self_attn\.kv_a_norm\.", ".self_attn.kv_a_layernorm."),
         CheckpointRename(r"\.self_attn\.wo\.", ".self_attn.out."),
+        CheckpointRename(r"\.indexer\.wq_b\.", ".indexer.q."),
+        CheckpointRename(r"\.indexer\.wk\.", ".indexer.k."),
         CheckpointRename(r"\.ssmax_scaling\.s$", ".softmax_scaling.scale"),
         CheckpointRename(r"\.ssmax_scaling\.b$", ".softmax_scaling.bias"),
         CheckpointRename(r"\.gate\.", ".mlp.router."),
@@ -86,17 +89,49 @@ def _vision_mapping() -> list:
         CheckpointRename(r"\.feed_forward\.w1\.", ".mlp.gate."),
         CheckpointRename(r"\.feed_forward\.w3\.", ".mlp.up."),
         CheckpointRename(r"\.feed_forward\.w2\.", ".mlp.down."),
-        WeightConverter(
-            source_patterns=r"\.self_attn\.q\.weight",
-            target_patterns=r"\.self_attn\.q\.weight",
-            operations=[PermuteForRope(subconfig_key="vision_config")],
-        ),
-        WeightConverter(
-            source_patterns=r"\.self_attn\.k\.weight",
-            target_patterns=r"\.self_attn\.k\.weight",
-            operations=[PermuteForRope(subconfig_key="vision_config")],
-        ),
+        CheckpointRename(r"\.self_attn\.wq\.", ".self_attn.q."),
+        CheckpointRename(r"\.self_attn\.wk\.", ".self_attn.k."),
     ]
+
+
+def _compile_renames(mapping):
+    return tuple(
+        (pcre.compile(rule.source_patterns[0]), rule.target_patterns[0])
+        for rule in mapping if isinstance(rule, CheckpointRename)
+    )
+
+
+_ROOT_RENAMES = _compile_renames(_root_mapping())
+_TEXT_RENAMES = _compile_renames(_text_mapping()) + (
+    (pcre.compile(r"\.experts\.(\d+)\.w1\."), r".experts.\1.gate."),
+    (pcre.compile(r"\.experts\.(\d+)\.w2\."), r".experts.\1.down."),
+    (pcre.compile(r"\.experts\.(\d+)\.w3\."), r".experts.\1.up."),
+)
+_VISION_RENAMES = _compile_renames(_vision_mapping())
+_TEXT_PREFIX = "model.language_model."
+_VISION_PREFIX = "model.vision_tower."
+
+
+def _apply_renames(name, rules):
+    for pattern, replacement in rules:
+        name = pattern.sub(replacement, name, count=1)
+    return name
+
+
+def checkpoint_key_for_load(name):
+    """Map publisher tensors to an inference shell with defused experts."""
+    source = name
+    name = _apply_renames(name, _ROOT_RENAMES)
+    if name == source:
+        return name
+    if name.startswith(_TEXT_PREFIX):
+        # Text rules also match the top-level layer container.
+        name = _apply_renames(name, _TEXT_RENAMES)
+        if name.endswith(".qscale_weight"):
+            name = name.removesuffix(".qscale_weight") + ".weight_scale_inv"
+    elif name.startswith(_VISION_PREFIX):
+        name = _VISION_PREFIX + _apply_renames(name.removeprefix(_VISION_PREFIX), _VISION_RENAMES)
+    return name
 
 
 def register_mappings() -> None:

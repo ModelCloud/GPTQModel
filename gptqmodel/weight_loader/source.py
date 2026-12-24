@@ -29,7 +29,7 @@ import copy
 import os
 import threading
 import weakref
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import torch
 from torch import nn
@@ -160,6 +160,7 @@ class CheckpointSource:
         target_model: Optional[nn.Module] = None,
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
+        checkpoint_key_for_load: Optional[Callable[[str], str]] = None,
     ) -> None:
         self.config = copy.deepcopy(config)
         self._model_init_kwargs = dict(model_init_kwargs or {})
@@ -172,6 +173,7 @@ class CheckpointSource:
             target_model=target_model,
             checkpoint_aliases=checkpoint_aliases,
             zero_pad_row_suffixes=zero_pad_row_suffixes,
+            checkpoint_key_for_load=checkpoint_key_for_load,
         )
         # Initialized before the tie snapshot below, which compares checkpoint
         # tensors under this lock. Initializing it afterwards made the comparison
@@ -208,6 +210,7 @@ class CheckpointSource:
         target_model: Optional[nn.Module] = None,
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
+        checkpoint_key_for_load: Optional[Callable[[str], str]] = None,
     ) -> Optional["CheckpointSource"]:
         """Open a local checkpoint directory as a source; ``None`` when there is no directory."""
 
@@ -223,6 +226,7 @@ class CheckpointSource:
                 target_model=target_model,
                 checkpoint_aliases=checkpoint_aliases,
                 zero_pad_row_suffixes=zero_pad_row_suffixes,
+                checkpoint_key_for_load=checkpoint_key_for_load,
             )
         except Exception as exc:
             # Every caller treats `None` as a hard failure ("can't open model

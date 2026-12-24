@@ -4343,7 +4343,7 @@
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.kv_a_layernorm:!", "self_attn.kv_b_proj:!", "self_attn.softmax_scaling:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.q_input_norm:!", "self_attn.indexer.softmax_scaling:!", "self_attn.indexer.weights_proj:!", "self_attn.indexer.wk:!", "self_attn.kv_a_proj_with_mqa:!", "self_attn.q", "self_attn.indexer.wq_b:!"],
+        ["self_attn.kv_a_layernorm:!", "self_attn.kv_b_proj:!", "self_attn.softmax_scaling:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.q_input_norm:!", "self_attn.indexer.softmax_scaling:!", "self_attn.indexer.weights_proj:!", "self_attn.indexer.k:!", "self_attn.kv_a_proj_with_mqa:!", "self_attn.q", "self_attn.indexer.q:!"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.router:!"],

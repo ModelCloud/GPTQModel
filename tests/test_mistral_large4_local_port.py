@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from pathlib import Path
 
 import pytest
 import torch
@@ -138,66 +139,6 @@ def l2_parity_values(**overrides):
     return values
 
 
-def released_values():
-    layers = 72
-    kv_sources = list(range(layers))
-    for reader in range(39, layers, 4):
-        kv_sources[reader] = 35
-    indexer_types = ["full"] * layers
-    for first in range(17, 71, 4):
-        indexer_types[first] = indexer_types[first + 1] = "shared"
-    return tiny_values(
-        text_config=tiny_text_config(
-            vocab_size=204800,
-            hidden_size=6144,
-            intermediate_size=24576,
-            moe_intermediate_size=6144,
-            num_hidden_layers=layers,
-            num_attention_heads=64,
-            num_key_value_heads=64,
-            head_dim=64,
-            qk_head_dim=128,
-            qk_nope_head_dim=64,
-            qk_rope_head_dim=64,
-            kv_lora_rank=512,
-            v_head_dim=128,
-            index_n_heads=32,
-            index_head_dim=128,
-            index_topk=2048,
-            n_routed_experts=128,
-            num_experts_per_tok=4,
-            n_shared_experts=1,
-            first_k_dense_replace=1,
-            no_rope_layers=[int((layer + 1) % 4 != 0) for layer in range(layers)],
-            kv_source_layers=kv_sources,
-            indexer_types=indexer_types,
-            mlp_layer_types=["dense"] + ["sparse"] * (layers - 1),
-            layer_types=["indexed_attention"] * layers,
-            max_position_embeddings=1048576,
-            pad_token_id=None,
-            final_logit_softcapping=30.0,
-            rope_parameters={
-                "rope_type": "yarn",
-                "rope_theta": 10000.0,
-                "factor": 2048.0,
-                "original_max_position_embeddings": 512,
-                "beta_fast": 32.0,
-                "beta_slow": 1.0,
-                "attention_factor": 1.0,
-            },
-        ),
-        vision_config={
-            "hidden_size": 2048,
-            "intermediate_size": 6144,
-            "num_hidden_layers": 30,
-            "num_attention_heads": 16,
-            "patch_size": 14,
-            "image_size": 1540,
-            "hidden_act": "silu",
-        },
-    )
-
-
 def tiny_tokenizer():
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
@@ -273,7 +214,9 @@ def load_reference_pair(root, seed=42, values=None, mutate=mutate_controls):
 
 
 def test_released_config_normalization_validation_and_round_trip():
-    config = MistralLarge4Config(**released_values())
+    config = MistralLarge4Config.from_pretrained(
+        Path(__file__).with_name("fixtures") / "ports/mistral_large4/released_config.json"
+    )
     text = config.text_config
     assert config.model_type == "mistral_large4"
     assert text.vocab == 204800
@@ -301,7 +244,9 @@ def test_released_config_normalization_validation_and_round_trip():
     with pytest.raises(ValueError, match="earlier layer"):
         MistralLarge4Config(**tiny_values(text_config=tiny_text_config(kv_source_layers=[0, 2, 1, 3])))
     with pytest.raises(ValueError, match="owns its cache"):
-        MistralLarge4Config(**tiny_values(text_config=tiny_text_config(kv_source_layers=[0, 0, 1, 3])))
+        MistralLarge4Config(**tiny_values(text_config=tiny_text_config(kv_source_layers=[0, 0, 1, 3], no_rope_layers=[1, 1, 1, 1])))
+    with pytest.raises(ValueError, match="same RoPE mode"):
+        MistralLarge4Config(**tiny_values(text_config=tiny_text_config(kv_source_layers=[0, 0, 2, 3])))
     with pytest.raises(ValueError, match="no preceding full indexer"):
         MistralLarge4Config(
             **tiny_values(
@@ -407,6 +352,45 @@ def test_tiny_text_parity_cache_and_decode(tmp_path):
         )
     torch.testing.assert_close(actual_next.logits, expected_next.logits, atol=1e-5, rtol=1e-5)
     assert actual_next.cache.get_seq_length() == 7
+
+
+def test_shared_kv_readers_use_configured_producers():
+    model = tiny_model(text_config=tiny_text_config(
+        no_rope_layers=[1, 1, 1, 1],
+        kv_source_layers=[0, 1, 0, 1],
+    ))
+    layers = model.model.language_model.layers
+    produced = {}
+    consumed = {}
+
+    def capture_output(layer_idx):
+        def capture(_module, _args, output):
+            produced[layer_idx] = output
+        return capture
+
+    def capture_input(layer_idx):
+        def capture(_module, args):
+            consumed[layer_idx] = args[0]
+        return capture
+
+    for layer_idx in (0, 1):
+        layers[layer_idx].self_attn.kv_a_layernorm.register_forward_hook(
+            capture_output(layer_idx)
+        )
+    for layer_idx in (2, 3):
+        layers[layer_idx].self_attn.kv_b_proj.register_forward_pre_hook(
+            capture_input(layer_idx)
+        )
+
+    ids = torch.tensor([[1, 7, 12, 3]])
+    with torch.inference_mode():
+        baseline = model(ids, use_cache=False)
+        assert not torch.equal(produced[0], produced[1])
+        torch.testing.assert_close(consumed[2].squeeze(1), produced[0], atol=0, rtol=0)
+        torch.testing.assert_close(consumed[3].squeeze(1), produced[1], atol=0, rtol=0)
+        prefix = model(ids[:, :-1], use_cache=True)
+        decoded = model(ids[:, -1:], cache=prefix.cache, use_cache=True)
+    torch.testing.assert_close(decoded.logits, baseline.logits[:, -1:], atol=1e-5, rtol=1e-5)
 
 
 def test_l2_nine_layer_schedule_padding_packed_chunked_and_positions(tmp_path):
@@ -832,7 +816,7 @@ def test_processor_placeholders_and_reference_image_processor(tmp_path):
 def test_released_checkpoint_round_trip_and_ignored_draft_branch(tmp_path):
     _, model, source = load_reference_pair(tmp_path)
     saved = tmp_path / "saved"
-    model.save_pretrained(saved)
+    model.save_pretrained(saved, save_original_format=True)
 
     source_tensors = load_file(source / "model.safetensors")
     saved_tensors = load_file(saved / "model.safetensors")
@@ -869,6 +853,17 @@ def test_released_checkpoint_round_trip_and_ignored_draft_branch(tmp_path):
             atol=1e-5,
             rtol=1e-5,
         )
+
+    canonical = tmp_path / "canonical"
+    model.save_pretrained(canonical)
+    canonical_tensors = load_file(canonical / "model.safetensors")
+    assert set(canonical_tensors) == set(model.state_dict())
+    canonical_reload, info = MistralLarge4QModel.loader.from_pretrained(
+        canonical, output_loading_info=True, attn_implementation="eager",
+    )
+    assert not any(info.values()), info
+    for name, value in canonical_reload.state_dict().items():
+        torch.testing.assert_close(value, canonical_tensors[name], atol=0, rtol=0)
 
     dirty = dict(source_tensors)
     dirty["mtp_dspark.foo.weight"] = torch.zeros(1, 1)
@@ -1081,7 +1076,7 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path, monkeypatch):
         event for event in replay_events if event["layer"] in (2, 3)
     ]
     assert shared_kv_events
-    assert all("nope" in event["shared_keys"] for event in shared_kv_events)
+    assert all("1" in event["shared_keys"] for event in shared_kv_events)
     shared_indexer_events = [
         event for event in replay_events if event["layer"] in (1, 3)
     ]
@@ -1151,7 +1146,7 @@ def test_gptq_quantization_save_reload_and_exclusions(tmp_path, monkeypatch):
         "model.language_model.token_embedding.weight",
         "model.language_model.layers.0.self_attn.kv_a_layernorm.weight",
         "model.language_model.layers.0.self_attn.softmax_scaling.scale",
-        "model.language_model.layers.0.self_attn.indexer.wk.weight",
+        "model.language_model.layers.0.self_attn.indexer.k.weight",
         "model.language_model.layers.1.self_attn.kv_a_proj_with_mqa.weight",
         "model.language_model.layers.1.self_attn.kv_b_proj.weight",
         "model.language_model.layers.1.mlp.router.weight",
@@ -1321,19 +1316,20 @@ def test_tiny_gptq_cuda_quantization_reload_forward_and_generate(tmp_path):
 
 
 def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp_path):
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.models import base as base_module
     from gptqmodel.models.definitions.mistral_large4 import MistralLarge4QModel
     from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.quantization import QuantizeConfig
     from gptqmodel.weight_loader.source import CheckpointSource
-    from gptqmodel_torch.checkpoint import CheckpointIndex
-    from gptqmodel_torch.fp8_checkpoint import dequantize_qscale_fp8_index
 
     text = tiny_text_config(
         vocab_size=32,
         hidden_size=256,
         intermediate_size=64,
         moe_intermediate_size=16,
-        num_hidden_layers=1,
+        num_hidden_layers=2,
         num_attention_heads=4,
         num_key_value_heads=4,
         head_dim=32,
@@ -1348,10 +1344,10 @@ def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp
         num_experts_per_tok=2,
         n_shared_experts=1,
         first_k_dense_replace=1,
-        no_rope_layers=[1],
-        kv_source_layers=[0],
-        indexer_types=["full"],
-        mlp_layer_types=["dense"],
+        no_rope_layers=[1, 0],
+        kv_source_layers=[0, 1],
+        indexer_types=["full", "shared"],
+        mlp_layer_types=["dense", "sparse"],
         max_position_embeddings=128,
     )
     config_values = tiny_values(
@@ -1388,36 +1384,8 @@ def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp
         metadata={"format": "pt"},
     )
 
-    source_index = CheckpointIndex([str(source / "model.safetensors")])
-    dequantized_index = dequantize_qscale_fp8_index(
-        source_index,
-        {"layers.0.attention.wq.weight"},
-        (128, 128),
-    )
-    assert set(dequantized_index.refs) == {"layers.0.attention.wq.weight"}
     expanded = scales.repeat_interleave(128, dim=0).repeat_interleave(128, dim=1)
     expected = (weight.float() * expanded).to(torch.bfloat16)
-    torch.testing.assert_close(
-        dequantized_index.refs["layers.0.attention.wq.weight"].load(),
-        expected,
-        atol=0,
-        rtol=0,
-    )
-    for row_block in range(2):
-        for col_block in range(2):
-            block = expected[
-                row_block * 128 : (row_block + 1) * 128,
-                col_block * 128 : (col_block + 1) * 128,
-            ]
-            torch.testing.assert_close(
-                block,
-                (weight.float() * scales[row_block, col_block])[
-                    row_block * 128 : (row_block + 1) * 128,
-                    col_block * 128 : (col_block + 1) * 128,
-                ].to(torch.bfloat16),
-                atol=0,
-                rtol=0,
-            )
 
     checkpoint = CheckpointSource.from_checkpoint(
         model_local_path=str(source),
@@ -1480,7 +1448,7 @@ def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp
     with torch.inference_mode():
         baseline = dense(ids, use_cache=False).logits
     destination = tmp_path / "dense_saved"
-    dense.save_pretrained(destination)
+    dense.save_pretrained(destination, save_original_format=True)
     saved = load_file(destination / "model.safetensors")
     assert "layers.0.attention.wq.weight" in saved
     assert "layers.0.attention.wq.qscale_weight" not in saved
@@ -1503,4 +1471,121 @@ def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp
             baseline,
             atol=0,
             rtol=0,
+        )
+
+
+    fp8_source = tmp_path / "fp8_release"
+    tiny_processor().save_pretrained(fp8_source)
+    saved["layers.0.attention.wq.weight"] = weight
+    indexer_name = "layers.0.attention.indexer.wq_b.weight"
+    indexer_weight = saved[indexer_name].to(torch.float8_e4m3fn)
+    indexer_scale = torch.tensor([[0.75, 1.25]])
+    saved[indexer_name] = indexer_weight
+    expert_name = "layers.1.experts.2.w1.weight"
+    expert_weight = saved[expert_name].to(torch.float8_e4m3fn)
+    expert_scale = torch.tensor([[1.5, 0.5]])
+    saved[expert_name] = expert_weight
+    weight_file = "consolidated-00001-of-00002.safetensors"
+    scale_file = "consolidated-00002-of-00002.safetensors"
+    scale_name = "layers.0.attention.wq.qscale_weight"
+    save_file(saved, fp8_source / weight_file, metadata={"format": "pt"})
+    scale_tensors = {
+        scale_name: scales,
+        "layers.0.attention.indexer.wq_b.qscale_weight": indexer_scale,
+        "layers.1.experts.2.w1.qscale_weight": expert_scale,
+    }
+    save_file(scale_tensors, fp8_source / scale_file, metadata={"format": "pt"})
+    weight_map = dict.fromkeys(saved, weight_file)
+    weight_map.update(dict.fromkeys(scale_tensors, scale_file))
+    (fp8_source / "consolidated.safetensors.index.json").write_text(
+        json.dumps({"weight_map": weight_map})
+    )
+    fp8_config = dense_config.to_dict()
+    fp8_config["quantization_config"] = config_values["quantization_config"]
+    fp8_config["transformers_weights"] = "consolidated.safetensors.index.json"
+    (fp8_source / "config.json").write_text(json.dumps(fp8_config))
+
+    loaded = GPTQModel.load(
+        str(fp8_source), backend=BACKEND.TORCH, device="cpu",
+        dtype=torch.bfloat16, attn_implementation="eager",
+    )
+    projection = loaded.model.model.language_model.layers[0].self_attn.q
+    assert isinstance(projection, TorchFP8Linear)
+    torch.testing.assert_close(
+        projection.dequantize_weight(device="cpu", dtype=torch.float32).T,
+        expected.float(),
+        atol=0,
+        rtol=0,
+    )
+
+
+    layer = loaded.model.model.language_model.layers[0]
+    assert isinstance(layer.self_attn.indexer.q, TorchFP8Linear)
+    assert isinstance(layer.self_attn.indexer.k, torch.nn.Linear)
+    assert isinstance(layer.mlp.gate, torch.nn.Linear)
+    expected_indexer = indexer_weight.float() * indexer_scale.repeat_interleave(128, dim=1)
+    torch.testing.assert_close(
+        layer.self_attn.indexer.q.dequantize_weight(device="cpu", dtype=torch.float32).T,
+        expected_indexer, atol=0, rtol=0,
+    )
+
+    loaded_experts = loaded.model.model.language_model.layers[1].mlp.experts
+    expected_expert = expert_weight.float() * expert_scale.repeat_interleave(128, dim=1)
+    assert isinstance(loaded_experts[2].gate, TorchFP8Linear)
+    assert isinstance(loaded_experts[2].up, torch.nn.Linear)
+    torch.testing.assert_close(
+        loaded_experts[2].gate.dequantize_weight(device="cpu", dtype=torch.float32).T,
+        expected_expert, atol=0, rtol=0,
+    )
+
+    dense = dense.to(torch.bfloat16)
+    dense.model.language_model.layers[0].self_attn.indexer.weights_proj.float()
+    dense.model.language_model.layers[1].mlp.router.float()
+    with torch.no_grad():
+        dense.model.language_model.layers[0].self_attn.indexer.q.weight.copy_(expected_indexer)
+        expert_bank = dense.model.language_model.layers[1].mlp.experts.gate_up_proj
+        expert_bank[2, :expert_weight.shape[0]].copy_(expected_expert)
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            loaded.model(ids, use_cache=False).logits,
+            dense(ids, use_cache=False).logits,
+            atol=0.008, rtol=0.008,
+        )
+        assert loaded.model(ids, use_cache=False).image_hidden_states is None
+        image = torch.randn(1, 3, 8, 16, dtype=torch.bfloat16)
+        actual_features = loaded.model.get_image_features(image).pooler_output
+        expected_features = dense.get_image_features(image).pooler_output
+        assert len(actual_features) == len(expected_features) == 1
+        torch.testing.assert_close(actual_features[0], expected_features[0], atol=0, rtol=0)
+
+
+    source_model = GPTQModel.load(
+        str(fp8_source),
+        quantize_config=QuantizeConfig(
+            bits=4, group_size=16, desc_act=False, offload_to_disk=False, device="cpu",
+            offload_to_disk_path=str(tmp_path / "offload"),
+        ),
+        backend=BACKEND.TORCH, dtype=torch.bfloat16, attn_implementation="eager",
+    )
+    assert source_model.checkpoint_source is not None
+    source_model.quantize(
+        CalibrationConfig(dataset=[{"input_ids": ids}], batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    assert isinstance(source_model.model.model.language_model.layers[0].self_attn.q, TorchLinear)
+    with torch.inference_mode():
+        assert torch.isfinite(source_model.model(ids, use_cache=False).logits).all()
+
+    output_dir = tmp_path / "requantized"
+    source_model.save(str(output_dir))
+    reopened = GPTQModel.load(
+        str(output_dir), backend=BACKEND.TORCH, device="cpu",
+        dtype=torch.bfloat16, attn_implementation="eager",
+    )
+    assert isinstance(reopened.model.model.language_model.layers[0].self_attn.q, TorchLinear)
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            reopened.model(ids, use_cache=False).logits,
+            source_model.model(ids, use_cache=False).logits,
+            atol=0, rtol=0,
         )

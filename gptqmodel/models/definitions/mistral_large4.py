@@ -19,6 +19,8 @@ class MistralLarge4QModel(BaseQModel):
         processor_class="gptqmodel.models.ports.mistral_large4.MistralLarge4Processor",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
     )
+    checkpoint_basenames = ("consolidated",)
+    fp8_modules_from_checkpoint = True
     require_load_processor = True
     defuser_generic_experts = True
     conversation_calibration = True
@@ -58,12 +60,12 @@ class MistralLarge4QModel(BaseQModel):
                 "indexer.q_input_norm:!:nosrc",
                 "indexer.softmax_scaling:!:nosrc",
                 "indexer.weights_proj:!:nosrc",
-                "indexer.wk:!:nosrc",
+                "indexer.k:!:nosrc",
                 # KV-A and KV-B are deliberately preserved in source precision.
                 "kv_a_proj_with_mqa:!:nosrc",
                 # Q and out are quantized; KV-B is not, so out is subset 1.
                 "q:0:q:nosrc",
-                "indexer.wq_b:!:nosrc",
+                "indexer.q:!:nosrc",
                 "out:1:o:nosrc",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!:nosrc",),
@@ -89,6 +91,14 @@ class MistralLarge4QModel(BaseQModel):
             },
         },
     ]
+
+    @staticmethod
+    def checkpoint_key_for_load(name):
+        from ..ports.mistral_large4.checkpoint import checkpoint_key_for_load
+
+        return checkpoint_key_for_load(name)
+
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
 
     def awq_fold_declarations(self, layer):
         return ()

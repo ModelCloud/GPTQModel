@@ -178,6 +178,9 @@ class MistralLarge4TextConfig(ModelingConfig):
                     f"Layer {layer_idx} must share KV with an earlier layer that owns its cache, got {source}."
                 )
 
+            if self.no_rope_layers[layer_idx] != self.no_rope_layers[source]:
+                raise ValueError(f"Layer {layer_idx} and its KV producer {source} must use the same RoPE mode.")
+
         if self.indexer_types is None:
             pattern = kwargs.get("index_topk_pattern")
             if pattern is not None:

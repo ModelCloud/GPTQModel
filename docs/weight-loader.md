@@ -437,6 +437,34 @@ through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
 maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
 See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
 
+### Mistral Large 4 block-FP8
+
+The Mistral Large 4 release uses a consolidated shard index and stores
+E4M3 projections with sibling `qscale_weight` block multipliers. The release
+includes packed indexer queries, which the GPTQ calibration plan excludes
+from requantization. Vision attention uses the release's interleaved Q/K row
+layout for both the public loader and lazy materialization.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Select the checkpoint | Probe GPT-QModel and legacy GPTQ basenames | Also accept the Mistral consolidated basename |
+| Choose FP8 owners | Reuse the GPTQ module plan | Read packed projection dtypes from the selected shard headers |
+| Resolve scales | Require the runtime `weight_scale_inv` name | Map released `qscale_weight` to the runtime multiplier buffer |
+| Feed GPTQ calibration | Search conversion aliases for each source tensor | Index released tensor names once, then read each packed projection and its scale on demand |
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load"] --> B["Resolve the safetensors file or consolidated index"]
+    B --> C{"Target quantization config supplied?"}
+    C -->|Yes| D["CheckpointSource indexes released names and reads a projection on demand"]
+    D --> E["Decode the module for calibration and packing"]
+    C -->|No| F["_select_export_shell_modules reads the FP8 projection headers"]
+    F --> G["Map released paths to runtime linears and multiplier buffers"]
+    G --> H{"Required FP8 payloads present?"}
+    H -->|Yes| I["Load packed weights and scales"]
+    H -->|No| J["Raise a checkpoint error"]
+```
+
 ## Canonical names after native checkpoint conversion
 
 Native model loads match the instantiated parameter tree after the framework's

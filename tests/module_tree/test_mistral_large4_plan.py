@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from gptqmodel.models.ports.mistral_large4 import (
     MistralLarge4Config,
     MistralLarge4ForConditionalGeneration,
 )
+from gptqmodel.models.ports.runtime.checkpoint_io import revert_weight_conversion
 from tests.test_mistral_large4_local_port import tiny_values
 
 
@@ -77,6 +79,12 @@ def test_released_meta_model_is_fully_owned_by_the_module_plan():
         model = MistralLarge4ForConditionalGeneration(config)
     plan = _assert_layer_ownership(model, config.text_config)
     assert plan.specs
+    # Names in the pinned publisher index, excluding qscale companions and MTP.
+    released_keys = revert_weight_conversion(model, model.state_dict())
+    assert len(released_keys) == 28857
+    assert sha256("\n".join(sorted(released_keys)).encode()).hexdigest() == (
+        "a98bbd7313da5d56e1ca801d26ddd01d5ed31b8b0ee81be9964a5b7b2dcd5c60"
+    )
     assert MODEL_MAP["mistral_large4"] is MistralLarge4QModel
     assert MistralLarge4QModel.fusable is None
     assert MistralLarge4QModel.pre_lm_head_norm_module == "model.language_model.norm"
@@ -89,6 +97,10 @@ def test_tiny_shared_layers_keep_only_their_own_state_and_quantize_selected_modu
     with torch.device("meta"):
         model = MistralLarge4ForConditionalGeneration(config)
     _assert_layer_ownership(model, config.text_config)
+    text_query = model.model.language_model.layers[0].self_attn.q
+    vision_query = model.model.vision_tower.layers[0].self_attn.q
+    assert (text_query.node_name, text_query.node_path) == ("q", ".text.layer.0.attention.q")
+    assert (vision_query.node_name, vision_query.node_path) == ("q", ".vision.layer.0.attention.q")
     declared = {
         name
         for block in MistralLarge4QModel.simple_layer_modules(
