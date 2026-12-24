@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from gptqmodel.models._const import SUPPORTS_MODULE_TYPES
@@ -98,7 +99,8 @@ def test_phi3small_awq_policy_is_limited_to_norm_inputs():
         assert folds[0].boundary == ("self_attn.fused_qkv" if layer_index == 0 else "self_attn")
 
 
-def test_phi3small_neutral_norm_folds_preserve_full_model_output():
+@pytest.mark.parametrize("layer_index", [0, 1])
+def test_phi3small_neutral_norm_folds_preserve_full_model_output(layer_index):
     torch.manual_seed(19)
     config = _config()
     model = Phi3SmallForCausalLM(config).eval()
@@ -107,7 +109,8 @@ def test_phi3small_neutral_norm_folds_preserve_full_model_output():
     with torch.inference_mode():
         reference = model(ids, use_cache=False).logits.clone()
 
-    layer = model.model.layers[0]
+    layer = model.model.layers[layer_index]
+    assert layer.self_attn.is_dense is (layer_index == 1)
     features = {}
     handles = []
 

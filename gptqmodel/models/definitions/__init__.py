@@ -37,6 +37,7 @@ from .exaone4 import Exaone4QModel, Exaone4_5QModel
 from .ernie4_5 import Ernie4_5QModel
 from .ernie4_5_moe import Ernie4_5_MoeQModel
 from .ernie4_5_vl_moe import Ernie4_5_VLMoeQModel
+from .ernie5_5 import Ernie5_5QModel
 from .gemma2 import Gemma2QModel
 from .gemma3 import Gemma3QModel
 from .gemma3n import Gemma3nForConditionalGenerationGPTQ, Gemma3nTextQModel
@@ -132,6 +133,7 @@ from .solar_open import SolarOpenQModel
 from .solar_open2 import SolarOpen2QModel
 from .spark2_5 import Spark2_5QModel
 from .starcoder2 import Starcoder2QModel
+from .step3p5 import Step3p5QModel
 from .telechat2 import TeleChat2QModel
 from .unlimited_ocr import UnlimitedOCRQModel
 from .xing4_0 import Xing4_0QModel
@@ -154,6 +156,7 @@ from .llava_qwen2 import LlavaQwen2QModel
 from .nemotron_h import NemotronHQModel
 from .qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from .mistral3 import Mistral3GPTQ
+from .mistral_large4 import MistralLarge4QModel
 from .afmoe import AfMoeQModel
 from .agnes import AgnesQModel
 from .glm4v import Glm4vGPTQ

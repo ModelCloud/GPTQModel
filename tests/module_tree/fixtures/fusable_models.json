@@ -432,6 +432,10 @@
       "definition": "DeepSeekV41FlashQModel",
       "reason": "The published FP8 and FP4 weights use dedicated projection modules."
     },
+    "ernie5_5_moe": {
+      "definition": "Ernie5_5QModel",
+      "reason": "Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor."
+    },
     "deepseek_vl": {
       "definition": "DeepSeekVLQModel",
       "profiles": {
@@ -3054,6 +3058,10 @@
         "qkv"
       ]
     },
+    "mistral_large4": {
+      "definition": "MistralLarge4QModel",
+      "reason": "Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified."
+    },
     "mixtral": {
       "definition": "MixtralQModel",
       "loader": "AutoModelForCausalLM",
@@ -5210,6 +5218,10 @@
         "qkv"
       ]
     },
+    "step3p5": {
+      "definition": "Step3p5QModel",
+      "reason": "Package-owned Step-3.5-Flash hybrid attention/MoE decoder; fusion executor has not been qualified."
+    },
     "telechat": {
       "definition": "TeleChat2QModel",
       "reason": "Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified."
@@ -5425,6 +5437,10 @@
     "gigachat3_5": {
       "definition": "GigaChat35QModel",
       "reason": "Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
+    },
+    "gigachat4": {
+      "definition": "GigaChat4QModel",
+      "reason": "Hybrid MLA/DSA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
     },
     "hy_v4": {
       "definition": "HYV4QModel",

@@ -328,6 +328,7 @@ def test_native_floatx_source_configuration_injects_decoder_and_preserves_lazy_w
 
     assert source_format == "nvfp4"
     assert qcfg.offload_to_disk is True
+    assert qcfg.offload_to_disk_path is not None
     assert qcfg._native_floatx_forward_plan["source_format"] == "nvfp4"
     assert qcfg._native_floatx_forward_plan["bf16_validated"] == (model_dtype is torch.bfloat16)
     decoder = next(item for item in qcfg.preprocessors if isinstance(item, AutoModuleDecoderConfig))

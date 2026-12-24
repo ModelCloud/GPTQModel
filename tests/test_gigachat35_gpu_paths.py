@@ -12,7 +12,11 @@ from gptqmodel.nn_modules.qlinear import AWQuantLinear, BaseQuantLinear, Packabl
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 from gptqmodel.utils.p2p import P2PConfig, configure_p2p
 from gptqmodel.weight_loader import Placement
-from tests.test_gigachat35_local_port import tiny_model, write_tokenizer
+from tests.test_gigachat35_local_port import (
+    expected_quantized_modules,
+    tiny_model,
+    write_tokenizer,
+)
 
 
 pytestmark = [
@@ -196,10 +200,16 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("method", ["GPTQ", "AWQ"])
-def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, method):
+@pytest.mark.parametrize("q_lora_rank", [32, None], ids=["latent_q", "direct_q"])
+def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, method, q_lora_rank):
+    from safetensors.torch import load_file
+
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+
     source_dir = tmp_path / "source"
     source = tiny_model(
-        q_lora_rank=32,
+        q_lora_rank=q_lora_rank,
         kv_lora_rank=32,
         linear_num_key_heads=4,
         linear_num_value_heads=4,
@@ -213,7 +223,19 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
     source.save_pretrained(source_dir)
     write_tokenizer(source_dir)
     ids = _ids()
-    samples = [{"input_ids": ids, "attention_mask": torch.ones_like(ids)}]
+    generator = torch.Generator().manual_seed(27)
+    calibration_rows = torch.randint(4, source.config.vocab, (4, 1, 16), generator=generator)
+    samples = [
+        {"input_ids": row, "attention_mask": torch.ones_like(row)}
+        for row in calibration_rows
+    ]
+    with torch.inference_mode():
+        dense_logits = source(ids, use_cache=False).logits
+        dense_tokens = source.generate(ids, max_new_tokens=4, do_sample=False, eos_token_id=None)
+    assert torch.isfinite(dense_logits).all()
+    assert dense_tokens.shape == (1, ids.shape[1] + 4)
+    expected = expected_quantized_modules(source.config)
+    assert len(expected) == (62 if q_lora_rank is None else 64)
 
     calls = []
     for cls in (PackableQuantLinear, AWQuantLinear):
@@ -226,28 +248,87 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
 
         monkeypatch.setattr(cls, "pack_gpu", wrapped)
 
-    config_cls = GPTQConfig if method == "GPTQ" else AWQConfig
-    config = config_cls(
-        bits=4,
-        group_size=16,
-        device=_family(),
-        pack_impl="auto",
-        offload_to_disk_path=str(tmp_path / "offload"),
-    )
+    config_kwargs = {
+        "bits": 4,
+        "group_size": 16,
+        "device": _family(),
+        "pack_impl": "auto",
+        "offload_to_disk_path": str(tmp_path / "offload"),
+    }
+    if method == "AWQ":
+        config_kwargs["fallback"] = None
+        config = AWQConfig(**config_kwargs)
+        packed_type = AwqTorchLinear
+    else:
+        config = GPTQConfig(**config_kwargs)
+        packed_type = TorchLinear
     wrapper = GPTQModel.load(
         str(source_dir), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16
     )
+    if method == "AWQ":
+        for layer in wrapper.model.model.layers:
+            assert wrapper.awq_fold_declarations(layer) == []
     wrapper.quantize(
         CalibrationConfig(dataset=samples, batch_size=1, min_length=1), backend=BACKEND.TORCH
     )
-    packed = [module for module in wrapper.model.modules() if isinstance(module, BaseQuantLinear)]
+    packed = {
+        name: module
+        for name, module in wrapper.model.named_modules()
+        if isinstance(module, BaseQuantLinear)
+    }
+    assert set(packed) == expected
+    assert len(packed) == len(expected)
+    assert all(type(module) is packed_type for module in packed.values())
     assert len(calls) == len(packed)
+    wrapper_device = next(wrapper.model.parameters()).device
+    wrapper_ids = ids.to(wrapper_device)
+    with torch.inference_mode():
+        logits = wrapper.model(wrapper_ids, use_cache=False).logits
+        tokens = wrapper.model.generate(
+            wrapper_ids, max_new_tokens=4, do_sample=False, eos_token_id=None
+        )
+    assert torch.isfinite(logits).all()
+    assert tokens.shape == dense_tokens.shape
+    assert tokens.min() >= 0 and tokens.max() < source.config.vocab
     saved = tmp_path / f"saved-{method}"
     wrapper.save(str(saved))
+    payloads = list(saved.glob("*.safetensors"))
+    assert payloads
+    assert not list(saved.rglob("*.bin"))
+    assert not list(saved.rglob("*.pt"))
+    assert not list(saved.rglob("*.pth"))
+    saved_keys = set(load_file(str(payloads[0])))
+    assert {f"{name}.qweight" for name in expected} <= saved_keys
+    for dense_owner in (
+        "model.layers.0.input_layernorm.gate_up_projection",
+        "model.layers.0.self_attn.conv1d",
+        "model.layers.1.mlp.router",
+    ):
+        assert f"{dense_owner}.weight" in saved_keys
+        assert f"{dense_owner}.qweight" not in saved_keys
     reloaded = GPTQModel.load(
         str(saved), backend=BACKEND.AUTO, device="cuda:0", dtype=torch.float16,
         offload_dir=tmp_path / "load-quantized",
     )
+    reloaded_packed = {
+        name: module
+        for name, module in reloaded.model.named_modules()
+        if isinstance(module, BaseQuantLinear)
+    }
+    assert set(reloaded_packed) == expected
+    assert len(reloaded_packed) == len(expected)
+    if method == "GPTQ":
+        assert all(
+            type(module).__name__ in {"TorchLinear", "TritonV2Linear"}
+            for module in reloaded_packed.values()
+        )
+    else:
+        assert all(type(module) is AwqTorchLinear for module in reloaded_packed.values())
     with torch.no_grad():
         logits = reloaded.model(ids.to("cuda:0"), use_cache=False).logits
+        tokens = reloaded.model.generate(
+            ids.to("cuda:0"), max_new_tokens=4, do_sample=False, eos_token_id=None
+        )
     assert torch.isfinite(logits).all()
+    assert tokens.shape == dense_tokens.shape
+    assert tokens.min() >= 0 and tokens.max() < source.config.vocab

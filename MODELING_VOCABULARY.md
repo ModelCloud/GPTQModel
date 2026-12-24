@@ -332,6 +332,7 @@ forward path use the canonical leaf.
 | Cross-attention container | `cross_attn` | Includes encoder-decoder attention. `encoder_attn` is an external spelling only. |
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
+| Gated DeltaNet combined projections | `in_proj_qkvz`, `in_proj_ba` | Each key-head group stores query, key, value and output gate rows in `in_proj_qkvz`. The matching `in_proj_ba` group stores update-rate and decay input rows. |
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
 | Attention context norm | `o_norm` | Normalize the context produced by attention before its output projection. |
@@ -433,6 +434,9 @@ name before matching the receiving tensor.
 
 Alias matching belongs in the checkpoint loader. Modeling code must not try
 several spellings or inspect whether a module exists.
+
+GigaChat 4's attention indexer registers `indexer.q` and `indexer.k`. Its
+released `indexer.wq_b` and `indexer.wk` spellings resolve at checkpoint ingress.
 
 ### Known runtime deviations
 
@@ -584,8 +588,12 @@ external spelling.
 | `sliding_attention` | Geometry specific to sliding-window attention. `sliding_window` counts tokens in the window. |
 | `block_sparse_attention` | Phi-3-small visibility pattern. `blocksparse_block_size` counts tokens per block, `blocksparse_num_local_blocks` counts nearby causal blocks including the current one, and `blocksparse_vert_stride` is the period in key blocks. `blocksparse_homo_head_pattern` selects a shared phase across heads. |
 | `short_mscale`, `long_mscale` | LongRoPE multipliers for both cosine and sine tables within and beyond the original context limit, respectively. |
+| `softmax_scaling` | Per-head query scaling applied before attention or indexer scoring. The module owns `scale` and `bias` of shape `(heads,)`; each query head is multiplied by `scale[h] * log(position + 1) + bias[h]`. `head_dim_first` selects the tensor layout. |
 | `latent_projection` | MLA geometry. Use `rotary_dim`, `content_dim`, `value_dim`, `key_value_rank`, and `query_rank` for the shared projection config. A resolved `query_rank=None` selects a direct query projection. |
 | `indexer`, `candidate_selection` | An auxiliary operator that selects attention positions or groups, and the DeepSeek V4.1 policy for reusing selected blocks. |
+| `wq_a`, `wq_b` | ERNIE low-rank query projection stages. `wq_a` maps hidden states to the query rank and `wq_b` expands the normalized latent query to per-head channels. |
+| `wkv`, `wkv_a`, `wkv_b` | ERNIE shared key/value projections. HCA uses one shared `wkv` projection. MLA uses `wkv_a` for the latent key/value and positional key channels and `wkv_b` for per-head latent key and value maps. |
+| `wo_a`, `wo_b` | ERNIE output projection stages. HCA uses `wo_a` to reduce each head group to its own rank, then mixes the gated groups with `wo_b`. MLA uses `wo_b` to project the gated head outputs back to the hidden width. |
 
 Register `self.q`, `self.k`, and `self.v` directly for split projections.
 Register `self.fused_qkv` for a fused projection and `self.out` for the attention
@@ -627,7 +635,9 @@ buffer, scaling, or phase plumbing.
   `(dim, theta)` rather than a config. Vision towers never restate it.
 - The config field is `rope_parameters`, keyed by layer type for the pattern
   shape and flat for the single shape, with `rope_type` and `rope_theta` in
-  each entry.
+  each entry. A pattern whose attention head width differs from the global
+  configuration can carry its own `head_dim`. Its partial rotation and scaling
+  use that width.
 
 ## Blocks, embeddings, and routing
 

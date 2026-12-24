@@ -77,4 +77,5 @@ def test_real_weight_owners_resolve_to_exact_module_plan():
             assert spec.quantize is (owner in declared)
             assert plan.find(owner + ".undeclared") is None
     assert Plamo3QModel.fusable is None
-    assert Plamo3QModel.awq_fold_declarations(wrapper, model.model.layers[0]) == []
+    for layer in model.model.layers:
+        assert Plamo3QModel.awq_fold_declarations(wrapper, layer) == []

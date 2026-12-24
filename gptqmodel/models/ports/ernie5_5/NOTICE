@@ -1,0 +1,25 @@
+ERNIE 5.5 Flash Preview support
+
+The configuration, modeling, cache, and checkpoint-adapter code in this port is
+independently implemented for GPT-QModel from the public release metadata and
+architecture descriptions at:
+
+https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/tree/32b76b6af10728554292bfc0f53e5dbb827109b4
+
+SHA-256 of the released model.safetensors.index.json:
+8016d3e1997f4183121b775d62fca89f67cb7d946cc3bb531cdfddbe76fdc857
+
+No upstream model implementation source is vendored here.
+
+GPT-QModel implementation and tests
+Copyright 2026 ModelCloud.ai
+Licensed under the Apache License, Version 2.0. See the repository LICENSE.
+
+Baidu identifies the ERNIE 5.5 Flash Preview weights as Copyright © 2026
+Baidu. Its model card limits the Apache License, Version 2.0 statement to
+the Preview weights. ERNIE 5.5 Flash Base has a separate license.
+https://huggingface.co/baidu/ERNIE-5.5-Flash-Preview/blob/32b76b6af10728554292bfc0f53e5dbb827109b4/README.md#license
+
+This port ships no Baidu weights, tokenizer assets or checkpoint Python.
+The Preview weight license does not establish redistribution rights for
+other checkpoint assets, including tokenizer files saved with a model.

@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **323 registered model types**: **75 qualified** and **248 not
+accounts for all **331 registered model types**: **75 qualified** and **256 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -241,6 +241,7 @@ layout alone does not authorize it.
 | `ergo` | `ErgoQModel` | Definition does not opt this model type into projection fusion. |
 | `ernie` | `ErnieDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `ernie4_5_moe_vl` | `Ernie4_5_VLMoeQModel` | Package-owned native ERNIE VL legacy alias; QKV executor admission has not been qualified for this alias. |
+| `ernie5_5_moe` | `Ernie5_5QModel` | Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor. |
 | `exaone` | `ExaOneQModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
 | `exaone4_5_text` | `Exaone4QModel` | Custom/remote implementation: no installed native config; executor has not been qualified. |
 | `exaone_moe` | `ExaoneMoeQModel` | Definition does not opt this model type into projection fusion. |
@@ -250,6 +251,7 @@ layout alone does not authorize it.
 | `fuyu` | `FuyuQModel` | Definition does not opt this model type into projection fusion. |
 | `gemma3n` | `Gemma3nForConditionalGenerationGPTQ` | Multimodal constructor needs optional timm/torchvision; text-only MLP is qualified separately. |
 | `gigachat3_5` | `GigaChat35QModel` | Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor. |
+| `gigachat4` | `GigaChat4QModel` | Hybrid MLA/DSA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor. |
 | `git` | `GitQModel` | Definition does not opt this model type into projection fusion. |
 | `glm` | `GlmQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `glm4` | `GlmQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
@@ -343,6 +345,7 @@ layout alone does not authorize it.
 | `minimax_m2` | `MiniMaxM2GPTQ` | Native Transformers 5 MiniMax-M2 attention/MoE; fusion executor has not been qualified. |
 | `minimax_m3_vl_text` | `MiniMaxM3VLTextQModel` | Definition does not opt this model type into projection fusion. |
 | `ministral` | `MinistralQModel` | Definition does not opt this model type into projection fusion. |
+| `mistral_large4` | `MistralLarge4QModel` | Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified. |
 | `mixtral` | `MixtralQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `mobilellm` | `MobileLLMQModel` | Package-owned MobileLLM shared embedding/repeated-decoder cache port; fusion executor has not been qualified. |
 | `modernbert-decoder` | `ModernBertDecoderQModel` | Definition does not opt this model type into projection fusion. |
@@ -414,6 +417,7 @@ layout alone does not authorize it.
 | `spark2_5` | `Spark2_5QModel` | Package-owned Spark2.5 packed-QKV/head-gated hybrid decoder; fusion executor has not been qualified. |
 | `stablelm_epoch` | `LlamaQModel` | Source-matched native Transformers 5 StableLM Epoch adapter; fusion executor has not been qualified. |
 | `starcoder2` | `Starcoder2QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
+| `step3p5` | `Step3p5QModel` | Package-owned Step-3.5-Flash hybrid attention/MoE decoder; fusion executor has not been qualified. |
 | `telechat` | `TeleChat2QModel` | Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified. |
 | `trocr` | `TrOCRQModel` | Definition does not opt this model type into projection fusion. |
 | `unlimited-ocr` | `UnlimitedOCRQModel` | Native Transformers 5 Unlimited-OCR conditional generation with SAM/vision encoder and dense or routed/shared MoE decoder; fusion executor has not been qualified. |

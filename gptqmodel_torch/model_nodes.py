@@ -31,6 +31,24 @@ def describe_text_model(model, *, backbone="model", vision_backbone=None):
         module.node_path = "." + ".".join((tower, *parts))
 
 
+def describe_multimodal_model(model, *, tower_paths):
+    """Assign logical paths to a composite model and its registered towers."""
+    for path, module in model.named_modules():
+        module.node_name = path.rsplit(".", 1)[-1] if path else "model"
+        parts = path.split(".") if path else []
+        for prefix, tower in tower_paths.items():
+            if path == prefix or path.startswith(prefix + "."):
+                suffix = path[len(prefix):].removeprefix(".")
+                parts = suffix.split(".") if suffix else []
+                if parts and parts[0] == "layers":
+                    parts[0] = "layer"
+                    if len(parts) > 2:
+                        parts[2] = _LOGICAL_ATTENTION_NAMES.get(parts[2], parts[2])
+                parts.insert(0, tower)
+                break
+        module.node_path = "." + ".".join(parts)
+
+
 def inherit_module_node(source, replacement):
     """Retain the logical identity of a slot when its module is replaced."""
     if replacement is not None and "node_path" in vars(source):

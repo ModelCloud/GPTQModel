@@ -97,3 +97,52 @@ def test_plan_rejects_undeclared_norm_and_attention_descendants():
         assert plan.find("input_layernorm.unknown") is None
         assert plan.find("self_attn.unknown") is None
         assert plan.find("mlp.router.unknown") is None
+
+
+def test_released_config_module_plan_covers_live_weights_and_excludes_mtp():
+    from pathlib import Path
+
+    from gptqmodel.models.ports.gigachat35 import GigaChat35Config, GigaChat35ForCausalLM
+    from tests.port_assets import read_port_json
+
+    fixtures = Path(__file__).resolve().parents[2] / "gptqmodel/models/ports/gigachat35/fixtures"
+    config = GigaChat35Config.from_dict(read_port_json(fixtures / "released_config.json"))
+    with torch.device("meta"):
+        model = GigaChat35ForCausalLM(config)
+    wrapper = GigaChat35QModel(model=model, quantized=False, quantize_config=None)
+    plan = wrapper.module_plan()
+    quantized = 0
+    for index, layer in enumerate(model.model.layers):
+        for key in layer.state_dict():
+            owner = key.rsplit(".", 1)[0] if key.endswith((".weight", ".bias")) else key
+            spec = plan.find(owner)
+            assert spec is not None, (index, key, owner)
+            assert not spec.capture_only, (index, key, owner)
+            if spec.quantize:
+                quantized += 1
+                continue
+            assert (
+                "gate_up_projection" in owner
+                or "gate_down_projection" in owner
+                or owner.endswith(
+                    (
+                        "input_layernorm",
+                        "post_attention_layernorm",
+                        "post_self_attn_layernorm",
+                        "post_feedforward_layernorm",
+                        "self_attn.q_a_layernorm",
+                        "self_attn.kv_a_layernorm",
+                        "self_attn.norm",
+                        "self_attn.conv1d",
+                        "self_attn.in_proj_ba",
+                        "self_attn.A_log",
+                        "self_attn.dt_bias",
+                        "mlp.router",
+                        "mlp.router.e_score_correction_bias",
+                    )
+                )
+            ), (index, owner)
+    assert quantized == 28656
+    assert wrapper.out_of_model_tensors == {
+        "prefixes": ["model.layers.40", "model.layers.41"]
+    }

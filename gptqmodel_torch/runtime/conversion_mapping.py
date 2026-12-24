@@ -153,7 +153,48 @@ _MODEL_TO_CONVERSION_PATTERN = {
 
 
 def _build_checkpoint_conversion_mapping():
+    step3p5_layer = r"(0|[1-9]|[1-3][0-9]|4[0-4])"
+
+    def step3p5_renaming(source_suffix, target_suffix):
+        return WeightRenaming(
+            source_patterns=rf"^model\.layers\.{step3p5_layer}\.{source_suffix}",
+            target_patterns=rf"model.layers.\1.{target_suffix}",
+        )
+
+    step3p5 = [WeightRenaming(r"^model\.embed_tokens\.", "model.token_embedding.")]
+    for source, target in (
+        ("q_proj", "q"),
+        ("k_proj", "k"),
+        ("v_proj", "v"),
+        ("o_proj", "out"),
+        ("g_proj", "gate"),
+    ):
+        step3p5.append(
+            step3p5_renaming(rf"self_attn\.{source}\.weight", f"self_attn.{target}.weight")
+        )
+    for source, target in (("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")):
+        step3p5.append(
+            step3p5_renaming(rf"mlp\.{source}\.weight", f"mlp.{target}.weight")
+        )
+    step3p5.extend(
+        [
+            step3p5_renaming(r"moe\.gate\.weight", "mlp.router.weight"),
+            step3p5_renaming(r"moe\.router_bias", "mlp.router_bias"),
+            step3p5_renaming(r"moe\.gate_proj\.weight", "mlp.experts.gate"),
+            step3p5_renaming(r"moe\.up_proj\.weight", "mlp.experts.up"),
+            step3p5_renaming(r"moe\.down_proj\.weight", "mlp.experts.down"),
+        ]
+    )
+    for source, target in (("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")):
+        step3p5.append(
+            step3p5_renaming(rf"share_expert\.{source}\.weight", f"mlp.shared_experts.{target}.weight")
+        )
+
     mapping = {
+        # Step-3.5-Flash. Backbone layers 0..44 map to canonical runtime names;
+        # MTP layers 45..47 keep their checkpoint names so the definition can
+        # preserve and report them as auxiliary out-of-model tensors.
+        "step3p5": step3p5,
         # Dory checkpoints store each decoder layer as an attention block followed by an mlp block
         "dory": [
             LayerPairCollapse(),
