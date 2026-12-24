@@ -1875,10 +1875,7 @@ def test_ernie55_gptq_full_roundtrip_forward_generate(ernie_checkpoint, tmp_path
     assert torch.equal(generated[:, : tokens.shape[1]], tokens)
 
 
-@pytest.mark.cuda
-def test_ernie55_cuda_gptq_forward_generate(ernie_checkpoint):
-    if not requires_nvidia_cuda():
-        pytest.skip("requires NVIDIA CUDA")
+def _exercise_tiny_gptq_accelerator(ernie_checkpoint):
     wrapped = GPTQModel.load(
         ernie_checkpoint,
         device="cuda:0",
@@ -1910,3 +1907,17 @@ def test_ernie55_cuda_gptq_forward_generate(ernie_checkpoint):
     assert generated.shape[0] == 1
     assert tokens.shape[1] < generated.shape[1] <= tokens.shape[1] + 2
     assert torch.equal(generated[:, : tokens.shape[1]], tokens)
+
+
+@pytest.mark.cuda
+def test_ernie55_cuda_gptq_forward_generate(ernie_checkpoint):
+    if not requires_nvidia_cuda():
+        pytest.skip("requires NVIDIA CUDA")
+    _exercise_tiny_gptq_accelerator(ernie_checkpoint)
+
+
+@pytest.mark.gpu
+def test_ernie55_rocm_gptq_forward_generate(ernie_checkpoint):
+    if not torch.cuda.is_available() or torch.version.hip is None:
+        pytest.skip("requires ROCm")
+    _exercise_tiny_gptq_accelerator(ernie_checkpoint)
