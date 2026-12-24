@@ -9,7 +9,7 @@ import pcre
 from ..inkling2_loop.conversion import CheckpointRename
 
 
-_VISION_LOAD = (
+_VISION_BLOCK_LOAD = (
     (".attn.in_proj_weight", ".self_attn.fused_qkv.weight"),
     (".attn.in_proj_bias", ".self_attn.fused_qkv.bias"),
     (".attn.out_proj.", ".self_attn.out."),
@@ -20,6 +20,18 @@ _VISION_LOAD = (
     (".mlp.c_fc.", ".mlp.up."),
     (".mlp.c_proj.", ".mlp.down."),
 )
+
+_VISION_LOAD = (
+    ("vision_model.transformer.resblocks.", "vision_model.layers."),
+    ("vision_model.conv1.", "vision_model.patch_embedding."),
+    ("vision_model.ln_pre.", "vision_model.patch_layernorm."),
+    ("vision_model.ln_post.", "vision_model.final_layernorm."),
+    ("vision_model.positional_embedding", "vision_model.position_embedding"),
+    ("vision_model.vit_downsampler1.", "vision_model.downsample.0."),
+    ("vision_model.vit_downsampler2.", "vision_model.downsample.1."),
+    ("vit_large_projector.", "modality_projector."),
+)
+
 
 _TEXT_LOAD = (
     ("model.embed_tokens.", "model.token_embedding."),
@@ -84,7 +96,7 @@ def step5_checkpoint_key_for_load(name: str) -> str:
     """Map a released Step-5 tensor key to its canonical runtime path."""
 
     result = name
-    for source, target in (*_VISION_LOAD, *_TEXT_LOAD):
+    for source, target in (*_VISION_LOAD, *_VISION_BLOCK_LOAD, *_TEXT_LOAD):
         result = _replace_once(result, source, target)
     return result
 
@@ -93,19 +105,11 @@ def step5_checkpoint_key_for_save(name: str) -> str:
     """Map a canonical runtime tensor path back to the released spelling."""
 
     result = name
-    if result.startswith("vision_model.transformer.resblocks."):
-        for source, target in (
-            (".self_attn.fused_qkv.weight", ".attn.in_proj_weight"),
-            (".self_attn.fused_qkv.bias", ".attn.in_proj_bias"),
-            (".self_attn.out.", ".attn.out_proj."),
-            (".input_layernorm.", ".ln_1."),
-            (".post_attention_layernorm.", ".ln_2."),
-            (".layer_scale_1.", ".ls_1."),
-            (".layer_scale_2.", ".ls_2."),
-            (".mlp.up.", ".mlp.c_fc."),
-            (".mlp.down.", ".mlp.c_proj."),
-        ):
-            result = _replace_once(result, source, target)
+    if result.startswith("vision_model.layers."):
+        for released, runtime in _VISION_BLOCK_LOAD:
+            result = _replace_once(result, runtime, released)
+    for released, runtime in _VISION_LOAD:
+        result = _replace_once(result, runtime, released)
     for source, target in _TEXT_SAVE:
         result = _replace_once(result, source, target)
     return result
@@ -115,7 +119,7 @@ def checkpoint_mapping() -> list[CheckpointRename]:
     """Ordered package-engine renames from released keys to runtime keys."""
 
     renames = []
-    for source, target in (*_VISION_LOAD, *_TEXT_LOAD):
+    for source, target in (*_VISION_LOAD, *_VISION_BLOCK_LOAD, *_TEXT_LOAD):
         pattern = pcre.escape(source)
         if not source.endswith("."):
             pattern += "$"

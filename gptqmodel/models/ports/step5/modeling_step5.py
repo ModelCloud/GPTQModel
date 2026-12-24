@@ -10,6 +10,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix, rotate_adjacent_pairs
 
 from ..native.auto import NativePreTrainedModel
@@ -534,7 +535,7 @@ def select_indexer_blocks(
     valid = ranks[None, None, None, :] < counts.unsqueeze(-1)
     selected = selected.masked_fill(~valid, -1)
     sort_key = selected.masked_fill(selected < 0, blocks)
-    sort_key = torch.sort(sort_key, dim=-1).values
+    sort_key = torch.sort(sort_key, dim=-1, stable=True).values
     return sort_key.masked_fill(sort_key >= blocks, -1)
 
 
@@ -739,9 +740,11 @@ class Step5Indexer(nn.Module):
         )
         k = self.k(hidden_states).view(batch, length, self.proxy_dim)
         z = self.z(hidden_states).view(batch, length, self.proxy_dim)
-        w = self.w(hidden_states).view(batch, length, self.num_heads)
+        w = self.w(hidden_states.to(self.w.weight.dtype)).view(
+            batch, length, self.num_heads
+        )
         q = self.q_norm(q)
-        k = self.k_norm(k)
+        k = self.k_norm(k.to(self.k_norm.weight.dtype)).to(k.dtype)
         theta = self.config.rope_theta[self.layer_idx]
         q = _indexer_rope(q, positions, theta, self.rope_dim)
         k = _indexer_rope(k, positions, theta, self.rope_dim)
@@ -882,9 +885,14 @@ class Step5Attention(nn.Module):
         key: torch.Tensor,
         value: torch.Tensor,
         mask: torch.Tensor | None,
-    ) -> torch.Tensor:
+        output_attentions: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         batch, _, length, _ = query.shape
         allowed = _allowed_mask(mask)
+        attention_weights = (
+            query.new_empty((*query.shape[:-1], key.shape[-2]))
+            if output_attentions else None
+        )
         outputs = []
         chunk = 16
         for start in range(0, length, chunk):
@@ -893,10 +901,8 @@ class Step5Attention(nn.Module):
             mask_chunk = None if allowed is None else allowed[:, :, start:end]
             group_outputs = []
             for group in range(self.num_kv_heads):
-                q_group = q_chunk[
-                    :,
-                    group * self.num_groups : (group + 1) * self.num_groups,
-                ]
+                heads = slice(group * self.num_groups, (group + 1) * self.num_groups)
+                q_group = q_chunk[:, heads]
                 k_group = key[:, group]
                 v_group = value[:, group]
                 scores = torch.einsum(
@@ -909,14 +915,17 @@ class Step5Attention(nn.Module):
                 probs = torch.softmax(scores.float(), dim=-1).to(
                     scores.dtype
                 )
-                probs = torch.nan_to_num(probs, nan=0.0)
+                if mask_chunk is not None:
+                    probs = probs.masked_fill(~mask_chunk, 0.0)
+                if attention_weights is not None:
+                    attention_weights[:, heads, start:end] = probs
                 group_outputs.append(
                     torch.einsum("bhqk,bkd->bhqd", probs, v_group)
                 )
             outputs.append(torch.cat(group_outputs, dim=1))
         if not outputs:
-            return query.new_empty((batch, self.num_heads, 0, self.head_dim))
-        return torch.cat(outputs, dim=2)
+            return query.new_empty((batch, self.num_heads, 0, self.head_dim)), attention_weights
+        return torch.cat(outputs, dim=2), attention_weights
 
     def _sparse_attention(
         self,
@@ -932,7 +941,8 @@ class Step5Attention(nn.Module):
         all_positions: torch.Tensor,
         all_valid: torch.Tensor,
         positions: torch.Tensor,
-    ) -> torch.Tensor:
+        output_attentions: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         sparse = self.config.sparse_config
         block_size = sparse.region_block_size
         summaries, complete = compress_indexer_blocks(
@@ -961,8 +971,12 @@ class Step5Attention(nn.Module):
             all_positions, all_valid, block_size
         )
         block_count = table.shape[1]
+        attention_weights = (
+            query.new_zeros((*query.shape[:-1], key.shape[-2]))
+            if output_attentions else None
+        )
         if block_count == 0:
-            return query.new_zeros(query.shape)
+            return query.new_zeros(query.shape), attention_weights
         allowed = _allowed_mask(mask)
         if allowed is not None and allowed.shape[1] != 1:
             allowed = allowed[:, :1]
@@ -979,10 +993,8 @@ class Step5Attention(nn.Module):
             )
             group_outputs = []
             for group in range(self.num_kv_heads):
-                q_group = q_chunk[
-                    :,
-                    group * self.num_groups : (group + 1) * self.num_groups,
-                ]
+                heads = slice(group * self.num_groups, (group + 1) * self.num_groups)
+                q_group = q_chunk[:, heads]
                 selected_group = selected[:, group, start:end, :]
                 selected_safe = selected_group.clamp(0, block_count - 1)
                 selected_flat = selected_safe.reshape(batch, -1)
@@ -1053,14 +1065,17 @@ class Step5Attention(nn.Module):
                 probs = torch.softmax(scores.float(), dim=-1).to(
                     scores.dtype
                 )
-                probs = torch.nan_to_num(probs, nan=0.0)
+                probs = probs.masked_fill(~allowed_gather.unsqueeze(1), 0.0)
+                if attention_weights is not None:
+                    indices = safe_ids.unsqueeze(1).expand_as(probs)
+                    attention_weights[:, heads, start:end].scatter_add_(3, indices, probs)
                 group_outputs.append(
                     torch.einsum("bhqs,bqsd->bhqd", probs, v_gathered)
                 )
             outputs.append(torch.cat(group_outputs, dim=1))
         if not outputs:
-            return query.new_empty((batch, self.num_heads, 0, self.head_dim))
-        return torch.cat(outputs, dim=2)
+            return query.new_empty((batch, self.num_heads, 0, self.head_dim)), attention_weights
+        return torch.cat(outputs, dim=2), attention_weights
 
     def forward(
         self,
@@ -1070,7 +1085,8 @@ class Step5Attention(nn.Module):
         cache: Step5Cache | None,
         positions: torch.Tensor,
         valid: torch.Tensor,
-    ) -> torch.Tensor:
+        output_attentions: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         batch, length, _ = hidden_states.shape
         q = self.q(hidden_states).view(
             batch, length, self.num_heads, self.head_dim
@@ -1122,7 +1138,7 @@ class Step5Attention(nn.Module):
             cached_index_logits = index_logits
 
         if self.sparse:
-            context = self._sparse_attention(
+            context, attention_weights = self._sparse_attention(
                 q,
                 key_all,
                 value_all,
@@ -1134,10 +1150,11 @@ class Step5Attention(nn.Module):
                 all_positions=all_positions,
                 all_valid=all_valid,
                 positions=positions,
+                output_attentions=output_attentions,
             )
         else:
-            context = self._dense_attention(
-                q, key_all, value_all, attention_mask
+            context, attention_weights = self._dense_attention(
+                q, key_all, value_all, attention_mask, output_attentions
             )
 
         if self.use_head_wise_attn_gate:
@@ -1146,7 +1163,7 @@ class Step5Attention(nn.Module):
         context = context.transpose(1, 2).reshape(
             batch, length, self.num_heads * self.head_dim
         )
-        return self.out(context)
+        return self.out(context), attention_weights
 
 
 class Step5DecoderLayer(GradientCheckpointingLayer):
@@ -1161,7 +1178,7 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
             self.mlp = Step5MLP(
                 config.hidden_size,
                 config.intermediate_size,
-                config.swiglu_limits[layer_idx],
+                config.swiglu_limits_shared[layer_idx],
             )
         self.input_layernorm = Step5RMSNorm(
             config.hidden_size,
@@ -1183,6 +1200,7 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
         position_ids: torch.Tensor | None = None,
         valid: torch.Tensor | None = None,
         activation_dtype: torch.dtype | None = None,
+        output_attentions: bool = False,
         **kwargs,
     ) -> torch.Tensor:
         del kwargs
@@ -1200,13 +1218,14 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
         normed = self.input_layernorm(
             residual, out_dtype=activation_dtype
         )
-        attention = self.self_attn(
+        attention, _ = self.self_attn(
             normed,
             position_embeddings,
             attention_mask,
             cache,
             position_ids,
             valid,
+            output_attentions=output_attentions,
         )
         if self.config.fp32_residual_connection:
             residual = residual + attention.float()
@@ -1225,8 +1244,13 @@ class Step5TextModel(NativePreTrainedModel):
     config_class = Step5TextConfig
     base_model_prefix = "model"
     _keep_in_fp32_modules_strict = [
+        r"^(?:model\.)?layers\.\d+\.(?:input_layernorm|post_attention_layernorm)\.weight$",
         "self_attn.q_norm.weight",
         "self_attn.k_norm.weight",
+        "self_attn.indexer.q_norm.weight",
+        "self_attn.indexer.k_norm.weight",
+        "self_attn.indexer.k_norm.bias",
+        "self_attn.indexer.w.weight",
         "final_layernorm.weight",
         "router.bias",
         "ssmax_s",
@@ -1259,6 +1283,7 @@ class Step5TextModel(NativePreTrainedModel):
             config, layer_types=list(config.rope_parameters)
         )
         self.gradient_checkpointing = False
+        describe_text_model(self)
         self.post_init()
 
     def post_init(self) -> None:
@@ -1310,55 +1335,47 @@ class Step5TextModel(NativePreTrainedModel):
         batch, length = embeddings.shape[:2]
         activation_dtype = embeddings.dtype
         seen = cache.get_seq_length() if cache is not None else 0
-        if attention_mask is None:
-            valid = torch.ones(
-                (batch, length), dtype=torch.bool, device=embeddings.device
-            )
-        else:
-            if attention_mask.dim() == 4:
-                raise ValueError(
-                    "Step5 expects a 2D attention_mask; 4D masks are unsupported"
-                )
+        total_length = seen + length
+        if attention_mask is not None:
+            if attention_mask.ndim != 2 or attention_mask.shape[0] != batch:
+                raise ValueError("Step5 expects a 2D attention_mask matching the input batch")
             if attention_mask.shape[-1] < length:
                 raise ValueError(
                     "attention_mask must cover at least the current query length"
                 )
-            valid = attention_mask[:, -length:].to(
+            attention_mask = attention_mask[:, -total_length:].to(
                 device=embeddings.device, dtype=torch.bool
             )
+            valid = attention_mask[:, attention_mask.shape[-1] - length:]
+        else:
+            valid = torch.ones(
+                (batch, length), dtype=torch.bool, device=embeddings.device
+            )
+
+        if seen:
+            # Recover any prefix omitted by a mask for the new tokens.
+            if attention_mask is None:
+                attention_mask = valid
+            omitted = total_length - attention_mask.shape[-1]
+            if omitted:
+                previous_valid = cache.layers[0].valid[:, :omitted]
+                attention_mask = torch.cat(
+                    (previous_valid.to(embeddings.device), attention_mask), dim=-1
+                )
+
         if position_ids is None:
             if attention_mask is None:
-                position_ids = (
-                    torch.arange(
-                        seen,
-                        seen + length,
-                        device=embeddings.device,
-                        dtype=torch.long,
-                    )
-                    .unsqueeze(0)
-                    .expand(batch, -1)
-                )
+                position_ids = torch.arange(
+                    seen, total_length, device=embeddings.device
+                ).unsqueeze(0)
             else:
-                total = seen + length
-                if attention_mask.shape[-1] >= total:
-                    position_mask = attention_mask[:, -total:]
-                else:
-                    position_mask = attention_mask
-                position_mask = position_mask.to(
-                    device=embeddings.device, dtype=torch.long
-                )
-                positions = position_mask.cumsum(dim=-1) - 1
-                positions = positions.masked_fill(
-                    position_mask == 0, 1
-                )
-                if position_mask.shape[-1] < total:
-                    positions = positions + seen
-                position_ids = positions[:, -length:]
+                positions = attention_mask.long().cumsum(dim=-1) - 1
+                position_ids = positions.masked_fill(~attention_mask, 1)[:, seen:]
         elif position_ids.ndim == 1:
-            position_ids = position_ids.unsqueeze(0).expand(batch, -1)
+            position_ids = position_ids.unsqueeze(0)
         elif position_ids.ndim == 3:
             position_ids = position_ids[0]
-        position_ids = position_ids.to(embeddings.device)
+        position_ids = position_ids.to(embeddings.device).expand(batch, length)
 
         full_mask = None
         sliding_mask = None
@@ -1411,6 +1428,7 @@ class Step5TextModel(NativePreTrainedModel):
             if self.config.fp32_residual_connection
             else embeddings
         )
+        output_attentions = kwargs.get("output_attentions", self.config.output_attentions)
         for layer in self.layers:
             layer_type = self.config.layer_types[layer.layer_idx]
             mask = (
@@ -1426,6 +1444,7 @@ class Step5TextModel(NativePreTrainedModel):
                 position_ids=position_ids,
                 valid=valid,
                 activation_dtype=activation_dtype,
+                output_attentions=output_attentions,
             )
         last_hidden = self.final_layernorm(
             hidden_states, out_dtype=activation_dtype
@@ -1479,6 +1498,7 @@ class Step5ForCausalLM(
         self.model = Step5TextModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        describe_text_model(self)
         self.post_init()
 
     def _init_weights(self, module: nn.Module) -> None:
@@ -1495,13 +1515,13 @@ class Step5ForCausalLM(
         return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.token_embedding = value
+        self.model.token_embedding = inherit_module_node(self.model.token_embedding, value)
 
     def get_output_embeddings(self):
         return self.lm_head
 
     def set_output_embeddings(self, value):
-        self.lm_head = value
+        self.lm_head = inherit_module_node(self.lm_head, value)
 
     def _prepare_cache_for_generation(
         self,
@@ -1624,14 +1644,14 @@ def _vision_2d_rope(
 class Step5VisionAttention(nn.Module):
     def __init__(self, config: Step5VisionConfig):
         super().__init__()
-        self.width = config.width
+        self.hidden_size = config.hidden_size
         self.num_heads = config.attention_heads
-        self.head_dim = self.width // self.num_heads
+        self.head_dim = self.hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5
         self.fused_qkv = nn.Linear(
-            self.width, 3 * self.width, bias=True
+            self.hidden_size, 3 * self.hidden_size, bias=True
         )
-        self.out = nn.Linear(self.width, self.width, bias=True)
+        self.out = nn.Linear(self.hidden_size, self.hidden_size, bias=True)
 
     def forward(
         self,
@@ -1667,7 +1687,7 @@ class Step5VisionAttention(nn.Module):
             outputs.append(torch.matmul(probabilities, v))
         context = torch.cat(outputs, dim=2)
         context = context.transpose(1, 2).reshape(
-            batch, length, self.width
+            batch, length, self.hidden_size
         )
         return self.out(context)
 
@@ -1675,9 +1695,9 @@ class Step5VisionAttention(nn.Module):
 class Step5VisionMLP(nn.Module):
     def __init__(self, config: Step5VisionConfig):
         super().__init__()
-        hidden = int(config.width * config.mlp_ratio)
-        self.up = nn.Linear(config.width, hidden, bias=True)
-        self.down = nn.Linear(hidden, config.width, bias=True)
+        hidden = int(config.hidden_size * config.mlp_ratio)
+        self.up = nn.Linear(config.hidden_size, hidden, bias=True)
+        self.down = nn.Linear(hidden, config.hidden_size, bias=True)
 
     @staticmethod
     def _quick_gelu(values: torch.Tensor) -> torch.Tensor:
@@ -1691,19 +1711,19 @@ class Step5VisionBlock(GradientCheckpointingLayer):
     def __init__(self, config: Step5VisionConfig):
         super().__init__()
         self.config = config
-        self.input_layernorm = nn.LayerNorm(config.width, eps=1e-5)
+        self.input_layernorm = nn.LayerNorm(config.hidden_size, eps=1e-5)
         self.self_attn = Step5VisionAttention(config)
         self.layer_scale_1 = (
-            Step5LayerScale(config.width, config.ls_init_value)
+            Step5LayerScale(config.hidden_size, config.ls_init_value)
             if config.ls_init_value is not None
             else nn.Identity()
         )
         self.post_attention_layernorm = nn.LayerNorm(
-            config.width, eps=1e-5
+            config.hidden_size, eps=1e-5
         )
         self.mlp = Step5VisionMLP(config)
         self.layer_scale_2 = (
-            Step5LayerScale(config.width, config.ls_init_value)
+            Step5LayerScale(config.hidden_size, config.ls_init_value)
             if config.ls_init_value is not None
             else nn.Identity()
         )
@@ -1727,28 +1747,6 @@ class Step5VisionBlock(GradientCheckpointingLayer):
         )
 
 
-class Step5VisionTransformer(nn.Module):
-    def __init__(self, config: Step5VisionConfig):
-        super().__init__()
-        self.resblocks = nn.ModuleList(
-            Step5VisionBlock(config)
-            for _ in range(config.layers_hidden)
-        )
-
-    def forward(
-        self,
-        hidden_states: torch.Tensor,
-        grid_h: int,
-        grid_w: int,
-        use_cls_token: bool,
-    ) -> torch.Tensor:
-        for block in self.resblocks:
-            hidden_states = block(
-                hidden_states, grid_h, grid_w, use_cls_token
-            )
-        return hidden_states
-
-
 class Step5VisionModel(NativePreTrainedModel):
     config_class = Step5VisionConfig
     _no_split_modules = ["Step5VisionBlock"]
@@ -1759,56 +1757,48 @@ class Step5VisionModel(NativePreTrainedModel):
             raise ValueError(
                 f"Unsupported Step5 vision activation {config.hidden_act!r}"
             )
-        self.width = config.width
+        self.hidden_size = config.hidden_size
         self.patch_size = config.patch_size
-        self.conv1 = nn.Conv2d(
+        self.patch_embedding = nn.Conv2d(
             3,
-            config.width,
+            config.hidden_size,
             kernel_size=config.patch_size,
             stride=config.patch_size,
             bias=False,
         )
-        self.ln_pre = (
-            nn.LayerNorm(config.width, eps=1e-5)
-            if config.use_ln_pre
+        self.patch_layernorm = (
+            nn.LayerNorm(config.hidden_size, eps=1e-5)
+            if config.use_patch_layernorm
             else nn.Identity()
         )
-        self.ln_post = (
-            nn.LayerNorm(config.width, eps=1e-5)
-            if config.use_ln_post
+        self.final_layernorm = (
+            nn.LayerNorm(config.hidden_size, eps=1e-5)
+            if config.use_final_layernorm
             else nn.Identity()
         )
-        self.transformer = Step5VisionTransformer(config)
-        self.vit_downsampler1 = nn.Conv2d(
-            config.width,
-            config.width * 2,
-            kernel_size=3,
-            stride=2,
-            padding=1,
+        self.layers = nn.ModuleList(
+            Step5VisionBlock(config) for _ in range(config.layers_hidden)
         )
-        self.vit_downsampler2 = nn.Conv2d(
-            config.width * 2,
-            config.width * 4,
-            kernel_size=3,
-            stride=2,
-            padding=1,
+        self.downsample = nn.Sequential(
+            nn.Conv2d(config.hidden_size, config.hidden_size * 2, kernel_size=3, stride=2, padding=1),
+            nn.Conv2d(config.hidden_size * 2, config.hidden_size * 4, kernel_size=3, stride=2, padding=1),
         )
         if config.use_abs_posemb:
-            self.posemb_grid_size = config.image_size // config.patch_size
-            posemb_tokens = self.posemb_grid_size**2 + int(
+            self.position_embedding_grid_size = config.image_size // config.patch_size
+            position_embedding_tokens = self.position_embedding_grid_size**2 + int(
                 config.use_cls_token
             )
-            self.positional_embedding = nn.Parameter(
+            self.position_embedding = nn.Parameter(
                 torch.empty(
-                    posemb_tokens,
-                    config.width,
+                    position_embedding_tokens,
+                    config.hidden_size,
                 )
             )
         else:
-            self.posemb_grid_size = 0
-            self.positional_embedding = None
+            self.position_embedding_grid_size = 0
+            self.position_embedding = None
         self.class_embedding = (
-            nn.Parameter(torch.empty(config.width))
+            nn.Parameter(torch.empty(config.hidden_size))
             if config.use_cls_token
             else None
         )
@@ -1816,15 +1806,15 @@ class Step5VisionModel(NativePreTrainedModel):
 
     def _init_weights(self, module: nn.Module) -> None:
         if isinstance(module, Step5VisionModel):
-            if module.positional_embedding is not None:
+            if module.position_embedding is not None:
                 init.normal_(
-                    module.positional_embedding,
-                    std=module.width**-0.5,
+                    module.position_embedding,
+                    std=module.hidden_size**-0.5,
                 )
             if module.class_embedding is not None:
                 init.normal_(
                     module.class_embedding,
-                    std=module.width**-0.5,
+                    std=module.hidden_size**-0.5,
                 )
         elif isinstance(module, Step5LayerScale):
             init.constant_(module.gamma, self.config.ls_init_value)
@@ -1844,39 +1834,39 @@ class Step5VisionModel(NativePreTrainedModel):
             init.ones_(module.weight)
             init.zeros_(module.bias)
 
-    def _sample_positional_embedding(
+    def _sample_position_embedding(
         self, grid_h: int, grid_w: int
     ) -> torch.Tensor | None:
-        if self.positional_embedding is None:
+        if self.position_embedding is None:
             return None
         if (
-            grid_h == self.posemb_grid_size
-            and grid_w == self.posemb_grid_size
+            grid_h == self.position_embedding_grid_size
+            and grid_w == self.position_embedding_grid_size
         ):
-            return self.positional_embedding.reshape(1, -1, self.width)
-        positions = self.positional_embedding
+            return self.position_embedding.reshape(1, -1, self.hidden_size)
+        positions = self.position_embedding
         cls_position = None
         if self.config.use_cls_token:
             cls_position = positions[:1]
             positions = positions[1:]
         positions = positions.reshape(
             1,
-            self.posemb_grid_size,
-            self.posemb_grid_size,
-            self.width,
+            self.position_embedding_grid_size,
+            self.position_embedding_grid_size,
+            self.hidden_size,
         ).permute(0, 3, 1, 2)
         positions = F.interpolate(
             positions.float(),
             size=(grid_h, grid_w),
             mode="bilinear",
             align_corners=False,
-        ).to(self.positional_embedding.dtype)
+        ).to(self.position_embedding.dtype)
         positions = positions.permute(0, 2, 3, 1).reshape(
-            1, grid_h * grid_w, self.width
+            1, grid_h * grid_w, self.hidden_size
         )
         if cls_position is not None:
             positions = torch.cat(
-                (cls_position.reshape(1, 1, self.width), positions),
+                (cls_position.reshape(1, 1, self.hidden_size), positions),
                 dim=1,
             )
         return positions
@@ -1897,35 +1887,32 @@ class Step5VisionModel(NativePreTrainedModel):
             )
         grid_h = height // self.patch_size
         grid_w = width // self.patch_size
-        hidden_states = self.conv1(pixel_values)
+        hidden_states = self.patch_embedding(pixel_values)
         hidden_states = hidden_states.permute(0, 2, 3, 1).reshape(
-            batch, grid_h * grid_w, self.width
+            batch, grid_h * grid_w, self.hidden_size
         )
         if self.class_embedding is not None:
             class_token = self.class_embedding.view(
-                1, 1, self.width
+                1, 1, self.hidden_size
             ).expand(batch, -1, -1)
             hidden_states = torch.cat((class_token, hidden_states), dim=1)
-        positions = self._sample_positional_embedding(grid_h, grid_w)
+        positions = self._sample_position_embedding(grid_h, grid_w)
         if positions is not None:
             hidden_states = hidden_states + positions.to(
                 hidden_states.device, hidden_states.dtype
             )
-        hidden_states = self.ln_pre(hidden_states)
-        hidden_states = self.transformer(
-            hidden_states,
-            grid_h,
-            grid_w,
-            self.class_embedding is not None,
-        )
-        hidden_states = self.ln_post(hidden_states)
+        hidden_states = self.patch_layernorm(hidden_states)
+        for layer in self.layers:
+            hidden_states = layer(
+                hidden_states, grid_h, grid_w, self.config.use_cls_token
+            )
+        hidden_states = self.final_layernorm(hidden_states)
         if self.class_embedding is not None:
             hidden_states = hidden_states[:, 1:, :]
         hidden_states = hidden_states.transpose(1, 2).reshape(
-            batch, self.width, grid_h, grid_w
+            batch, self.hidden_size, grid_h, grid_w
         )
-        hidden_states = self.vit_downsampler1(hidden_states)
-        hidden_states = self.vit_downsampler2(hidden_states)
+        hidden_states = self.downsample(hidden_states)
         return hidden_states.flatten(2).transpose(1, 2)
 
 
@@ -1947,8 +1934,8 @@ class Step5ForConditionalGeneration(
         super().__init__(config)
         self.model = Step5TextModel(config.text_config)
         self.vision_model = Step5VisionModel(config.vision_config)
-        self.vit_large_projector = nn.Linear(
-            config.vision_config.width * 4,
+        self.modality_projector = nn.Linear(
+            config.vision_config.hidden_size * 4,
             config.text_config.hidden_size,
             bias=config.projector_bias,
         )
@@ -1957,6 +1944,7 @@ class Step5ForConditionalGeneration(
             config.text_config.vocab,
             bias=False,
         )
+        describe_text_model(self, vision_backbone="vision_model")
         self.post_init()
 
     def _init_weights(self, module: nn.Module) -> None:
@@ -1973,13 +1961,13 @@ class Step5ForConditionalGeneration(
         return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.token_embedding = value
+        self.model.token_embedding = inherit_module_node(self.model.token_embedding, value)
 
     def get_output_embeddings(self):
         return self.lm_head
 
     def set_output_embeddings(self, value):
-        self.lm_head = value
+        self.lm_head = inherit_module_node(self.lm_head, value)
 
     def _prepare_cache_for_generation(
         self,
@@ -2038,8 +2026,8 @@ class Step5ForConditionalGeneration(
                     self.config.image_token_id
                 ]
                 image_slots = embeddings.eq(image_vector).all(dim=-1)
-            vision_dtype = self.vision_model.conv1.weight.dtype
-            image_features = self.vit_large_projector(
+            vision_dtype = self.vision_model.patch_embedding.weight.dtype
+            image_features = self.modality_projector(
                 self.vision_model(pixel_values.to(dtype=vision_dtype))
             ).reshape(-1, self.config.text_config.hidden_size)
             image_features = image_features.to(

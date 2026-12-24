@@ -505,8 +505,8 @@ def test_step5_multimodal_quantization_preserves_vision_and_mtp(
         layers=2, dense_layers=(0,), moe_layers=(1,)
     )
     excluded = _snapshot_excluded(model, expected)
-    assert "vision_model.conv1.weight" in excluded
-    assert "vit_large_projector.weight" in excluded
+    assert "vision_model.patch_embedding.weight" in excluded
+    assert "modality_projector.weight" in excluded
     assert "model.token_embedding.weight" in excluded
     assert "lm_head.weight" in excluded
 
@@ -531,7 +531,7 @@ def test_step5_multimodal_quantization_preserves_vision_and_mtp(
     _assert_excluded_preserved(model, excluded)
     assert not any(
         "vision_model" in name
-        or "vit_large_projector" in name
+        or "modality_projector" in name
         or "lm_head" in name
         or "token_embedding" in name
         for name in expected

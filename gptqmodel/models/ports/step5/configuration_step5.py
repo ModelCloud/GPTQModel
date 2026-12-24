@@ -177,7 +177,13 @@ def _expand_schedule(
 
 class Step5VisionConfig(ModelingConfig):
     model_type = "perception_encoder"
-    attribute_map = {"layers": "layers_hidden", "heads": "attention_heads"}
+    attribute_map = {
+        "layers": "layers_hidden",
+        "heads": "attention_heads",
+        "width": "hidden_size",
+        "use_ln_pre": "use_patch_layernorm",
+        "use_ln_post": "use_final_layernorm",
+    }
 
     def __init__(
         self,
@@ -201,12 +207,12 @@ class Step5VisionConfig(ModelingConfig):
         initializer_range: float = 0.02,
         **kwargs,
     ):
-        self.width = _positive_int("vision width", width)
+        self.hidden_size = _positive_int("vision width", width)
         self.layers_hidden = _positive_int("vision layers", layers)
         self.attention_heads = _positive_int("vision heads", heads)
         self.image_size = _positive_int("vision image_size", image_size)
         self.patch_size = _positive_int("vision patch_size", patch_size)
-        if self.width % self.attention_heads:
+        if self.hidden_size % self.attention_heads:
             raise ValueError("vision width must be divisible by heads")
         self.hidden_act = hidden_act
         self.mlp_ratio = _positive_float("vision mlp_ratio", mlp_ratio)
@@ -222,8 +228,8 @@ class Step5VisionConfig(ModelingConfig):
         self.use_rope2d = _parse_bool(use_rope2d, "use_rope2d")
         self.pool_type = pool_type
         self.attn_pooler_heads = _positive_int("attn_pooler_heads", attn_pooler_heads)
-        self.use_ln_pre = _parse_bool(use_ln_pre, "use_ln_pre")
-        self.use_ln_post = _parse_bool(use_ln_post, "use_ln_post")
+        self.use_patch_layernorm = _parse_bool(use_ln_pre, "use_ln_pre")
+        self.use_final_layernorm = _parse_bool(use_ln_post, "use_ln_post")
         self.initializer_range = _positive_float(
             "initializer_range", initializer_range
         )
@@ -235,11 +241,14 @@ class Step5VisionConfig(ModelingConfig):
         data = super().to_dict()
         data.pop("layers_hidden", None)
         data.pop("attention_heads", None)
+        data.pop("hidden_size", None)
+        data.pop("use_patch_layernorm", None)
+        data.pop("use_final_layernorm", None)
         data.update(
             {
                 "hidden_act": self.hidden_act,
                 "patch_size": self.patch_size,
-                "width": self.width,
+                "width": self.hidden_size,
                 "layers": self.layers_hidden,
                 "heads": self.attention_heads,
                 "mlp_ratio": self.mlp_ratio,
@@ -252,8 +261,8 @@ class Step5VisionConfig(ModelingConfig):
                 "use_rope2d": self.use_rope2d,
                 "pool_type": self.pool_type,
                 "attn_pooler_heads": self.attn_pooler_heads,
-                "use_ln_pre": self.use_ln_pre,
-                "use_ln_post": self.use_ln_post,
+                "use_ln_pre": self.use_patch_layernorm,
+                "use_ln_post": self.use_final_layernorm,
             }
         )
         return data

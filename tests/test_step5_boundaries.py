@@ -212,7 +212,7 @@ def _dense_full_reference(model, ids, attention_mask=None):
         )
         gate_proj = F.linear(normed, state[prefix + "mlp.gate.weight"])
         up_proj = F.linear(normed, state[prefix + "mlp.up.weight"])
-        limit = cfg.swiglu_limits[layer_idx]
+        limit = cfg.swiglu_limits_shared[layer_idx]
         act = F.silu(gate_proj).clamp(max=limit) * up_proj.clamp(
             -limit, limit
         )
@@ -329,6 +329,8 @@ def test_dense_full_attention_partial_rope_and_padding(attention_mask):
         layer_types=["full_attention"],
         rope_theta=[10000000.0],
         partial_rotary_factors=[0.5],
+        swiglu_limits=[7.0],
+        swiglu_limits_shared=[0.05],
     )
     model = Step5ForCausalLM(config).eval()
     with torch.no_grad():
@@ -576,6 +578,77 @@ def test_cache_chunking_crop_reorder_and_batch_methods(sparse, topk):
     assert cache3.get_seq_length() == 0
 
 
+@pytest.mark.parametrize("mask_kind", ["full", "chunk", "omitted"])
+def test_padded_cache_continuation_matches_uncached(mask_kind):
+    torch.manual_seed(83)
+    config = _tiny_text_config(
+        num_hidden_layers=2,
+        layer_types=["full_attention", "sliding_attention"],
+        sparse_config={
+            "enabled": True,
+            "proxy_dim": 4,
+            "sparse_indexer_rope_dim": 2,
+            "sparse_indexer_num_heads": 4,
+            "num_provider_groups": 2,
+            "topk": 2,
+            "region_block_size": 2,
+        },
+    )
+    model = Step5ForCausalLM(config).eval()
+    ids = torch.tensor([[0, 0, 1, 2, 3, 4, 5], [0, 6, 7, 8, 9, 10, 11]])
+    mask = torch.tensor([[0, 0, 1, 1, 1, 1, 1], [0, 1, 1, 1, 1, 1, 1]])
+    split = 5
+    continuation_mask = {
+        "full": mask,
+        "chunk": mask[:, split:],
+        "omitted": None,
+    }[mask_kind]
+    with torch.inference_mode():
+        for param in model.parameters():
+            param.normal_(0, 0.2)
+        expected = model(ids, attention_mask=mask, use_cache=False).logits[:, split:]
+        prefill = model(ids[:, :split], attention_mask=mask[:, :split], use_cache=True)
+        actual = model(
+            ids[:, split:],
+            attention_mask=continuation_mask,
+            cache=prefill.cache,
+            use_cache=True,
+        ).logits
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_output_attentions_reports_causal_probabilities():
+    torch.manual_seed(102)
+    config = _tiny_text_config(
+        num_hidden_layers=2,
+        layer_types=["full_attention", "sliding_attention"],
+        sparse_config={
+            "enabled": True,
+            "proxy_dim": 4,
+            "sparse_indexer_rope_dim": 2,
+            "sparse_indexer_num_heads": 4,
+            "num_provider_groups": 2,
+            "topk": 1,
+            "region_block_size": 2,
+        },
+    )
+    model = Step5ForCausalLM(config).eval()
+    ids = torch.tensor([[0, 0, 1, 2, 3, 4, 5]])
+    mask = ids.ne(0)
+    with torch.inference_mode():
+        output = model(ids, attention_mask=mask, use_cache=False, output_attentions=True)
+        control = model(ids, attention_mask=mask, use_cache=False)
+    torch.testing.assert_close(output.logits, control.logits, rtol=0, atol=0)
+    assert control.attentions is None
+    assert len(output.attentions) == 2
+    for probabilities in output.attentions:
+        assert probabilities.shape == (1, 4, 7, 7)
+        assert not probabilities.triu(diagonal=1).any()
+        assert not probabilities[..., :2].any()
+        torch.testing.assert_close(probabilities.sum(dim=-1), mask.expand(1, 4, 7).float())
+    assert not output.attentions[1][..., -1, :3].any()
+
+
 def test_greedy_generation_matches_uncached():
     torch.manual_seed(13)
     config = _tiny_text_config(
@@ -692,7 +765,7 @@ def test_defused_moe_forward_matches_fused():
 def _vision_reference(model, pixels):
     state = {k: v.detach().double() for k, v in model.state_dict().items()}
     cfg = model.config
-    x = F.conv2d(pixels.double(), state["conv1.weight"], stride=cfg.patch_size)
+    x = F.conv2d(pixels.double(), state["patch_embedding.weight"], stride=cfg.patch_size)
     batch, width, gh, gw = x.shape
     tokens = x.permute(0, 2, 3, 1).reshape(batch, gh * gw, width)
     use_cls = cfg.use_cls_token
@@ -702,7 +775,7 @@ def _vision_reference(model, pixels):
         )
         tokens = torch.cat((cls_token, tokens), dim=1)
     grid = cfg.image_size // cfg.patch_size
-    positions = state["positional_embedding"]
+    positions = state["position_embedding"]
     cls_position = positions[:1] if use_cls else None
     if use_cls:
         positions = positions[1:]
@@ -721,7 +794,7 @@ def _vision_reference(model, pixels):
         )
     tokens = tokens + positions
     tokens = F.layer_norm(
-        tokens, (width,), state["ln_pre.weight"], state["ln_pre.bias"], 1e-5
+        tokens, (width,), state["patch_layernorm.weight"], state["patch_layernorm.bias"], 1e-5
     )
     heads = cfg.attention_heads
     head_dim = width // heads
@@ -768,7 +841,7 @@ def _vision_reference(model, pixels):
         return torch.stack((-t[..., 1::2], t[..., 0::2]), dim=-1).flatten(-2)
 
     for layer_idx in range(cfg.layers_hidden):
-        prefix = f"transformer.resblocks.{layer_idx}."
+        prefix = f"layers.{layer_idx}."
         normed = F.layer_norm(
             tokens,
             (width,),
@@ -822,15 +895,15 @@ def _vision_reference(model, pixels):
     feat = tokens.transpose(1, 2).reshape(batch, width, gh, gw)
     feat = F.conv2d(
         feat,
-        state["vit_downsampler1.weight"],
-        state["vit_downsampler1.bias"],
+        state["downsample.0.weight"],
+        state["downsample.0.bias"],
         stride=2,
         padding=1,
     )
     feat = F.conv2d(
         feat,
-        state["vit_downsampler2.weight"],
-        state["vit_downsampler2.bias"],
+        state["downsample.1.weight"],
+        state["downsample.1.bias"],
         stride=2,
         padding=1,
     )
@@ -873,7 +946,7 @@ def test_multimodal_multiple_images_and_cache_pixel_cleanup():
         output = model(
             input_ids=ids, pixel_values=pixels, use_cache=False
         ).logits
-    features = model.vit_large_projector(model.vision_model(pixels))
+    features = model.modality_projector(model.vision_model(pixels))
     embeds = model.model.token_embedding(ids).clone()
     embeds[0, 1] = features[0]
     embeds[0, 3] = features[1]
@@ -1055,6 +1128,17 @@ def test_multimodal_checkpoint_strict_load_save_and_mtp_prefix():
         for param in model.parameters():
             param.normal_(0, 1)
     released, state = _released_state_dict(model)
+    # The released and canonical paths are specified independently.
+    vision_keys = {
+        "vision_model.conv1.weight": "vision_model.patch_embedding.weight",
+        "vision_model.ln_pre.bias": "vision_model.patch_layernorm.bias",
+        "vision_model.positional_embedding": "vision_model.position_embedding",
+        "vision_model.vit_downsampler1.bias": "vision_model.downsample.0.bias",
+        "vision_model.vit_downsampler2.bias": "vision_model.downsample.1.bias",
+        "vit_large_projector.weight": "modality_projector.weight",
+    }
+    for released_key, canonical_key in vision_keys.items():
+        released[released_key] = state[canonical_key]
     released["model.layers.1.eh_proj.weight"] = torch.randn(8, 16)
     artifact, root = _artifact_dir()
     try:
@@ -1108,7 +1192,8 @@ def test_multimodal_checkpoint_strict_load_save_and_mtp_prefix():
             "vision_model.transformer.resblocks.0.mlp.c_fc.weight"
             in saved_keys
         )
-        assert "vit_large_projector.weight" in saved_keys
+        assert set(vision_keys) <= saved_keys
+        assert not (set(vision_keys.values()) & saved_keys)
         assert "model.layers.0.moe.gate_proj.weight" in saved_keys
         assert "model.layers.0.moe.gate.weight" in saved_keys
         assert "model.layers.0.mlp.gate.weight" not in saved_keys
@@ -1137,11 +1222,11 @@ def test_multimodal_checkpoint_strict_load_save_and_mtp_prefix():
         Step5VLQModel.checkpoint_key_for_load(
             "vision_model.transformer.resblocks.0.attn.in_proj_weight"
         )
-        == "vision_model.transformer.resblocks.0.self_attn.fused_qkv.weight"
+        == "vision_model.layers.0.self_attn.fused_qkv.weight"
     )
     assert (
         Step5VLQModel.checkpoint_key_for_save(
-            "vision_model.transformer.resblocks.0.self_attn.fused_qkv.weight"
+            "vision_model.layers.0.self_attn.fused_qkv.weight"
         )
         == "vision_model.transformer.resblocks.0.attn.in_proj_weight"
     )
@@ -1153,7 +1238,8 @@ def test_multimodal_checkpoint_strict_load_save_and_mtp_prefix():
     }
 
 
-def test_bfloat16_load_preserves_required_fp32_parameters():
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_half_precision_load_preserves_released_fp32_parameters(dtype):
     torch.manual_seed(307)
     config = _tiny_text_config(
         hidden_size=8,
@@ -1188,6 +1274,21 @@ def test_bfloat16_load_preserves_required_fp32_parameters():
         for param in model.parameters():
             param.normal_(0, 0.5)
     released, _ = _released_state_dict(model)
+    expected_fp32 = {
+        "model.layers.0.input_layernorm.weight": "model.layers.0.input_layernorm.weight",
+        "model.layers.0.post_attention_layernorm.weight": "model.layers.0.post_attention_layernorm.weight",
+        "model.layers.0.self_attn.q_norm.weight": "model.layers.0.self_attn.q_norm.weight",
+        "model.layers.0.self_attn.k_norm.weight": "model.layers.0.self_attn.k_norm.weight",
+        "model.layers.0.self_attn.sparse_indexer_q_norm.weight": "model.layers.0.self_attn.indexer.q_norm.weight",
+        "model.layers.0.self_attn.sparse_indexer_k_norm.weight": "model.layers.0.self_attn.indexer.k_norm.weight",
+        "model.layers.0.self_attn.sparse_indexer_k_norm.bias": "model.layers.0.self_attn.indexer.k_norm.bias",
+        "model.layers.0.self_attn.sparse_indexer_w.weight": "model.layers.0.self_attn.indexer.w.weight",
+        "model.norm.weight": "model.final_layernorm.weight",
+        "model.layers.0.moe.router_bias": "model.layers.0.mlp.router.bias",
+        "model.layers.0.self_attn.ssmax_s": "model.layers.0.self_attn.ssmax_s",
+    }
+    for released_key in expected_fp32:
+        released[released_key].fill_(1 + 2**-12)
     artifact, root = _artifact_dir()
     try:
         source = artifact / "source"
@@ -1195,28 +1296,22 @@ def test_bfloat16_load_preserves_required_fp32_parameters():
         (source / "config.json").write_text(json.dumps(config.to_dict()))
         save_file(released, source / "model.safetensors")
         loaded = Step5ForCausalLM.from_pretrained(
-            source, dtype=torch.bfloat16, attn_implementation="eager"
+            source, dtype=dtype, attn_implementation="eager"
         )
         state = loaded.state_dict()
+        for released_key, runtime_key in expected_fp32.items():
+            assert state[runtime_key].dtype == torch.float32, runtime_key
+            torch.testing.assert_close(state[runtime_key], released[released_key], rtol=0, atol=0)
         for name in (
-            "model.layers.0.self_attn.q_norm.weight",
-            "model.layers.0.self_attn.k_norm.weight",
-            "model.final_layernorm.weight",
-            "model.layers.0.mlp.router.bias",
-            "model.layers.0.self_attn.ssmax_s",
-        ):
-            assert state[name].dtype == torch.float32, name
-        for name in (
-            "model.layers.0.input_layernorm.weight",
             "model.layers.0.self_attn.q.weight",
             "model.layers.0.mlp.experts.gate",
             "lm_head.weight",
         ):
-            assert state[name].dtype == torch.bfloat16, name
+            assert state[name].dtype == dtype, name
         ids = torch.tensor([[1, 2, 3, 4]])
         with torch.no_grad():
             logits = loaded(ids, use_cache=False).logits
-        assert logits.dtype == torch.bfloat16
+        assert logits.dtype == dtype
         assert torch.isfinite(logits).all()
     finally:
         shutil.rmtree(artifact, ignore_errors=True)

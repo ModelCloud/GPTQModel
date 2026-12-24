@@ -108,7 +108,7 @@ def test_every_text_checkpoint_weight_has_an_owner():
         },
     }
     assert not any("vision_model" in name for name in quantized)
-    assert not any("vit_large_projector" in name for name in quantized)
+    assert not any("modality_projector" in name for name in quantized)
     assert not any("lm_head" in name for name in quantized)
     assert not any("token_embedding" in name for name in quantized)
     assert all(
@@ -167,6 +167,10 @@ def test_multimodal_mtp_layers_are_preserved_out_of_model():
         ]
     }
     assert wrapper.fusable is None
+    assert model.model.layers[0].self_attn.q.node_path == ".text.layer.0.attention.q"
+    vision_qkv = model.vision_model.layers[0].self_attn.fused_qkv
+    assert vision_qkv.node_name == "fused_qkv"
+    assert vision_qkv.node_path == ".vision.layer.0.attention.fused_qkv"
     quantized = {
         name
         for block in wrapper.simple_layer_modules(text_config, None)
@@ -176,7 +180,7 @@ def test_multimodal_mtp_layers_are_preserved_out_of_model():
     assert "mlp.shared_experts.down" in quantized
     assert not any(
         "vision_model" in name
-        or "vit_large_projector" in name
+        or "modality_projector" in name
         or "lm_head" in name
         or "token_embedding" in name
         for name in quantized

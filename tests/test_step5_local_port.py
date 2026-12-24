@@ -238,7 +238,7 @@ def _dense_reference(model, input_ids):
         normed = _zero_centered_rms(residual, state[prefix + "post_attention_layernorm.weight"], config.rms_norm_eps, torch.float64)
         gate_proj = F.linear(normed, state[prefix + "mlp.gate.weight"])
         up_proj = F.linear(normed, state[prefix + "mlp.up.weight"])
-        limit = config.swiglu_limits[layer_idx]
+        limit = config.swiglu_limits_shared[layer_idx]
         act = F.silu(gate_proj).clamp(max=limit) * up_proj.clamp(-limit, limit)
         residual = residual + F.linear(act, state[prefix + "mlp.down.weight"])
         hidden = residual
@@ -386,11 +386,11 @@ def test_sparse_cache_crop_reorder_reset_and_chunked_equivalence():
 def _vision_reference(model, pixels):
     state = {k: v.detach().double() for k, v in model.state_dict().items()}
     cfg = model.config
-    x = F.conv2d(pixels.double(), state["conv1.weight"], stride=cfg.patch_size)
+    x = F.conv2d(pixels.double(), state["patch_embedding.weight"], stride=cfg.patch_size)
     batch, width, gh, gw = x.shape
     tokens = x.permute(0, 2, 3, 1).reshape(batch, gh * gw, width)
-    tokens = tokens + state["positional_embedding"][: gh * gw].reshape(1, gh * gw, width)
-    tokens = F.layer_norm(tokens, (width,), state["ln_pre.weight"], state["ln_pre.bias"], 1e-5)
+    tokens = tokens + state["position_embedding"][: gh * gw].reshape(1, gh * gw, width)
+    tokens = F.layer_norm(tokens, (width,), state["patch_layernorm.weight"], state["patch_layernorm.bias"], 1e-5)
     heads = cfg.attention_heads
     head_dim = width // heads
     # 2D interleaved RoPE on 48 dimensions per axis (24 paired frequencies).
@@ -406,7 +406,7 @@ def _vision_reference(model, pixels):
     def rotate_adjacent(t):
         return torch.stack((-t[..., 1::2], t[..., 0::2]), -1).flatten(-2)
     for layer_idx in range(cfg.layers_hidden):
-        p = f"transformer.resblocks.{layer_idx}."
+        p = f"layers.{layer_idx}."
         normed = F.layer_norm(tokens, (width,), state[p + "input_layernorm.weight"], state[p + "input_layernorm.bias"], 1e-5)
         qkv = F.linear(normed, state[p + "self_attn.fused_qkv.weight"], state[p + "self_attn.fused_qkv.bias"])
         q, k, v = qkv.chunk(3, -1)
@@ -425,8 +425,8 @@ def _vision_reference(model, pixels):
         down = F.linear(act, state[p + "mlp.down.weight"], state[p + "mlp.down.bias"])
         tokens = tokens + down * state[p + "layer_scale_2.gamma"]
     feat = tokens.transpose(1, 2).reshape(batch, width, gh, gw)
-    feat = F.conv2d(feat, state["vit_downsampler1.weight"], state["vit_downsampler1.bias"], stride=2, padding=1)
-    feat = F.conv2d(feat, state["vit_downsampler2.weight"], state["vit_downsampler2.bias"], stride=2, padding=1)
+    feat = F.conv2d(feat, state["downsample.0.weight"], state["downsample.0.bias"], stride=2, padding=1)
+    feat = F.conv2d(feat, state["downsample.1.weight"], state["downsample.1.bias"], stride=2, padding=1)
     return feat.flatten(2).transpose(1, 2)
 
 
@@ -436,7 +436,7 @@ def test_vision_tower_matches_independent_reference():
     model = Step5VisionModel(config).eval()
     with torch.no_grad():
         for name, p in model.named_parameters():
-            if "ln_pre" in name or name.endswith("bias"):
+            if "patch_layernorm" in name or name.endswith("bias"):
                 p.normal_(0, 0.1)
             else:
                 p.normal_(0, 0.1)
@@ -457,7 +457,7 @@ def test_multimodal_replaces_image_tokens_in_order_and_validates_count():
     ids = torch.tensor([[1, 30, 2, 30, 3]])
     output = model(input_ids=ids, pixel_values=pixels, use_cache=False).logits
     assert output.shape == (1, 5, outer.text_config.vocab)
-    features = model.vit_large_projector(model.vision_model(pixels))
+    features = model.modality_projector(model.vision_model(pixels))
     embeddings = model.model.token_embedding(ids)
     positions = (ids == outer.image_token_id).nonzero()
     embeddings = embeddings.clone()
@@ -485,25 +485,25 @@ def test_checkpoint_mapping_round_trips_released_names():
         "model.layers._share_expert.gate_proj.weight": "model.layers._share_expert.place",
         "model.layers._moe.self_attn.sparse_indexer_q.weight": "model.layers._moe.self_attn.indexer.q.weight",
         "vision_model.transformer.resblocks.0.attn.in_proj_weight": (
-            "vision_model.transformer.resblocks.0.self_attn.fused_qkv.weight"
+            "vision_model.layers.0.self_attn.fused_qkv.weight"
         ),
         "vision_model.transformer.resblocks.0.attn.in_proj_bias": (
-            "vision_model.transformer.resblocks.0.self_attn.fused_qkv.bias"
+            "vision_model.layers.0.self_attn.fused_qkv.bias"
         ),
         "vision_model.transformer.resblocks.0.attn.out_proj.weight": (
-            "vision_model.transformer.resblocks.0.self_attn.out.weight"
+            "vision_model.layers.0.self_attn.out.weight"
         ),
         "vision_model.transformer.resblocks.0.ln_1.weight": (
-            "vision_model.transformer.resblocks.0.input_layernorm.weight"
+            "vision_model.layers.0.input_layernorm.weight"
         ),
         "vision_model.transformer.resblocks.0.mlp.c_fc.weight": (
-            "vision_model.transformer.resblocks.0.mlp.up.weight"
+            "vision_model.layers.0.mlp.up.weight"
         ),
         "vision_model.transformer.resblocks.0.mlp.c_proj.weight": (
-            "vision_model.transformer.resblocks.0.mlp.down.weight"
+            "vision_model.layers.0.mlp.down.weight"
         ),
         "vision_model.transformer.resblocks.0.ls_1.gamma": (
-            "vision_model.transformer.resblocks.0.layer_scale_1.gamma"
+            "vision_model.layers.0.layer_scale_1.gamma"
         ),
     }
     # Explicit shared-expert and dense MLP cases.
