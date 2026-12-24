@@ -41,6 +41,7 @@ import torch.nn as nn
 
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
+from ..utils import twla_feedback
 from ..utils.logger import setup_logger
 from .config import QuantizeConfig
 from .gptq import GPTQ
@@ -68,6 +69,38 @@ _LOG_2PI = math.log(2.0 * math.pi)
 #: large prime factor in the width (for example 65584 = 16 * 4099) otherwise
 #: makes ``dim_l`` approach the width and allocates O(dim_l^2) per layer.
 TWLA_MAX_ROTATION_DIM = 1024
+
+#: Bound the flattened rows evaluated together for independent TWLA groups.
+_GROUP_ROW_BUDGET = 16384
+
+
+def _column_feedback_available() -> bool:
+    return twla_feedback.available()
+
+
+def _round_metadata(
+    alpha: torch.Tensor,
+    mu: torch.Tensor,
+    metadata_dtype: Optional[torch.dtype],
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    if metadata_dtype is None:
+        return alpha, mu
+    alpha_meta = alpha.to(metadata_dtype)
+    mu_meta = mu.to(metadata_dtype)
+    finite = torch.isfinite(alpha_meta).all() & torch.isfinite(mu_meta).all()
+    underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
+    status = int((~finite).int().mul_(2).add_(underflowed.any()))
+    if status & 2:
+        raise ValueError(
+            "TWLA scale/shift overflowed the metadata dtype; "
+            "the layer needs a wider scale/shift storage type."
+        )
+    if status & 1:
+        raise ValueError(
+            f"TWLA scale/shift underflowed to zero in {metadata_dtype}; "
+            "the layer needs a wider scale/shift storage type."
+        )
+    return alpha_meta.to(torch.float32), mu_meta.to(torch.float32)
 
 
 def _kotms_rotation_width_message(width: int, dim_l: int, dim_r: int, context: str) -> str:
@@ -562,6 +595,7 @@ def twla_block_quantize(
     blocksize: int,
     e2m_iters: int,
     metadata_dtype: Optional[torch.dtype] = None,
+    use_native_feedback: bool = True,
 ) -> Dict[str, torch.Tensor]:
     """Quantize one layer with block-wise E2M-ATQ and GPTQ error feedback.
 
@@ -578,6 +612,9 @@ def twla_block_quantize(
     nonzero scale or shift would overflow or underflow to zero in that dtype
     is rejected instead of silently storing degenerate metadata.  ``None``
     keeps full precision.
+
+    ``use_native_feedback=False`` forces the Torch column-feedback loop; it
+    exists for bitwise A/B validation and does not change the result.
     """
 
     if weight.ndim != 2:
@@ -602,53 +639,82 @@ def twla_block_quantize(
     alpha_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
     mu_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
 
+    feedback_ops = None
+    if (
+        use_native_feedback
+        and hinv is not None
+        and w.dtype == torch.float32
+        and hinv.dtype == torch.float32
+    ):
+        if _column_feedback_available():
+            if w.device.type != "cuda" or blocksize <= 1024:
+                feedback_ops = twla_feedback.column_feedback_ops(w.device)
+
     valid_diagonal = None
-    if hinv is not None:
+    if hinv is not None and feedback_ops is None:
         diagonal = hinv.diagonal()
         valid_diagonal = (torch.isfinite(diagonal) & (diagonal != 0)).tolist()
 
-    for block_index, start in enumerate(range(0, cols, blocksize)):
-        end = min(start + blocksize, cols)
-        w1 = w[:, start:end]
-        s = None if hessian is None else hessian[start:end, start:end]
-        trits, alpha, mu, recon = e2m_atq(w1, s, iters=e2m_iters)
-        if metadata_dtype is not None:
-            alpha_meta = alpha.to(metadata_dtype)
-            mu_meta = mu.to(metadata_dtype)
-            finite = torch.isfinite(alpha_meta).all() & torch.isfinite(mu_meta).all()
-            underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
-            status = int((~finite).int().mul_(2).add_(underflowed.any()))
-            if status & 2:
-                raise ValueError(
-                    "TWLA scale/shift overflowed the metadata dtype; "
-                    "the layer needs a wider scale/shift storage type."
-                )
-            if status & 1:
-                raise ValueError(
-                    f"TWLA scale/shift underflowed to zero in {metadata_dtype}; "
-                    "the layer needs a wider scale/shift storage type."
-                )
-            alpha = alpha_meta.to(torch.float32)
-            mu = mu_meta.to(torch.float32)
-            recon = alpha[:, None] * trits + mu[:, None]
-        trits_all[:, start:end] = trits.to(torch.int8)
-        recon_all[:, start:end] = recon
-        alpha_all[:, block_index] = alpha
-        mu_all[:, block_index] = mu
+    group_rows = max(1, _GROUP_ROW_BUDGET // max(1, rows))
+    batch_groups = (
+        hinv is None
+        and hessian is None
+        and cols % blocksize == 0
+        and rows > 0
+        and not bool(
+            w.abs().amax() > torch.finfo(torch.float32).max / float(blocksize + 1)
+        )
+    )
+    if batch_groups:
+        for group_start in range(0, num_groups, group_rows):
+            group_stop = min(group_start + group_rows, num_groups)
+            group_count = group_stop - group_start
+            start = group_start * blocksize
+            stop = group_stop * blocksize
+            flat = w[:, start:stop].reshape(rows * group_count, blocksize)
+            trits, alpha, mu, recon = e2m_atq(flat, None, iters=e2m_iters)
+            alpha, mu = _round_metadata(alpha, mu, metadata_dtype)
+            if metadata_dtype is not None:
+                recon = alpha[:, None] * trits + mu[:, None]
+            trits_all[:, start:stop] = trits.reshape(rows, group_count * blocksize).to(
+                torch.int8
+            )
+            recon_all[:, start:stop] = recon.reshape(rows, group_count * blocksize)
+            alpha_all[:, group_start:group_stop] = alpha.reshape(rows, group_count)
+            mu_all[:, group_start:group_stop] = mu.reshape(rows, group_count)
 
-        if hinv is None:
-            continue
-        hinv1 = hinv[start:end, start:end]
-        count = end - start
-        for column in range(count):
-            if not valid_diagonal[start + column]:
+    if not batch_groups:
+        for block_index, start in enumerate(range(0, cols, blocksize)):
+            end = min(start + blocksize, cols)
+            w1 = w[:, start:end]
+            s = None if hessian is None else hessian[start:end, start:end]
+            trits, alpha, mu, recon = e2m_atq(w1, s, iters=e2m_iters)
+            alpha, mu = _round_metadata(alpha, mu, metadata_dtype)
+            if metadata_dtype is not None:
+                recon = alpha[:, None] * trits + mu[:, None]
+            trits_all[:, start:end] = trits.to(torch.int8)
+            recon_all[:, start:end] = recon
+            alpha_all[:, block_index] = alpha
+            mu_all[:, block_index] = mu
+
+            if hinv is None:
                 continue
-            diagonal = hinv1[column, column]
-            error = (w1[:, column] - recon[:, column]) / diagonal
-            if column + 1 < count:
-                w1[:, column + 1:] -= error[:, None] * hinv1[column, column + 1:][None, :]
-            if end < cols:
-                w[:, end:] -= error[:, None] * hinv[start + column, end:][None, :]
+            if feedback_ops is not None:
+                feedback_ops.column_feedback(w, recon, hinv, start, end)
+                continue
+            hinv1 = hinv[start:end, start:end]
+            count = end - start
+            for column in range(count):
+                if not valid_diagonal[start + column]:
+                    continue
+                diagonal = hinv1[column, column]
+                error = (w1[:, column] - recon[:, column]) / diagonal
+                if column + 1 < count:
+                    w1[:, column + 1:] -= (
+                        error[:, None] * hinv1[column, column + 1:][None, :]
+                    )
+                if end < cols:
+                    w[:, end:] -= error[:, None] * hinv[start + column, end:][None, :]
 
     if group_size == -1:
         g_idx = torch.zeros(cols, dtype=torch.int32, device=w.device)

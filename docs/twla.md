@@ -211,6 +211,37 @@ device scalar. Zero and nonfinite diagonals still skip feedback.
 | CUDA diagonal validity | Scalar host reads inside every column update | One bulk host transfer before the sequential pass |
 | Calibration-free path | The pass had no inverse-factor checks | The pass skips validity preparation when no factor is supplied |
 
+The block pass also removes per-block Python dispatch without changing the
+operation order:
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| GPTQ column feedback | Python loop over every block column | Native sequential CPU/CUDA/ROCm kernel; CUDA/ROCm blocks up to 1024 columns use it, while wider CUDA/ROCm blocks and unmeasured devices keep the Python fallback |
+| Calibration-free groups | One E2M call per group, even when groups are independent | Complete groups flattened into bounded chunks and evaluated with one E2M call per chunk |
+| Metadata rounding | One status read per block | One status read per batched chunk; partial groups and calibrated blocks stay per block |
+
+The native feedback kernel keeps the per-element operation order of the
+Python loop, including invalid-diagonal skips and disabled FMA contraction.
+The batched E2M path applies the same row-wise solve and metadata rounding to
+each group; the row budget only controls how many independent groups share a
+launch. Partial groups and blocks with a calibration second moment retain the
+per-block path.
+
+### Native column-feedback contract
+
+| Field | Contract |
+| --- | --- |
+| Operation | Sequential GPTQ column feedback for one TWLA block: subtract each valid column's quantized error times the matching upper-factor row from the remaining columns |
+| Regimes | Quantization-time only; every layer width and row count admitted by the dispatch domain below |
+| Dispatch domain | `twla_block_quantize` with a finite-width float32 `hinv` on CPU or CUDA/ROCm; CUDA/ROCm blocks are limited to 1024 columns; wider CUDA blocks and other device types use the Torch fallback |
+| Layouts | `work` `[rows, cols]` and `recon` `[rows, count]` have unit column stride; `hinv` `[cols, cols]` may be row- or column-major; `work` and `recon` share one device |
+| Numerics | Bit-exact with the Torch fallback: each element keeps the eager multiply-then-subtract order with FMA contraction disabled; invalid or nonfinite diagonals skip their column exactly as the Torch loop does |
+| Determinism | Rows are independent; the column order is fixed; no atomics or cross-row reductions |
+| Arch coverage | CPU, NVIDIA CUDA and AMD ROCm builds use the same scalar arithmetic; the JIT compiles for the host's selected CUDA/ROCm target and does not claim unvalidated architectures |
+| Resources | CPU scratch is one value/error pair per block column per worker; CUDA/ROCm uses static shared memory `4 * 1024 + 1024` bytes and one thread per row-block column (rounded to a 32-thread warp) |
+| Runtime | Launches on the caller's current CUDA/HIP stream under a device guard and checks the launch status; no graph-capture declaration (quantization-only path) |
+| Selectability | Pass `use_native_feedback=False` to `twla_block_quantize` for the Torch fallback; a block wider than 1024 columns on CUDA/ROCm also uses the fallback |
+
 ## Checkpoint layout
 
 Per quantized linear, stored in safetensors:
