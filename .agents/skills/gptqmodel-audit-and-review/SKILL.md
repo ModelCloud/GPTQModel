@@ -158,8 +158,9 @@ and link any corresponding repository issues.
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
   - every launch's stream and graph-capture safety
-  - [empty-input behavior](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
-    including missing gradients masked by an input that requires grad
+  - [empty outputs](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
+    from zero rows or zero output columns, including missing operand
+    gradients masked by an input that requires grad
   - `SUPPORTS_*` declarations that match the validator
   - guards on the value that is actually persisted after transforms
 
@@ -175,6 +176,9 @@ and link any corresponding repository issues.
 - For [wide arithmetic](../gptqmodel-regression-test-design/SKILL.md#arithmetic-and-tensor-geometry),
   check which intermediate first overflows or loses a bit. Verify that
   rounding that intermediate early actually fails the assertion.
+- For [effective weights](../gptqmodel-regression-test-design/SKILL.md#effective-weight-in-model-coordinates),
+  trace the axes and each fixed transform from packed storage through the
+  dense consumer. Would returning the raw rotated matrix fail the test?
 - For [linear adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
   trace which helper owns the update on each return. Check that the test
   catches both a repeated empty call and a dropped nonempty result.
