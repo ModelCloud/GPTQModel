@@ -1,0 +1,13 @@
+GPT-QModel Mistral-Large-4 Transformers 5 port
+
+Behavioral reference:
+  mistralai/Mistral-Large-4-1T-A52B
+  revision 6c0166e17ab8a3d504ff1553804abec9fb0993dc
+  Transformers 5.26.0 Mistral-Large-4 and Pixtral configuration/modeling.
+  Copyright 2026 The Mistral AI team and The HuggingFace Inc. team.
+  Apache-2.0; see the repository root LICENSE.
+
+The package-owned implementation was written for GPT-QModel from the pinned
+configuration, tensor inventory, and behavioral specification. It does not
+import checkpoint Python or vendor trained weights. Adaptations and
+qualification are copyright 2026 ModelCloud.ai under Apache-2.0.

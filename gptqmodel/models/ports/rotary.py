@@ -74,6 +74,11 @@ class RotaryEmbedding(nn.Module):
             "original_inv_freq": frequencies.clone(),
         }
 
+    def active_inv_freq(self):
+        """Return the inverse frequencies used for the current forward pass."""
+
+        return self.inv_freq
+
     @staticmethod
     def compute_default_rope_parameters(config, device=None, **kwargs):
         return default_rope_frequencies(config, device)
@@ -91,7 +96,7 @@ class RotaryEmbedding(nn.Module):
     def forward(self, x, position_ids):
         return rotary_cos_sin(
             position_ids,
-            self.inv_freq,
+            self.active_inv_freq(),
             self.output_dtype or x.dtype,
             self.attention_scaling,
             interleaved=self.layout == INTERLEAVED,

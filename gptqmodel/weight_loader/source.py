@@ -500,6 +500,7 @@ class CheckpointSource:
                             "weight_scale",
                             "weight_scale_inv",
                             "weight_scale_2",
+                            "qscale_weight",
                         ):
                             candidate = f"{source_prefix}.{suffix}"
                             if candidate in self.session.weight_map:
@@ -595,6 +596,7 @@ class CheckpointSource:
                 "scale": "weight_scale",
                 "scale_inv": "weight_scale_inv",
                 "scale_2": "weight_scale_2",
+                "qscale_weight": "weight_scale",
             }
             for source_leaf, decoder_leaf in companion_aliases.items():
                 if source_leaf in tensors and decoder_leaf not in tensors:

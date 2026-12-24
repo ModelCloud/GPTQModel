@@ -3054,6 +3054,10 @@
         "qkv"
       ]
     },
+    "mistral_large4": {
+      "definition": "MistralLarge4QModel",
+      "reason": "Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified."
+    },
     "mixtral": {
       "definition": "MixtralQModel",
       "loader": "AutoModelForCausalLM",

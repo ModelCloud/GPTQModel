@@ -12,7 +12,8 @@ from .checkpoint import CheckpointIndexView
 def block_fp8_shape(metadata):
     block = metadata.get("weight_block_size")
     if (
-        metadata.get("fmt") not in ("e4m3", "float8_e4m3fn") or metadata.get("activation_scheme") != "dynamic"
+        metadata.get("fmt") not in ("e4m3", "float8_e4m3fn")
+        or metadata.get("activation_scheme") != "dynamic"
         or not isinstance(block, (list, tuple)) or len(block) != 2
         or any(type(size) is not int or size <= 0 for size in block)
     ):
@@ -125,6 +126,18 @@ def dequantize_mxfp8_index(index, projections, *, suffix="_scale_inv"):
     return _dequantize_fp8_index(index, projections, (1, 32), suffix, torch.uint8)
 
 
+def dequantize_qscale_fp8_index(index, projections, block):
+    """Pair FP8 projections with Mistral's sibling ``qscale_weight`` block scales."""
+    return _dequantize_fp8_index(
+        index,
+        projections,
+        block,
+        "",
+        torch.float32,
+        scale_key=lambda name: name.removesuffix(".weight") + ".qscale_weight",
+    )
+
+
 def dequantize_channel_fp8_index(index, projections):
     """Pair each E4M3FN projection with its BF16 output-channel scales."""
     return _dequantize_fp8_index(index, projections, None, "_scale", torch.bfloat16)
@@ -147,7 +160,17 @@ def dequantize_static_tensor_fp8_index(index, projections):
     return CheckpointIndexView(refs)
 
 
-def _dequantize_fp8_index(index, projections, block, suffix, scale_dtype, *, row_segments=None, row_orders=None):
+def _dequantize_fp8_index(
+    index,
+    projections,
+    block,
+    suffix,
+    scale_dtype,
+    *,
+    row_segments=None,
+    row_orders=None,
+    scale_key=None,
+):
     refs = dict(index.refs)
     for name in sorted(projections):
         weight = refs.get(name)
@@ -155,7 +178,8 @@ def _dequantize_fp8_index(index, projections, block, suffix, scale_dtype, *, row
             if block is None:
                 raise ValueError(f"{name}: expected a per-channel E4M3FN projection")
             continue
-        scale = refs.pop(name + suffix, None)
+        scale_name = scale_key(name) if scale_key is not None else name + suffix
+        scale = refs.pop(scale_name, None)
         if len(weight.shape) != 2:
             raise ValueError(f"{name}: expected a matrix of E4M3FN weights")
         rows, width = weight.shape
