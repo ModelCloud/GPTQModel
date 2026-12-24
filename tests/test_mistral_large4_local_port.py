@@ -1655,3 +1655,18 @@ def test_synthetic_256_fp8_qscale_weight_naming_decode_boundaries_and_reload(tmp
             source_model.model(ids, use_cache=False).logits,
             atol=0, rtol=0,
         )
+
+
+@torch.no_grad()
+def test_shared_padding_mask_matches_explicit_batch_during_cached_decode():
+    model = tiny_model()
+    ids = torch.tensor([[0, 1, 3, 5], [0, 1, 4, 6]])
+    shared = torch.tensor([[0, 1, 1, 1]])
+    explicit = shared.repeat(2, 1)
+
+    def run(mask):
+        prefix = model(ids[:, :-1], attention_mask=mask[:, :-1], use_cache=True)
+        step = model(ids[:, -1:], attention_mask=mask, cache=prefix.cache, use_cache=True)
+        return torch.cat((prefix.logits[:, 1:], step.logits), dim=1)
+
+    torch.testing.assert_close(run(shared), run(explicit))

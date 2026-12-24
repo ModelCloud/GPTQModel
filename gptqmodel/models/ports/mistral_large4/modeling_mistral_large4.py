@@ -583,6 +583,9 @@ class MistralLarge4TextModel(MistralLarge4PreTrainedModel):
             mask = create_compression_mask(
                 config=self.config, inputs_embeds=stream, attention_mask=attention_mask, cache=cache, **kwargs
             )
+        if mask.ndim == 2 and mask.size(0) == 1 and stream.size(0) > 1:
+            # Both key compaction and searchsorted need one row per sequence.
+            mask = mask.expand(stream.size(0), -1).contiguous()
         context = {
             "shared_kv_states": KVSharingDict(),
             "position_ids": position_ids,
