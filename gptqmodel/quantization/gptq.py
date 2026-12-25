@@ -198,6 +198,7 @@ class _HessianAccumulatorState:
     def __init__(self) -> None:
         self.lock = threading.RLock()
         self.hessian: Optional[torch.Tensor] = None
+        self.cpu_after_oom = False
         self.nsamples = 0
         self.device_partials: Dict[torch.device, torch.Tensor] = {}
         self.device_partial_ready: Dict[torch.device, Optional[torch.cuda.Event]] = {}
@@ -223,6 +224,7 @@ class _HessianAccumulatorState:
                 self.device_partial_ready.clear()
                 self.ready_event = None
                 self.hessian = None
+                self.cpu_after_oom = False
                 self.device_partials.clear()
                 self.device_sample_counts.clear()
                 self.dirty = False
@@ -1214,11 +1216,25 @@ class GPTQ:
 
     @H.setter
     def H(self, value: Optional[torch.Tensor]) -> None:
+        if self._hessian_state.hessian is not value:
+            self._hessian_state.cpu_after_oom = False
         self._hessian_state.hessian = value
 
     @H.deleter
     def H(self) -> None:
-        self._hessian_state.hessian = None
+        self.H = None
+
+    @property
+    def hessian_on_cpu_after_oom(self) -> bool:
+        """Only a failed CUDA allocation can exempt H from processor placement."""
+        return self._hessian_state.cpu_after_oom
+
+    def _can_retry_hessian_on_cpu(self, device: torch.device, exc: RuntimeError) -> bool:
+        # Other solvers may require companion tensors on the same device.
+        return (
+            type(self) is GPTQ and getattr(self.qcfg, "gsq", None) is None
+            and device.type == "cuda" and _is_memory_allocation_failure(exc)
+        )
 
     @property
     def nsamples(self) -> int:
@@ -2664,8 +2680,17 @@ class GPTQ:
                 self._wait_hessian_ready(device)
                 if self.H.device != device:
                     source_hessian = self.H
-                    self.H = safe_move_to(self.H, device)
+                    retrying = self.hessian_on_cpu_after_oom
+                    try:
+                        self.H = safe_move_to(self.H, device)
+                    except RuntimeError as exc:
+                        if self.hessian_on_cpu_after_oom and self._can_retry_hessian_on_cpu(device, exc):
+                            return
+                        raise
                     self._record_hessian_ready(device)
+                    if retrying:
+                        # A later follower resolves its leader without a target.
+                        self._final_hessian_device_hint = self.H.device
                     self._defer_hessian_sources([source_hessian], self._hessian_ready_event)
                 return
 
@@ -2682,6 +2707,7 @@ class GPTQ:
                 and self.H.device == device
             )
 
+            cpu_after_oom = reuse_buffer and self.hessian_on_cpu_after_oom
             result_accum: torch.Tensor
             if reuse_buffer and self.H.dtype == torch.float32:
                 result_accum = self.H
@@ -2690,16 +2716,37 @@ class GPTQ:
                 else:
                     result_accum.zero_()
             else:
-                result_accum = torch.zeros(
-                    (self.columns, self.columns),
-                    dtype=torch.float32,
-                    device=device,
-                )
+                try:
+                    result_accum = torch.zeros(
+                        (self.columns, self.columns),
+                        dtype=torch.float32,
+                        device=device,
+                    )
+                except RuntimeError as exc:
+                    if not self._can_retry_hessian_on_cpu(device, exc):
+                        raise
+                    cpu_after_oom = True
+                    device = torch.device("cpu")
+                    self._wait_hessian_ready(device)
+                    result_accum = torch.zeros(
+                        (self.columns, self.columns),
+                        dtype=torch.float32,
+                        device=device,
+                    )
                 if previous_samples and self.H is not None:
                     source_hessian = self.H
-                    previous = safe_move_to(
-                        source_hessian, device, dtype=torch.float32
-                    )
+                    try:
+                        previous = safe_move_to(
+                            source_hessian, device, dtype=torch.float32
+                        )
+                    except RuntimeError as exc:
+                        if not self._can_retry_hessian_on_cpu(device, exc):
+                            raise
+                        cpu_after_oom = True
+                        device = torch.device("cpu")
+                        self._wait_hessian_ready(device)
+                        result_accum = safe_move_to(result_accum, device)
+                        previous = safe_move_to(source_hessian, device, dtype=torch.float32)
                     result_accum.add_(
                         previous,
                         alpha=float(previous_samples) / float(total_samples),
@@ -2711,6 +2758,7 @@ class GPTQ:
 
             if total_samples == 0:
                 self.H = result_accum
+                self._hessian_state.cpu_after_oom = cpu_after_oom
                 self.nsamples = 0
                 self._hessian_total_samples = 0
                 self._hessian_dirty = False
@@ -2762,15 +2810,26 @@ class GPTQ:
                             alpha=2.0 / float(total_samples),
                         )
                     else:
-                        result_accum.add_(
-                            safe_move_to(partial, result_accum.device, dtype=torch.float32),
-                            alpha=2.0 / float(total_samples),
-                        )
+                        try:
+                            staged = safe_move_to(partial, result_accum.device, dtype=torch.float32)
+                        except RuntimeError as exc:
+                            if not self._can_retry_hessian_on_cpu(result_accum.device, exc):
+                                raise
+                            # Keep the partials already reduced and finish on the host.
+                            cpu_after_oom = True
+                            reduction_staging = None
+                            result_accum = safe_move_to(result_accum, torch.device("cpu"))
+                            if partial_event is not None:
+                                partial_event.synchronize()
+                            staged = safe_move_to(partial, result_accum.device, dtype=torch.float32)
+                        result_accum.add_(staged, alpha=2.0 / float(total_samples))
+                        del staged
                 else:
                     result_accum.add_(partial, alpha=2.0 / float(total_samples))
             del reduction_staging
 
             self.H = result_accum
+            self._hessian_state.cpu_after_oom = cpu_after_oom
             self.nsamples = total_samples
             self._hessian_total_samples = total_samples
             self._hessian_dirty = False
@@ -2810,16 +2869,24 @@ class GPTQ:
             # the leader readiness dependency there before an asynchronous
             # cross-device copy, rather than waiting on the leader stream.
             leader._wait_hessian_ready(target_device)
-            copy = safe_move_to(
-                source.detach(),
-                target_device,
-                dtype=torch.float32,
-                copy=True,
-                non_blocking=(target_device.type == "cuda" and source.device.type == "cuda"),
-            )
+            try:
+                copy = safe_move_to(
+                    source.detach(),
+                    target_device,
+                    dtype=torch.float32,
+                    copy=True,
+                    non_blocking=(target_device.type == "cuda" and source.device.type == "cuda"),
+                )
+            except RuntimeError as exc:
+                if not self._can_retry_hessian_on_cpu(target_device, exc):
+                    raise
+                cpu = torch.device("cpu")
+                leader._wait_hessian_ready(cpu)
+                copy = safe_move_to(source.detach(), cpu, dtype=torch.float32, copy=True)
 
         with self.lock:
             self.H = copy
+            self._hessian_state.cpu_after_oom = target_device.type == "cuda" and copy.device.type == "cpu"
             self.nsamples = nsamples
             self._hessian_total_samples = nsamples
             self.fwd_counter = fwd_counter

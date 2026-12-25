@@ -1289,6 +1289,9 @@ class ModuleLooper(InflightLayerTracker, LayerModuleCoverageMixin, DeviceAssignm
         # cannot mix devices (issue #4312).
         tensor_attrs = ("H", "module_copy", "dXXT")
         for attr_name in tensor_attrs:
+            # Let finalize_hessian retry a shared CPU Hessian at solve time.
+            if attr_name == "H" and target_device.type == "cuda" and getattr(task, "hessian_on_cpu_after_oom", False):
+                continue
             tensor_value = getattr(task, attr_name, None)
             if isinstance(tensor_value, torch.Tensor):
                 setattr(
