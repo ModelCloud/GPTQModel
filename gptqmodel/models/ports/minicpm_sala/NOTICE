@@ -1,6 +1,3 @@
-SPDX-FileCopyrightText: 2026 ModelCloud.ai
-SPDX-License-Identifier: Apache-2.0
-
 MiniCPM-SALA port for GPT-QModel
 ================================
 
@@ -15,23 +12,11 @@ are not part of this repository and remain under the terms their publisher distr
 them with.
 
 Publisher identity and tensor authority: openbmb/MiniCPM-SALA at revision
-9180fe1db74f71fb81bc7105efe88f6b19c959b0 (config.json, model.safetensors.index.json,
-configuration_minicpm_sala.py and modeling_minicpm_sala.py), OpenBMB Team 2025,
-Apache-2.0. Credit ModelCloud.ai 2026, Apache-2.0.
-
-This package does not copy or mechanically translate upstream model source code.
-
-Behavioral reference attribution:
-- OpenBMB MiniCPM technical report, commit
-  29148046773a8a083a690323479c9636fbdffc4e (Apache-2.0).
-- SGLang, commit 215710f142d1b4e64bd996da585a7fbb824469e9,
-  SGLang Team (Apache-2.0).
-- flash-linear-attention, commit
-  322e4b985df40a7e7624a41e96d6273efe058a4a,
-  Yang, Zhang, Li (MIT).
-- OpenBMB infllmv2_cuda_impl, commit
-  ed98dfc9c14bec7ecdb504eccb4f952695551bc2
-  (Apache-2.0 per project; Tri Dao credit).
-- arXiv 2509.24663 and 2405.17381.
-
-These identifiers record behavioral provenance only and confer no dependency requirement.
+9180fe1db74f71fb81bc7105efe88f6b19c959b0 (OpenBMB Team 2025, Apache-2.0);
+clean-room implementation by ModelCloud.ai 2026, Apache-2.0. Behavioral references
+(provenance only): OpenBMB MiniCPM technical report
+29148046773a8a083a690323479c9636fbdffc4e (Apache-2.0); SGLang
+215710f142d1b4e64bd996da585a7fbb824469e9 (Apache-2.0); flash-linear-attention
+322e4b985df40a7e7624a41e96d6273efe058a4a (MIT, Yang, Zhang, Li); OpenBMB
+infllmv2_cuda_impl ed98dfc9c14bec7ecdb504eccb4f952695551bc2 (Apache-2.0, Tri
+Dao credit); arXiv 2509.24663 and 2405.17381.

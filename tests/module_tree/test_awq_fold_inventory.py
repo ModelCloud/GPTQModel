@@ -106,6 +106,10 @@ AWQ_FOLD_DIFFERENCES: dict[tuple[str, str], str] = {
     ("sensenova_loop", "released"): _DELTANET,
     ("nanbeige", "qk_layernorm"): _TRACKER_VO,
     ("minimax", "mha"): "tracker-gap: the MHA layout's v_proj -> o_proj is not emitted by the tracker; canonical folds it",
+    ("kimi_vl", "default"): (
+        "override:kimi_vl.py: AWQ scale search is explicitly rejected because MLA compression, "
+        "router ranking and vision/projector boundaries are unverified"
+    ),
     ("exaone", "gqa"): (
         "needs-data: the `awq_folds` fold attn.attention.v_proj -> out_proj is width-mismatched on GQA layouts "
         "(the tracker's group is width-dropped); data folds are not width-gated yet"

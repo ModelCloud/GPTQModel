@@ -185,6 +185,7 @@ from .definitions.klear import KlearQModel  # noqa: E402
 from .definitions.kimi_k25 import KimiK25QModel  # noqa: E402
 from .definitions.kimi_k3 import KimiK3QModel, KimiLinearQModel  # noqa: E402
 from .definitions.kimi_linear import KimiLinearNativeQModel, is_kimi_k3_config  # noqa: E402
+from .definitions.kimi_vl import KimiVLQModel  # noqa: E402
 from .definitions.laguna import LagunaQModel  # noqa: E402
 from .definitions.lfm2 import LFM2QModel  # noqa: E402
 from .definitions.lfm2_moe import LFM2MoeQModel  # noqa: E402
@@ -520,6 +521,7 @@ MODEL_MAP = {
     "kimi_k25": KimiK25QModel,
     "kimi_k3": KimiK3QModel,
     "kimi_linear": KimiLinearQModel,
+    "kimi_vl": KimiVLQModel,
     "klear": KlearQModel,
     "laguna": LagunaQModel,
     "gpt_neox": GPTNeoXQModel,

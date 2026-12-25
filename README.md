@@ -383,6 +383,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |
+| Kimi-VL A3B-Instruct | `kimi_vl` |
 | Kimi K3 / Linear | `kimi_k3`, `kimi_linear` |
 | Klear | `klear` |
 | Kolibri 1 / 1.1 | `kolibri1_1`, `kolibri1` |
