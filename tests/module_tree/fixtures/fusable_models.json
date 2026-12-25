@@ -3670,6 +3670,10 @@
       "definition": "Ovis2_6_NextQModel",
       "reason": "Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 Next linear-attention/MoE; fusion executor has not been qualified."
     },
+    "paddleocr_vl": {
+      "definition": "PaddleOCRVLQModel",
+      "reason": "Package-owned multimodal PaddleOCR-VL port with dense vision/projector and a GQA text decoder; fusion executor has not been qualified."
+    },
     "phi": {
       "definition": "PhiQModel",
       "loader": "AutoModelForCausalLM",
