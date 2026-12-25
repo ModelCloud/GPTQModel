@@ -776,6 +776,9 @@ def test_disabled_cache_does_not_mutate_supplied_state():
         before_length = cache.get_seq_length()
         linear = cache.layers[0]
         full = cache.layers[1]
+        linear_entry, full_entry = cache
+        assert linear_entry == (None, None, None)
+        assert full_entry[0] is full.keys and full_entry[1] is full.values
         before = {
             "conv": linear.conv_states[0].clone(),
             "recurrent": linear.recurrent_states[0].clone(),
@@ -810,11 +813,59 @@ def test_four_dimensional_boolean_and_additive_masks():
         torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
 
 
+def test_dense_attention_preserves_additive_bias_and_zeroes_fully_masked_weights():
+    model = _fixture_model("dense")
+    ids = torch.tensor([[1, 5, 7]])
+    causal = torch.ones(3, 3, dtype=torch.bool).tril()
+    mask = torch.zeros(1, 1, 3, 3).masked_fill(~causal, -torch.inf)
+    biased = mask.clone()
+    biased[..., 0, :] = -torch.inf
+    bias = torch.tensor([-0.75, 0.5, 0.0])
+    biased[..., 2, :] = bias
+
+    with torch.inference_mode():
+        reference, = model(ids, attention_mask=mask, output_attentions=True).attentions
+        actual, = model(ids, attention_mask=biased, output_attentions=True).attentions
+
+    assert torch.equal(actual[..., 0, :], torch.zeros_like(actual[..., 0, :]))
+    adjusted = reference[..., 2, :] * bias.exp()
+    expected = adjusted / adjusted.sum(dim=-1, keepdim=True)
+    torch.testing.assert_close(actual[..., 2, :], expected)
+
+
+def test_sparse_indexer_bounds_query_blocks_during_prefill(monkeypatch):
+    from safetensors.torch import load_file
+
+    from gptqmodel.models.ports.gigachat4 import modeling_gigachat4 as modeling
+
+    fixture = FIXTURES / "hybrid"
+    ids = load_file(fixture / "inputs.safetensors")["ids"]
+    expected = load_file(fixture / "expected.safetensors")["full"]
+    model = _fixture_model("hybrid")
+    indexer = model.model.layers[1].self_attn.indexer
+    monkeypatch.setattr(indexer, "_QUERY_BLOCK_SIZE", 2, raising=False)
+    dot_shapes = []
+    score = modeling.scaled_index_scores
+
+    def record_score(dot, weights, head_dim):
+        dot_shapes.append(dot.shape[-2:])
+        return score(dot, weights, head_dim)
+
+    monkeypatch.setattr(modeling, "scaled_index_scores", record_score)
+    with torch.inference_mode():
+        actual = model(ids).logits
+
+    assert dot_shapes == [(2, 7), (2, 7), (2, 7), (1, 7)]
+    torch.testing.assert_close(actual, expected, rtol=2e-5, atol=2e-5)
+
+
 def test_cache_reorder_repeat_select_crop_and_reset():
     with deterministic_cpu(), torch.inference_mode():
         model = tiny_model(attn_implementation="eager")
         ids = torch.tensor([[1, 5, 7, 9], [2, 6, 8, 10], [3, 4, 11, 12]])
-        cache = model(ids, use_cache=True).cache
+        cache = GigaChat4DynamicCache(model.config)
+        assert model(ids, cache=cache, use_cache=True).cache is cache
+        assert not cache.is_croppable
         linear = cache.layers[0]
         full = cache.layers[1]
         assert linear.conv_states[0].shape[0] == 3
@@ -875,8 +926,7 @@ def test_cache_reorder_repeat_select_crop_and_reset():
             assert layer.keys.shape[-2] == 4
             assert layer.values.shape[-2] == 4
             assert layer.index_keys.shape[1] == 4
-        with pytest.raises(ValueError, match="does not record past states"):
-            full_cache.activate_past_recording()
+        full_cache.activate_past_recording()
 
         hybrid_cache = model(ids, use_cache=True).cache
         with pytest.raises(ValueError, match="cannot roll back linear-attention"):
@@ -903,6 +953,45 @@ def test_draft_fixture_replay_and_state_keys():
         _assert_tensor("draft_hidden", hidden, expected["hidden"], 2e-5, 2e-5)
         logits = draft.project_logits(hidden)
         _assert_tensor("draft_logits", logits, expected["logits"], 2e-5, 2e-5)
+
+
+@pytest.mark.parametrize("layernorm_type", ["pre", "post"])
+def test_dense_draft_without_indexer_respects_layernorm_mode(layernorm_type):
+    config = GigaChat4Config.from_dict(
+        tiny_values(
+            full_attention_layers=[],
+            index_n_heads=None,
+            index_head_dim=None,
+            index_topk=None,
+            num_nextn_predict_layers=1,
+            layernorm_type=layernorm_type,
+        )
+    )
+    config._attn_implementation = "eager"
+    draft = GigaChat4MTPLayer(config).eval()
+    assert not any(name.startswith("self_attn.indexer.") for name in draft.state_dict())
+    norm_names = (
+        "input_layernorm",
+        "post_self_attn_layernorm",
+        "post_attention_layernorm",
+        "post_feedforward_layernorm",
+    )
+    observed = []
+
+    def record_norm(name):
+        def record(*_):
+            observed.append(name)
+
+        return record
+
+    for name in norm_names:
+        draft.get_submodule(name).register_forward_hook(record_norm(name))
+
+    with torch.inference_mode():
+        hidden_states = draft(torch.tensor([[1, 5]]), torch.ones(1, 2, config.hidden_size))
+    assert hidden_states.shape == (1, 2, config.hidden_size)
+    assert torch.isfinite(hidden_states).all()
+    assert observed == list(norm_names[::2] if layernorm_type == "pre" else norm_names[1::2])
 
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
@@ -1061,6 +1150,35 @@ def test_checkpoint_key_translation_and_lazy_aliases():
                 break
         assert matched, (runtime, checkpoint)
 
+
+
+@pytest.mark.parametrize("released_names", [True, False])
+def test_dense_checkpoint_load_reads_indexer_weights(tmp_path, released_names):
+    from safetensors.torch import load_file, save_file
+
+    from gptqmodel import BACKEND, GPTQModel
+
+    fixture = FIXTURES / "hybrid"
+    config = json.loads((fixture / "config.json").read_text())
+    config["model_type"] = "gigachat4"
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    checkpoint = tmp_path / "model.safetensors"
+    if released_names:
+        shutil.copyfile(fixture / "weights.safetensors", checkpoint)
+        stored = load_file(checkpoint)
+        query = stored["model.layers.1.self_attn.indexer.wq_b.weight"]
+        key = stored["model.layers.1.self_attn.indexer.wk.weight"]
+    else:
+        stored = _fixture_weights("hybrid")
+        query = stored["model.layers.1.self_attn.indexer.q.weight"]
+        key = stored["model.layers.1.self_attn.indexer.k.weight"]
+        save_file(stored, checkpoint)
+    write_tokenizer(tmp_path)
+
+    loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    indexer = loaded.model.model.layers[1].self_attn.indexer
+    torch.testing.assert_close(indexer.q.weight, query, rtol=0, atol=0)
+    torch.testing.assert_close(indexer.k.weight, key, rtol=0, atol=0)
 
 
 def _quantized_roundtrip(tmp_path, source, method, expected_modules):

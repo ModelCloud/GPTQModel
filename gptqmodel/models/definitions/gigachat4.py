@@ -26,6 +26,7 @@ class GigaChat4QModel(BaseQModel):
         config_class="gptqmodel.models.ports.gigachat4.GigaChat4Config",
         model_class="gptqmodel.models.ports.gigachat4.GigaChat4ForCausalLM",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
+        checkpoint_key_for_load=_checkpoint_key_for_load,
     )
     fusable = None
 

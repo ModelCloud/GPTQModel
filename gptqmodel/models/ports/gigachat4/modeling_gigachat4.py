@@ -36,7 +36,7 @@ from ..runtime import (
     DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
-    LinearAttentionCacheLayerMixin,
+    LinearAttentionLayer,
     TransformersKwargs,
     Unpack,
     can_return_tuple,
@@ -48,11 +48,6 @@ from ..runtime import (
     slice_logits_to_keep,
 )
 from ..runtime import initialization as init
-from ..runtime.cache import (
-    DYNAMIC_LAYER_TYPE_MAPPING,
-    LinearAttentionLayer,
-    get_layer_types_and_kwargs,
-)
 from .configuration_gigachat4 import GigaChat4Config
 
 
@@ -68,12 +63,17 @@ def eager_attention_forward(
     attention_mask: torch.Tensor | None,
     scaling: float,
     dropout: float = 0.0,
+    row_valid: torch.Tensor | None = None,
     **kwargs: Unpack[TransformersKwargs],
 ):
     weights = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
-        weights = weights + attention_mask[:, :, :, : key.shape[-2]]
+        weights = weights + attention_mask
+    if row_valid is not None:
+        weights = weights.masked_fill(~row_valid, 0.0)
     weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
+    if row_valid is not None:
+        weights = weights.masked_fill(~row_valid, 0.0)
     weights = F.dropout(weights, p=dropout, training=module.training)
     output = torch.matmul(weights, value).transpose(1, 2).contiguous()
     return output, weights
@@ -92,6 +92,8 @@ def _allowed_from_attention_mask(
     query_len: int,
     key_len: int,
     device: torch.device,
+    *,
+    sparse: bool,
 ) -> torch.Tensor:
     if attention_mask is None:
         return _causal_allowed(query_len, key_len, device)
@@ -109,11 +111,13 @@ def _allowed_from_attention_mask(
         causal = _causal_allowed(query_len, key_len, device)
         return causal & padding_bool[:, None, None, :]
     if attention_mask.ndim == 4:
-        mask = attention_mask.to(device)
+        mask = attention_mask[..., :key_len].to(device)
         if mask.dtype == torch.bool:
             return mask
         if mask.dtype.is_floating_point:
-            return mask == 0
+            if sparse:
+                return mask == 0
+            return mask > torch.finfo(mask.dtype).min
         return mask != 0
     raise ValueError(f"Unsupported attention_mask rank {attention_mask.ndim}")
 
@@ -374,10 +378,13 @@ class GigaChat4MoE(nn.Module):
 
 
 class GigaChat4Indexer(nn.Module):
+    _QUERY_BLOCK_SIZE = 256
+
     def __init__(self, config: GigaChat4Config, q_input_dim: int):
         super().__init__()
         self.num_heads = config.index_n_heads
         self.head_dim = config.index_head_dim
+        self.topk = config.index_topk
         self.q = nn.Linear(q_input_dim, self.num_heads * self.head_dim, bias=False)
         self.k = nn.Linear(config.hidden_size, self.head_dim, bias=False)
         self.k_norm = _build_norm(
@@ -405,16 +412,25 @@ class GigaChat4Indexer(nn.Module):
         weights = self.weights_proj(hidden_states)
         return q, k, weights
 
-    def score(
+    def select(
         self,
         q: torch.Tensor,
         full_key: torch.Tensor,
         weights: torch.Tensor,
+        allowed: torch.Tensor,
     ) -> torch.Tensor:
         query = q.to(torch.float32).transpose(1, 2)
         key = full_key.to(torch.float32).unsqueeze(1).transpose(-1, -2)
-        dot = torch.matmul(query, key)
-        return scaled_index_scores(dot, weights, self.head_dim)
+        batch, query_len = q.shape[:2]
+        allowed = allowed.expand(batch, 1, query_len, -1)
+        selected = torch.empty_like(allowed)
+        # Bound the head-expanded score workspace independently of prompt length.
+        for start in range(0, query_len, self._QUERY_BLOCK_SIZE):
+            block = slice(start, start + self._QUERY_BLOCK_SIZE)
+            dot = torch.matmul(query[:, :, block], key)
+            scores = scaled_index_scores(dot, weights[:, block], self.head_dim)
+            selected[:, :, block] = _sparse_select(scores, allowed[:, :, block], self.topk)
+        return selected
 
 
 class GigaChat4Attention(nn.Module):
@@ -557,35 +573,41 @@ class GigaChat4Attention(nn.Module):
         query_states = torch.cat((q_pass, q_rot), dim=-1)
         key_states = torch.cat((k_pass, k_rot), dim=-1)
 
-        if cache is not None:
-            key_states, value_states = cache.update(
-                key_states, value_states, self.layer_idx
-            )
-
-        index_scores = None
         if self.is_dsa:
             index_q, index_k, index_weights = self.indexer.project(
                 q_input, hidden_states, cos, sin
             )
             if cache is not None:
+                # Keep a device-local view through selection. Updating K/V can
+                # offload all three cached tensors together.
                 full_index_key = cache.update_index_key(index_k, self.layer_idx)
             else:
                 full_index_key = index_k
-            index_scores = self.indexer.score(index_q, full_index_key, index_weights)
 
-        allowed = _allowed_from_attention_mask(
-            attention_mask, seq_len, key_states.shape[-2], query_states.device
-        )
+        if cache is not None:
+            key_states, value_states = cache.update(
+                key_states, value_states, self.layer_idx
+            )
 
-        if self.is_dsa:
-            if allowed.ndim == 4 and allowed.shape[1] != 1:
-                raise ValueError(
-                    "GigaChat4 sparse attention requires a head-broadcast attention mask"
-                )
-            allowed = _sparse_select(index_scores, allowed, self.config.index_topk)
-
-        additive_mask = _additive_mask(allowed, query_states.dtype)
-        row_valid = allowed.any(dim=-1, keepdim=True)
+        row_valid = None
+        if backend != "flex_attention":
+            key_len = key_states.shape[-2]
+            allowed = _allowed_from_attention_mask(
+                attention_mask, seq_len, key_len, query_states.device, sparse=self.is_dsa
+            )
+            if self.is_dsa:
+                if allowed.shape[1] != 1:
+                    raise ValueError(
+                        "GigaChat4 sparse attention requires a head-broadcast attention mask"
+                    )
+                allowed = self.indexer.select(index_q, full_index_key, index_weights, allowed)
+            row_valid = allowed.any(dim=-1, keepdim=True)
+            if attention_mask is not None and attention_mask.ndim == 4 and attention_mask.is_floating_point():
+                attention_mask = attention_mask[..., :key_len].to(query_states.device)
+                if self.is_dsa:
+                    attention_mask = attention_mask.masked_fill(~allowed, -torch.inf)
+            else:
+                attention_mask = _additive_mask(allowed, query_states.dtype)
 
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -595,17 +617,15 @@ class GigaChat4Attention(nn.Module):
             query_states,
             key_states,
             value_states,
-            additive_mask,
+            attention_mask,
             dropout=0.0 if not self.training else self.attention_dropout,
+            row_valid=row_valid,
             scaling=self.scaling,
             **kwargs,
         )
-        row_valid = row_valid.transpose(1, 2)
-        attn_output = torch.where(
-            row_valid, attn_output, torch.zeros_like(attn_output)
-        )
-        factor = row_valid.to(attn_output.dtype)
-        attn_output = (attn_output * factor).reshape(batch_size, seq_len, -1)
+        if row_valid is not None:
+            attn_output = attn_output.masked_fill(~row_valid.transpose(1, 2), 0.0)
+        attn_output = attn_output.reshape(batch_size, seq_len, -1)
         if self.gated_attention:
             gate = self.gate(hidden_states)
             attn_output = (
@@ -801,8 +821,8 @@ class GigaChat4GatedDeltaNet(nn.Module):
 
 
 class GigaChat4FullAttentionCacheLayer(DynamicLayer):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+    def __init__(self):
+        super().__init__()
         self.index_keys = None
 
     def update_index_key(self, index_key: torch.Tensor) -> torch.Tensor:
@@ -811,6 +831,16 @@ class GigaChat4FullAttentionCacheLayer(DynamicLayer):
         else:
             self.index_keys = torch.cat([self.index_keys, index_key], dim=1)
         return self.index_keys
+
+    def offload(self) -> None:
+        super().offload()
+        if self.index_keys is not None:
+            self.index_keys = self.index_keys.to("cpu", non_blocking=True)
+
+    def prefetch(self) -> None:
+        super().prefetch()
+        if self.is_initialized and self.index_keys is not None and self.index_keys.device != self.device:
+            self.index_keys = self.index_keys.to(self.device, non_blocking=True)
 
     def reset(self) -> None:
         super().reset()
@@ -829,9 +859,10 @@ class GigaChat4FullAttentionCacheLayer(DynamicLayer):
             self.index_keys = self.index_keys.repeat_interleave(repeats, dim=0)
 
     def batch_select_indices(self, indices: torch.Tensor) -> None:
-        super().batch_select_indices(indices)
+        if self.get_seq_length() > 0:
+            super().batch_select_indices(indices.to(self.keys.device))
         if self.index_keys is not None:
-            self.index_keys = self.index_keys[indices, ...]
+            self.index_keys = self.index_keys[indices.to(self.index_keys.device)]
 
     def crop(self, tokens_to_remove: int) -> None:
         super().crop(tokens_to_remove)
@@ -839,32 +870,41 @@ class GigaChat4FullAttentionCacheLayer(DynamicLayer):
             self.index_keys = self.index_keys[:, : -abs(tokens_to_remove), :]
 
 
+class GigaChat4LinearAttentionCacheLayer(LinearAttentionLayer):
+    # Gated DeltaNet retains only the final recurrent state of each call.
+    is_croppable = False
+
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        for state_idx in range(self.number_of_states):
+            if self.is_conv_states_initialized[state_idx]:
+                self.conv_states[state_idx] = self.conv_states[state_idx].repeat_interleave(repeats, dim=0)
+            if self.is_recurrent_states_initialized[state_idx]:
+                self.recurrent_states[state_idx] = self.recurrent_states[state_idx].repeat_interleave(repeats, dim=0)
+
+    def batch_select_indices(self, indices: torch.Tensor) -> None:
+        for state_idx in range(self.number_of_states):
+            if self.is_conv_states_initialized[state_idx]:
+                conv_state = self.conv_states[state_idx]
+                self.conv_states[state_idx] = conv_state[indices.to(conv_state.device)]
+            if self.is_recurrent_states_initialized[state_idx]:
+                recurrent_state = self.recurrent_states[state_idx]
+                self.recurrent_states[state_idx] = recurrent_state[indices.to(recurrent_state.device)]
+
+
 class GigaChat4DynamicCache(DynamicCache):
     def __init__(
         self,
-        ddp_cache_data=None,
-        config=None,
+        config: GigaChat4Config,
         offloading: bool = False,
         offload_only_non_sliding: bool = False,
     ):
-        if config is None:
-            super().__init__(
-                ddp_cache_data=ddp_cache_data,
-                config=None,
-                offloading=offloading,
-                offload_only_non_sliding=offload_only_non_sliding,
-            )
-            return
-        decoder_config = config.get_text_config(decoder=True)
-        layer_types, per_layer_kwargs = get_layer_types_and_kwargs(decoder_config)
-        layers = []
-        for layer_type, layer_kwargs in zip(layer_types, per_layer_kwargs):
-            if layer_type == "full_attention":
-                layers.append(GigaChat4FullAttentionCacheLayer(**layer_kwargs))
-            elif layer_type == "linear_attention":
-                layers.append(LinearAttentionLayer(**layer_kwargs))
-            else:
-                layers.append(DYNAMIC_LAYER_TYPE_MAPPING[layer_type](**layer_kwargs))
+        self.first_full_attention_layer = next(
+            (idx for idx, kind in enumerate(config.layer_types) if kind == "full_attention"), 0
+        )
+        layers = [
+            GigaChat4FullAttentionCacheLayer() if kind == "full_attention" else GigaChat4LinearAttentionCacheLayer()
+            for kind in config.layer_types
+        ]
         Cache.__init__(
             self,
             layers=layers,
@@ -878,6 +918,10 @@ class GigaChat4DynamicCache(DynamicCache):
             raise ValueError(
                 f"Layer {layer_idx} does not own a GigaChat4 sparse index key cache"
             )
+        if self.offloading:
+            ready = self.prefetch_stream.record_event()
+            torch.cuda.current_stream(index_key.device).wait_event(ready)
+            layer.prefetch()
         return layer.update_index_key(index_key)
 
     def get_index_key(self, layer_idx: int) -> torch.Tensor | None:
@@ -886,13 +930,18 @@ class GigaChat4DynamicCache(DynamicCache):
             return layer.index_keys
         return None
 
-    def get_seq_length(self, layer_idx: int = 0) -> int:
-        if layer_idx >= len(self.layers):
-            return 0
-        value = self.layers[layer_idx].get_seq_length()
-        if isinstance(value, torch.Tensor):
-            return int(value.item())
-        return int(value)
+    def __iter__(self):
+        for layer in self.layers:
+            if isinstance(layer, GigaChat4FullAttentionCacheLayer):
+                yield layer.keys, layer.values, None
+            else:
+                yield None, None, None
+
+    def get_seq_length(self, layer_idx: int | None = None) -> int:
+        if layer_idx is None:
+            # The dynamic KV length is available without reading a tensor on the device.
+            layer_idx = self.first_full_attention_layer
+        return int(super().get_seq_length(layer_idx))
 
     def crop(self, tokens_to_remove: int) -> None:
         if tokens_to_remove > 0:
@@ -901,62 +950,20 @@ class GigaChat4DynamicCache(DynamicCache):
             )
         if tokens_to_remove == 0:
             return
-        if any(
-            isinstance(layer, LinearAttentionCacheLayerMixin) for layer in self.layers
-        ):
+        if not self.is_croppable:
             raise ValueError(
                 "GigaChat4DynamicCache cannot roll back linear-attention state; "
                 "reset the cache and replay"
             )
-        for layer in self.layers:
-            layer.crop(tokens_to_remove)
+        super().crop(tokens_to_remove)
 
     def activate_past_recording(self, **kwargs) -> None:
-        raise ValueError(
-            "GigaChat4DynamicCache does not record past states; reset the cache and replay"
-        )
-
-    def batch_repeat_interleave(self, repeats: int) -> None:
-        for layer in self.layers:
-            if isinstance(layer, LinearAttentionCacheLayerMixin):
-                self._repeat_linear_layer(layer, repeats)
-            else:
-                layer.batch_repeat_interleave(repeats)
-
-    def batch_select_indices(self, indices: torch.Tensor) -> None:
-        for layer in self.layers:
-            if isinstance(layer, LinearAttentionCacheLayerMixin):
-                self._select_linear_layer(layer, indices)
-            else:
-                layer.batch_select_indices(indices)
-
-    @staticmethod
-    def _repeat_linear_layer(layer, repeats: int) -> None:
-        for state in range(layer.number_of_states):
-            if layer.is_conv_states_initialized[state] and layer.conv_states[state] is not None:
-                layer.conv_states[state] = layer.conv_states[state].repeat_interleave(
-                    repeats, dim=0
-                )
-            if (
-                layer.is_recurrent_states_initialized[state]
-                and layer.recurrent_states[state] is not None
-            ):
-                layer.recurrent_states[state] = layer.recurrent_states[state].repeat_interleave(
-                    repeats, dim=0
-                )
-
-    @staticmethod
-    def _select_linear_layer(layer, indices: torch.Tensor) -> None:
-        for state in range(layer.number_of_states):
-            if layer.is_conv_states_initialized[state] and layer.conv_states[state] is not None:
-                index = indices.to(layer.conv_states[state].device)
-                layer.conv_states[state] = layer.conv_states[state][index]
-            if (
-                layer.is_recurrent_states_initialized[state]
-                and layer.recurrent_states[state] is not None
-            ):
-                index = indices.to(layer.recurrent_states[state].device)
-                layer.recurrent_states[state] = layer.recurrent_states[state][index]
+        if not self.is_croppable:
+            raise ValueError(
+                "GigaChat4DynamicCache does not record past states for linear attention; "
+                "reset the cache and replay"
+            )
+        super().activate_past_recording(**kwargs)
 
 
 class GigaChat4DecoderLayer(GradientCheckpointingLayer):
@@ -1043,7 +1050,7 @@ class GigaChat4PreTrainedModel(TypedPreTrainedModel):
     _skip_keys_device_placement = ["cache"]
     _supports_flash_attn = False
     _supports_sdpa = True
-    _supports_flex_attn = False
+    _supports_flex_attn = True
     _can_compile_fullgraph = False
     _supports_attention_backend = True
     _can_record_outputs = {
@@ -1266,6 +1273,8 @@ class GigaChat4MTPLayer(nn.Module):
     def __init__(self, config: GigaChat4Config):
         super().__init__()
         self.config = config
+        self.use_pre = config._use_pre_layernorm
+        self.use_post = config._use_post_layernorm
         self.token_embedding = nn.Embedding(
             config.vocab, config.hidden_size, config.pad_token_id
         )
@@ -1277,13 +1286,14 @@ class GigaChat4MTPLayer(nn.Module):
         self.post_attention_layernorm = _build_norm(config, config.hidden_size)
         self.post_feedforward_layernorm = _build_norm(config, config.hidden_size)
         self.self_attn = GigaChat4Attention(
-            config, config.layers_hidden, is_dsa=True
+            config, config.layers_hidden, is_dsa=config.index_topk is not None
         )
         self.mlp = GigaChat4MLP(config)
         self.shared_head = _GigaChat4SharedHead(config)
         self.rotary_emb = GigaChat4RotaryEmbedding(config=config)
         if not any(parameter.device.type == "meta" for parameter in self.parameters()):
             self.reset_parameters()
+        describe_text_model(self)
 
     @torch.no_grad()
     def reset_parameters(self) -> None:
@@ -1312,15 +1322,23 @@ class GigaChat4MTPLayer(nn.Module):
         position_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        batch, seq = token_ids.shape
-        del batch
+        seq = token_ids.shape[1]
         if position_ids is None:
             position_ids = torch.arange(seq, device=token_ids.device).unsqueeze(0)
         embedded = self.token_embedding(token_ids)
         combined = torch.cat((self.enorm(embedded), self.hnorm(previous_hidden)), dim=-1)
         hidden = self.eh_proj(combined)
+        attention_mask = create_causal_mask(
+            config=self.config,
+            inputs_embeds=hidden,
+            attention_mask=attention_mask,
+            cache=None,
+            position_ids=position_ids,
+            allow_is_causal_skip=False,
+        )
         residual = hidden
-        hidden = self.input_layernorm(hidden)
+        if self.use_pre:
+            hidden = self.input_layernorm(hidden)
         position_embeddings = self.rotary_emb(hidden, position_ids)
         attn_output, _ = self.self_attn(
             hidden_states=hidden,
@@ -1328,12 +1346,15 @@ class GigaChat4MTPLayer(nn.Module):
             attention_mask=attention_mask,
             cache=None,
         )
-        hidden = self.post_self_attn_layernorm(attn_output)
-        hidden = residual + hidden
+        if self.use_post:
+            attn_output = self.post_self_attn_layernorm(attn_output)
+        hidden = residual + attn_output
         residual = hidden
-        hidden = self.post_attention_layernorm(hidden)
+        if self.use_pre:
+            hidden = self.post_attention_layernorm(hidden)
         hidden = self.mlp(hidden)
-        hidden = self.post_feedforward_layernorm(hidden)
+        if self.use_post:
+            hidden = self.post_feedforward_layernorm(hidden)
         return residual + hidden
 
     def project_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
