@@ -993,3 +993,26 @@ def test_forward_options_loss_logits_attention_and_hidden_states(artifact_dir):
         assert projected_lengths == [1]
         assert only_last.shape == (2, 1, 32)
         assert torch.equal(only_last[:, 0], full[:, -1])
+
+
+@pytest.mark.parametrize("case", ["dense", "window", "sparse"])
+def test_repeated_positions_cannot_expose_future_tokens(case, artifact_dir):
+    model = _load_case(case, artifact_dir / case)
+    ids = _inputs(case)["input_ids"][:1, :4]
+    with torch.inference_mode():
+        output = model(
+            input_ids=ids, position_ids=torch.zeros_like(ids), output_attentions=True, use_cache=False,
+        )
+    for weights in output.attentions:
+        assert not weights.triu(1).any()
+
+
+def test_sparse_future_region_is_excluded_before_ranking(artifact_dir):
+    model = _load_case("sparse", artifact_dir / "sparse")
+    width = model.config.sparse_config.region_block_size
+    positions = torch.arange(width + 1).roll(1).unsqueeze(0)
+    with torch.inference_mode():
+        output = model(
+            input_ids=torch.ones_like(positions), position_ids=positions, output_attentions=True, use_cache=False,
+        )
+    assert not output.attentions[0][..., 0, 1:].any()

@@ -487,6 +487,10 @@ def _sparse_attention_row(
     region_ids, region_tokens, complete, summaries = _indexer_regions(
         indexer_k, indexer_z, key_positions, key_valid, block_size
     )
+    # Rotary positions can repeat or reset. A summary is causal only after
+    # every token contributing to it has appeared in the input stream.
+    region_ends = region_tokens[complete, :block_size].amax(dim=1)
+    query_indices = torch.arange(key_length - query_length, key_length, device=q.device)
     indexer_heads = indexer_q.shape[1] // groups
     indexer_q = indexer_q.reshape(query_length, groups, indexer_heads, -1)
     indexer_w = indexer_w.reshape(query_length, groups, indexer_heads)
@@ -498,7 +502,9 @@ def _sparse_attention_row(
         chunk = slice(start, start + 8)
         positions = query_positions[chunk]
         query_regions = positions // block_size
-        eligible = region_ids[complete] < query_regions[:, None]
+        eligible = (region_ids[complete] < query_regions[:, None]) & (
+            region_ends < query_indices[chunk, None]
+        )
         proxy_scores = torch.matmul(indexer_q[chunk].float(), summaries.T).relu()
         scores = (
             proxy_scores * (indexer_w[chunk].float() / math.sqrt(indexer_heads))[..., None]
@@ -513,6 +519,7 @@ def _sparse_attention_row(
         current = region_tokens[current_region]
         current = current.masked_fill(
             (region_ids[current_region, None] != query_regions[:, None])
+            | (current > query_indices[chunk, None])
             | (key_positions[current.clamp_min(0)] > positions[:, None]),
             -1,
         )
@@ -659,11 +666,14 @@ class Step5Attention(nn.Module):
         attention_weights = []
         window = self.config.sliding_window if self.layer_type == "sliding_attention" else None
         key_length = k.shape[-2]
+        key_indices = torch.arange(key_length, device=q.device)
+        query_indices = key_indices[-q.shape[-2]:]
         for start in range(0, q.shape[-2], 128):
             chunk = slice(start, start + 128)
             positions = query_positions[:, chunk, None]
             allowed = (
                 query_valid[:, chunk, None] & key_valid[:, None, :]
+                & (key_indices <= query_indices[chunk, None])
                 & (key_positions[:, None, :] <= positions)
             )
             keys, values = k, v
