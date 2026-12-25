@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **334 registered model types**: **75 qualified** and **259 not
+accounts for all **337 registered model types**: **75 qualified** and **262 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -213,6 +213,7 @@ layout alone does not authorize it.
 | `brumby` | `BrumbyQModel` | Package-owned power-retention implementation; fusion executor and retention replay remain unqualified. |
 | `camembert` | `CamembertDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `chatglm` | `ChatGLMQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
+| `clover_moe` | `CloverMoeQModel` | Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified. |
 | `codegen` | `CodeGenQModel` | No separate, non-expert QKV or gate/up role group in the declared module tree. |
 | `cohere2_moe` | `Cohere2MoeQModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `cohere_compass_text` | `CohereCompassTextQModel` | Definition does not opt this model type into projection fusion. |
@@ -235,6 +236,7 @@ layout alone does not authorize it.
 | `dory` | `DoryQModel` | Definition does not opt this model type into projection fusion. |
 | `dots3_note` | `Dots3NoteQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `dots3_note_text` | `Dots3NoteTextQModel` | Definition does not opt this model type into projection fusion. |
+| `dots_ocr` | `DotsOCRQModel` | Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified. |
 | `dream` | `DreamQModel` | Bidirectional diffusion attention and gated MLP have no qualified fused executor. |
 | `electra` | `ElectraDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `emu3_text_model` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |
@@ -309,6 +311,7 @@ layout alone does not authorize it.
 | `kimi_k25` | `KimiK25QModel` | Native Kimi-K2.5 MLA/MoE multimodal binding; fusion executor has not been qualified. |
 | `kimi_k3` | `KimiK3QModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `kimi_linear` | `KimiLinearQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
+| `kimi_vl` | `KimiVLQModel` | Package-owned MLA/MoE multimodal decoder with MoonViT vision tower and projector; fusion executor has not been qualified. |
 | `klear` | `KlearQModel` | Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified. |
 | `kolibri1` | `Kolibri1QModel` | Definition does not opt this model type into projection fusion. |
 | `kolibri1_1` | `Kolibri1_1QModel` | Definition does not opt this model type into projection fusion. |

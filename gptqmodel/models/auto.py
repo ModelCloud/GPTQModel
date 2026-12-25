@@ -108,6 +108,7 @@ from .definitions.bloom import BloomQModel  # noqa: E402
 from .definitions.brumby import BrumbyQModel  # noqa: E402
 from .definitions.chatglm import ChatGLMQModel  # noqa: E402
 from .definitions.codegen import CodeGenQModel  # noqa: E402
+from .definitions.clover_moe import CloverMoeQModel  # noqa: E402
 from .definitions.cohere2_moe import Cohere2MoeQModel  # noqa: E402
 from .definitions.cohere_compass import CohereCompassQModel  # noqa: E402
 from .definitions.dbrx import DbrxQModel  # noqa: E402
@@ -128,6 +129,7 @@ from .definitions.deepseek_vl import DeepSeekVLQModel  # noqa: E402
 from .definitions.deepseek_vl_v2 import DeepSeekVLV2QModel  # noqa: E402
 from .definitions.diffusion_gemma import DiffusionGemmaQModel  # noqa: E402
 from .definitions.dots1 import Dots1QModel  # noqa: E402
+from .definitions.dots_ocr import DotsOCRQModel  # noqa: E402
 from .definitions.dream import DreamQModel  # noqa: E402
 from .definitions.ernie4_5 import Ernie4_5QModel  # noqa: E402
 from .definitions.ernie4_5_moe import Ernie4_5_MoeQModel  # noqa: E402
@@ -185,6 +187,7 @@ from .definitions.klear import KlearQModel  # noqa: E402
 from .definitions.kimi_k25 import KimiK25QModel  # noqa: E402
 from .definitions.kimi_k3 import KimiK3QModel, KimiLinearQModel  # noqa: E402
 from .definitions.kimi_linear import KimiLinearNativeQModel, is_kimi_k3_config  # noqa: E402
+from .definitions.kimi_vl import KimiVLQModel  # noqa: E402
 from .definitions.laguna import LagunaQModel  # noqa: E402
 from .definitions.lfm2 import LFM2QModel  # noqa: E402
 from .definitions.lfm2_moe import LFM2MoeQModel  # noqa: E402
@@ -521,6 +524,7 @@ MODEL_MAP = {
     "kimi_k25": KimiK25QModel,
     "kimi_k3": KimiK3QModel,
     "kimi_linear": KimiLinearQModel,
+    "kimi_vl": KimiVLQModel,
     "klear": KlearQModel,
     "laguna": LagunaQModel,
     "gpt_neox": GPTNeoXQModel,
@@ -567,6 +571,7 @@ MODEL_MAP = {
     "glm5_next": Glm5NextQModel,
     "gpt_bigcode": GptBigCodeQModel,
     "codegen": CodeGenQModel,
+    "clover_moe": CloverMoeQModel,
     "cohere": LlamaQModel, # 100% llama clone
     "cohere2": LlamaQModel, # 100% llama clone
     "cohere2_moe": Cohere2MoeQModel,
@@ -669,6 +674,7 @@ MODEL_MAP = {
     "deepseek_ocr2": DeepSeekOCR2QModel,
     "deepseek_vl": DeepSeekVLQModel,
     "deepseek_vl_v2": DeepSeekVLV2QModel,
+    "dots_ocr": DotsOCRQModel,
     "dots1": Dots1QModel,
     "exaone": ExaOneQModel,
     "exaone4": Exaone4QModel,

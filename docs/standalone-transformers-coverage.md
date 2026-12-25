@@ -1605,6 +1605,16 @@ flowchart LR
 
 Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Use `QwenVLImageProcessor` for RGB stills and `QwenVLVideoProcessor` for decoded frames. Pass the prepared tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count and unquantized KV. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
 
+## Kimi-VL A3B Instruct (integrated only)
+
+`kimi_vl` is an integrated package-owned multimodal port; it is not a
+standalone `gptqmodel_torch` checkpoint conversion or paged-dispatch route.
+The integrated model uses the shared MoonViT spatial primitives, a direct-Q
+MLA decoder and a sigmoid-routed MoE block. The vision tower and projector
+remain floating point, while decoder attention and expert projections are
+quantizable. See `gptqmodel/models/ports/kimi_vl/NOTICE` for provenance and
+license attribution.
+
 ## MiniMax M2 text generation
 
 The standalone `minimax_m2` route performs weight-only RTN conversion from local BF16 or released block-scaled FP8 safetensors. Pass `checkpoint_format="gemm"` for AWQ or `checkpoint_format="gptq_v2"` for GPTQ v2. The converter reads the FP8 codes and their FP32 inverse scales in bounded row tiles. It multiplies each tile in FP32, rounds to BF16, and packs the result into INT4. Use `load_checkpoint` for the resulting CPU or CUDA checkpoint and pass token IDs to the model or its continuous dispatcher.

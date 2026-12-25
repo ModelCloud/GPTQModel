@@ -68,6 +68,18 @@ For changed inference/storage paths:
   any remaining audited violations with file references; do not claim that
   documentation alone establishes compliance for every existing kernel.
 
+## Effective weight
+
+Compute the linear map on the original model input. If forward multiplies
+`x @ R.T` by `W_stored.T`, the reference in `[out, in]` order is
+`W_stored @ R`. Exclude bias, adapters and input-dependent quantization.
+For the [TWLA fixture](../../../tests/test_twla.py), reconstruct each entry
+as `trit * stored_group_scale + stored_group_shift`. Multiply the matrix
+in FP64 by `torch.kron(left.contiguous(), right.T.contiguous())`. Choose
+nonsymmetric factors to expose a reversed transpose. Check raw decode
+separately where it promises the rotated matrix. Use a tiny fixture for
+the explicit Kronecker product.
+
 ## Fusion backends
 
 Fusion backend changes must preserve AUTO's native kernel selection. Each newly
@@ -148,6 +160,17 @@ FP32. Then keep byte `246` and put `2`, `-2` and `0.25` at indices
 The weight fits, but the first product overflows FP32 before cancellation.
 Include a unit-scale channel in the same output tile. Compare both channels
 exactly after rounding the FP64 result once to BF16.
+
+## Loaded weight range
+
+For a format requiring finite FP32 decode, evaluate selected codes in the
+decoder's operation order. Track the range at each FP32 step alongside
+the wide reference. In [FITQ](../../../tests/test_qlinear_decode_finite_validation_10630.py),
+choose a finite unit that overflows the centered code product before a
+zero or tiny row scale is applied. Multiplying the scales together first
+can hide that overflow. Conversely, a large unused CPTC table entry can
+exceed the bound without affecting any selected value. Check that the
+loaded layer still returns the expected finite output in that case.
 
 ## Mixed scale and activation precision
 

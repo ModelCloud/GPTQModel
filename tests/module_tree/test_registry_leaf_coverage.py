@@ -99,6 +99,17 @@ CONFIG_PAYLOADS = {
             "mlp_layer_types": ["dense", "sparse", "sparse"],
         }
     },
+    "step3p5": {
+        "num_hidden_layers": 4,
+        "layer_types": [
+            "full_attention",
+            "sliding_attention",
+            "sliding_attention",
+            "full_attention",
+        ],
+        "sliding_window": 512,
+        "moe_layers_enum": "1,2,3",
+    },
     "diffusion_gemma": {
         "text_config": {"num_hidden_layers": 4, "num_experts": 8, "top_k_experts": 2, "moe_intermediate_size": 256}
     },

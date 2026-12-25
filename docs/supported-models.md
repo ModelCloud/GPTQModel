@@ -28,6 +28,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Byte Latent Transformer | `blt` |
 | CamemBERT | `camembert` |
 | ChatGLM | `chatglm` |
+| Clover MoE | `clover_moe` |
 | Code World Model | `cwm` |
 | CodeGen | `codegen` |
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
@@ -43,6 +44,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Doge | `doge` |
 | Dory | `dory` |
 | Dots1 / Dots3 Note | `dots1`, `dots3_note`, `dots3_note_text` |
+| Dots OCR | `dots_ocr` |
 | Dream | `dream` |
 | ELECTRA | `electra` |
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |
@@ -86,6 +88,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |
+| Kimi-VL A3B-Instruct | `kimi_vl` |
 | Kimi K3 / Linear | `kimi_k3`, `kimi_linear` |
 | Klear | `klear` |
 | Kolibri 1 / 1.1 | `kolibri1_1`, `kolibri1` |

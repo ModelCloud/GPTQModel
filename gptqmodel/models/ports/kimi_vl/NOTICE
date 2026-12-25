@@ -1,0 +1,20 @@
+Kimi-VL port for GPT-QModel
+===========================
+
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, and the
+observable numerical behavior of the model), not from the original source code.
+
+The implementation is compatible with the format of the published Moonshot AI
+Kimi-VL-A3B-Instruct checkpoints: it reads the same config.json fields and state-dict
+keys. Model weights, tokenizer assets and images are not part of this repository and
+remain under the terms their publisher distributes them with.
+
+Behavioral references are the Moonshot AI release at
+398eede0903cd983a2bfa0cc634e9ac1d843f375, Transformers 4.50.3 at
+f49b28caecaa62d8ada68f639d06aad8b2aea7b6, vLLM at
+0a8fb6e9e92593514e014dbf50c7cbefd5bf813f, and SGLang at
+da2234b05b63997a8678f0888546aa439cd0eb1a. The clean-room baseline is
+ba2d8c384ae8381aaa4b5e92c275582935612ef9. The architecture credits Moonshot AI,
+DeepSeek-AI and Hugging Face.

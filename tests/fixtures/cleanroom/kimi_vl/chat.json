@@ -1,0 +1,73 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "image"
+        },
+        {
+          "type": "text",
+          "text": "Describe 月亮!"
+        }
+      ]
+    }
+  ],
+  "rendered": "<|im_system|>system<|im_middle|>You are a helpful assistant<|im_end|><|im_user|>user<|im_middle|><|media_start|>image<|media_content|><|media_pad|><|media_end|>Describe 月亮!<|im_end|><|im_assistant|>assistant<|im_middle|>",
+  "input_ids": [
+    163594,
+    14062,
+    163601,
+    3900,
+    554,
+    261,
+    13205,
+    26626,
+    163586,
+    163587,
+    2482,
+    163601,
+    163602,
+    4017,
+    163603,
+    163605,
+    163605,
+    163604,
+    48848,
+    220,
+    22262,
+    0,
+    163586,
+    163588,
+    69702,
+    163601
+  ],
+  "attention_mask": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ]
+}

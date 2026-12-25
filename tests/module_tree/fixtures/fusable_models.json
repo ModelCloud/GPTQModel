@@ -108,6 +108,10 @@
       "definition": "ChatGLMQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
     },
+    "clover_moe": {
+      "definition": "CloverMoeQModel",
+      "reason": "Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified."
+    },
     "codegen": {
       "definition": "CodeGenQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
@@ -569,6 +573,10 @@
           "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
+    },
+    "dots_ocr": {
+      "definition": "DotsOCRQModel",
+      "reason": "Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified."
     },
     "dots1": {
       "definition": "Dots1QModel",
@@ -2251,6 +2259,10 @@
     "kimi_k25": {
       "definition": "KimiK25QModel",
       "reason": "Native Kimi-K2.5 MLA/MoE multimodal binding; fusion executor has not been qualified."
+    },
+    "kimi_vl": {
+      "definition": "KimiVLQModel",
+      "reason": "Package-owned MLA/MoE multimodal decoder with MoonViT vision tower and projector; fusion executor has not been qualified."
     },
     "klear": {
       "definition": "KlearQModel",

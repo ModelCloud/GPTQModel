@@ -1,0 +1,7 @@
+{
+  "python": "3.14.7",
+  "safetensors": "0.8.0",
+  "tokenizers": "0.23.3",
+  "torch": "2.15.0",
+  "transformers": "5.26.0"
+}

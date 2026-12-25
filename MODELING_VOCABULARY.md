@@ -333,6 +333,7 @@ forward path use the canonical leaf.
 | Split attention projections | `q`, `k`, `v` | Each owns its own `weight` and optional `bias`. |
 | Fused attention projection | `fused_qkv` | Stored row order belongs to the checkpoint mapping. |
 | Gated DeltaNet combined projections | `in_proj_qkvz`, `in_proj_ba` | Each key-head group stores query, key, value and output gate rows in `in_proj_qkvz`. The matching `in_proj_ba` group stores update-rate and decay input rows. |
+| Gated DeltaNet separate projections | `fused_qkv`, `gate`, `decay`, `update_rate` | Separate linears inside `self_attn`. The gate has one row per value channel. The decay and update rate each have one row per value head. |
 | Attention output | `out` | Use one output projection leaf inside the attention module. |
 | Attention norms | `q_norm`, `k_norm` | Use only for distinct query and key normalization modules. |
 | Attention context norm | `o_norm` | Normalize the context produced by attention before its output projection. |
@@ -670,6 +671,18 @@ buffer, scaling, or phase plumbing.
 | `prefill`, `decode` | Process a prompt to establish cache state, and continue from the state as new tokens arrive. |
 | `loop`, `dspark` | Inkling's physical repeated-layer interval and DeepSeek V4.1's draft settings. |
 | `logits_to_keep` | Number of final token logits requested by the framework. Use it directly in the output-head path. |
+
+## Block diffusion
+
+| Identifier | Meaning |
+| --- | --- |
+| `block_size`, `mask_token_id`, `denoising_config` | Canvas width in tokens, the visible mask token ID, and the threshold policy for resolving masked sites. |
+| `preview`, `commit` | Read a candidate masked block without mutating prefix state, or apply a resolved block to the recurrent and KV caches. |
+| `log_decay`, `decay_bias` | Per-value-head log decay multiplier and bias applied before softplus in the gated DeltaNet recurrence. |
+| `conv_right_weight` | Right-side convolution taps used only while previewing a block, distinct from the committed causal convolution history. |
+| `bd_softmax_logit_scale`, `bd_softmax_history_bias`, `bd_softmax_history_c` | Per-value-head linear-attention block-softmax scales, history bias, and history count coefficient. |
+| `moe_block_coreset_enabled`, `moe_block_coreset_top_p` | Preview-only router restriction over the cumulative top-p probability mass. |
+| `dllm_length_penalty`, `dllm_think_end_bias` | Sampling ramps applied to stop tokens and the thinking-end token during block diffusion generation. |
 
 ## Vision, audio, and nested towers
 
