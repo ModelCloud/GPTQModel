@@ -14,16 +14,19 @@ def _build_windows(valid_keys, width, stride):
 
     heads, tokens, dim = valid_keys.shape
     if tokens >= width:
-        starts = list(range(0, tokens - width + 1, stride))
-        windows = torch.stack(
-            [valid_keys[:, start:start + width, :].mean(dim=1) for start in starts],
-            dim=1,
-        )
-        next_start = starts[-1] + stride
+        windows = valid_keys.unfold(1, width, stride).mean(dim=-1)
     else:
         windows = valid_keys.new_empty((heads, 0, dim))
-        next_start = 0
-    tail = valid_keys[:, next_start:, :].contiguous()
+    tail = valid_keys[:, windows.shape[1] * stride:, :].clone(memory_format=torch.contiguous_format)
+    return windows, tail
+
+
+def _extend_windows(new_keys, windows, tail, width, stride):
+    if not new_keys.shape[1]:
+        return windows, tail
+    completed, tail = _build_windows(torch.cat((tail, new_keys), dim=1), width, stride)
+    if completed.shape[1]:
+        windows = torch.cat((windows, completed), dim=1)
     return windows, tail
 
 
@@ -38,10 +41,11 @@ class MiniCPMSALAFullCacheLayer(CacheLayerMixin):
         super().__init__()
         self.sparse_config = sparse_config
         self.length = 0
-        self.k1 = []
-        self.k2 = []
+        self.compressed_k1 = []
+        self.compressed_k2 = []
         self.tail1 = []
         self.tail2 = []
+        self.sparse_visibility = None
         self.batch_size = -1
 
     def lazy_initialization(self, key_states, value_states):
@@ -49,8 +53,8 @@ class MiniCPMSALAFullCacheLayer(CacheLayerMixin):
         batch_size, heads = key_states.shape[:2]
         self.keys = key_states.new_empty((batch_size, heads, 0, key_states.shape[-1]))
         self.values = value_states.new_empty((batch_size, heads, 0, value_states.shape[-1]))
-        self.k1 = [None] * batch_size
-        self.k2 = [None] * batch_size
+        self.compressed_k1 = [None] * batch_size
+        self.compressed_k2 = [None] * batch_size
         self.tail1 = [None] * batch_size
         self.tail2 = [None] * batch_size
         self.batch_size = batch_size
@@ -61,41 +65,44 @@ class MiniCPMSALAFullCacheLayer(CacheLayerMixin):
             self.lazy_initialization(key_states, value_states)
         if key_states.shape[0] != self.keys.shape[0]:
             raise ValueError("Cache batch size changed without reset")
-        self.keys = torch.cat([self.keys, key_states], dim=-2)
-        self.values = torch.cat([self.values, value_states], dim=-2)
+        keys = torch.cat((self.keys, key_states), dim=-2)
+        values = torch.cat((self.values, value_states), dim=-2)
+        self.keys, self.values = keys, values
         self.length = self.keys.shape[-2]
         return self.keys, self.values
 
-    def update_sparse_state(self, valid_mask):
-        """Refresh per-row compressed windows from the visible history."""
+    def update_sparse_state(self, valid_mask, visible_positions):
+        """Append windows for unchanged histories and rebuild changed rows."""
 
-        if self.sparse_config is None or not self.is_initialized:
-            return
         config = self.sparse_config
-        batch_size = self.keys.shape[0]
-        if valid_mask.shape[0] != batch_size or valid_mask.shape[-1] != self.keys.shape[-2]:
-            raise ValueError("Sparse cache mask must cover the full physical cache length")
-        for row in range(batch_size):
-            indices = torch.nonzero(valid_mask[row], as_tuple=False).flatten()
+        width = config["kernel_size"]
+        stride = config["kernel_stride"]
+        previous_mask = self.sparse_visibility
+        compatible = previous_mask is not None and torch.equal(
+            previous_mask, valid_mask[:, :previous_mask.shape[-1]]
+        )
+        for row, indices in enumerate(visible_positions):
             if indices.numel() < config["dense_len"]:
-                self.k1[row] = None
-                self.k2[row] = None
+                self.compressed_k1[row] = None
+                self.compressed_k2[row] = None
                 self.tail1[row] = None
                 self.tail2[row] = None
                 continue
-            valid_keys = self.keys[row][:, indices, :]
-            fine, tail_fine = _build_windows(
-                valid_keys, config["kernel_size"], config["kernel_stride"]
-            )
-            coarse, tail_coarse = _build_windows(
-                valid_keys,
-                4 * config["kernel_size"],
-                4 * config["kernel_stride"],
-            )
-            self.k1[row] = fine
-            self.k2[row] = coarse
-            self.tail1[row] = tail_fine
-            self.tail2[row] = tail_coarse
+            compressed_k1 = self.compressed_k1[row]
+            if compatible and compressed_k1 is not None:
+                previous_tokens = compressed_k1.shape[1] * stride + self.tail1[row].shape[1]
+                new_keys = self.keys[row].index_select(1, indices[previous_tokens:])
+                self.compressed_k1[row], self.tail1[row] = _extend_windows(
+                    new_keys, compressed_k1, self.tail1[row], width, stride
+                )
+                self.compressed_k2[row], self.tail2[row] = _extend_windows(
+                    new_keys, self.compressed_k2[row], self.tail2[row], 4 * width, 4 * stride
+                )
+            else:
+                valid_keys = self.keys[row].index_select(1, indices)
+                self.compressed_k1[row], self.tail1[row] = _build_windows(valid_keys, width, stride)
+                self.compressed_k2[row], self.tail2[row] = _build_windows(valid_keys, 4 * width, 4 * stride)
+        self.sparse_visibility = valid_mask.clone()
 
     @staticmethod
     def _select_rows(values, indices):
@@ -108,10 +115,13 @@ class MiniCPMSALAFullCacheLayer(CacheLayerMixin):
         if not self.is_initialized:
             return
         device = self.keys.device
-        indices = beam_idx.to(device).tolist()
-        self.keys = self.keys.index_select(0, beam_idx.to(device))
-        self.values = self.values.index_select(0, beam_idx.to(device))
-        for name in ("k1", "k2", "tail1", "tail2"):
+        beam_idx = beam_idx.to(device)
+        indices = beam_idx.tolist()
+        self.keys = self.keys.index_select(0, beam_idx)
+        self.values = self.values.index_select(0, beam_idx)
+        if self.sparse_visibility is not None:
+            self.sparse_visibility = self.sparse_visibility.index_select(0, beam_idx)
+        for name in ("compressed_k1", "compressed_k2", "tail1", "tail2"):
             setattr(self, name, self._select_rows(getattr(self, name), indices))
         self.batch_size = self.keys.shape[0]
 
@@ -120,10 +130,12 @@ class MiniCPMSALAFullCacheLayer(CacheLayerMixin):
             return
         self.keys = self.keys.repeat_interleave(repeats, dim=0)
         self.values = self.values.repeat_interleave(repeats, dim=0)
-        indices = torch.arange(len(self.k1)).repeat_interleave(
+        if self.sparse_visibility is not None:
+            self.sparse_visibility = self.sparse_visibility.repeat_interleave(repeats, dim=0)
+        indices = torch.arange(len(self.compressed_k1)).repeat_interleave(
             repeats.to("cpu") if isinstance(repeats, torch.Tensor) else repeats
         ).tolist()
-        for name in ("k1", "k2", "tail1", "tail2"):
+        for name in ("compressed_k1", "compressed_k2", "tail1", "tail2"):
             values = getattr(self, name)
             setattr(self, name, self._select_rows(values, indices))
         self.batch_size = self.keys.shape[0]
@@ -134,18 +146,21 @@ class MiniCPMSALAFullCacheLayer(CacheLayerMixin):
         indices = indices.to(self.keys.device)
         self.keys = self.keys[indices]
         self.values = self.values[indices]
+        if self.sparse_visibility is not None:
+            self.sparse_visibility = self.sparse_visibility[indices]
         index_list = indices.tolist()
-        for name in ("k1", "k2", "tail1", "tail2"):
+        for name in ("compressed_k1", "compressed_k2", "tail1", "tail2"):
             setattr(self, name, self._select_rows(getattr(self, name), index_list))
         self.batch_size = self.keys.shape[0]
 
     def reset(self):
         self.keys = None
         self.values = None
-        self.k1 = []
-        self.k2 = []
+        self.compressed_k1 = []
+        self.compressed_k2 = []
         self.tail1 = []
         self.tail2 = []
+        self.sparse_visibility = None
         self.length = 0
         self.batch_size = -1
         self.is_initialized = False

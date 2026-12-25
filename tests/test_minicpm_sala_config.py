@@ -314,6 +314,23 @@ def test_invalid_config_geometry_is_rejected(kwargs):
         _tiny_config(**kwargs)
 
 
+def test_invalid_attention_heads_rejected_before_inferred_head_dim():
+    with pytest.raises(ValueError, match="num_attention_heads"):
+        _tiny_config(num_attention_heads=0, head_dim=None)
+
+
+def test_mixer_schedule_is_resolved_before_loading():
+    payload = _tiny_config(mixer_types=["minicpm4", "lightning"]).to_dict()
+    assert MiniCPMSALAConfig.from_dict(payload).layer_types == ["full_attention", "linear_attention"]
+    with pytest.raises(ValueError, match="layer_types.*mixer_types"):
+        MiniCPMSALAConfig.from_dict({**payload, "layer_types": ["full_attention"] * 2})
+    with pytest.raises(ValueError, match="layer_types.*mixer_types"):
+        MiniCPMSALAConfig.from_dict(payload, layer_types=["full_attention"] * 2)
+
+    overridden = MiniCPMSALAConfig.from_dict(payload, mixer_types=["lightning"])
+    assert overridden.layer_types == ["linear_attention"] * 2
+
+
 def test_rope_parameters_preferred_and_legacy_ingress_normalized():
     config = _tiny_config(
         rope_parameters={"type": "linear", "factor": 2.0},

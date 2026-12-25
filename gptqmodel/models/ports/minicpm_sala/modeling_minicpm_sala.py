@@ -12,12 +12,14 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
+from gptqmodel_torch.lightning import lightning_blocks, lightning_head_rates
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
 from ..model_entry import TypedPreTrainedModel
 from ..rotary import RotaryEmbedding
 from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
     GenerationMixin,
@@ -70,88 +72,59 @@ class MiniCPMSALAMLP(nn.Module):
         return self.down(self.activation(self.gate(hidden_states)) * self.up(hidden_states))
 
 
-def _sparse_block_output(query, keys, values, config, scale):
-    """Return one query's output using selected original keys/values."""
+def _visible_windows(visible_lengths, windows, width, stride):
+    ends = torch.arange(windows.shape[1], device=visible_lengths.device) * stride + width
+    return ends[None, :] <= visible_lengths[:, None]
 
-    sparse = config.sparse_config
-    kernel_size = sparse["kernel_size"]
-    kernel_stride = sparse["kernel_stride"]
+
+def _sparse_block_output(q, k, v, compressed_k1, compressed_k2, visible_lengths, sparse, scale):
+    """Select original blocks for a chunk of queries in one compact key sequence."""
+
+    width, stride = sparse["kernel_size"], sparse["kernel_stride"]
     block_size = sparse["block_size"]
-    window_size = sparse["window_size"]
-    topk = sparse["topk"]
-    init_blocks = sparse["init_blocks"]
+    window_blocks = sparse["window_size"] // block_size
+    key_value_heads, tokens, _ = k.shape
+    q_grouped = q.unflatten(0, (key_value_heads, -1)).float()
+    fine_visible = _visible_windows(visible_lengths, compressed_k1, width, stride)
+    fine_scores = q_grouped.new_zeros((key_value_heads, q.shape[1], compressed_k1.shape[1]))
+    if compressed_k2.shape[1]:
+        coarse_visible = _visible_windows(visible_lengths, compressed_k2, 4 * width, 4 * stride)
+        coarse_scores = torch.einsum("hgqd,hkd->hgqk", q_grouped, compressed_k2.float()) * scale
+        normalizer = coarse_scores.masked_fill(~coarse_visible, -torch.inf).exp().sum(-1, keepdim=True)
+        has_coarse = coarse_visible.any(-1, keepdim=True)
+        normalizer = normalizer.masked_fill(~has_coarse, 1.0)
+        fine_logits = torch.einsum("hgqd,hkd->hgqk", q_grouped, compressed_k1.float()) * scale
+        # Form the FP32 ratio before the BF16 rounding that determines block rank.
+        fine_scores = (fine_logits.exp() / normalizer).masked_fill(~has_coarse, 0.0).sum(dim=1)
 
-    tokens = keys.shape[1]
-    query_heads, head_dim = query.shape
-    kv_heads = keys.shape[0]
-    groups = query_heads // kv_heads
+    # Pool adjacent compressed windows after the reference BF16 rounding step.
+    fine_scores = fine_scores.to(torch.bfloat16).float().masked_fill(~fine_visible, -torch.inf)
+    ratio = block_size // stride
+    blocks = (tokens + block_size - 1) // block_size
+    if blocks == 1:
+        block_scores = fine_scores.amax(dim=-1, keepdim=True)
+    else:
+        padded = F.pad(fine_scores, (1, blocks * ratio - fine_scores.shape[-1]), value=-torch.inf)
+        block_scores = padded.unfold(-1, ratio + 1, ratio).amax(dim=-1)
+    block_ids = torch.arange(blocks, device=k.device)
+    query_blocks = (visible_lengths[:, None] - 1) // block_size
+    pinned = (block_ids < sparse["init_blocks"]) | (block_ids >= query_blocks - window_blocks)
+    priorities = block_scores.masked_fill(pinned, torch.inf).masked_fill(block_ids > query_blocks, -torch.inf)
+    capacity = min(sparse["topk"] + window_blocks, blocks)
+    selected = priorities.argsort(dim=-1, descending=True, stable=True)[..., :capacity]
+    selected = selected.sort(dim=-1, stable=True).values
 
-    fine, _ = _build_windows(keys, kernel_size, kernel_stride)
-    coarse, _ = _build_windows(keys, 4 * kernel_size, 4 * kernel_stride)
-    num_fine = fine.shape[1]
-    num_coarse = coarse.shape[1]
-
-    q_grouped = query.reshape(kv_heads, groups, head_dim)
-    fine_scores = query.new_zeros((kv_heads, groups, num_fine), dtype=torch.float32)
-    if num_fine and num_coarse:
-        fine_dots = torch.einsum(
-            "kgd,ksd->kgs", q_grouped.float(), fine.float()
-        ) * scale
-        coarse_dots = torch.einsum(
-            "kgd,ksd->kgs", q_grouped.float(), coarse.float()
-        ) * scale
-        denominators = torch.exp(coarse_dots).sum(dim=-1, keepdim=True)
-        fine_scores = torch.exp(fine_dots) / denominators
-    summed = fine_scores.sum(dim=1)
-    # The semantic BF16 rounding boundary precedes block pooling.
-    summed = summed.to(torch.bfloat16).to(torch.float32)
-
-    ratio = block_size // kernel_stride
-    num_blocks = (tokens + block_size - 1) // block_size
-    block_scores = torch.full(
-        (kv_heads, num_blocks), float("-inf"), dtype=torch.float32, device=keys.device
-    )
-    if num_fine:
-        for block in range(num_blocks):
-            lo = max(block * ratio - 1, 0)
-            hi = min((block + 1) * ratio - 1, num_fine - 1)
-            if lo <= hi:
-                block_scores[:, block] = summed[:, lo : hi + 1].max(dim=-1).values
-
-    query_block = (tokens - 1) // block_size
-    window_blocks = window_size // block_size
-    priorities = block_scores.clone()
-    for block in range(num_blocks):
-        if block < init_blocks or query_block - window_blocks <= block <= query_block:
-            priorities[:, block] = float("inf")
-
-    selected_by_kv = []
-    capacity = topk + window_blocks
-    for kv in range(kv_heads):
-        priority_list = priorities[kv].tolist()
-        ordered = sorted(
-            range(num_blocks), key=lambda index: (-priority_list[index], index)
-        )
-        selected = sorted(ordered[:capacity])
-        selected_by_kv.append(selected)
-
-    outputs = query.new_zeros((query_heads, head_dim), dtype=torch.float32)
-    for kv in range(kv_heads):
-        selected_tokens = []
-        for block in selected_by_kv[kv]:
-            start = block * block_size
-            end = min(start + block_size, tokens)
-            selected_tokens.extend(range(start, end))
-        if not selected_tokens:
-            continue
-        selected_keys = keys[kv][selected_tokens]
-        selected_values = values[kv][selected_tokens]
-        head_slice = slice(kv * groups, (kv + 1) * groups)
-        head_queries = query[head_slice].float()
-        scores = torch.matmul(head_queries, selected_keys.float().transpose(0, 1)) * scale
-        probabilities = torch.softmax(scores, dim=-1)
-        outputs[head_slice] = torch.matmul(probabilities, selected_values.float())
-    return outputs.to(query.dtype)
+    offsets = torch.arange(min(block_size, tokens), device=k.device)
+    indices = (selected[..., None] * block_size + offsets).flatten(-2)
+    visible = indices < visible_lengths[None, :, None]
+    indices = indices.clamp(max=tokens - 1)
+    head_ids = torch.arange(key_value_heads, device=k.device)[:, None, None]
+    selected_k = k[head_ids, indices].float()
+    selected_v = v[head_ids, indices].float()
+    scores = torch.einsum("hgqd,hqkd->hgqk", q_grouped, selected_k) * scale
+    weights = scores.masked_fill(~visible[:, None], -torch.inf).softmax(dim=-1)
+    context = torch.einsum("hgqk,hqkd->hgqd", weights, selected_v)
+    return context.flatten(0, 1).to(q.dtype)
 
 
 class MiniCPMSALAAttention(nn.Module):
@@ -160,11 +133,11 @@ class MiniCPMSALAAttention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.head_dim = config.head_dim
-        self.num_heads = config.attention_heads
-        self.num_key_value_heads = config.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.q_dim = self.num_heads * self.head_dim
-        self.kv_dim = self.num_key_value_heads * self.head_dim
+        self.attention_heads = config.attention_heads
+        self.key_value_heads = config.key_value_heads
+        self.num_key_value_groups = self.attention_heads // self.key_value_heads
+        self.q_dim = self.attention_heads * self.head_dim
+        self.kv_dim = self.key_value_heads * self.head_dim
         self.scaling = 1.0 / math.sqrt(self.head_dim)
         self.is_causal = True
 
@@ -190,35 +163,84 @@ class MiniCPMSALAAttention(nn.Module):
         causal = key_positions[None, :] <= query_positions[:, None]
         return attention_mask[:, None, None, :] & causal[None, None, :, :]
 
-    @staticmethod
-    def _dense_attention(query, key, value, mask, scaling, dropout, training):
-        if mask is not None:
-            if mask.dtype == torch.bool:
-                visible = mask
-                has_visible = visible.any(dim=-1, keepdim=True)
-                scores = torch.matmul(query, key.transpose(2, 3)) * scaling
-                scores = scores.masked_fill(~visible, float("-inf"))
-                scores = torch.where(
-                    has_visible, scores, torch.zeros_like(scores)
-                )
-                probabilities = torch.softmax(scores, dim=-1)
-                probabilities = probabilities.masked_fill(~has_visible, 0)
-            else:
-                additive = mask
-                scores = torch.matmul(query, key.transpose(2, 3)) * scaling + additive
-                finite = torch.isfinite(scores)
-                has_visible = finite.any(dim=-1, keepdim=True)
-                scores = torch.where(has_visible, scores, torch.zeros_like(scores))
-                probabilities = torch.softmax(scores, dim=-1)
-                probabilities = probabilities.masked_fill(~has_visible, 0)
+    def _dense_attention(self, q, k, v, mask, output_attentions):
+        possible = mask if mask.dtype == torch.bool else mask.isfinite()
+        has_keys = possible.any(dim=-1, keepdim=True)
+        dropout = self.config.attention_dropout if self.training else 0.0
+        if (
+            self.config._attn_implementation == "sdpa"
+            and not output_attentions
+            and mask.dtype in (torch.bool, q.dtype)
+        ):
+            attend = ALL_ATTENTION_FUNCTIONS["sdpa"]
+            context, weights = attend(self, q, k, v, mask, dropout=dropout, scaling=self.scaling)
+            context = context.transpose(1, 2)
         else:
-            scores = torch.matmul(query, key.transpose(2, 3)) * scaling
-            probabilities = torch.softmax(scores, dim=-1)
-        probabilities = F.dropout(
-            probabilities, p=dropout, training=training and dropout > 0
-        )
-        context = torch.matmul(probabilities, value)
-        return context, probabilities
+            k = repeat_kv(k, self.num_key_value_groups)
+            v = repeat_kv(v, self.num_key_value_groups)
+            scores = torch.matmul(q, k.transpose(-2, -1)) * self.scaling
+            scores = scores.masked_fill(~mask, -torch.inf) if mask.dtype == torch.bool else scores + mask
+            scores = torch.where(has_keys, scores, 0.0)
+            weights = scores.softmax(dim=-1).to(v.dtype).masked_fill(~has_keys, 0.0)
+            weights = F.dropout(weights, p=dropout, training=self.training)
+            context = torch.matmul(weights, v)
+        return context, weights, ~has_keys.any(dim=1).squeeze(-1)
+
+    def _sparse_attention(self, q, k, v, attention_mask, past_len, positions, cache_layer):
+        sparse = self.config.sparse_config
+        threshold = max(sparse["dense_len"], sparse["kernel_size"])
+        batch, _, length, _ = q.shape
+        context = q.new_zeros(q.shape)
+        zero_output = torch.zeros((batch, length), dtype=torch.bool, device=q.device)
+        for row in range(batch):
+            indices = positions[row] if positions is not None else None
+            sparse_start = length
+            if indices is not None and indices.numel() >= threshold:
+                sparse_start = max(0, int(indices[threshold - 1]) - past_len)
+
+            for start in range(0, sparse_start, 128):
+                stop = min(start + 128, sparse_start)
+                end = past_len + stop
+                mask = self._dense_mask(attention_mask[row:row + 1, :end], None, past_len + start, stop - start)
+                dense, _, masked = self._dense_attention(
+                    q[row:row + 1, :, start:stop], k[row:row + 1, :, :end], v[row:row + 1, :, :end],
+                    mask, output_attentions=False,
+                )
+                context[row, :, start:stop] = dense[0]
+                zero_output[row, start:stop] = masked[0]
+
+            if sparse_start == length:
+                continue
+            valid_k = k[row].index_select(1, indices)
+            valid_v = v[row].index_select(1, indices)
+            if cache_layer is None:
+                width, stride = sparse["kernel_size"], sparse["kernel_stride"]
+                compressed_k1, _ = _build_windows(valid_k, width, stride)
+                compressed_k2, _ = _build_windows(valid_k, 4 * width, 4 * stride)
+            else:
+                compressed_k1 = cache_layer.compressed_k1[row]
+                compressed_k2 = cache_layer.compressed_k2[row]
+
+            # Bound both window-score and gathered-K/V workspaces in FP32 elements.
+            tokens = indices.numel()
+            block_size = sparse["block_size"]
+            blocks = (tokens + block_size - 1) // block_size
+            selected_blocks = min(blocks, sparse["topk"] + sparse["window_size"] // block_size)
+            selected_tokens = selected_blocks * min(tokens, block_size)
+            elements_per_query = max(
+                selected_tokens * self.key_value_heads * self.head_dim,
+                compressed_k1.shape[1] * self.attention_heads,
+            )
+            chunk = max(1, min(128, (8 * 1024 * 1024) // elements_per_query))
+            visible_lengths = attention_mask[row].cumsum(dim=-1)[past_len:]
+            for start in range(sparse_start, length, chunk):
+                stop = min(start + chunk, length)
+                context[row, :, start:stop] = _sparse_block_output(
+                    q[row, :, start:stop], valid_k, valid_v, compressed_k1, compressed_k2,
+                    visible_lengths[start:stop], sparse, self.scaling,
+                )
+            zero_output[row, sparse_start:] = ~attention_mask[row, past_len + sparse_start:]
+        return context, zero_output
 
     def forward(
         self,
@@ -229,6 +251,7 @@ class MiniCPMSALAAttention(nn.Module):
         cache=None,
         past_len=0,
         current_mask=None,
+        output_attentions=False,
         **kwargs,
     ):
         if attention_mask is not None and attention_mask.dtype != torch.bool:
@@ -236,136 +259,55 @@ class MiniCPMSALAAttention(nn.Module):
         if current_mask is not None and current_mask.dtype != torch.bool:
             current_mask = current_mask != 0
         batch, length, _ = hidden_states.shape
-        query = self.q(hidden_states).view(
-            batch, length, self.num_heads, self.head_dim
+        q = self.q(hidden_states).view(
+            batch, length, self.attention_heads, self.head_dim
         ).transpose(1, 2)
-        key = self.k(hidden_states).view(
-            batch, length, self.num_key_value_heads, self.head_dim
+        k = self.k(hidden_states).view(
+            batch, length, self.key_value_heads, self.head_dim
         ).transpose(1, 2)
-        value = self.v(hidden_states).view(
-            batch, length, self.num_key_value_heads, self.head_dim
+        v = self.v(hidden_states).view(
+            batch, length, self.key_value_heads, self.head_dim
         ).transpose(1, 2)
 
         if self.config.attn_use_rope and position_embeddings is not None:
             cos, sin = position_embeddings
-            query_f = query.float()
-            key_f = key.float()
-            query_f, key_f = apply_rotary_pos_emb(query_f, key_f, cos, sin)
-            query = query_f.to(query.dtype)
-            key = key_f.to(key.dtype)
+            q_rope, k_rope = apply_rotary_pos_emb(q.float(), k.float(), cos, sin)
+            q = q_rope.to(q.dtype)
+            k = k_rope.to(k.dtype)
 
         valid = current_mask
         if valid is not None:
-            key = key * valid[:, None, :, None]
-            value = value * valid[:, None, :, None]
+            k = k * valid[:, None, :, None]
+            v = v * valid[:, None, :, None]
 
+        cache_layer = None
         if cache is not None:
-            key_full, value_full = cache.update_full(self.layer_idx, key, value)
-            if attention_mask is not None and custom_attention_mask is None:
-                cache.layers[self.layer_idx].update_sparse_state(attention_mask)
-        else:
-            key_full, value_full = key, value
+            k, v = cache.update_full(self.layer_idx, k, v)
+            cache_layer = cache.layers[self.layer_idx]
 
         sparse_config = self.config.sparse_config
-        sparse_mode = (
-            sparse_config is not None
-            and custom_attention_mask is None
-            and attention_mask is not None
-            and not (self.training and self.config.attention_dropout > 0)
-        )
-        zero_output = torch.zeros(
-            (batch, length), dtype=torch.bool, device=hidden_states.device
-        )
+        sparse_mode = sparse_config is not None and attention_mask is not None
+        positions = None
+        if sparse_mode and k.shape[-2] >= sparse_config["dense_len"]:
+            positions = [row.nonzero(as_tuple=False).flatten() for row in attention_mask]
+            if cache_layer is not None:
+                cache_layer.update_sparse_state(attention_mask, positions)
         weights = None
 
-        if sparse_mode:
-            # Sparse prefill never materializes a batch-wide quadratic score
-            # mask. Each query either selects blocks or falls back to a
-            # single-query causal softmax over its visible prefix.
-            key_rep = repeat_kv(key_full, self.num_key_value_groups)
-            value_rep = repeat_kv(value_full, self.num_key_value_groups)
-            context = query.new_zeros(query.shape)
-            for row in range(batch):
-                for local in range(length):
-                    physical = past_len + local
-                    visible_positions = torch.nonzero(
-                        attention_mask[row, : physical + 1], as_tuple=False
-                    ).flatten()
-                    visible_count = visible_positions.numel()
-                    if visible_count == 0:
-                        zero_output[row, local] = True
-                        continue
-                    if (
-                        visible_count < sparse_config["dense_len"]
-                        or visible_count < sparse_config["kernel_size"]
-                    ):
-                        query_row = query[row : row + 1, :, local : local + 1, :]
-                        key_prefix = key_rep[row : row + 1, :, : physical + 1, :]
-                        value_prefix = value_rep[row : row + 1, :, : physical + 1, :]
-                        prefix_mask = attention_mask[
-                            row : row + 1, : physical + 1
-                        ].view(1, 1, 1, -1)
-                        dense_context, _ = self._dense_attention(
-                            query_row,
-                            key_prefix,
-                            value_prefix,
-                            prefix_mask,
-                            self.scaling,
-                            self.config.attention_dropout,
-                            self.training,
-                        )
-                        context[row, :, local, :] = dense_context[0, :, 0, :]
-                        continue
-                    if not attention_mask[row, physical]:
-                        zero_output[row, local] = True
-                        continue
-                    valid_keys = key_full[row][:, visible_positions, :]
-                    valid_values = value_full[row][:, visible_positions, :]
-                    sparse_output = _sparse_block_output(
-                        query[row, :, local, :].float(),
-                        valid_keys,
-                        valid_values,
-                        self.config,
-                        self.scaling,
-                    )
-                    context[row, :, local, :] = sparse_output.to(context.dtype)
+        if sparse_mode and not (self.training and self.config.attention_dropout > 0):
+            context, zero_output = self._sparse_attention(q, k, v, attention_mask, past_len, positions, cache_layer)
         else:
-            key_rep = repeat_kv(key_full, self.num_key_value_groups)
-            value_rep = repeat_kv(value_full, self.num_key_value_groups)
-            mask = self._dense_mask(
-                attention_mask if attention_mask is not None else torch.ones(
-                    (batch, key_full.shape[-2]),
-                    dtype=torch.bool,
-                    device=hidden_states.device,
-                ),
-                custom_attention_mask,
-                past_len,
-                length,
-            )
-            context, weights = self._dense_attention(
-                query,
-                key_rep,
-                value_rep,
-                mask,
-                self.scaling,
-                self.config.attention_dropout,
-                self.training,
-            )
-            if mask.dtype == torch.bool:
-                has_visible = mask.any(dim=-1).any(dim=1)
-            else:
-                has_visible = torch.isfinite(
-                    mask + torch.matmul(query, key_rep.transpose(2, 3)) * self.scaling
-                ).any(dim=-1).any(dim=1)
-            zero_output = ~has_visible
+            if attention_mask is None and custom_attention_mask is None:
+                attention_mask = q.new_ones((batch, k.shape[-2]), dtype=torch.bool)
+            mask = self._dense_mask(attention_mask, custom_attention_mask, past_len, length)
+            context, weights, zero_output = self._dense_attention(q, k, v, mask, output_attentions)
 
         # Flatten heads in contiguous KV-group order.
         flat = context.transpose(1, 2).reshape(batch, length, self.q_dim)
         if self.gate is not None:
             flat = flat * torch.sigmoid(self.gate(hidden_states))
         output = self.out(flat)
-        if zero_output.any():
-            output = output.masked_fill(zero_output[:, :, None], 0)
+        output = output.masked_fill(zero_output[:, :, None], 0)
         return output, weights
 
 
@@ -376,12 +318,11 @@ class MiniCPMSALALightningAttention(nn.Module):
         self.layer_idx = layer_idx
         lightning = config.lightning
         self.head_dim = lightning.head_dim
-        self.num_heads = lightning.attention_heads
-        self.num_key_value_heads = lightning.key_value_heads
-        self.num_key_value_groups = self.num_heads // self.num_key_value_heads
-        self.q_dim = self.num_heads * self.head_dim
-        self.kv_dim = self.num_key_value_heads * self.head_dim
-        self.scaling = 1.0 / math.sqrt(self.head_dim)
+        self.attention_heads = lightning.attention_heads
+        self.key_value_heads = lightning.key_value_heads
+        self.num_key_value_groups = self.attention_heads // self.key_value_heads
+        self.q_dim = self.attention_heads * self.head_dim
+        self.kv_dim = self.key_value_heads * self.head_dim
         if lightning.scale == "1/sqrt(d)":
             self.output_scale = 1.0 / math.sqrt(self.head_dim)
         elif lightning.scale == "1/d":
@@ -409,17 +350,31 @@ class MiniCPMSALALightningAttention(nn.Module):
         else:
             self.o_norm = None
 
-        power = 1 << (self.num_heads.bit_length() - 1)
-        rates = [2.0 ** (-8.0 * i / power) for i in range(1, power + 1)]
-        rates.extend(
-            2.0 ** (-4.0 * (2 * j + 1) / power)
-            for j in range(self.num_heads - power)
-        )
-        self.register_buffer(
-            "head_decay",
-            torch.tensor([math.exp(-rate) for rate in rates], dtype=torch.float32),
-            persistent=False,
-        )
+        # Preserve exact FP32 decay rates when loading or moving a half-precision model.
+        self.register_buffer("slope_bits", lightning_head_rates(self.attention_heads).view(torch.int32), persistent=False)
+
+    def _attend(self, q, k, v, recurrent_state, valid):
+        slope = self.slope_bits.to(q.device).view(torch.float32)[:, None, None]
+        with torch.autocast(device_type=q.device.type, enabled=False):
+            if valid is None:
+                return lightning_blocks(q, k, v, recurrent_state, slope, block_size=64)
+
+            # Padding consumes neither a recurrent update nor a decay step.
+            context = torch.zeros_like(q)
+            states = []
+            for row, row_mask in enumerate(valid):
+                indices = row_mask.nonzero(as_tuple=False).flatten()
+                state = recurrent_state[row:row + 1]
+                if indices.numel():
+                    row_context, state = lightning_blocks(
+                        q[row:row + 1].index_select(2, indices),
+                        k[row:row + 1].index_select(2, indices),
+                        v[row:row + 1].index_select(2, indices),
+                        state, slope, block_size=64,
+                    )
+                    context[row, :, indices] = row_context[0]
+                states.append(state)
+            return context, torch.cat(states, dim=0)
 
     def forward(
         self,
@@ -432,76 +387,44 @@ class MiniCPMSALALightningAttention(nn.Module):
         current_mask=None,
         **kwargs,
     ):
-        if attention_mask is not None and attention_mask.dtype != torch.bool:
-            attention_mask = attention_mask != 0
         if current_mask is not None and current_mask.dtype != torch.bool:
             current_mask = current_mask != 0
         batch, length, _ = hidden_states.shape
-        query = self.q(hidden_states).view(
-            batch, length, self.num_heads, self.head_dim
+        q = self.q(hidden_states).view(
+            batch, length, self.attention_heads, self.head_dim
         ).transpose(1, 2)
-        key = self.k(hidden_states).view(
-            batch, length, self.num_key_value_heads, self.head_dim
+        k = self.k(hidden_states).view(
+            batch, length, self.key_value_heads, self.head_dim
         ).transpose(1, 2)
-        value = self.v(hidden_states).view(
-            batch, length, self.num_key_value_heads, self.head_dim
+        v = self.v(hidden_states).view(
+            batch, length, self.key_value_heads, self.head_dim
         ).transpose(1, 2)
 
         if self.q_norm is not None:
-            query = self.q_norm(query)
+            q = self.q_norm(q)
         if self.k_norm is not None:
-            key = self.k_norm(key)
-        query = query.float()
-        key = key.float()
-        value = value.float()
+            k = self.k_norm(k)
+        q, k, v = q.float(), k.float(), v.float()
         if self.config.lightning.use_rope and position_embeddings is not None:
             cos, sin = position_embeddings
-            query, key = apply_rotary_pos_emb(query, key, cos, sin)
+            q, k = apply_rotary_pos_emb(q, k, cos, sin)
 
-        key = repeat_kv(key, self.num_key_value_groups)
-        value = repeat_kv(value, self.num_key_value_groups)
-        valid = current_mask
+        k = repeat_kv(k, self.num_key_value_groups)
+        v = repeat_kv(v, self.num_key_value_groups)
+        recurrent_state = None
         if cache is not None:
             layer = cache.layers[self.layer_idx]
-            previous_length = layer.length
-            state = layer.state
-            if state is None:
-                state = torch.zeros(
-                    (batch, self.num_heads, self.head_dim, self.head_dim),
-                    dtype=torch.float32,
-                    device=hidden_states.device,
-                )
-            elif state.shape[0] != batch:
+            recurrent_state = layer.state
+            if recurrent_state is not None and recurrent_state.shape[0] != batch:
                 raise ValueError("Lightning cache batch size changed without reset")
-        else:
-            state = torch.zeros(
-                (batch, self.num_heads, self.head_dim, self.head_dim),
-                dtype=torch.float32,
-                device=hidden_states.device,
-            )
+        if recurrent_state is None:
+            recurrent_state = q.new_zeros((batch, self.attention_heads, self.head_dim, self.head_dim))
 
-        decay = self.head_decay.to(state.device).view(1, self.num_heads, 1, 1)
-        outputs = []
-        for token in range(length):
-            q_t = query[:, :, token, :]
-            k_t = key[:, :, token, :]
-            v_t = value[:, :, token, :]
-            outer = k_t.unsqueeze(-1) * v_t.unsqueeze(-2)
-            proposed = state * decay + outer
-            if valid is not None:
-                active = valid[:, token].view(batch, 1, 1, 1)
-                state = torch.where(active, proposed, state)
-            else:
-                state = proposed
-            out_t = torch.matmul(q_t.unsqueeze(-2), state).squeeze(-2)
-            if valid is not None:
-                out_t = torch.where(valid[:, token].view(batch, 1, 1), out_t, 0.0)
-            outputs.append(out_t)
-
-        context = torch.stack(outputs, dim=2) * self.output_scale
+        context, recurrent_state = self._attend(q, k, v, recurrent_state, current_mask)
+        context = context * self.output_scale
         if cache is not None:
-            layer.state = state
-            layer.length = previous_length + length
+            layer.state = recurrent_state
+            layer.length += length
             layer.batch_size = batch
             layer.is_initialized = True
         context = context.transpose(1, 2).reshape(batch, length, self.q_dim).to(
@@ -512,8 +435,8 @@ class MiniCPMSALALightningAttention(nn.Module):
         if self.gate is not None:
             context = context * torch.sigmoid(self.gate(hidden_states))
         output = self.out(context)
-        if valid is not None:
-            output = output * valid[:, :, None]
+        if current_mask is not None:
+            output = output.masked_fill(~current_mask[:, :, None], 0.0)
         return output, None
 
 
@@ -544,6 +467,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
         cache=None,
         past_len=0,
         current_mask=None,
+        output_attentions=False,
         **kwargs,
     ):
         residual = hidden_states
@@ -556,6 +480,7 @@ class MiniCPMSALADecoderLayer(GradientCheckpointingLayer):
             cache=cache,
             past_len=past_len,
             current_mask=current_mask,
+            output_attentions=output_attentions,
         )
         hidden_states = residual + self.residual_gain * attention_output
         residual = hidden_states
@@ -606,12 +531,11 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
     def set_input_embeddings(self, value):
         self.token_embedding = inherit_module_node(self.token_embedding, value)
 
-    @staticmethod
-    def _prepare_masks(attention_mask, batch, past_len, query_len, has_lightning, device):
+    def _prepare_masks(self, attention_mask, batch, past_len, query_len, has_lightning, device):
         total = past_len + query_len
         if attention_mask is None:
             full = torch.ones((batch, total), dtype=torch.bool, device=device)
-            return full, None, torch.ones((batch, query_len), dtype=torch.bool, device=device)
+            return full, None, None
         if attention_mask.ndim == 2:
             if attention_mask.shape[0] != batch:
                 raise ValueError("attention_mask batch size does not match inputs")
@@ -621,7 +545,8 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
                 mask = F.pad(mask, (total - width, 0), value=True)
             elif width > total:
                 mask = mask[:, -total:]
-            return mask, None, mask[:, -query_len:]
+            current_mask = mask[:, -query_len:]
+            return mask, None, None if current_mask.all() else current_mask
         if attention_mask.ndim == 4:
             if has_lightning:
                 raise ValueError("MiniCPM-SALA Lightning layers require a 2D attention mask")
@@ -630,6 +555,10 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
                 raise ValueError("attention_mask batch size does not match inputs")
             if custom.shape[-2] != query_len or custom.shape[-1] != total:
                 raise ValueError("custom 4D attention_mask must match query and cached lengths")
+            if custom.shape[1] not in (1, self.config.attention_heads):
+                raise ValueError("custom 4D attention_mask head dimension must be 1 or match attention_heads")
+            if custom.dtype != torch.bool and not custom.is_floating_point():
+                raise ValueError("custom 4D attention_mask must be boolean or floating point")
             return None, custom, None
         raise ValueError("attention_mask must be a 2D or 4D tensor")
 
@@ -662,6 +591,8 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
             if hidden_states.ndim != 3:
                 raise ValueError("inputs_embeds must have shape [batch, sequence, hidden]")
         batch, length, _ = hidden_states.shape
+        if length == 0:
+            raise ValueError("MiniCPM-SALA requires at least one input token")
         past_len = cache.get_seq_length() if cache is not None else 0
 
         if position_ids is None:
@@ -681,10 +612,11 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
             attention_mask, batch, past_len, length, has_lightning, hidden_states.device
         )
         position_embeddings = None
-        if self.config.attn_use_rope or self.config.lightning_use_rope:
+        if self.config.attn_use_rope or (has_lightning and self.config.lightning.use_rope):
             cos, sin = self.rotary_emb(hidden_states.float(), position_ids)
             position_embeddings = (cos, sin)
 
+        output_attentions = kwargs.get("output_attentions", self.config.output_attentions)
         for layer in self.layers:
             hidden_states = layer(
                 hidden_states,
@@ -694,6 +626,7 @@ class MiniCPMSALAModel(MiniCPMSALAPreTrainedModel):
                 cache=cache,
                 past_len=past_len,
                 current_mask=current_mask,
+                output_attentions=output_attentions,
             )
 
         hidden_states = self.final_layernorm(hidden_states)

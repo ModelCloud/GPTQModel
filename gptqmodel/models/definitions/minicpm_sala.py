@@ -4,11 +4,12 @@
 
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ..ports.minicpm_sala.checkpoint import (
-    HF_CONVERSION_MAP_REVERSED,
-    checkpoint_key_for_load,
-    conversion_map,
-)
+
+
+def checkpoint_key_for_load(name):
+    from ..ports.minicpm_sala.checkpoint import checkpoint_key_for_load as translate_key
+
+    return translate_key(name)
 
 
 class MiniCPMSALAQModel(BaseQModel):
@@ -24,7 +25,6 @@ class MiniCPMSALAQModel(BaseQModel):
     pre_lm_head_norm_module = "model.final_layernorm"
     rotary_embedding = "model.rotary_emb"
     checkpoint_key_for_load = staticmethod(checkpoint_key_for_load)
-    HF_CONVERSION_MAP_REVERSED = HF_CONVERSION_MAP_REVERSED
 
     module_tree = [
         "model",
@@ -49,6 +49,8 @@ class MiniCPMSALAQModel(BaseQModel):
 
     @classmethod
     def resolve_hf_conversion_map_reversed(cls, target_model=None):
+        from ..ports.minicpm_sala.checkpoint import HF_CONVERSION_MAP_REVERSED, conversion_map
+
         config = getattr(target_model, "config", None) if target_model is not None else None
         layer_types = getattr(config, "layer_types", None) if config is not None else None
         if layer_types is not None:

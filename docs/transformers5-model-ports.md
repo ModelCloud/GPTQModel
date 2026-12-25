@@ -569,12 +569,16 @@ prefix, while an overlong mask aligns to the right. The current suffix
 controls Lightning-token validity; masked Lightning tokens emit zero and
 leave the recurrent state unchanged, including decay.
 
-Full-only configurations may supply a custom four-dimensional mask. Any
-non-two-dimensional mask with a Lightning layer raises `ValueError`. Sparse
-full layers use valid-token positions for compression windows, fall back to
-dense causal attention for short rows or incomplete fine windows, and select
-original visible tokens for the final softmax. Masked queries are zeroed only
-when the sparse path is active; short rows retain ordinary causal behavior.
+Full-only configurations may supply a boolean or additive four-dimensional
+mask. The head dimension broadcasts from one head or matches the attention
+heads. Eager attention handles mixed-dtype biases and requests for attention
+weights. It applies the bias before softmax and casts the weights to the value
+dtype before the weighted sum. A Lightning layer requires a two-dimensional
+mask when a mask is supplied.
+
+Sparse full layers use valid-token positions for compression windows, process
+the dense causal prefix in bounded query chunks, and select original visible
+tokens for the sparse softmax. Masked queries in the sparse suffix emit zero.
 
 ```mermaid
 flowchart LR
@@ -584,8 +588,9 @@ flowchart LR
     P --> L["Lightning validity and full-layer visibility"]
     R --> L
     L --> S{"Sparse full layer eligible?"}
-    S -->|Yes| B["Compress valid windows and select blocks"]
-    S -->|No| C["Dense causal softmax"]
+    S -->|Yes| B["Chunk the dense prefix and sparse selection"]
+    S -->|No| C["Use SDPA or eager attention"]
+    B --> G["Gather selected original keys and values"]
 ```
 
 ## MiniCPM-SALA hybrid cache
@@ -595,7 +600,12 @@ recurrent state. Full keys are stored after optional rotation and include
 physical sequence length and padding; Lightning state is FP32. Sparse full
 layers keep per-row fine and coarse complete-window means plus compact
 unfinished tails, starting compression independently when a row reaches
-`dense_len` and extending windows without overlap.
+`dense_len`. The cache reuses completed windows when the historical mask
+matches. It combines each unfinished tail with newly visible keys and retains
+only the remaining tail. A changed historical mask rebuilds compression from
+the visible keys. Lightning prefill uses the shared block recurrence over
+visible tokens. Padding consumes no decay step, and the per-head decay rates
+keep FP32 precision across model dtype conversions.
 
 `use_cache` creates a cache when none is supplied, and an explicit cache
 carries continuation state. Reorder, selection and repeat transform every
@@ -608,9 +618,14 @@ flowchart LR
     I["Input tokens and visibility mask"] --> C{"Cache supplied?"}
     C -->|No| N["Create MiniCPMSALACache"]
     C -->|Yes| U["Continue physical sequence"]
-    N --> L["Update full KV, sparse windows and Lightning state"]
-    U --> L
-    L --> O["Return cache with physical length"]
+    N --> K["Append full KV and advance Lightning state"]
+    U --> K
+    K --> S{"Sparse history mask matches?"}
+    S -->|Yes| A["Extend completed windows from compact tails"]
+    S -->|Changed| R["Rebuild windows from visible keys"]
+    S -->|Compression inactive| O["Return cache with physical length"]
+    A --> O
+    R --> O
 ```
 
 ## Integrated definitions

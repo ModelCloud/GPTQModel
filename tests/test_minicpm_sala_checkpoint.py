@@ -170,6 +170,7 @@ def test_public_load_and_forward_without_transformers(tmp_path):
         from gptqmodel.models.auto import MODEL_MAP
 
         loader = MODEL_MAP["minicpm_sala"].loader
+        assert "gptqmodel.models.ports.minicpm_sala.modeling_minicpm_sala" not in sys.modules
         model, info = loader.from_pretrained(
             sys.argv[1], dtype=torch.float32, output_loading_info=True
         )

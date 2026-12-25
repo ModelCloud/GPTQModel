@@ -213,6 +213,7 @@ class MiniCPMSALAConfig(GroupedConfigMixin, ModelingConfig):
         sparse_config=None,
         **kwargs,
     ):
+        _positive_int(num_attention_heads, "num_attention_heads")
         if num_key_value_heads is None:
             num_key_value_heads = num_attention_heads
         if head_dim is None:
@@ -231,7 +232,6 @@ class MiniCPMSALAConfig(GroupedConfigMixin, ModelingConfig):
             ("hidden_size", hidden_size),
             ("intermediate_size", intermediate_size),
             ("num_hidden_layers", num_hidden_layers),
-            ("num_attention_heads", num_attention_heads),
             ("num_key_value_heads", num_key_value_heads),
             ("head_dim", head_dim),
             ("lightning_nh", lightning_nh),
@@ -306,6 +306,11 @@ class MiniCPMSALAConfig(GroupedConfigMixin, ModelingConfig):
             "full_attention" if mixer == "minicpm4" else "linear_attention"
             for mixer in self.mixer_types
         ]
+        saved_layer_types = kwargs.pop("layer_types", None)
+        if saved_layer_types is not None and (
+            not isinstance(saved_layer_types, (list, tuple)) or list(saved_layer_types) != self.layer_types
+        ):
+            raise ValueError("layer_types must agree with mixer_types")
         self.sparse_config = MiniCPMSALASparseConfig.from_value(sparse_config)
         self.rope_parameters = self._normalize_rope(rope_parameters, rope_scaling)
 
@@ -318,6 +323,18 @@ class MiniCPMSALAConfig(GroupedConfigMixin, ModelingConfig):
             **kwargs,
         )
 
+    @classmethod
+    def from_dict(cls, config_dict, **kwargs):
+        # Re-derive the cached layer schedule when overriding its inputs.
+        if {"mixer_types", "num_hidden_layers", "layers_hidden"} & kwargs.keys():
+            config_dict = config_dict.copy()
+            config_dict.pop("layer_types", None)
+            if "mixer_types" in kwargs:
+                config_dict["mixer_types"] = kwargs.pop("mixer_types")
+        if "layer_types" in kwargs:
+            config_dict = {**config_dict, "layer_types": kwargs.pop("layer_types")}
+        return super().from_dict(config_dict, **kwargs)
+
     @staticmethod
     def _normalize_mixers(mixer_types, num_layers):
         if mixer_types is None or mixer_types == [] or mixer_types == ():
@@ -326,8 +343,6 @@ class MiniCPMSALAConfig(GroupedConfigMixin, ModelingConfig):
             raise ValueError("mixer_types must be a sequence")
         if len(mixer_types) > num_layers:
             raise ValueError("mixer_types cannot be longer than num_hidden_layers")
-        if len(mixer_types) == 0:
-            return ["minicpm4"] * num_layers
         aliases = {
             "minicpm4": "minicpm4",
             "lightning-attn": "lightning-attn",

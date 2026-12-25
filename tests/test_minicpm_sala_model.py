@@ -3,6 +3,7 @@
 """MiniCPM-SALA frozen replay, cache transitions, and public model behavior."""
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -173,7 +174,7 @@ def test_frozen_fixture_replay(case):
             for row in range(ids.shape[0]):
                 for name in ("k1", "k2"):
                     key = f"step{step}.{name}.{row}"
-                    actual = getattr(full, name)[row]
+                    actual = getattr(full, f"compressed_{name}")[row]
                     if key in expected:
                         _assert_close(
                             actual, expected[key], 3e-6, 3e-6, f"{case}.{key}"
@@ -184,16 +185,16 @@ def test_frozen_fixture_replay(case):
         original_keys = cache.layers[0].keys.clone()
         original_values = cache.layers[0].values.clone()
         original_k1 = [
-            None if value is None else value.clone() for value in cache.layers[0].k1
+            None if value is None else value.clone() for value in cache.layers[0].compressed_k1
         ]
         cache.reorder_cache(torch.tensor([1, 0, 1]))
         assert torch.equal(cache.layers[0].keys, original_keys[[1, 0, 1]])
         assert torch.equal(cache.layers[0].values, original_values[[1, 0, 1]])
         for index, source in enumerate((1, 0, 1)):
             if original_k1[source] is None:
-                assert cache.layers[0].k1[index] is None
+                assert cache.layers[0].compressed_k1[index] is None
             else:
-                assert torch.equal(cache.layers[0].k1[index], original_k1[source])
+                assert torch.equal(cache.layers[0].compressed_k1[index], original_k1[source])
         _assert_close(
             cache.layers[1].state,
             expected["reordered"],
@@ -247,12 +248,29 @@ def test_sparse_block_selection_breaks_ties_by_lower_index():
     keys = torch.ones(1, 12, 4)
     values = torch.zeros(1, 12, 4)
     values[0, :, 0] = torch.arange(12, dtype=torch.float32)
-    query = torch.ones(1, 4)
-    output = _sparse_block_output(query, keys, values, config, scale=0.5)
+    query = torch.ones(1, 1, 4)
+    output = _sparse_block_output(
+        query, keys, values, torch.ones(1, 11, 4), torch.ones(1, 2, 4),
+        torch.tensor([12]), config.sparse_config, scale=0.5,
+    )
     # The local window forces blocks 4 and 5; equal scores for the remaining
     # blocks select the lowest index, block 0.
-    assert output[0, 0].item() == pytest.approx(6.5)
-    assert torch.equal(output[0, 1:], torch.zeros(3))
+    assert output[0, 0, 0].item() == pytest.approx(6.5)
+    assert torch.equal(output[0, 0, 1:], torch.zeros(3))
+
+
+def test_sparse_block_selection_rounds_the_fp32_ratio():
+    sparse = {"kernel_size": 1, "kernel_stride": 1, "init_blocks": 0,
+              "block_size": 1, "window_size": 1, "topk": 2}
+    # The first two candidate scores straddle a BF16 midpoint after division.
+    fine = torch.tensor([[[-4.853099823], [-4.849201202], [-4.853099823], [-4.853099823]]])
+    coarse = torch.tensor([[[-4.853099823]]])
+    output = _sparse_block_output(
+        torch.ones(1, 1, 1), torch.zeros(1, 4, 1), torch.tensor([0.0, 3.0, 6.0, 9.0]).view(1, 4, 1),
+        fine, coarse, torch.tensor([4]), sparse, scale=1.0,
+    )
+    # The higher score selects block 1 alongside the two pinned blocks.
+    assert output.item() == pytest.approx(6.0)
 
 
 def test_embedding_scale_direct_embeds_and_replacement():
@@ -428,6 +446,103 @@ def test_dense_attention_weights_keep_causality_with_sdpa_requested():
         )
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_low_precision_attention_with_fp32_additive_mask(dtype, device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA or ROCm is required")
+    if device == "cuda" and dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
+        pytest.skip("BF16 attention requires a supported accelerator")
+    model = MiniCPMSALAForCausalLM(
+        _tiny_config(mixer_types=["minicpm4"], attention_bias=True)
+    ).to(device=device, dtype=dtype).eval()
+    model.config._attn_implementation = "sdpa"
+    ids = torch.tensor([[1, 2, 3, 4]], device=device)
+    visible = torch.ones(1, 2, 4, 4, device=device, dtype=torch.bool).tril()
+    visible[..., 0, :] = False
+    visible[:, 1, 3, 1] = False
+    additive = torch.zeros_like(visible, dtype=torch.float32).masked_fill(~visible, -torch.inf)
+    with torch.inference_mode():
+        reference = model(input_ids=ids, attention_mask=visible, use_cache=False)
+        masked_sdpa_requested = model(input_ids=ids, attention_mask=additive, use_cache=False)
+        masked = model(input_ids=ids, attention_mask=additive, use_cache=False, output_attentions=True)
+    torch.testing.assert_close(masked_sdpa_requested.logits, masked.logits, atol=0, rtol=0)
+    torch.testing.assert_close(masked.logits, reference.logits, atol=2e-4, rtol=5e-3)
+    assert torch.isfinite(masked.logits).all()
+    weights = masked.attentions[0]
+    assert weights.dtype == dtype
+    assert weights.masked_select(~visible).count_nonzero() == 0
+
+
+def test_invalid_custom_mask_leaves_the_cache_ready_for_retry():
+    model = MiniCPMSALAForCausalLM(_tiny_config(mixer_types=["minicpm4"])).eval()
+    ids = torch.tensor([[1, 2, 3]])
+    with torch.inference_mode():
+        cache = model(input_ids=ids[:, :2], use_cache=True).cache
+        with pytest.raises(ValueError, match="head dimension"):
+            model(input_ids=ids[:, 2:], cache=cache, attention_mask=torch.ones(1, 3, 1, 3))
+        assert cache.get_seq_length() == 2
+        continued = model(input_ids=ids[:, 2:], cache=cache)
+        reference = model(input_ids=ids, use_cache=False).logits[:, -1:]
+    torch.testing.assert_close(continued.logits, reference, atol=1e-6, rtol=1e-6)
+
+
+def test_lightning_retains_fp32_decay_in_bfloat16_model():
+    model = MiniCPMSALAForCausalLM(
+        _tiny_config(num_hidden_layers=1, mixer_types=["lightning"], lightning_use_rope=False)
+    ).to(dtype=torch.bfloat16).eval()
+    with torch.inference_mode():
+        first = model(input_ids=torch.tensor([[1]]), use_cache=True)
+        state = first.cache.layers[0].state.clone()
+        assert state.count_nonzero() > 0
+        second = model(
+            inputs_embeds=torch.zeros(1, 1, 16, dtype=torch.bfloat16),
+            cache=first.cache,
+            use_cache=True,
+        )
+    decay = torch.tensor([math.exp(-2.0**-4), math.exp(-2.0**-8)]).view(1, 2, 1, 1)
+    actual = second.cache.layers[0].state
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, state * decay, atol=0, rtol=1e-6)
+
+
+def test_sparse_cache_owns_only_its_unfinished_tail():
+    model = MiniCPMSALAForCausalLM(
+        _tiny_config(num_key_value_heads=1, mixer_types=["minicpm4"], sparse_config={
+            "kernel_size": 4, "kernel_stride": 2, "block_size": 4,
+            "window_size": 4, "topk": 3, "dense_len": 8,
+        })
+    ).eval()
+    ids = torch.arange(1, 20).view(1, -1)
+    with torch.inference_mode():
+        cache = model(input_ids=ids[:, :-1], use_cache=True).cache
+        layer = cache.layers[0]
+        windows = (layer.compressed_k1[0], layer.compressed_k2[0])
+        model(input_ids=ids[:, -1:], cache=cache, use_cache=True)
+    assert layer.compressed_k1[0] is windows[0]
+    assert layer.compressed_k2[0] is windows[1]
+    for tail, start in ((layer.tail1[0], 16), (layer.tail2[0], 8)):
+        torch.testing.assert_close(tail, layer.keys[0, :, start:])
+        assert tail.untyped_storage().nbytes() == tail.numel() * tail.element_size()
+
+
+def test_sparse_cache_rebuilds_when_past_visibility_changes():
+    model = _model("sparse")
+    ids = torch.arange(1, 31).view(1, -1)
+    mask = torch.ones_like(ids)
+    mask[:, 0] = 0
+    with torch.inference_mode():
+        cache = model(input_ids=ids[:, :-1], use_cache=True).cache
+        layer = cache.layers[0]
+        old_windows = layer.compressed_k1[0].clone()
+        model(input_ids=ids[:, -1:], attention_mask=mask, cache=cache, use_cache=True)
+
+    visible_k = layer.keys[0, :, 1:]
+    expected = torch.stack([visible_k[:, start:start + 4].mean(1) for start in range(0, 26, 2)], dim=1)
+    assert not torch.equal(old_windows, expected)
+    torch.testing.assert_close(layer.compressed_k1[0], expected, atol=0, rtol=0)
+
+
 def test_cache_batch_transforms_reset_and_crop():
     lightning_config = _tiny_config(
         mixer_types=["lightning-attn", "lightning-attn"],
@@ -457,32 +572,32 @@ def test_cache_batch_transforms_reset_and_crop():
     cache = output.cache
     full = cache.layers[0]
     assert cache.get_seq_length() == 10
-    assert full.k1[0] is not None and full.k1[1] is not None
+    assert full.compressed_k1[0] is not None and full.compressed_k1[1] is not None
     keys = full.keys.clone()
     values = full.values.clone()
-    k1 = [value.clone() for value in full.k1]
+    k1 = [value.clone() for value in full.compressed_k1]
 
     cache.batch_repeat_interleave(2)
     assert cache.batch_size == 4
     assert torch.equal(full.keys, keys.repeat_interleave(2, dim=0))
     assert torch.equal(full.values, values.repeat_interleave(2, dim=0))
-    assert len(full.k1) == 4
-    assert torch.equal(full.k1[0], k1[0])
-    assert torch.equal(full.k1[1], k1[0])
-    assert torch.equal(full.k1[2], k1[1])
-    assert torch.equal(full.k1[3], k1[1])
+    assert len(full.compressed_k1) == 4
+    assert torch.equal(full.compressed_k1[0], k1[0])
+    assert torch.equal(full.compressed_k1[1], k1[0])
+    assert torch.equal(full.compressed_k1[2], k1[1])
+    assert torch.equal(full.compressed_k1[3], k1[1])
 
     cache.batch_select_indices(torch.tensor([3, 0]))
     assert cache.batch_size == 2
     assert torch.equal(full.keys, keys[[1, 0]])
     assert torch.equal(full.values, values[[1, 0]])
-    assert torch.equal(full.k1[0], k1[1])
-    assert torch.equal(full.k1[1], k1[0])
+    assert torch.equal(full.compressed_k1[0], k1[1])
+    assert torch.equal(full.compressed_k1[1], k1[0])
 
     cache.reset()
     assert cache.get_seq_length() == 0
     assert cache.batch_size == -1
-    assert full.k1 == []
+    assert full.compressed_k1 == []
     with torch.inference_mode():
         different_batch = sparse_model(
             input_ids=torch.tensor([[1, 2, 3]]),
