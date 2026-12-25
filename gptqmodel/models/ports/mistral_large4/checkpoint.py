@@ -4,10 +4,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-import shutil
-import tempfile
 from collections.abc import Mapping
 
 import torch
@@ -18,6 +15,7 @@ from ..runtime.checkpoint import WeightRenaming
 
 
 IGNORED_PREFIXES = ("mtp_dspark.",)
+CHECKPOINT_BASENAMES = ("consolidated",)
 FP8_BLOCK_SIZE = 128
 _FP8_DTYPE = torch.float8_e4m3fn
 
@@ -129,16 +127,15 @@ def _checkpoint_session(path: str, *, subfolder: str | None = None) -> Checkpoin
     if subfolder:
         target = os.path.join(target, subfolder)
     if os.path.isdir(target):
-        preferred = os.path.join(target, "consolidated.safetensors.index.json")
-        try:
-            if os.path.isfile(preferred):
-                return CheckpointSession(target, checkpoint_file=preferred)
-            return CheckpointSession(target)
-        except (OSError, ValueError):
-            return None
+        for extension in (".safetensors", ".safetensors.index.json"):
+            for basename in ("model", "pytorch_model", *CHECKPOINT_BASENAMES):
+                checkpoint = os.path.join(target, basename + extension)
+                if os.path.isfile(checkpoint):
+                    return CheckpointSession(target, checkpoint_file=checkpoint)
+        return None
     if os.path.isfile(target):
         if not target.endswith(".safetensors") and not target.endswith(".index.json"):
-            return _checkpoint_session(os.path.dirname(target) or ".", subfolder=subfolder)
+            return _checkpoint_session(os.path.dirname(target) or ".")
         try:
             return CheckpointSession(os.path.dirname(target) or ".", checkpoint_file=target)
         except (OSError, ValueError):
@@ -153,25 +150,18 @@ def _inventory(path: str, *, subfolder: str | None = None) -> dict[str, tuple[ob
     return _inventory_from_session(session)
 
 
-def checkpoint_has_fp8(path: str, *, subfolder: str | None = None) -> bool:
-    entries = _inventory(path, subfolder=subfolder)
-    if not entries:
-        return False
-    return any(
-        _is_fp8_dtype(dtype) or _scale_suffix(name) is not None
-        for name, (dtype, _shape) in entries.items()
-        if not is_ignored_checkpoint_key(name)
-    )
-
-
 def annotate_config_fp8(config, path: str, *, subfolder: str | None = None) -> None:
+    existing = getattr(config, "quantization_config", None)
+    if isinstance(existing, Mapping):
+        method = existing.get("quant_method") or existing.get("method")
+        if method and method != "fp8":
+            return
     entries = _inventory(path, subfolder=subfolder)
     if not entries:
         return
     mapping = _validate_fp8_entries(entries)
     if not mapping:
         return
-    existing = getattr(config, "quantization_config", None)
     payload = dict(existing) if isinstance(existing, Mapping) else {}
     payload.update(_fp8_quantization_payload())
     config.quantization_config = payload
@@ -187,134 +177,6 @@ def _fp8_quantization_payload() -> dict[str, object]:
         "activation_scheme": "dynamic",
         "weight_scale_semantics": "multiplier",
     }
-
-
-def fp8_quantization_config(
-    path: str,
-    *,
-    subfolder: str | None = None,
-) -> dict[str, object] | None:
-    """Validated FP8 quantization metadata for a publisher inventory."""
-
-    entries = _inventory(path, subfolder=subfolder)
-    if not entries:
-        return None
-    mapping = _validate_fp8_entries(entries)
-    if not mapping:
-        return None
-    return _fp8_quantization_payload()
-
-
-def create_checkpoint_shadow(
-    path: str | os.PathLike,
-    *,
-    subfolder: str | None = None,
-    quantization_config: Mapping[str, object] | None = None,
-) -> str | None:
-    """Build a temporary link view of a local checkpoint directory.
-
-    The shadow exposes the publisher ``consolidated.safetensors.index.json``
-    under the runtime's conventional ``model.safetensors.index.json`` name and
-    optionally merges normalized FP8 metadata into ``config.json`` without
-    modifying the source checkpoint.
-    """
-
-    root = os.fspath(path)
-    source = os.path.join(root, subfolder) if subfolder else root
-    if not os.path.isdir(source):
-        return None
-    shadow = tempfile.mkdtemp(
-        prefix="ml4-shadow-",
-        dir=os.path.dirname(os.path.abspath(source)),
-    )
-    try:
-        for entry in sorted(os.listdir(source)):
-            if entry == "config.json":
-                continue
-            _link_shadow_entry(
-                os.path.join(source, entry), os.path.join(shadow, entry)
-            )
-        config_path = os.path.join(source, "config.json")
-        if os.path.isfile(config_path):
-            with open(config_path, encoding="utf-8") as handle:
-                payload = json.load(handle)
-            if quantization_config:
-                merged = dict(payload.get("quantization_config") or {})
-                merged.update(quantization_config)
-                payload["quantization_config"] = merged
-            with open(os.path.join(shadow, "config.json"), "w", encoding="utf-8") as handle:
-                json.dump(payload, handle)
-        consolidated = os.path.join(shadow, "consolidated.safetensors.index.json")
-        if os.path.isfile(consolidated):
-            target_index = os.path.join(shadow, "model.safetensors.index.json")
-            if os.path.lexists(target_index):
-                os.remove(target_index)
-            _link_shadow_entry(
-                consolidated,
-                target_index,
-            )
-        return shadow
-    except Exception:
-        shutil.rmtree(shadow, ignore_errors=True)
-        raise
-
-
-def _link_shadow_entry(source: str, target: str) -> None:
-    if os.path.isdir(source) and not os.path.islink(source):
-        os.makedirs(target, exist_ok=True)
-        for entry in os.listdir(source):
-            _link_shadow_entry(
-                os.path.join(source, entry), os.path.join(target, entry)
-            )
-        return
-    try:
-        os.link(source, target)
-    except OSError:
-        shutil.copy2(source, target)
-
-
-def checkpoint_config_has_fp8_block(source_dir: str) -> bool:
-    config_path = os.path.join(source_dir, "config.json")
-    if not os.path.isfile(config_path):
-        return False
-    try:
-        with open(config_path, encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except (OSError, ValueError):
-        return False
-    quant = payload.get("quantization_config")
-    if not isinstance(quant, Mapping):
-        return False
-    method = quant.get("quant_method", quant.get("method", quant.get("quant_format")))
-    if str(method or "").strip().lower() != "fp8":
-        return False
-    block = quant.get("weight_block_size")
-    if list(block or ()) != [FP8_BLOCK_SIZE, FP8_BLOCK_SIZE]:
-        return False
-    scale_method = str(quant.get("weight_scale_method") or "block").strip().lower()
-    if scale_method != "block":
-        return False
-    semantics = str(quant.get("weight_scale_semantics") or "multiplier").strip().lower()
-    return semantics == "multiplier"
-
-
-def checkpoint_config_needs_fp8_shadow(
-    path: str | os.PathLike,
-    *,
-    subfolder: str | None = None,
-) -> bool:
-    root = os.fspath(path)
-    source = os.path.join(root, subfolder) if subfolder else root
-    if not os.path.isdir(source):
-        return False
-    if checkpoint_config_has_fp8_block(source):
-        return False
-    return fp8_quantization_config(root, subfolder=subfolder) is not None
-
-
-def remove_checkpoint_shadow(path: str | None) -> None:
-    if path:
-        shutil.rmtree(path, ignore_errors=True)
 
 
 def _decode_fp8_blocked(weight: torch.Tensor, scale: torch.Tensor, *, target_dtype, name: str) -> torch.Tensor:
@@ -374,28 +236,6 @@ def read_checkpoint_tensors(files: list[str]) -> dict[str, torch.Tensor]:
     """Read every non-ignored tensor from local safetensors shards."""
 
     return _read_tensors_from_files(files)
-
-
-def resolve_consolidated_index(
-    path: str | os.PathLike | None,
-    *,
-    subfolder: str | None = None,
-) -> tuple[str | None, str | None]:
-    """Return ``(index path, config directory)`` for a publisher checkpoint."""
-
-    if path is None:
-        return None, None
-    target = os.fspath(path)
-    if subfolder:
-        target = os.path.join(target, subfolder)
-    if os.path.isdir(target):
-        candidate = os.path.join(target, "consolidated.safetensors.index.json")
-        if os.path.isfile(candidate):
-            return candidate, target
-        return None, target
-    if os.path.isfile(target) and os.path.basename(target) == "consolidated.safetensors.index.json":
-        return target, os.path.dirname(target) or "."
-    return None, target
 
 
 def decode_checkpoint_state_dict(
@@ -639,11 +479,6 @@ def mistral_large4_checkpoint_key_for_load(name: str) -> str:
     return _external_to_runtime(name, defused_experts=True)
 
 
-def mistral_large4_checkpoint_key_for_save(name: str) -> str:
-    """Map a canonical/defused runtime path back to the released spelling."""
-    return _runtime_to_external(name)
-
-
 checkpoint_key_for_lazy_load = mistral_large4_checkpoint_key_for_load
 
 
@@ -746,24 +581,17 @@ def from_external_state_dict(
 
 
 __all__ = [
+    "CHECKPOINT_BASENAMES",
     "IGNORED_PREFIXES",
     "annotate_config_fp8",
-    "checkpoint_has_fp8",
-    "checkpoint_config_has_fp8_block",
-    "checkpoint_config_needs_fp8_shadow",
     "checkpoint_index_has_fp8",
     "checkpoint_mapping",
     "checkpoint_state_has_fp8",
     "checkpoint_key_for_lazy_load",
-    "create_checkpoint_shadow",
     "decode_checkpoint_state_dict",
-    "fp8_quantization_config",
     "from_external_state_dict",
     "is_ignored_checkpoint_key",
     "mistral_large4_checkpoint_key_for_load",
-    "mistral_large4_checkpoint_key_for_save",
     "read_checkpoint_tensors",
-    "remove_checkpoint_shadow",
-    "resolve_consolidated_index",
     "to_external_state_dict",
 ]

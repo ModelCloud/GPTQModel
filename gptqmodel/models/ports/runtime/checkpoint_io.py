@@ -182,6 +182,7 @@ def _resolve_checkpoint_files(
     use_safetensors: bool | None = None,
     subfolder: str = "",
     download_kwargs: dict | None = None,
+    checkpoint_basenames: tuple[str, ...] = (),
 ) -> tuple[list[str] | None, dict | None]:
     if gguf_file is not None:
         if os.path.isfile(gguf_file):
@@ -198,29 +199,23 @@ def _resolve_checkpoint_files(
     if pretrained_model_name_or_path is None:
         return None, None
 
+    single_names = []
+    index_names = []
+    if use_safetensors is not False:
+        for basename in ("model", "pytorch_model", *checkpoint_basenames):
+            single_names.append(_add_variant(f"{basename}.safetensors", variant))
+            index_names.append(_add_variant(f"{basename}.safetensors.index.json", variant))
+    if use_safetensors is not True:
+        single_names.append(_add_variant("pytorch_model.bin", variant))
+        index_names.append(_add_variant("pytorch_model.bin.index.json", variant))
+
     path = os.fspath(pretrained_model_name_or_path)
     if os.path.isdir(path):
         base = os.path.join(path, subfolder) if subfolder else path
-        single_names = []
-        if use_safetensors is not False:
-            single_names += [
-                _add_variant("model.safetensors", variant),
-                _add_variant("pytorch_model.safetensors", variant),
-            ]
-        if use_safetensors is not True:
-            single_names.append(_add_variant("pytorch_model.bin", variant))
         for name in single_names:
             candidate = os.path.join(base, name)
             if os.path.isfile(candidate):
                 return [candidate], None
-        index_names = []
-        if use_safetensors is not False:
-            index_names += [
-                _add_variant("model.safetensors.index.json", variant),
-                _add_variant("pytorch_model.safetensors.index.json", variant),
-            ]
-        if use_safetensors is not True:
-            index_names.append(_add_variant("pytorch_model.bin.index.json", variant))
         for name in index_names:
             candidate = os.path.join(base, name)
             if os.path.isfile(candidate):
@@ -233,26 +228,10 @@ def _resolve_checkpoint_files(
             return _read_shard_index(path, os.path.dirname(path) or ".")
         return [path], None
 
-    single_names = []
-    if use_safetensors is not False:
-        single_names += [
-            _add_variant("model.safetensors", variant),
-            _add_variant("pytorch_model.safetensors", variant),
-        ]
-    if use_safetensors is not True:
-        single_names.append(_add_variant("pytorch_model.bin", variant))
     for name in single_names:
         resolved = _cached_file(pretrained_model_name_or_path, name, download_kwargs)
         if resolved is not None:
             return [resolved], None
-    index_names = []
-    if use_safetensors is not False:
-        index_names += [
-            _add_variant("model.safetensors.index.json", variant),
-            _add_variant("pytorch_model.safetensors.index.json", variant),
-        ]
-    if use_safetensors is not True:
-        index_names.append(_add_variant("pytorch_model.bin.index.json", variant))
     for name in index_names:
         index_file = _cached_file(pretrained_model_name_or_path, name, download_kwargs)
         if index_file is not None:
@@ -1122,6 +1101,7 @@ def from_pretrained(
         use_safetensors=use_safetensors,
         subfolder=subfolder,
         download_kwargs=download_kwargs,
+        checkpoint_basenames=getattr(cls, "checkpoint_basenames", ()),
     )
     hf_quantizer = None
     if gguf_file is not None:

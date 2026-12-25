@@ -470,6 +470,72 @@ through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
 maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
 See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
 
+### Mistral Large 4 block FP8 and GPTQ exports
+
+The publisher checkpoint stores E4M3 projections and sibling
+`qscale_weight` block multipliers in the consolidated safetensors index.
+The loader recognizes that basename at the selected checkpoint location.
+`MistralLarge4Config.from_pretrained` validates local FP8 headers and supplies
+missing metadata in memory. Explicit quantization declarations and sidecar
+files retain their precedence.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Select a consolidated checkpoint | Link the checkpoint into a temporary sibling directory | Resolve the consolidated index at the selected location |
+| Infer missing block FP8 metadata | Rewrite the shadow copy of `config.json` | Pass metadata from the typed config to the quantized loader |
+| Admit a saved AWQ checkpoint | Check a quantization argument that the normal reload does not supply | Reject the method read from the checkpoint |
+| Write GPTQ tensors | Write publisher paths for packed projections | Write canonical paths and retain auxiliary `mtp_dspark` tensors |
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load"] --> B["MistralLarge4Config.from_pretrained"]
+    B --> C{"FP8 headers match the declared layout?"}
+    C -->|Invalid FP8 inventory| X["Raise checkpoint error"]
+    C -->|Valid or ordinary safetensors| D{"Requantization requested?"}
+    D -->|Yes| E["CheckpointSource resolves and reads each source projection"]
+    D -->|No| F["MistralLarge4QModel._load_quantized_checkpoint_config"]
+    F -->|AWQ| Y["Raise NotImplementedError"]
+    F -->|FP8 or GPTQ| G["get_checkpoints selects the original safetensors index"]
+    G --> H["WeightLoader places the packed projections and scales"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c
+    class X,Y failure
+```
+
+`MistralLarge4ForConditionalGeneration.save_pretrained` writes canonical paths.
+Use `save_original_format=True` when a dense export needs the publisher's
+weight names. Both formats load through the native checkpoint adapter.
+
+### Mistral Large 4 attention and replay
+
+`MistralLarge4Attention` limits the indexer's score workspace by evaluating
+query tiles. It converts the resulting key indices to a mask shared across
+heads. SDPA uses that mask for prefill and decode. The eager backend also
+returns attention weights on request. Padded queries produce zero attention
+output. KV owners publish replay state only when a later layer reads it, and
+each decoder layer receives its own state dictionaries during recomputation.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Indexer scores | Materialize correlations for all queries at once | Tile queries while keeping stable selection order |
+| Attention values | Gather one value vector for every query, selected key and head | Pass the original key and value tensors and a selection mask to attention |
+| Layer replay | Mutate the KV and selection dictionaries passed to the layer | Copy the dictionaries before publishing layer output |
+| Dense experts | Poll every expert for active tokens | Group the selected routes in expert order and run the occupied experts |
+
+```mermaid
+flowchart TD
+    A["MistralLarge4DecoderLayer.forward"] --> B["Copy KV and indexer states"]
+    B --> C{"Full indexer?"}
+    C -->|Yes| D["MistralLarge4Attention._select_indexer_keys tiles queries"]
+    C -->|Shared| E["Read the previous indexer selection"]
+    D --> F["build_selection_mask"]
+    E --> F
+    F --> G{"Attention weights requested?"}
+    G -->|Yes| H["eager_gqa_forward"]
+    G -->|No| I["ALL_ATTENTION_FUNCTIONS resolves the selected backend"]
+    H --> J["Zero padded attention rows and apply the output projection"]
+    I --> J
+```
+
 ## Canonical names after native checkpoint conversion
 
 Native model loads match the instantiated parameter tree after the framework's

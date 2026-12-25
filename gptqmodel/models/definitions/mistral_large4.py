@@ -4,22 +4,16 @@
 
 from __future__ import annotations
 
-import os
-
 from ...quantization.config import METHOD
-from ...utils.hf import INTERNAL_CHECKPOINT_SELECTION_KWARG
 from ...utils.model import MODALITY, nested_move_to
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 from ..ports.mistral_large4.checkpoint import (
-    checkpoint_config_needs_fp8_shadow,
+    CHECKPOINT_BASENAMES,
+    IGNORED_PREFIXES,
     checkpoint_key_for_lazy_load,
-    create_checkpoint_shadow,
-    fp8_quantization_config,
     mistral_large4_checkpoint_key_for_load,
-    mistral_large4_checkpoint_key_for_save,
-    remove_checkpoint_shadow,
 )
 
 
@@ -70,7 +64,8 @@ class MistralLarge4QModel(BaseQModel):
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
     fp8_modules_from_checkpoint = True
-    checkpoint_basenames = ("consolidated",)
+    checkpoint_basenames = CHECKPOINT_BASENAMES
+    out_of_model_tensors = {"prefixes": list(IGNORED_PREFIXES)}
 
     layer_modules_strict = False
     defuser_generic_experts = True
@@ -98,57 +93,30 @@ class MistralLarge4QModel(BaseQModel):
     def checkpoint_key_for_load(cls, name: str) -> str:
         return mistral_large4_checkpoint_key_for_load(name)
 
-    checkpoint_key_for_save = staticmethod(mistral_large4_checkpoint_key_for_save)
     checkpoint_key_for_lazy_load = staticmethod(checkpoint_key_for_lazy_load)
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_id_or_path, quantize_config=None, **kwargs):
+    def from_pretrained(cls, pretrained_model_id_or_path, quantize_config=None, *args, **kwargs):
         if quantize_config is not None and quantize_config.method == METHOD.AWQ:
             raise NotImplementedError(
                 "Mistral Large 4 AWQ scaling is not qualified; use GPTQ or another supported method"
             )
         return super().from_pretrained(
-            pretrained_model_id_or_path, quantize_config=quantize_config, **kwargs
+            pretrained_model_id_or_path, quantize_config, *args, **kwargs
         )
 
     @classmethod
-    def from_quantized(cls, model_id_or_path, *args, **kwargs):
-        quantize_config = kwargs.get("quantize_config")
-        if quantize_config is not None and quantize_config.method == METHOD.AWQ:
+    def _load_quantized_checkpoint_config(cls, checkpoint_dir, config, **kwargs):
+        metadata = getattr(config, "quantization_config", None)
+        if isinstance(metadata, dict) and metadata.get("quant_method") == "fp8":
+            # The typed config can derive FP8 metadata from the local shard headers.
+            kwargs["_checkpoint_quantization_metadata"] = metadata
+        quantize_config = super()._load_quantized_checkpoint_config(checkpoint_dir, config, **kwargs)
+        if quantize_config.method == METHOD.AWQ:
             raise NotImplementedError(
                 "Mistral Large 4 AWQ scaling is not qualified; use GPTQ or another supported method"
             )
-        original = model_id_or_path
-        shadow = None
-        if isinstance(model_id_or_path, (str, os.PathLike)):
-            local_path = os.fspath(model_id_or_path)
-            if os.path.isdir(local_path):
-                subfolder = kwargs.get("subfolder")
-                if checkpoint_config_needs_fp8_shadow(
-                    local_path, subfolder=subfolder
-                ):
-                    payload = fp8_quantization_config(
-                        local_path, subfolder=subfolder
-                    )
-                    shadow = create_checkpoint_shadow(
-                        local_path,
-                        subfolder=subfolder,
-                        quantization_config=payload,
-                    )
-                    kwargs.pop(INTERNAL_CHECKPOINT_SELECTION_KWARG, None)
-                    kwargs.pop("subfolder", None)
-                    model_id_or_path = shadow
-        try:
-            instance = super().from_quantized(model_id_or_path, *args, **kwargs)
-        finally:
-            remove_checkpoint_shadow(shadow)
-        if shadow is not None:
-            original_path = str(original)
-            instance.model.config.name_or_path = original_path
-            instance.model.name_or_path = original_path
-            instance.model_local_path = original_path
-            instance._checkpoint_repo_path = original_path
-        return instance
+        return quantize_config
 
     def awq_fold_declarations(self, layer):
         del layer

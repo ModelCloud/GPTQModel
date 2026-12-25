@@ -26,13 +26,11 @@ from gptqmodel.models.ports.mistral_large4 import (
     MistralLarge4VisionConfig,
 )
 from gptqmodel.models.ports.mistral_large4.checkpoint import (
-    create_checkpoint_shadow,
     decode_checkpoint_state_dict,
     from_external_state_dict,
-    remove_checkpoint_shadow,
     to_external_state_dict,
 )
-from gptqmodel.models.ports.runtime import PreTrainedTokenizerFast
+from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, PreTrainedTokenizerFast
 from gptqmodel.quantization import (
     AWQConfig,
     CalibrationConfig,
@@ -193,33 +191,93 @@ def test_checkpoint_conversion_and_loader_roundtrip(tmp_path):
         saved = tmp_path / f"saved-{weights_name}"
         model.save_pretrained(str(saved))
         saved_state = _load_state_dict(saved / "model.safetensors")
+        assert set(saved_state) == set(canonical)
+        for key, expected in canonical.items():
+            assert torch.equal(saved_state[key], expected), key
+        reloaded = loader.from_pretrained(saved)
+        for key, expected in canonical.items():
+            assert torch.equal(reloaded.state_dict()[key], expected), key
+
+        publisher = tmp_path / f"publisher-{weights_name}"
+        model.save_pretrained(str(publisher), save_original_format=True)
+        saved_state = _load_state_dict(publisher / "model.safetensors")
         assert set(saved_state) == set(original)
         for key, expected in original.items():
             assert torch.equal(saved_state[key], expected), key
 
 
-def test_checkpoint_shadow_stays_in_the_checkpoint_parent(tmp_path):
-    source = tmp_path / "publisher"
-    source.mkdir()
-    (source / "config.json").write_text(
-        json.dumps({"model_type": "mistral_large4"})
+def test_bfloat16_checkpoint_load_preserves_router_and_rotary_weights(tmp_path):
+    source = _make_fixture_dir(tmp_path, "original.safetensors")
+    model = MistralLarge4ForConditionalGeneration.from_pretrained(source, dtype=torch.bfloat16)
+    original = _load("original.safetensors")
+    weights = model.state_dict()
+    for name, released in (
+        ("model.language_model.layers.1.mlp.router.weight", "layers.1.gate.weight"),
+        ("model.language_model.rotary_emb.alpha", "lerope.alpha"),
+    ):
+        assert weights[name].dtype == torch.float32
+        torch.testing.assert_close(weights[name], original[released], rtol=0, atol=0)
+
+
+def test_indexed_attention_runs_sdpa_for_prefill_and_decode(monkeypatch):
+    model = _fixture_model()
+    inputs = _load("inputs.safetensors")
+    prompt = inputs["text"]
+    new_token = prompt[:, :1]
+    mask = torch.ones_like(prompt)
+    mask[:, 0] = 0
+    model.set_attn_implementation("eager")
+    with torch.no_grad():
+        reference = model(input_ids=prompt, attention_mask=mask, use_cache=True)
+        expected_decode = model(input_ids=new_token, cache=reference.cache, use_cache=True)
+
+    calls = []
+    sdpa = ALL_ATTENTION_FUNCTIONS["sdpa"]
+
+    def record(module, q, k, v, attention_mask, **kwargs):
+        calls.append((q.shape[2], k.shape[2], attention_mask.shape))
+        return sdpa(module, q, k, v, attention_mask, **kwargs)
+
+    monkeypatch.setitem(ALL_ATTENTION_FUNCTIONS, "sdpa", record)
+    model.set_attn_implementation("sdpa")
+    with torch.no_grad():
+        actual = model(input_ids=prompt, attention_mask=mask, use_cache=True)
+        actual_decode = model(input_ids=new_token, cache=actual.cache, use_cache=True)
+    assert calls == (
+        [(7, 7, (1, 1, 7, 7))] * 4 + [(1, 8, (1, 1, 1, 8))] * 4
     )
-    shadow = create_checkpoint_shadow(str(source))
-    assert shadow is not None
-    try:
-        assert Path(shadow).parent == tmp_path
-        assert Path(shadow) != source
-    finally:
-        remove_checkpoint_shadow(shadow)
+    _assert_close(actual.logits, reference.logits, "prefill with padding")
+    _assert_close(actual_decode.logits, expected_decode.logits, "decode after padding")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA or ROCm accelerator")
+def test_cumulative_attention_mask_matches_padding_mask_on_accelerator():
+    model = _fixture_model().to("cuda:0")
+    prompt = _load("inputs.safetensors")["text"].to("cuda:0")
+    padding_mask = torch.ones_like(prompt)
+    padding_mask[:, 0] = 0
+    count_mask = padding_mask.cumsum(dim=-1)
+    with torch.no_grad():
+        padded = model(input_ids=prompt, attention_mask=padding_mask, use_cache=True)
+        counted = model(input_ids=prompt, attention_mask=count_mask, use_cache=True)
+        padded_step = model(input_ids=prompt[:, :1], cache=padded.cache, use_cache=True)
+        counted_step = model(
+            input_ids=prompt[:, :1],
+            attention_mask=count_mask[:, -1:] + 1,
+            cache=counted.cache,
+            use_cache=True,
+        )
+    _assert_close(counted.logits, padded.logits, "prefill with cumulative mask")
+    _assert_close(counted_step.logits, padded_step.logits, "decode with cumulative mask")
 
 
 @pytest.mark.skipif(not HAS_FIXTURE, reason="frozen cleanroom fixture is not present")
+@torch.no_grad()
 def test_frozen_forward_cache_and_generation_parity():
     inputs = _load("inputs.safetensors")
     expected = _load("expected.safetensors")
     extra = _load("extra.safetensors")
     model = _fixture_model()
-    torch.set_grad_enabled(False)
     text = inputs["text"]
     next_token = inputs["next"]
     image = inputs["image"]
@@ -551,9 +609,18 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
     ).save_pretrained(str(publisher))
 
     inputs = _load("inputs.safetensors")
-    eager = MistralLarge4ForConditionalGeneration.from_pretrained(
-        str(publisher), dtype=torch.float32
-    ).eval()
+    fp8_config, unused = MistralLarge4Config.from_pretrained(
+        publisher, return_unused_kwargs=True
+    )
+    assert fp8_config.quantization_config["quant_method"] == "fp8"
+    assert unused == {}
+    before = sorted(tmp_path.iterdir())
+    eager, loading_info = MistralLarge4ForConditionalGeneration.from_pretrained(
+        tmp_path, subfolder="publisher", dtype=torch.float32, output_loading_info=True
+    )
+    assert sorted(tmp_path.iterdir()) == before
+    assert not loading_info["missing_keys"]
+    assert not loading_info["unexpected_keys"]
     assert "quantization_config" not in eager.config.__dict__
     state = eager.state_dict()
     assert set(state) == set(reference)
@@ -580,11 +647,13 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
     _assert_close(eager_image, expected_image, "fp8 eager image")
 
     loaded = GPTQModel.load(
-        str(publisher),
+        str(tmp_path),
+        subfolder="publisher",
         tokenizer=tokenizer,
         dtype=torch.float32,
         device="cpu",
     )
+    assert Path(loaded.model_local_path) == publisher
     fp8_modules = [
         (name, module)
         for name, module in loaded.model.named_modules()
@@ -640,6 +709,9 @@ def test_fp8_inventory_decode_and_publisher_loads(tmp_path):
     assert len(result["gptq"]) == 56
     destination = tmp_path / "lazy-quantized"
     lazy.save(str(destination))
+    saved = _load_state_dict(destination / "model.safetensors")
+    for key in ("mtp_dspark.ignored.weight", "mtp_dspark.ignored.qscale_weight"):
+        assert torch.equal(saved[key], raw[key])
     _configure_offload_path(destination, tmp_path / "lazy-reload-offload")
     reloaded = GPTQModel.load(
         str(destination),
@@ -727,10 +799,9 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
     wrapper.save(str(destination))
     _configure_offload_path(destination, tmp_path / "reload-offload")
     saved_keys = set(_load_state_dict(destination / "model.safetensors"))
-    assert "layers.0.attention.wo.qweight" in saved_keys
-    assert "layers.1.experts.0.w1.qweight" in saved_keys
-    assert not any(key.startswith("model.language_model") for key in saved_keys)
-    assert not any(key.startswith("lm_head") for key in saved_keys)
+    assert "model.language_model.layers.0.self_attn.out.qweight" in saved_keys
+    assert "model.language_model.layers.1.mlp.experts.0.gate.qweight" in saved_keys
+    assert "lm_head.weight" in saved_keys
 
     reloaded = GPTQModel.load(
         str(destination),
@@ -750,15 +821,53 @@ def test_gptq_quantization_roundtrip_and_awq_rejection(tmp_path):
         )
     assert generated.shape == (1, ids.shape[1] + 2)
 
+    legacy = tmp_path / "legacy-quantized"
+    shutil.copytree(destination, legacy)
+    _configure_offload_path(legacy, tmp_path / "legacy-reload-offload")
+    packed_state = _load_state_dict(destination / "model.safetensors")
+    for current, released in (
+        ("model.language_model.layers.0.self_attn.out.", "layers.0.attention.wo."),
+        ("model.language_model.layers.1.mlp.experts.0.gate.", "layers.1.experts.0.w1."),
+    ):
+        for key in list(packed_state):
+            if key.startswith(current):
+                packed_state[released + key[len(current):]] = packed_state.pop(key)
+    save_file(packed_state, str(legacy / "model.safetensors"))
+    legacy_model = GPTQModel.load(
+        str(legacy), tokenizer=tokenizer, dtype=torch.float16,
+        backend=BACKEND.GPTQ_TORCH, device="cpu",
+    )
+    with torch.no_grad():
+        torch.testing.assert_close(
+            legacy_model.model(input_ids=ids).logits, reloaded.model(input_ids=ids).logits, rtol=0, atol=0
+        )
+    resaved = tmp_path / "resaved"
+    legacy_model.save(str(resaved))
+    canonical_state = _load_state_dict(destination / "model.safetensors")
+    resaved_state = _load_state_dict(resaved / "model.safetensors")
+    assert set(resaved_state) == set(canonical_state)
+    for key in saved_keys:
+        if key.endswith(".qweight"):
+            assert torch.equal(resaved_state[key], canonical_state[key]), key
+
     awq_config = AWQConfig(
         bits=4, group_size=32, device="cpu", offload_to_disk=False, fallback=None
     )
     with pytest.raises(NotImplementedError):
         GPTQModel.load(str(source), quantize_config=awq_config)
-    with pytest.raises(NotImplementedError):
-        MistralLarge4QModel.from_quantized(
-            str(source), quantize_config=awq_config
-        )
+
+
+def test_saved_awq_checkpoint_is_rejected_before_tensor_loading(tmp_path):
+    source = tmp_path / "awq"
+    source.mkdir()
+    config = json.loads((FIXTURE / "config.json").read_text())
+    config["model_type"] = "mistral_large4"
+    config["quantization_config"] = AWQConfig(
+        bits=4, group_size=32, device="cpu", offload_to_disk=False, fallback=None
+    ).to_dict()
+    (source / "config.json").write_text(json.dumps(config))
+    with pytest.raises(NotImplementedError, match="Mistral Large 4 AWQ"):
+        GPTQModel.load(str(source), tokenizer=_tokenizer(), device="cpu")
 
 
 @pytest.mark.skipif(not HAS_FIXTURE, reason="frozen cleanroom fixture is not present")
@@ -766,7 +875,7 @@ def test_defusion_and_outputs_and_embeddings_parity():
     inputs = _load("inputs.safetensors")
     expected = _load("expected.safetensors")
     model = _fixture_model()
-    torch.set_grad_enabled(False)
+    model.set_attn_implementation("eager")
 
     with torch.no_grad():
         base = model(input_ids=inputs["text"], use_cache=False)
@@ -829,6 +938,80 @@ def test_defusion_and_outputs_and_embeddings_parity():
     with torch.no_grad():
         defused_logits = defused(input_ids=inputs["text"], use_cache=False).logits
     assert torch.equal(defused_logits, base.logits)
+
+
+@torch.no_grad()
+def test_image_token_with_no_image_payload_can_continue_text_generation():
+    model = _fixture_model()
+    text = _load("inputs.safetensors")["text"]
+    marker = torch.full_like(text[:, :1], model.config.image_token_index)
+    prefill = model(input_ids=text, use_cache=True)
+    step = model(input_ids=marker, cache=prefill.cache, use_cache=True)
+    full = model(input_ids=torch.cat((text, marker), dim=1), use_cache=False)
+    _assert_close(step.logits, full.logits[:, -1:], "image token in text-only continuation")
+
+
+@torch.no_grad()
+def test_image_feature_output_keeps_vision_activations_and_attention():
+    inputs = _load("inputs.safetensors")
+    model = _fixture_model()
+    features = model.get_image_features(
+        inputs["pixels"], image_sizes=inputs["sizes"], output_attentions=True, output_hidden_states=True
+    )
+    vision = model.model.vision_tower(
+        inputs["pixels"], image_sizes=inputs["sizes"], output_attentions=True, output_hidden_states=True
+    )
+    assert features.last_hidden_state is not None
+    torch.testing.assert_close(features.last_hidden_state, vision.last_hidden_state)
+    assert len(features.hidden_states) == len(vision.hidden_states)
+    assert len(features.attentions) == len(vision.attentions)
+    for actual, expected in zip(features.attentions, vision.attentions, strict=True):
+        torch.testing.assert_close(actual, expected)
+
+
+def test_activation_checkpointing_recomputes_with_the_original_shared_attention():
+    text = _load("inputs.safetensors")["text"]
+    full = _fixture_model().train()
+    checkpointed = _fixture_model().train()
+    full.set_attn_implementation("eager")
+    checkpointed.set_attn_implementation("eager")
+    checkpointed.gradient_checkpointing_enable()
+    expected = full(input_ids=text, labels=text, use_cache=False)
+    observed = checkpointed(input_ids=text, labels=text)
+    torch.testing.assert_close(observed.logits, expected.logits)
+    expected.loss.backward()
+    observed.loss.backward()
+    expected_parameters = dict(full.named_parameters())
+    for name in (
+        "model.language_model.layers.1.self_attn.q.weight",
+        "model.language_model.layers.1.self_attn.kv_a_proj_with_mqa.weight",
+        "model.language_model.layers.2.self_attn.q.weight",
+        "model.language_model.layers.3.self_attn.q.weight",
+    ):
+        actual = checkpointed.get_parameter(name).grad
+        target = expected_parameters[name].grad
+        assert target.abs().max() > 0
+        torch.testing.assert_close(actual, target, rtol=1e-5, atol=1e-7)
+    assert observed.cache is None
+
+
+@torch.no_grad()
+def test_routed_experts_skip_padding_and_preserve_slot_weights():
+    model = _fixture_model()
+    experts = model.model.language_model.layers[1].mlp.experts
+    rows = torch.linspace(-1, 1, steps=96).reshape(3, 32)
+    routes = torch.tensor([[3, 0], [2, 4], [0, 3]])
+    weights = torch.tensor([[0.25, 0.75], [1, 0], [0.6, 0.4]])
+    expected = torch.zeros_like(rows)
+    for expert in (0, 2, 3):
+        gate_weight, up_weight = experts.gate_up_proj[expert].chunk(2)
+        for row, slot in torch.nonzero(routes == expert).tolist():
+            gate = torch.nn.functional.silu(gate_weight @ rows[row])
+            expected[row] += weights[row, slot] * (experts.down_proj[expert] @ (gate * (up_weight @ rows[row])))
+    torch.testing.assert_close(experts(rows, routes, weights), expected)
+    routes[1, 1] = 5
+    with pytest.raises(ValueError, match="Invalid expert route"):
+        experts(rows, routes, weights)
 
 
 @pytest.mark.skipif(not HAS_FIXTURE, reason="frozen cleanroom fixture is not present")

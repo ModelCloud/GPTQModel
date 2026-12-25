@@ -255,7 +255,7 @@ class MistralLarge4TextConfig(ModelingConfig):
         layer_types: list[str] | tuple[str, ...] | None = None,
         rope_parameters: dict[str, Any] | None = None,
         rope_scaling: dict[str, Any] | None = None,
-         rope_theta: float | None = None,
+        rope_theta: float | None = None,
         **kwargs,
     ):
         self.vocab = _integer("vocab_size", vocab_size)
@@ -378,7 +378,7 @@ class MistralLarge4VisionConfig(ModelingConfig):
         initializer_range: float = 0.02,
         head_dim: int | None = None,
         rope_parameters: dict[str, Any] | None = None,
-         rope_theta: float = 10000.0,
+        rope_theta: float = 10000.0,
         **kwargs,
     ):
         self.hidden_size = _integer("hidden_size", hidden_size)
@@ -464,8 +464,7 @@ class MistralLarge4Config(ModelingConfig):
         self.text_config = self._component("text_config", text_config)
         self.vision_config = self._component("vision_config", vision_config)
         self.image_token_index = _integer("image_token_index", image_token_index, minimum=0)
-        layers = self.vision_feature_layer = _feature_layers(vision_feature_layer)
-        del layers
+        self.vision_feature_layer = _feature_layers(vision_feature_layer)
         self.spatial_merge_size = _integer("spatial_merge_size", spatial_merge_size)
         if not isinstance(projector_hidden_act, str) or not projector_hidden_act:
             raise ValueError("projector_hidden_act must be a non-empty string")
@@ -502,15 +501,16 @@ class MistralLarge4Config(ModelingConfig):
 
     @classmethod
     def from_pretrained(cls, model_id_or_path, **kwargs):
-        config = super().from_pretrained(model_id_or_path, **kwargs)
+        loaded = super().from_pretrained(model_id_or_path, **kwargs)
         from .checkpoint import annotate_config_fp8
 
+        config = loaded[0] if kwargs.get("return_unused_kwargs", False) else loaded
         annotate_config_fp8(
             config,
             model_id_or_path,
             subfolder=kwargs.get("subfolder"),
         )
-        return config
+        return loaded
 
 
 def _feature_layers(value: Any) -> int | list[int]:

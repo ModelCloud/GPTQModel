@@ -8521,7 +8521,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return config
 
     @classmethod
-    def from_pretrained(cls, save_dir: str, **kwargs):
+    def from_pretrained(cls, save_dir: str, *, _checkpoint_quantization_metadata=None, **kwargs):
         format = kwargs.pop("format", None)
         subfolder = kwargs.pop("subfolder", None)
         # The quantize config may live in a repo subfolder while the caller
@@ -8549,7 +8549,11 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         with open(resolved_config_file, "r", encoding="utf-8") as f:
             args_from_json = json.load(f)
             if transformers_config:
-                args_from_json = args_from_json["quantization_config"]
+                args_from_json = (
+                    args_from_json["quantization_config"]
+                    if _checkpoint_quantization_metadata is None
+                    else _checkpoint_quantization_metadata
+                )
             config = cls.from_quant_config(args_from_json, format)
             # The sidecar wins the lookup above, but older writers can leave a
             # `-:` exclusion only in `config.json`; never drop either decision.
