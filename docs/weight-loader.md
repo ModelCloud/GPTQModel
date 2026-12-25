@@ -470,54 +470,71 @@ through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
 maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
 See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
 
-### Mistral Large 4 block-FP8
+### Mistral Large 4 block FP8 and GPTQ exports
 
-The Mistral Large 4 release uses a consolidated shard index and stores
-E4M3 projections with sibling `qscale_weight` block multipliers. The release
-includes packed indexer queries, which the GPTQ calibration plan excludes
-from requantization. Vision attention uses the release's interleaved Q/K row
-layout for both the public loader and lazy materialization.
+The publisher checkpoint stores E4M3 projections and sibling
+`qscale_weight` block multipliers in the consolidated safetensors index.
+The loader recognizes that basename at the selected checkpoint location.
+`MistralLarge4Config.from_pretrained` validates local FP8 headers and supplies
+missing metadata in memory. Explicit quantization declarations and sidecar
+files retain their precedence.
 
 | Stage | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Select the checkpoint | Probe GPT-QModel and legacy GPTQ basenames | Also accept the Mistral consolidated basename |
-| Choose FP8 owners | Reuse the GPTQ module plan | Read packed projection dtypes from the selected shard headers |
-| Resolve scales | Require the runtime `weight_scale_inv` name | Map released `qscale_weight` to the runtime multiplier buffer |
-| Feed GPTQ calibration | Search conversion aliases for each source tensor | Index released tensor names once, then read each packed projection and its scale on demand |
+| Select a consolidated checkpoint | Link the checkpoint into a temporary sibling directory | Resolve the consolidated index at the selected location |
+| Infer missing block FP8 metadata | Rewrite the shadow copy of `config.json` | Pass metadata from the typed config to the quantized loader |
+| Admit a saved AWQ checkpoint | Check a quantization argument that the normal reload does not supply | Reject the method read from the checkpoint |
+| Write GPTQ tensors | Write publisher paths for packed projections | Write canonical paths and retain auxiliary `mtp_dspark` tensors |
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load"] --> B["Resolve the safetensors file or consolidated index"]
-    B --> C{"Target quantization config supplied?"}
-    C -->|Yes| D["CheckpointSource indexes released names and reads a projection on demand"]
-    D --> E["Decode the module for calibration and packing"]
-    C -->|No| F["_select_export_shell_modules reads the FP8 projection headers"]
-    F --> G["Map released paths to runtime linears and multiplier buffers"]
-    G --> H{"Required FP8 payloads present?"}
-    H -->|Yes| I["Load packed weights and scales"]
-    H -->|No| J["Raise a checkpoint error"]
+    A["GPTQModel.load"] --> B["MistralLarge4Config.from_pretrained"]
+    B --> C{"FP8 headers match the declared layout?"}
+    C -->|Invalid FP8 inventory| X["Raise checkpoint error"]
+    C -->|Valid or ordinary safetensors| D{"Requantization requested?"}
+    D -->|Yes| E["CheckpointSource resolves and reads each source projection"]
+    D -->|No| F["MistralLarge4QModel._load_quantized_checkpoint_config"]
+    F -->|AWQ| Y["Raise NotImplementedError"]
+    F -->|FP8 or GPTQ| G["get_checkpoints selects the original safetensors index"]
+    G --> H["WeightLoader places the packed projections and scales"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c
+    class X,Y failure
 ```
 
-### Mistral Large 4 expert banks
+`MistralLarge4ForConditionalGeneration.save_pretrained` writes canonical paths.
+Use `save_original_format=True` when a dense export needs the publisher's
+weight names. Both formats load through the native checkpoint adapter.
 
-The eager path applies to a fused bank before defusion. GPTQ calibration
-uses separate expert projections after defusion.
+### Mistral Large 4 attention and replay
+
+`MistralLarge4Attention` limits the indexer's score workspace by evaluating
+query tiles. It converts the resulting key indices to a mask shared across
+heads. SDPA uses that mask for prefill and decode. The eager backend also
+returns attention weights on request. Padded queries produce zero attention
+output. KV owners publish replay state only when a later layer reads it, and
+each decoder layer receives its own state dictionaries during recomputation.
 
 | Stage | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Select experts | Score groups before selecting routes | Select directly from the single group allowed by the config |
-| Dispatch tokens | Expand every slot into a one-hot vector over all experts | Stably group the selected slots by expert ID |
-| Accumulate | Add each weighted output in activation precision | Keep the same precision and ascending expert order |
+| Indexer scores | Materialize correlations for all queries at once | Tile queries while keeping stable selection order |
+| Attention values | Gather one value vector for every query, selected key and head | Pass the original key and value tensors and a selection mask to attention |
+| Layer replay | Mutate the KV and selection dictionaries passed to the layer | Copy the dictionaries before publishing layer output |
+| Cache crop | Keep the count from the discarded suffix | Crop cumulative counts alongside KV state so replay starts at the retained count |
+| Dense experts | Poll every expert for active tokens | Group the selected routes in expert order and run the occupied experts |
 
 ```mermaid
 flowchart TD
-    A["MistralLarge4TextTopkRouter"] --> B["Select slots and normalize probabilities"]
-    B --> C["MistralLarge4TextExperts groups flattened slots"]
-    C --> D{"Expert ID"}
-    D -->|Invalid| E["Raise ValueError"]
-    D -->|Padding| F["Skip the slot"]
-    D -->|Active| G["Gather token rows and apply gate, up and down projections"]
-    G --> H["Weight by original slot and add to the token row"]
+    A["MistralLarge4DecoderLayer.forward"] --> B["Copy KV and indexer states"]
+    B --> C{"Full indexer?"}
+    C -->|Yes| D["MistralLarge4Attention._select_indexer_keys tiles queries"]
+    C -->|Shared| E["Read the previous indexer selection"]
+    D --> F["build_selection_mask"]
+    E --> F
+    F --> G{"Attention weights requested?"}
+    G -->|Yes| H["eager_gqa_forward"]
+    G -->|No| I["ALL_ATTENTION_FUNCTIONS resolves the selected backend"]
+    H --> J["Zero padded attention rows and apply the output projection"]
+    I --> J
 ```
 
 ## Canonical names after native checkpoint conversion

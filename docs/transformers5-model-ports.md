@@ -684,7 +684,7 @@ flowchart LR
 | `LLaDA2MoeQModel` / `llada2_moe` | Pinned packed-QKV diffusion MoE and six released decoder policies; Apache-2.0 | Ambiguous versions require explicit `llada_version`; no trained weights, GPU/FlashAttention, concurrent execution, compile, non-dynamic caches, scale folding or fusion qualification |
 | `InternVLChatQModel` / `internvl_chat` | Package-owned legacy wrapper/vision port and pinned licenses; native decoders and package-owned InternLM2 | Eager vision only; unmerged LoRA requires adapter merge; no trained weights, GPU/FlashAttention, distributed or fusion qualification |
 | `K2HorizonQModel` / `k2_horizon` | Pinned IFM dense/MoVA/sparse-MoE sources, Apache license and notice | DynamicCache only; no trained weights, GPU/FlashAttention/FlexAttention, sliding-window, distributed or fusion qualification |
-| `Step3p5QModel` / `step3p5` | Pinned StepFun Step-3.5-Flash configuration, modeling and checkpoint inventory | Hybrid full/sliding attention and packed routed experts; MTP layers 45-47 preserved as out-of-model tensors, no MTP execution; no trained weights, GPU/FlashAttention/FlexAttention or fusion qualification; AWQ uses plain quantization until shared-input folding is qualified |
+| `Step3p5QModel` / `step3p5` | Pinned StepFun Step-3.5-Flash configuration and checkpoint inventory | [Hybrid attention and routed experts](#step-35-flash-attention-and-routed-experts) with synthetic FP32, FP16, and BF16 validation. AWQ uses plain quantization. MTP layers 45–47 are preserved as out-of-model tensors. Trained-checkpoint quality, FlashAttention, and fusion remain unqualified. |
 | `InternS2PreviewQModel` / `intern_s2_preview` | Pinned hybrid model, processor and distinct scientific tokenizer, Apache-2.0 provenance | PROT/XNA semantics differ from S1; no trained weights, GPU/fused FLA/FlashAttention, concurrent execution, static/offloaded/arbitrary-beam caches or MTP qualification |
 | `InternS1QModel` / `interns1` | Pinned dense/MoE model, vision, media processor and scientific tokenizer; Apache-2.0 | IUPAC/FASTA semantics differ from S2; no trained weights, GPU/FlashAttention/FlexAttention, concurrent execution, training, RDKit chemistry or video-file decoding qualification |
 | `LlamaQModel` legacy aliases / `longllama`, `stablelm_epoch`, `yi` | Pinned source, license and native-class selection | No trained weights, GPU, concurrent execution, compiler or fusion qualification; memory eviction prevents speculative cache cropping |
@@ -701,6 +701,35 @@ flowchart LR
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## Step-3.5-Flash attention and routed experts
+
+The port sends Q, K, and V in batch, head, token, channel order. Full and
+sliding layers build their masks using the cache length before each update.
+The sliding path uses its own head counts and window from the checkpoint
+configuration. [Released configuration](https://huggingface.co/stepfun-ai/Step-3.5-Flash/blob/ab446a3de5e171ea341227e24bb1f090e1b771f7/config.json)
+
+| Attention interface | Contract |
+| --- | --- |
+| SDPA (default) | The mask builder handles padding, the sliding window, and cache offsets. Torch applies causal attention directly when the mask builder can omit the mask. |
+| Eager | Additive masks and FP32 softmax. Select eager to request attention probabilities. |
+| FlexAttention | Explicit selection with the runtime's block mask and PyTorch's device and head-dimension limits. Calls in evaluation use zero dropout. Training requires zero attention dropout. |
+
+| Routed expert stage | Initial rewrite | Current port |
+| --- | --- | --- |
+| Packed projections | Gathered a full gate, up, and down matrix per routing slot | Groups token rows by expert and uses views of the registered matrices |
+| Defused reduction | Cast routing weights to the activation dtype before multiplying | Applies FP32 routing weights and casts after the per-token sum |
+
+```mermaid
+flowchart TD
+    A["Step3p5MoE._route"] --> B{"Expert storage"}
+    B -->|Packed parameters| C["Step3p5Experts.forward groups token rows"]
+    C --> D["Apply gate, up, and down with one expert's weight views"]
+    D --> E["Restore original routing slot order"]
+    B -->|Per-expert linears| F["linear_loop_experts_forward writes the original slots"]
+    E --> G["Apply FP32 routing weights, sum slots, cast to activation dtype"]
+    F --> G
+```
 
 ## Falcon grouped-query attention
 

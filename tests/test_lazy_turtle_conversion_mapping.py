@@ -1567,6 +1567,21 @@ _DECLARED_LAZY_ALIASES = {
     "mpt": {"model.layers.1.self_attn.fused_qkv.weight": "model.layers.1.attn.Wqkv.weight"},
     "nanochat": {"model.layers.1.mlp.up.weight": "model.layers.1.mlp.fc1.weight"},
     "reformer": {"lm_head.decoder.bias": "lm_head.bias"},
+    "iquestloopcoder": {
+        "model.layers.1.self_attn.query_gate.weight":
+            "model.gate_projections.1.weight",
+    },
+    "gigachat4": {
+        "model.layers.1.self_attn.indexer.q.weight":
+            "model.layers.1.self_attn.indexer.wq_b.weight",
+        "model.layers.1.self_attn.indexer.k.weight":
+            "model.layers.1.self_attn.indexer.wk.weight",
+        "indexer.q.weight": "indexer.wq_b.weight",
+        "indexer.k.weight": "indexer.wk.weight",
+        "model.layers.1.shared_head.lm_head.weight":
+            "model.layers.1.shared_head.head.weight",
+        "shared_head.lm_head.weight": "shared_head.head.weight",
+    },
 }
 # Definitions whose declared rewrites target released spellings the probe list
 # does not contain (the BERT-family attention/FFN leaves, GIT, Spark
@@ -1600,6 +1615,13 @@ _UNALIASED_PROBES = (
     "model.layers.x.ple.ple_embedding.w",
     "model.xlayers.1.ple.ple_embedding.w",
     "model.layers.0.self_attn.indexer.q_b_proj.weight",
+    "model.layers.1.self_attn.indexer.q.weight",
+    "model.layers.1.self_attn.indexer.k.weight",
+    "indexer.q.weight",
+    "indexer.k.weight",
+    "model.layers.1.shared_head.lm_head.weight",
+    "shared_head.lm_head.weight",
+    "model.layers.1.self_attn.query_gate.weight",
 )
 
 

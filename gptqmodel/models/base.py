@@ -63,6 +63,7 @@ from ..quantization.config import (
     CalibrationConfig,
     GcMode,
     NormConfig,
+    QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
     SinkTokenPolicy,
@@ -6200,6 +6201,10 @@ class BaseQModel(nn.Module):
 
     def before_model_load(self, model_local_path: str, load_quantized_model: bool):
         pass
+
+    @classmethod
+    def _load_quantized_checkpoint_config(cls, checkpoint_dir, config, **kwargs):
+        return QuantizeConfig.from_pretrained(checkpoint_dir, **kwargs)
 
     def _resolve_processor(self, model_local_path: str):
         """Load the declared processor, degrading only when none is declared.

@@ -11,7 +11,7 @@ from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
-from tests.test_gigachat4_local_port import tiny_model, write_tokenizer
+from tests.test_gigachat4_local_port import disable_checkpoint_offload, tiny_model, write_tokenizer
 
 
 pytestmark = [
@@ -115,17 +115,31 @@ def test_dsa_index_keys_follow_offloaded_kv_cache(full_attention_layers):
         **(GPU_TINY_OPTIONS | {"num_hidden_layers": 3, "full_attention_layers": full_attention_layers})
     ).to("cuda:0", dtype=torch.float16)
     ids = torch.tensor([[1, 5, 7, 8, 9]], device="cuda:0")
-    cache = GigaChat4DynamicCache(model.config, offloading=True)
+    cache = GigaChat4DynamicCache(config=model.config, offloading=True)
+    resident = GigaChat4DynamicCache(config=model.config)
     with torch.inference_mode():
-        expected = model(ids, use_cache=False).logits
         for start, end in ((0, 3), (3, 4), (4, 5)):
-            actual = model(ids[:, start:end], cache=cache, use_cache=True).logits
-            torch.testing.assert_close(actual, expected[:, start:end], atol=2e-3, rtol=2e-3)
+            chunk = ids[:, start:end]
+            expected = model(chunk, cache=resident, use_cache=True).logits
+            actual = model(chunk, cache=cache, use_cache=True).logits
+            torch.testing.assert_close(actual, expected, atol=0, rtol=0)
         for layer_idx in full_attention_layers:
             layer = cache.layers[layer_idx]
             assert layer.keys.device == layer.index_keys.device
             assert layer.keys.shape[-2] == layer.index_keys.shape[1] == ids.shape[1]
         assert cache.layers[full_attention_layers[-1]].index_keys.device.type == "cpu"
+
+
+def test_dense_mla_flex_attention_matches_eager():
+    model = tiny_model(**(GPU_TINY_OPTIONS | {"dense_attention_layers": [1], "v_head_dim": 32})).to("cuda:0")
+    ids = torch.tensor([[1, 5, 7, 9, 11]], device="cuda:0")
+    with torch.inference_mode():
+        model.set_attn_implementation("eager")
+        expected = model(ids, use_cache=False).logits
+        model.set_attn_implementation("flex_attention")
+        actual = model(ids, use_cache=False).logits
+        assert model.config._attn_implementation == "flex_attention"
+    torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
 
 
 @pytest.mark.parametrize("method", ["gptq", "awq"])
@@ -193,8 +207,10 @@ def test_gpu_quantization_pack_save_reload_forward_generate(
     wrapper.save(str(target))
     assert list(target.glob("*.safetensors"))
     assert not list(target.glob("*.bin"))
+    reload_target = tmp_path / f"reload-{method}"
+    disable_checkpoint_offload(target, reload_target)
     reloaded = GPTQModel.load(
-        str(target),
+        str(reload_target),
         backend=BACKEND.TORCH,
         device="cuda:0",
         dtype=torch.float16,
