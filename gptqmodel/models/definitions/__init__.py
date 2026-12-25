@@ -12,6 +12,7 @@ from .baichuan import BaiChuanQModel
 from .bloom import BloomQModel
 from .brumby import BrumbyQModel
 from .chatglm import ChatGLMQModel
+from .clover_moe import CloverMoeQModel
 from .codegen import CodeGenQModel
 from .cohere2_moe import Cohere2MoeQModel
 from .cohere_compass import CohereCompassQModel

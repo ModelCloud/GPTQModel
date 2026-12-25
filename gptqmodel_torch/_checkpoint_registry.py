@@ -91,6 +91,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
     ],
+    "gptqmodel.models.ports.clover_moe.configuration_clover_moe.CloverMoeConfig": [
+        "clover_moe"
+    ],
     "gptqmodel.models.ports.codegen.configuration_codegen.CodeGenConfig": [
         "codegen"
     ],
@@ -158,6 +161,9 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.dory.DoryConfig": [
         "dory"
+    ],
+    "gptqmodel.models.ports.dots_ocr.DotsOCRConfig": [
+        "dots_ocr"
     ],
     "gptqmodel.models.ports.dream.configuration_dream.DreamConfig": [
         "dream"

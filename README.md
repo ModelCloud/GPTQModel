@@ -325,6 +325,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Byte Latent Transformer | `blt` |
 | CamemBERT | `camembert` |
 | ChatGLM | `chatglm` |
+| Clover MoE | `clover_moe` |
 | Code World Model | `cwm` |
 | CodeGen | `codegen` |
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |

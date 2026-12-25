@@ -108,6 +108,10 @@
       "definition": "ChatGLMQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
     },
+    "clover_moe": {
+      "definition": "CloverMoeQModel",
+      "reason": "Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified."
+    },
     "codegen": {
       "definition": "CodeGenQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
