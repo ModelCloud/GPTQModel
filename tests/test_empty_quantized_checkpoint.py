@@ -139,3 +139,34 @@ def test_partial_exclusion_preserves_packed_checkpoint(source, tmp_path):
         torch.testing.assert_close(reloaded.model.state_dict()[name], tensor, rtol=0, atol=0)
     tokens = torch.tensor([source[1][0]["input_ids"]])
     torch.testing.assert_close(reloaded.model(tokens).logits, model.model(tokens).logits, rtol=1e-5, atol=1e-6)
+
+
+def test_completed_rotation_skips_second_fusion(source, monkeypatch):
+    model = _load(source, rotation="hadamard")
+    _quantize(model, source)
+    weight = model.model.get_input_embeddings().weight.detach().clone()
+
+    def unexpected_fusion(*args, **kwargs):
+        pytest.fail("endpoint quantization must not fuse and rotate the model again")
+
+    monkeypatch.setattr(base, "fuse_layer_norms", unexpected_fusion)
+    calibration = CalibrationConfig(dataset=source[1], batch_size=1, min_length=1)
+    model.quantize(calibration, embed_quant_mode=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)
+    assert torch.equal(model.model.get_input_embeddings().weight, weight)
+    assert "lm_head.qweight" in model.model.state_dict()
+
+
+def test_rotation_failure_after_finalize_blocks_endpoint_retry(source, monkeypatch):
+    model = _load(source, rotation="hadamard")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("online setup failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(base, "_setup_rotation_online_had", fail)
+        with pytest.raises(RuntimeError, match="online setup failed"):
+            _quantize(model, source)
+    assert model.quantized
+    calibration = CalibrationConfig(dataset=source[1], batch_size=1, min_length=1)
+    with pytest.raises(EnvironmentError, match="rotated the weights"):
+        model.requantize(calibration, embed_quant_mode=QuantizeEmbed.OUTPUT, backend=BACKEND.TORCH)

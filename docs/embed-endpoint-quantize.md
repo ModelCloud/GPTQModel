@@ -13,14 +13,14 @@ describes the fail-closed boundary introduced for #5111.
 flowchart TD
     A["BaseQModel.quantize(calibration, *, embed_quant_config / embed_quant_mode)"] --> N["_normalize_embed_quant_config"]
     N --> Q{"self.quantized?"}
-    Q -- "yes" --> E{"previous run rotated the weights<br/>but did not quantize the model?"}
+    Q -- "yes" --> E{"previous run rotated the weights<br/>but failed or packed no module?"}
     Q -- "no: fresh quantize" --> T{"mode is OUTPUT or BOTH<br/>and lm_head is tied?"}
     T -- "yes" --> X2["NotImplementedError<br/>tied output head"]
     T -- "no" --> I{"mode is INPUT or BOTH?"}
     I -- "yes" --> X1["NotImplementedError<br/>input endpoint is requantize-only"]
     I -- "no" --> E
     E -- "yes" --> X3["EnvironmentError<br/>load a fresh model"]
-    E -- "no: loaded or completed" --> R["existing endpoint requantize flow"]
+    E -- "no: loaded or completed" --> R["quantize endpoints without rotating again"]
     E -- "no: fresh" --> OK["capture, pack, finalize"]
     style X1 fill:#ffe8e8,stroke:#cc3333
     style X2 fill:#ffe8e8,stroke:#cc3333
