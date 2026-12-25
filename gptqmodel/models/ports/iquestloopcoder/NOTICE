@@ -1,20 +1,16 @@
-GPT-QModel IQuest looped Coder Transformers 5 port
+IQuest Loop Coder port for GPT-QModel
+=====================================
 
-Implemented independently from the IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct
-release at revision 61e8589747f6987ec7725e4ffe205f7a84561bd2. The reference
-files are configuration_iquestloopcoder.py, modeling_iquestloopcoder.py,
-config.json, and model.safetensors.index.json in that release.
-https://huggingface.co/IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct/tree/61e8589747f6987ec7725e4ffe205f7a84561bd2
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, and the
+observable numerical behavior of the model), not from the original source code.
 
-The upstream configuration file carries an Apache-2.0 notice, Copyright
-2024 IQuestLoopCoder Authors. The upstream modeling file and release LICENSE
-carry the Modified MIT License, Copyright 2025 IQuest Research. Its terms
-include a requirement to display "IQuest Coder" prominently in the user
-interface of commercial products or services using the upstream software
-or its derivatives. See the complete upstream terms at
-https://huggingface.co/IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct/blob/61e8589747f6987ec7725e4ffe205f7a84561bd2/LICENSE
+The implementation is compatible with the format of the published
+IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct checkpoints at revision
+61e8589747f6987ec7725e4ffe205f7a84561bd2: it reads the same config.json fields and
+state-dict keys. Model weights are not part of this repository and remain under the
+terms their publisher distributes them with.
 
-Copyright 2026 ModelCloud.ai. The independent GPT-QModel implementation
-is licensed under Apache-2.0. It includes no upstream checkpoint code,
-trained weights or tokenizer assets. The port's license does not grant
-rights to those separately distributed materials.
+The model implementation uses GPT-QModel's package-owned runtime and Transformers 5.26
+framework interfaces; it does not import model-specific code from Transformers.

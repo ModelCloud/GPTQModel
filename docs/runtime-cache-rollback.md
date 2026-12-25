@@ -98,46 +98,57 @@ Snapshot strategy remains port-local: DeepSeek V2 retains dynamic-layer
 references and metadata, while EXAONE copies only the touched static window and
 counter and retains references for dynamic layers.
 
-## IQuest Loop Coder draft rollback
+## IQuest Loop Coder draft history
 
-`IQuestLoopCoderCache` keeps full first-pass keys and values. Each later
-pass needs at most `loop_window_size - 1` prior tokens for its next query.
-Generation creates the loop cache before draft verification begins. During
-draft recording, each local cache also holds the states needed to roll back
-the draft. Assisted decoding restores the previous recording mode on exit.
+IQuest Loop Coder shares physical decoder layers across loop passes. Its
+`IQuestLoopCoderCache` keeps two histories per physical layer: a global
+first-pass key/value sequence that grows with every token, and one local
+history per later pass that retains at most `loop_window_size - 1` prior
+tokens. The standalone `StandaloneIQuestLoopCoder` uses the same `LoopCache`
+state. A `loop_window_size` of 1 retains no local history: integrated
+`local_key_value` returns `None`, while the standalone cache exposes empty
+tensors.
 
-| Operation | Initial port | Current behavior |
-| --- | --- | --- |
-| Assisted generation without a supplied cache | Draft verification failed before prefill | `_prepare_cache_for_generation` supplies the loop cache to both target and assistant |
-| Failed append | Retry reused the failed tokens | Both runtimes restore the global prefix and local windows before raising |
-| `update_local` during draft recording | Every append dropped history beyond the immediate attention window | The cache retains draft history and gives attention only the visible suffix |
-| `crop` after the window fills | Global history rewound, while local history could be missing tokens | The cache checks whether the old local window can be restored before changing either history |
-| `crop(0)` after draft acceptance | Local history had already been trimmed | The cache releases recorded history and retains the bounded suffix |
+Generation and draft verification mutate those histories in place, so the
+cache owns the rollback operations:
 
 ```mermaid
 flowchart TD
-    P["_prepare_cache_for_generation"] --> A["activate_past_recording"]
-    A --> B["update_local keeps draft states"]
-    B --> C["Attention reads the visible suffix"]
-    C --> R{"Forward succeeded?"}
-    R -->|No| S["Restore both histories and re-raise"]
-    R -->|Yes| D["crop validates local history"]
-    D --> E{"Enough states to restore both histories?"}
-    E -->|Yes| F["Crop global and local history"]
-    F --> G["Retain only the next local window"]
-    E -->|No| H["Raise before mutating the cache"]
+    F["caller-owned IQuestLoopCoderCache"] --> V{"cache class and loop geometry match?"}
+    V -->|"no"| REJ["TypeError or ValueError before mutation"]
+    V -->|"yes"| S["snapshot global and local histories"]
+    S --> RUN["run looped forward"]
+    RUN -->|"exception in layer, head, or loss"| RB["restore snapshot"]
+    RUN -->|"success"| OK["return cache"]
+    style REJ fill:#ffa39e,stroke:#a8071a
+    style RB fill:#e6f7ff
+    style OK fill:#d9f7be,stroke:#237804
 ```
 
-For a caller-owned cache, `guard_iquest_cache` saves the global prefix
-lengths and references to the local windows. Appending replaces K/V tensors,
-so a failed forward can slice the global prefix and restore the old windows
-without copying the full history. This guard covers the output head as well
-as the decoder. It also applies to ordinary cached decoding.
+- `activate_past_recording` keeps full local histories so beam reordering and
+  assisted decoding can roll back discarded draft tokens. `stop_recording`
+  trims every local history back to the retained window.
+- `crop` accepts only a nonpositive count. It validates the global length and
+  every local history before writing anything and raises `RuntimeError` when
+  the requested rollback needs local history that was already discarded. For
+  `loop_window_size == 1` the retained requirement is zero, so a crop does not
+  need local tokens.
+- `reorder_cache`, `batch_repeat_interleave`, and `batch_select_indices`
+  transform global and local histories together and validate batch indices
+  before mutation.
+- The integrated model snapshots a supplied cache around the whole loop, and
+  `IQuestLoopCoderForCausalLM` extends the guard through the output head and
+  loss construction. `StandaloneIQuestLoopCoder` applies the same guard to its
+  standalone cache.
+- Generation accepts only `IQuestLoopCoderCache` (or the dynamic implementation
+  created by `_prepare_cache_for_generation`). Assisted decoding activates past
+  recording for the draft window and stops it in a `finally` block, restoring
+  normal retention even when draft verification fails.
 
-`test_cache_rollback_restores_local_history_after_window` checks the next
-decode against the accepted tokens. `test_failed_append_preserves_both_histories_for_retry`
-checks a retry after the output projection fails. The assisted generation
-test compares prompt lookup and a separate draft model with greedy decoding.
+The behavior is covered by `tests/test_iquestloopcoder_cleanroom.py`
+(recording, crop validation, failure restoration, assisted decoding) and
+`tests/test_iquestloopcoder_local_port.py` (node and cache contracts around the
+local port).
 
 ## Extension points
 

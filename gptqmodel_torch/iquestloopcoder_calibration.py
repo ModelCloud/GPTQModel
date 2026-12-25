@@ -1,102 +1,87 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Calibration replay for both passes of the shared IQuest layer stack."""
+"""GPTQ calibration plan for the shared IQuest looped Coder blocks."""
+
+from __future__ import annotations
 
 from functools import partial
 
-import torch
-
 from .calibration import CalibrationPlan
-from .iquestloopcoder import _IQuestCache
+from .iquestloopcoder_ops import LoopCache
 
 
-def _apply_layer(
-    layer,
-    hidden,
-    rotations,
-    global_mask,
-    local_mask,
-    pass_index,
-    global_key_value=None,
-    local_key_value=None,
-):
+def _rotations(decoder, positions, hidden):
+    return decoder.rotary_embeddings(positions, hidden.dtype)
+
+
+def _run_layer(layer, hidden, rotations, cache, pass_index, query_offset):
     return layer(
         hidden,
-        rotations,
-        global_mask,
-        None,
+        attention_mask=None,
+        position_embeddings=rotations,
+        cache=cache,
         pass_index=pass_index,
-        local_mask=local_mask,
-        replay_global_key_value=global_key_value,
-        replay_local_key_value=local_key_value,
+        query_offset=query_offset,
     )
 
 
-def _traverse(replay, visit=None):
+def _run_captured_layer(layer, hidden, rotations=None, pass_index=0, global_pair=None, local_pair=None):
+    return layer(
+        hidden,
+        attention_mask=None,
+        position_embeddings=rotations,
+        cache=None,
+        pass_index=pass_index,
+        query_offset=0,
+        replay_global_key_value=global_pair,
+        replay_local_key_value=local_pair,
+    )
+
+
+def _traverse_loop(replay, visit=None):
     decoder = replay.decoder
-    for sample, (hidden, positions) in enumerate(
-        zip(replay.hidden, replay.positions, strict=True)
-    ):
-        if positions is None:
-            positions = torch.arange(hidden.size(1), device=hidden.device)[None, :].expand(
-                hidden.size(0), -1
-            )
-        rotations = decoder.rotary_embeddings(positions, hidden.dtype)
-        batch, length = hidden.shape[:2]
-        global_mask = decoder._causal_allowed(batch, length, 0, hidden.device)
-        cache = _IQuestCache(
-            decoder.layer_windows, window=decoder.loop_window, loop_num=decoder.loop_num
-        )
-        for pass_index in range(decoder.loop_num):
-            local_mask = None
-            if pass_index:
-                local_mask = decoder._local_mask(global_mask, 0, 0, length, hidden.device)
-            for index, layer in enumerate(replay.layers):
+    loop_count = decoder.loop_num
+    layers = replay.layers
+    for sample, (hidden, positions) in enumerate(zip(replay.hidden, replay.positions, strict=True)):
+        rotations = _rotations(decoder, positions, hidden)
+        cache = LoopCache(decoder.loop_geometry, expose_empty_local=False)
+        for pass_index in range(loop_count):
+            for layer_index, layer in enumerate(layers):
                 if visit is not None:
-                    visit(
-                        index,
-                        hidden,
-                        rotations,
-                        global_mask,
-                        local_mask,
-                        pass_index,
-                        cache.global_key_value(index) if pass_index else None,
-                        cache.local_key_value(index, pass_index) if pass_index else None,
+                    global_pair = cache.global_key_value(layer_index) if pass_index else None
+                    local_pair = (
+                        cache.local_key_value(layer_index, pass_index) if pass_index else None
                     )
-                hidden = layer(
-                    hidden,
-                    rotations,
-                    global_mask,
-                    cache,
-                    pass_index=pass_index,
-                    local_mask=local_mask,
-                )
+                    visit(layer_index, hidden, rotations, pass_index, global_pair, local_pair)
+                hidden = _run_layer(layer, hidden, rotations, cache, pass_index, 0)
         if visit is None:
             replay.hidden[sample] = hidden
 
 
-class _IQuestLoopPlan(CalibrationPlan):
+class _IQuestLoopCalibrationPlan(CalibrationPlan):
     def is_sequential(self, model):
         return model.loop_num == 1
 
-    def replay(self, model, layer, hidden, positions, mask, **layer_inputs):
-        batch, length = hidden.shape[:2]
-        global_mask = model._causal_allowed(batch, length, 0, hidden.device)
-        return super().replay(model, layer, hidden, positions, global_mask, **layer_inputs)
+    def layer_windows(self, decoder):
+        layers = decoder.get_submodule(self.layers)
+        return (None,) * len(layers)
+
+    def layer_positions(self, decoder, position_ids, hidden):
+        return _rotations(decoder, position_ids, hidden)
 
     def calibrate(self, replay):
         if self.is_sequential(replay.model):
-            yield from super().calibrate(replay)
+            yield from replay.sequential(0, len(replay.layers))
             return
         yield from replay.repeated(
             0,
             len(replay.layers),
-            partial(_traverse, replay),
-            _apply_layer,
+            partial(_traverse_loop, replay),
+            _run_captured_layer,
         )
 
 
-IQUEST_LOOP_CALIBRATION = _IQuestLoopPlan()
+IQUEST_LOOP_CALIBRATION = _IQuestLoopCalibrationPlan()
 
 
 __all__ = ["IQUEST_LOOP_CALIBRATION"]
