@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+"""ERNIE 5.5 Flash definition with projection-level GPTQ."""
 
 from os import fspath
 
@@ -16,7 +17,6 @@ from ...utils.hf import (
 from ...utils.model import MODALITY
 from .._const import DEFAULT_MAX_SHARD_SIZE
 from ..base import BaseQModel
-from ..fusable import require_fusable_config
 from ..local import LocalModelLoader
 
 
@@ -25,51 +25,63 @@ class Ernie5_5QModel(BaseQModel):
         config_class="gptqmodel.models.ports.ernie5_5.configuration.Ernie5_5Config",
         model_class="gptqmodel.models.ports.ernie5_5.modeling.Ernie5_5ForCausalLM",
         tokenizer_class="gptqmodel.models.ports.runtime.TokenizersBackend",
+        config_architectures=("Ernie5_5_MoeForCausalLM",),
     )
     require_trust_remote_code = False
     modality = [MODALITY.TEXT]
     layer_modules_strict = False
     lm_head = "lm_head"
     pre_lm_head_norm_module = "final_layernorm"
-    dynamic_expert_index = "experts"
+    dynamic_expert_index = "n_routed_experts"
+    out_of_model_tensors = {"prefixes": ["mtp"]}
 
-    module_tree = ["layers", "#", {
-        "attn_hc:!": (),
-        "input_layernorm:!": (),
-        "self_attn:!": {
-            "": (
-                "wq_a", "q_norm:!", "wq_b", "gate:!", "wkv", "kv_norm:!", "wo_a", "wo_b",
-                "wkv_a", "wkv_b", "attn_sink:!", "vha_u:!", "vha_v:!",
-            ),
-            "compressor:!": ("wkv:!", "wgate:!", "ape:!", "norm:!"),
-            "indexer:!": ("wq_b:!", "wk:!", "weights_proj:!", "k_norm:!"),
+    module_tree = [
+        "layers",
+        "#",
+        {
+            "input_layernorm:!": (),
+            "post_attention_layernorm:!": (),
+            "attn_hc:!": (),
+            "ffn_hc:!": (),
+            "self_attn:!": {
+                "": (
+                    "wq_a",
+                    "q_norm:!",
+                    "wq_b",
+                    "wkv",
+                    "wkv_a",
+                    "wkv_b",
+                    "kv_norm:!",
+                    "wo_a",
+                    "wo_b",
+                    "gate:!",
+                    "vha_u:!",
+                    "vha_v:!",
+                    "attn_sink:!",
+                ),
+                "compressor": ("wkv:!", "wgate:!", "ape:!", "norm:!"),
+                "indexer": ("wq_b:!", "weights_proj:!", "wk:!", "k_norm:!"),
+            },
+            "mlp": {
+                "": ("gate", "up", "down", "fc1_latent_proj", "fc2_latent_proj"),
+                "router:!": ("weight:!", "weight_1:!", "e_score_correction_bias:!", "routed_scaling_factor:!"),
+                "experts": {"#": ("gate", "up", "down")},
+                "shared_experts": ("gate", "up", "down"),
+                "latent_norm:!": (),
+            },
         },
-        "post_attention_layernorm:!": (),
-        "ffn_hc:!": (),
-        "mlp:moe": {
-            "": ("fc1_latent_proj", "fc2_latent_proj", "gate", "up", "down"),
-            "router:!": (),
-            "latent_norm:!": (),
-            "experts": {"#": ("gate", "up", "down")},
-            "shared_experts": ("gate", "up", "down"),
-        },
-    }]
+    ]
 
     @classmethod
     def from_pretrained(cls, pretrained_model_id_or_path, quantize_config=None, profile=PROFILE.AUTO, **kwargs):
-        if quantize_config is not None:
-            if quantize_config.method == METHOD.AWQ:
-                raise ValueError(
-                    "ERNIE 5.5 Flash disables AWQ until dual-branch replay and scale-folding equivalence are proven"
-                )
-            if quantize_config.method != METHOD.GPTQ:
-                raise ValueError("ERNIE 5.5 Flash projection quantization uses GPTQ")
+        if quantize_config is not None and quantize_config.method != METHOD.GPTQ:
+            raise ValueError("ERNIE 5.5 projection quantization uses GPTQ only")
         if profile != PROFILE.AUTO:
             raise ValueError("ERNIE 5.5 Flash supports the default load profile")
         loaded = cls.from_quantized(pretrained_model_id_or_path, **kwargs)
         if quantize_config is not None:
             if loaded.quantized:
-                raise ValueError("ERNIE 5.5 Flash projection quantization requires a published source checkpoint")
+                raise ValueError("ERNIE 5.5 projection quantization requires a published source checkpoint")
             loaded.quantize_config = quantize_config
         return loaded
 
@@ -99,12 +111,14 @@ class Ernie5_5QModel(BaseQModel):
         )):
             raise ValueError("ERNIE 5.5 Flash does not support adapters")
         if fuse:
-            require_fusable_config(cls, "ernie5_5_moe")
+            raise ValueError("ERNIE 5.5 Flash has no fused executor")
         backend = normalize_backend(backend)
         if backend == BACKEND.GPTQ_TORCH:
             backend = BACKEND.TORCH
         if module_tree is not None or backend not in (BACKEND.AUTO, BACKEND.TORCH):
             raise ValueError("ERNIE 5.5 Flash uses its built-in module tree and the auto or torch backend")
+        if p2p is not None or runtime is not None or kernel is not None:
+            raise ValueError("ERNIE 5.5 Flash supports only its default runtime settings")
 
         from ..ports.ernie5_5.checkpoint import load_checkpoint
 
@@ -121,14 +135,8 @@ class Ernie5_5QModel(BaseQModel):
         if checkpoint_selection is not None:
             selection = checkpoint_selection.hub_kwargs
         model, local_path, selection = load_checkpoint(
-            model_id_or_path,
-            selection=selection,
-            dtype=dtype,
-            device=device,
-            placement=placement,
-            backend=backend,
-            loader=cls.loader,
-            kernel=kernel,
+            model_id_or_path, selection=selection, dtype=dtype, device=device, placement=placement,
+            backend=backend, loader=cls.loader, kernel=kernel,
         )
         if explicit_tokenizer is not None:
             tokenizer = load_hf_tokenizer(
@@ -158,7 +166,7 @@ class Ernie5_5QModel(BaseQModel):
         from ..ports.ernie5_5.writer import save_checkpoint
 
         if eora_path is not None or split_by is not None:
-            raise ValueError("ERNIE 5.5 Flash checkpoint save uses a single indexed model with all its components")
+            raise ValueError("ERNIE 5 checkpoint save uses a single indexed model with all its components")
         return save_checkpoint(
             self, save_dir, safetensors_metadata=safetensors_metadata,
             max_shard_size=max_shard_size, meta_quantizer=meta_quantizer,
@@ -166,7 +174,7 @@ class Ernie5_5QModel(BaseQModel):
 
     def save_quantized(self, save_dir, **kwargs):
         if not self.quantized:
-            raise ValueError("Call quantize() before saving an ERNIE 5.5 Flash quantized checkpoint")
+            raise ValueError("Call quantize() before saving an ERNIE 5.5 quantized checkpoint")
         return self.save(save_dir, **kwargs)
 
     save_pretrained = save

@@ -362,7 +362,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
 UNBUILDABLE: dict[str, str] = {
     "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
     "deepseek_v41": "DeepSeekV41FlashQModel needs a text_config checkpoint (none vendored) and rejects METHOD.AWQ",
-    "ernie5_5_moe": "Ernie5_5QModel needs a tiny ERNIE 5.5 checkpoint (none vendored) and rejects METHOD.AWQ",
+    "ernie5_5_moe": "Ernie5_5QModel rejects METHOD.AWQ and has no AWQ fold plan",
     "mistral_large4": "MistralLarge4QModel rejects METHOD.AWQ; plain quantization only",
 }
 
