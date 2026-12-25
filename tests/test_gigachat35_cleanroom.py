@@ -446,3 +446,21 @@ def test_alternate_configuration_modes_forward(options):
     with torch.inference_mode():
         logits = model(torch.tensor([[1, 5, 7]]), use_cache=False).logits
     assert torch.isfinite(logits).all()
+
+
+def test_post_norm_loads_previous_checkpoint_without_applying_pre_norms():
+    values = _tiny_values()
+    values.update(layernorm_type="post", norm_type="GatedNorm")
+    model = GigaChat35ForCausalLM(GigaChat35Config(**values)).eval()
+    ids = torch.tensor([[1, 5, 7]])
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False).logits
+        state = model.state_dict()
+        # Previous post-only exports included two plain RMSNorm weights per layer.
+        for index in range(values["num_hidden_layers"]):
+            for name in ("input_layernorm", "post_attention_layernorm"):
+                key = f"model.layers.{index}.{name}.weight"
+                state[key] = torch.full((values["hidden_size"],), 7.0)
+        model.load_state_dict(state, strict=True)
+        actual = model(ids, use_cache=False).logits
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
