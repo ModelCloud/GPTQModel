@@ -5721,6 +5721,10 @@
     "minicpm_sala": {
       "definition": "MiniCPMSALAQModel",
       "reason": "Package-owned MiniCPM-SALA hybrid full/Lightning decoder with sparse block selection; fusion executor has not been qualified."
+    },
+    "step_robotics": {
+      "definition": "StepRoboticsQModel",
+      "reason": "Step3-VL-10B multimodal decoder has not been qualified for projection fusion."
     }
   }
 }

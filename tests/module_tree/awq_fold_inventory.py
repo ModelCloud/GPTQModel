@@ -227,6 +227,17 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "step3p7": {"default": {
         "fixture": "fixtures/cleanroom/step3p7/config.json",
     }},
+    "step_robotics": {"default": {"overrides": {
+        "image_token_id": 63,
+        "text_config": {
+            "vocab_size": 64, "hidden_size": 32, "intermediate_size": 64,
+            "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "head_dim": 8, "rope_theta": 1_000_000.0, "bos_token_id": 1, "eos_token_id": 62,
+        },
+        "vision_config": {
+            "width": 32, "layers": 2, "heads": 2, "image_size": 32, "patch_size": 4,
+        },
+    }}},
     # Types whose config class defaults do not describe a buildable checkpoint.
     "cohere_compass": {"parity": _released("native_parity/cohere_compass.json", "config")},
     "deepseek_ocr2": {"parity": _released("native_parity/deepseek_ocr2.json", "config")},

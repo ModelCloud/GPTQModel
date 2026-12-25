@@ -1,32 +1,33 @@
-PLaMo 3 compatibility in GPT-QModel
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
 
-Copyright 2026 ModelCloud.ai. The GPT-QModel implementation in this directory
-and gptqmodel_torch/tokenization/plamo3.py is licensed under Apache-2.0
-(see the repository root LICENSE). It implements the decoder, configuration,
-checkpoint mapping and unigram tokenizer for the Transformers 5.26 ABI.
+PLaMo 3 Translate behavioral reference and checkpoint schema
 
-Behavioral references
+Reference model: pfnet/plamo-3-translate-0.8b
+Revision: 81cf269eda669a128657aae7337fe6518eda772a
+License: PLaMo Community License Agreement
+Publisher: Preferred Networks, Inc.
 
-- Preferred Networks, Inc. (PFN), pfnet/plamo-3-translate-0.8b
-  https://huggingface.co/pfnet/plamo-3-translate-0.8b/tree/81cf269eda669a128657aae7337fe6518eda772a
-  Reference files include config.json, modeling_plamo.py,
-  tokenization_plamo.py and tokenizer.jsonl.
-- vLLM, Copyright contributors to the vLLM project, Apache-2.0
-  https://github.com/vllm-project/vllm/blob/aeb679f1/vllm/model_executor/models/plamo3.py
+This port is an independent implementation written against the public
+behavioral contract and released tensor layout. PFN model materials,
+weights, and license terms remain separate from GPT-QModel.
 
-PFN materials
+Additional public reference:
+vLLM contributors, revision aeb679f1cb3374eb2aa283286a895e42593df73c
+(Apache-2.0).
 
-PFN distributes its model code, tokenizer, weights and supplemental
-materials under the PLaMo Community License Agreement. GPT-QModel's
-Apache-2.0 license does not grant rights to those materials. This port
-ships no PFN weights, upstream Python files or released vocabulary.
-Consult the agreement before using or distributing PFN materials or
-derived models, including its commercial use and redistribution terms.
-https://plamo.preferredai.jp/info/plamo-community-license-en
+GPT-QModel implementation reference:
+ModelCloud.ai 2026 GPT-QModel, revision ba2d8c384ae8381aaa4b5e92c275582935612ef9
+(Apache-2.0).
 
-The checkout-only tests/fixtures/ports/plamo3 directory uses a minimal
-configuration expressing checkpoint dimensions and rotary parameters,
-a synthetic vocabulary and test token settings. The reference logits
-in parity.json are PLaMo 3 outputs from the pinned reference with
-deterministic test weights. Article 5 of the agreement applies to outputs
-and subjects models trained using those outputs to the agreement.
+Scope and limitations:
+- This port implements the text decoder, causal-LM head, configuration
+  normalization, checkpoint-key bridge, and standalone tokenizer for the
+  PLaMo 3 architecture described by the handoff contract.
+- Image fields are configuration metadata only; no multimodal processor is
+  provided.
+- No claim is made for full-context parity, translation quality, accelerator
+  execution, sampling distribution parity, or chat-template parity.
+- AWQ uses plain packing without scale folding; transformer fusion is disabled
+  because the fusion executor has not been qualified for this architecture.
+- GPT-QModel distributes no checkpoint weights.

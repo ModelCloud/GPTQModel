@@ -3454,6 +3454,16 @@
       }
     }
   },
+  "step_robotics": {
+    "default": {
+      "spec": {"overrides": {"image_token_id": 63, "text_config": {"bos_token_id": 1, "eos_token_id": 62, "head_dim": 8, "hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 4, "num_hidden_layers": 2, "num_key_value_heads": 2, "rope_theta": 1000000.0, "vocab_size": 64}, "vision_config": {"heads": 2, "image_size": 32, "layers": 2, "patch_size": 4, "width": 32}}},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
 
   "step3p5": {
     "default": {

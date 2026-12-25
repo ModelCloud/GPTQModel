@@ -546,7 +546,8 @@ reference revisions and the provenance of the test outputs.
 pattern. A cached forward uses the visible key length from
 `cache.get_mask_sizes`. A sliding layer sees the retained window and the
 current chunk. Each layer receives its mask and rotary table through the
-same placement and replay hooks as its activations.
+same placement and replay hooks as its activations. A supplied cache is
+consumed even when the caller requests outputs without a cache.
 
 | Step | Before | After |
 | --- | --- | --- |
@@ -688,6 +689,7 @@ flowchart LR
 | `K2HorizonQModel` / `k2_horizon` | Pinned IFM dense/MoVA/sparse-MoE sources, Apache license and notice | DynamicCache only; no trained weights, GPU/FlashAttention/FlexAttention, sliding-window, distributed or fusion qualification |
 | `Step3p5QModel` / `step3p5` | Pinned StepFun Step-3.5-Flash configuration and checkpoint inventory | [Hybrid attention and routed experts](#step-35-flash-attention-and-routed-experts) with synthetic FP32, FP16, and BF16 validation. AWQ uses plain quantization. MTP layers 45–47 are preserved as out-of-model tensors. Trained-checkpoint quality, FlashAttention, and fusion remain unqualified. |
 | `Step3p7QModel` / `step3p7` | Pinned StepFun Step-3.7-Flash configuration, text/vision modeling, image preprocessing, processor and checkpoint inventory; Apache-2.0 provenance in the port NOTICE | Text/vision tower plus projector; MTP layers 45-47 preserved as out-of-model tensors, no MTP execution; language projections and expert linears quantize while vision and projector stay full precision; AWQ uses plain quantization with no fold declarations; no trained weights, GPU/FlashAttention/FlexAttention or fusion qualification |
+| `StepRoboticsQModel` / `step_robotics` | Clean-room Step3-VL-10B port from a frozen behavioral specification and golden fixtures (see the port NOTICE); local Qwen3 decoder, CLIP-style vision tower and projector | Text and single/multi-image multimodal prompts; dense decoder projections are GPTQ targets while vision, projector, embeddings, norms and output head stay dense by default; no trained-checkpoint quality, production BF16 accuracy, video, batched multimodal generation or fusion qualification; AWQ uses plain quantization until replay and fold qualification |
 | `InternS2PreviewQModel` / `intern_s2_preview` | Pinned hybrid model, processor and distinct scientific tokenizer, Apache-2.0 provenance | PROT/XNA semantics differ from S1; no trained weights, GPU/fused FLA/FlashAttention, concurrent execution, static/offloaded/arbitrary-beam caches or MTP qualification |
 | `InternS1QModel` / `interns1` | Pinned dense/MoE model, vision, media processor and scientific tokenizer; Apache-2.0 | IUPAC/FASTA semantics differ from S2; no trained weights, GPU/FlashAttention/FlexAttention, concurrent execution, training, RDKit chemistry or video-file decoding qualification |
 | `LlamaQModel` legacy aliases / `longllama`, `stablelm_epoch`, `yi` | Pinned source, license and native-class selection | No trained weights, GPU, concurrent execution, compiler or fusion qualification; memory eviction prevents speculative cache cropping |

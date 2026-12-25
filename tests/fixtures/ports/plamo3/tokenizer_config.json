@@ -1,9 +1,0 @@
-{
-  "tokenizer_class": "Plamo3Tokenizer",
-  "add_bos_token": true,
-  "add_eos_token": false,
-  "break_around_repeated_chars_threshold": 4,
-  "break_around_consecutive_spaces_threshold": 2,
-  "model_max_length": 4096,
-  "padding_side": "left"
-}
