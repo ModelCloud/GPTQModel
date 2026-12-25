@@ -13,12 +13,15 @@ from .modeling import (
     DotsVisionPatchEmbedding,
     DotsVisionTower,
 )
-from .processing import (
-    DEFAULT_CHAT_TEMPLATE,
-    DotsImageProcessor,
-    DotsOCRTokenizer,
-    DotsVLProcessor,
-)
+from .tokenization import DotsOCRTokenizer
+
+
+def __getattr__(name: str):
+    if name in {"DEFAULT_CHAT_TEMPLATE", "DotsImageProcessor", "DotsVLProcessor"}:
+        from . import processing
+
+        return getattr(processing, name)
+    raise AttributeError(name)
 
 
 __all__ = [

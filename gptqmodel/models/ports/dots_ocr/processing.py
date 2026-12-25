@@ -1,21 +1,15 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Processor, image processor and tokenizer adapter for dots.ocr."""
+"""Multimodal preprocessing for dots.ocr."""
 
 from __future__ import annotations
 
-from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer as _VendoredQwen2Tokenizer
 from ..native.qwen2_vl.image_processing_qwen2_vl import (
     Qwen2VLImageProcessor,
     Qwen2VLImageProcessorKwargs,
 )
-from ..qwen.tokenization_qwen2 import (
-    Qwen2Tokenizer as _OwnedQwen2Tokenizer,
-)
-from ..qwen.tokenization_qwen2 import (
-    load_owned_qwen2_provider,
-)
 from ..runtime import ProcessorMixin
+from .tokenization import DotsOCRTokenizer
 
 
 DEFAULT_CHAT_TEMPLATE = (
@@ -48,18 +42,6 @@ class DotsImageProcessor(Qwen2VLImageProcessor):
     merge_size = 2
     model_input_names = ["pixel_values", "image_grid_thw"]
     valid_kwargs = Qwen2VLImageProcessorKwargs
-
-
-class DotsOCRTokenizer(_OwnedQwen2Tokenizer):
-    """Load the package-owned Qwen2 tokenizer provider without checkpoint code."""
-
-    @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
-        kwargs.pop("trust_remote_code", None)
-        kwargs.pop("code_revision", None)
-        return load_owned_qwen2_provider(
-            _VendoredQwen2Tokenizer, model_id_or_path, **kwargs
-        )
 
 
 class DotsVLProcessor(ProcessorMixin):
