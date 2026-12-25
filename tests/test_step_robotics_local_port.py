@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -33,7 +34,6 @@ from gptqmodel.models.ports.step_robotics import (
 )
 from gptqmodel.models.ports.step_robotics.checkpoint import (
     step_robotics_checkpoint_key_for_load,
-    step_robotics_checkpoint_key_for_save,
 )
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
@@ -264,6 +264,69 @@ def test_hostile_auto_map_is_ignored_and_embedding_replacement_is_live():
     assert not torch.allclose(direct, bypass)
 
 
+_TEXT_SAVE = (
+    (".token_embedding.", ".embed_tokens."),
+    (".self_attn.q.", ".self_attn.q_proj."),
+    (".self_attn.k.", ".self_attn.k_proj."),
+    (".self_attn.v.", ".self_attn.v_proj."),
+    (".self_attn.out.", ".self_attn.o_proj."),
+    (".mlp.gate.", ".mlp.gate_proj."),
+    (".mlp.up.", ".mlp.up_proj."),
+    (".mlp.down.", ".mlp.down_proj."),
+)
+
+_VISION_BLOCK_SAVE = (
+    (".input_layernorm.", ".ln_1."),
+    (".post_attention_layernorm.", ".ln_2."),
+    (".layer_scale_1.", ".ls_1."),
+    (".layer_scale_2.", ".ls_2."),
+    (".self_attn.fused_qkv.weight", ".attn.in_proj_weight"),
+    (".self_attn.fused_qkv.bias", ".attn.in_proj_bias"),
+    (".self_attn.out.", ".attn.out_proj."),
+    (".mlp.up.", ".mlp.c_fc."),
+    (".mlp.down.", ".mlp.c_proj."),
+)
+
+_VISION_SAVE = (
+    (".patch_embedding.", ".conv1."),
+    (".position_embedding", ".positional_embedding"),
+    (".patch_layernorm.", ".ln_pre."),
+    (".layers.", ".transformer.resblocks."),
+    (".downsample.0.", ".vit_downsampler1."),
+    (".downsample.1.", ".vit_downsampler2."),
+)
+
+def _replace_once(name: str, source: str, target: str) -> str:
+    return name.replace(source, target, 1) if source in name else name
+
+
+def _released_inventory_key(name: str) -> str:
+    """Map a canonical runtime Step3-VL key back to the released spelling."""
+
+    result = name
+    if result.startswith("model.language_model.token_embedding."):
+        return "model.embed_tokens." + result[
+            len("model.language_model.token_embedding.") :
+        ]
+    if result.startswith("model.language_model.norm."):
+        return "model.norm." + result[len("model.language_model.norm.") :]
+    if result.startswith("model.language_model."):
+        for source, target in _TEXT_SAVE:
+            if source == ".token_embedding.":
+                continue
+            result = _replace_once(result, source, target)
+        result = "model." + result[len("model.language_model.") :]
+    elif result.startswith("model.vision_model."):
+        for source, target in (*_VISION_BLOCK_SAVE, *_VISION_SAVE):
+            result = _replace_once(result, source, target)
+        result = "vision_model." + result[len("model.vision_model.") :]
+    elif result.startswith("model.modality_projector."):
+        result = "vit_large_projector." + result[
+            len("model.modality_projector.") :
+        ]
+    return result
+
+
 def test_full_released_inventory_matches_default_configuration():
     config = StepRoboticsConfig()
     assert config.image_token_id == 151679
@@ -292,7 +355,7 @@ def test_full_released_inventory_matches_default_configuration():
     with torch.device("meta"):
         model = Step3VL10BForCausalLM(config)
     dimensions = {
-        step_robotics_checkpoint_key_for_save(name): list(tensor.shape)
+        _released_inventory_key(name): list(tensor.shape)
         for name, tensor in model.state_dict().items()
     }
     assert len(dimensions) == 1066
@@ -401,14 +464,17 @@ def test_half_precision_sentinel_values_survive_loading():
     assert torch.isfinite(logits).all()
 
 
-def test_save_reload_round_trip_uses_released_checkpoint_keys():
+def test_save_reload_round_trip_exports_canonical_checkpoint_keys():
     source = _artifact("save-reload")
     _write_fixture_checkpoint(source)
     model, _ = _load_fixture_checkpoint(source)
     saved = source / "saved"
     model.save_pretrained(saved)
     saved_state = load_file(str(saved / "model.safetensors"))
-    assert set(saved_state) == set(_released_state())
+    assert "model.language_model.layers.0.self_attn.q.weight" in saved_state
+    assert "model.vision_model.layers.0.self_attn.fused_qkv.weight" in saved_state
+    assert "model.modality_projector.weight" in saved_state
+    assert "model.layers.0.self_attn.q_proj.weight" not in saved_state
 
     reloaded, info = _load_fixture_checkpoint(saved)
     assert not info["missing_keys"]
@@ -542,6 +608,29 @@ def test_visual_embedding_order_validation_and_inputs_embeds_bypass():
             return_dict=True,
         ).logits
     assert torch.equal(actual, expected)
+
+
+def test_beam_prefill_repeats_entire_multi_image_prompt():
+    path = _artifact("beam-prefill")
+    _write_fixture_checkpoint(path)
+    model, _ = _load_fixture_checkpoint(path)
+    image_token_id = model.config.image_token_id
+    fixture = _fixture_inputs()
+    pixels = fixture["pixel_values"]
+    crops = fixture["patch_pixel_values"]
+    inputs = {
+        "input_ids": torch.tensor([[1, *([image_token_id] * 5), 7, *([image_token_id] * 6), 9]]),
+        "pixel_values": torch.cat((pixels, -pixels)),
+        "patch_pixel_values": torch.cat((crops, -crops, crops * 0.5)),
+        "num_patches": torch.tensor([1, 2]),
+    }
+    with torch.inference_mode():
+        expected = model(**inputs, logits_to_keep=1).logits[:, 0]
+        output = model.generate(
+            **inputs, num_beams=2, max_new_tokens=1, pad_token_id=0,
+            return_dict_in_generate=True, output_logits=True,
+        )
+    torch.testing.assert_close(output.logits[0], expected.expand(2, -1))
 
 
 def _black_image(width: int, height: int) -> Image.Image:
@@ -679,6 +768,72 @@ def test_processor_preserves_text_order_and_pads_multimodal_batches():
     assert padded["attention_mask"].sum(dim=-1).tolist() == [171, 172]
 
 
+def test_processor_padding_and_truncation_keep_image_tokens():
+    processor = Step3VLProcessor(tokenizer=_synthetic_tokenizer())
+    image = _black_image(64, 64)
+    inputs = {"images": [image], "text": "hello <im_patch> world"}
+    full = processor(**inputs)["input_ids"][0]
+    padded = processor(**inputs, padding="max_length", max_length=32, truncation=False)
+    assert padded["input_ids"] == [full]
+
+    truncated = processor(**inputs, truncation=True, max_length=len(full) - 1)
+    assert truncated["input_ids"] == [full[:-1]]
+    with pytest.raises(ValueError, match="Truncation would remove image tokens"):
+        processor(**inputs, truncation=True, max_length=32)
+
+    left_padded = processor(
+        **inputs, padding="max_length", padding_side="left", max_length=len(full) + 1
+    )
+    assert left_padded["input_ids"] == [[processor.tokenizer.pad_token_id, *full]]
+    assert left_padded["attention_mask"] == [[0, *([1] * len(full))]]
+
+
+def test_image_processor_accepts_encoded_bytes_and_respects_rgb_conversion():
+    processor = Step3VLImageProcessor(image_size=16)
+    image = Image.new("L", (16, 16), 123)
+    encoded = BytesIO()
+    image.save(encoded, format="PNG")
+    expected = processor(image.convert("RGB"))["pixel_values"]
+    assert torch.equal(processor(encoded.getvalue())["pixel_values"], expected)
+
+    processor = Step3VLImageProcessor(image_size=16, do_convert_rgb=False)
+    assert torch.equal(processor(image.convert("RGB"))["pixel_values"], expected)
+    with pytest.raises(ValueError, match="RGB"):
+        processor(image)
+
+
+@pytest.mark.parametrize("use_cache", [True, False])
+def test_generate_accepts_cropped_processor_output(use_cache):
+    config = StepRoboticsConfig.from_dict(_fixture_config())
+    tokenizer = _synthetic_tokenizer()
+    config.image_token_id = tokenizer.convert_tokens_to_ids("<im_patch>")
+    processor = Step3VLProcessor(
+        tokenizer=tokenizer,
+        image_processor=Step3VLImageProcessor(image_size=208, patch_size=144),
+    )
+    batch = processor(
+        images=_black_image(160, 390), text="hello <im_patch> world", return_tensors="pt"
+    )
+    assert batch["num_patches"].tolist() == [3]
+    assert batch["patch_newline_mask"].tolist() == [True, True, False]
+    model = Step3VL10BForCausalLM(config).eval()
+    generation = {
+        "max_new_tokens": 2,
+        "min_new_tokens": 2,
+        "use_cache": use_cache,
+        "pad_token_id": tokenizer.pad_token_id,
+        "suppress_tokens": [config.image_token_id],
+    }
+    with torch.inference_mode():
+        expected = model.generate(
+            **{name: value for name, value in batch.items() if name != "patch_newline_mask"},
+            **generation,
+        )
+        actual = model.generate(**batch, **generation)
+    assert actual.shape[-1] == batch["input_ids"].shape[-1] + 2
+    assert torch.equal(actual, expected)
+
+
 def test_processor_from_pretrained_preserves_tokenizer_and_template():
     path = _artifact("processor-checkpoint")
     tokenizer = _synthetic_tokenizer()
@@ -692,9 +847,18 @@ def test_processor_from_pretrained_preserves_tokenizer_and_template():
     image_token_id = processor.tokenizer.convert_tokens_to_ids("<im_patch>")
     assert image_token_id == processor.image_token_id
 
+    processor.image_processor = Step3VLImageProcessor(
+        image_size=128, patch_size=64, image_mean=(0.5, 0.5, 0.5), do_convert_rgb=False,
+    )
+    image = _black_image(160, 390)
+    expected = processor(image, text="<im_patch>")
     saved = path / "saved"
     processor.save_pretrained(saved)
     reloaded = Step3VLProcessor.from_pretrained(saved)
+    actual = reloaded(image, text="<im_patch>")
+    assert torch.equal(actual["pixel_values"], expected["pixel_values"])
+    assert torch.equal(actual["patch_pixel_values"], expected["patch_pixel_values"])
+    assert not reloaded.image_processor.do_convert_rgb
     assert reloaded.chat_template == "TOKENIZER_TEMPLATE"
     assert reloaded.tokenizer.chat_template == "TOKENIZER_TEMPLATE"
     assert (
@@ -714,7 +878,12 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
     )
     (source / "config.json").write_text(json.dumps(payload), encoding="utf-8")
     save_file(_released_state(), str(source / "model.safetensors"))
-    _synthetic_tokenizer().save_pretrained(source)
+    processor = Step3VLProcessor(
+        tokenizer=_synthetic_tokenizer(),
+        image_processor=Step3VLImageProcessor(image_mean=(0.5, 0.5, 0.5)),
+        chat_template="STEP_ROBOTICS_TEMPLATE",
+    )
+    processor.save_pretrained(source)
 
     quantize_config = GPTQConfig(
         bits=4,
@@ -731,6 +900,9 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
         attn_implementation="eager",
     )
     assert type(model.model) is Step3VL10BForCausalLM
+    assert isinstance(model.processor, Step3VLProcessor)
+    assert model.processor.chat_template == "STEP_ROBOTICS_TEMPLATE"
+    assert model.processor.image_processor.image_mean == (0.5, 0.5, 0.5)
 
     expected_owners = {
         f"model.language_model.layers.{layer}.self_attn.{projection}"
@@ -786,9 +958,11 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
     saved = {}
     for shard in shards:
         saved.update(load_file(str(shard)))
-    assert "vision_model.conv1.weight" in saved
-    assert "vit_large_projector.weight" in saved
-    assert "model.embed_tokens.weight" in saved
+    assert "model.vision_model.patch_embedding.weight" in saved
+    assert "model.modality_projector.weight" in saved
+    assert "model.language_model.token_embedding.weight" in saved
+    assert "model.language_model.layers.0.self_attn.q.qweight" in saved
+    assert "model.layers.0.self_attn.q_proj.qweight" not in saved
     assert "lm_head.weight" in saved
 
     reloaded = GPTQModel.load(
@@ -797,6 +971,9 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
         device="cpu",
         dtype=torch.float16,
     )
+    assert isinstance(reloaded.processor, Step3VLProcessor)
+    assert reloaded.processor.chat_template == "STEP_ROBOTICS_TEMPLATE"
+    assert reloaded.processor.image_processor.image_mean == (0.5, 0.5, 0.5)
     reloaded_packed = {
         name: module
         for name, module in reloaded.model.named_modules()

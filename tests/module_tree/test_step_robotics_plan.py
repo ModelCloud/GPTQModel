@@ -126,14 +126,16 @@ def test_awq_inventory_records_plain_quantization_policy():
     assert rows == [{"layers": "0-1", "groups": []}]
 
 
-def test_checkpoint_adapter_round_trips_released_names():
-    released = (
-        "model.layers.0.self_attn.q_proj.weight",
-        "vision_model.transformer.resblocks.0.attn.in_proj_weight",
-        "vision_model.vit_downsampler2.bias",
-        "vit_large_projector.weight",
-        "lm_head.weight",
-    )
-    for name in released:
-        runtime = StepRoboticsQModel.checkpoint_key_for_load(name)
-        assert StepRoboticsQModel.checkpoint_key_for_save(runtime) == name
+def test_checkpoint_adapter_resolves_released_and_canonical_names():
+    names = {
+        "model.layers.0.self_attn.q_proj.weight": "model.language_model.layers.0.self_attn.q.weight",
+        "vision_model.transformer.resblocks.0.attn.in_proj_weight": (
+            "model.vision_model.layers.0.self_attn.fused_qkv.weight"
+        ),
+        "vision_model.vit_downsampler2.bias": "model.vision_model.downsample.1.bias",
+        "vit_large_projector.weight": "model.modality_projector.weight",
+        "lm_head.weight": "lm_head.weight",
+    }
+    for released, canonical in names.items():
+        assert StepRoboticsQModel.checkpoint_key_for_load(released) == canonical
+        assert StepRoboticsQModel.checkpoint_key_for_load(canonical) == canonical

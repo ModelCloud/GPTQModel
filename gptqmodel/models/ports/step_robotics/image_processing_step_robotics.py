@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from io import BytesIO
+from os import PathLike
 from typing import Any, TypedDict
 
 import numpy as np
@@ -33,14 +35,16 @@ class Step3VLImageProcessorKwargs(TypedDict, total=False):
     do_convert_rgb: bool
 
 
-def _to_rgb_image(value: Any) -> Image.Image:
+def _to_image(value: Any) -> Image.Image:
     if isinstance(value, Image.Image):
-        return value.convert("RGB")
+        return value
     if isinstance(value, np.ndarray):
-        return Image.fromarray(value).convert("RGB")
-    if isinstance(value, (str, bytes)):
+        return Image.fromarray(value)
+    if isinstance(value, bytes):
+        value = BytesIO(value)
+    if isinstance(value, (str, PathLike, BytesIO)):
         with Image.open(value) as opened:
-            return opened.convert("RGB")
+            return opened.copy()
     raise TypeError(f"Unsupported image input type: {type(value)!r}")
 
 
@@ -131,8 +135,12 @@ class Step3VLImageProcessor(ImageProcessingMixin):
         self.do_convert_rgb = bool(do_convert_rgb)
 
     def _prepare_one(self, image: Any) -> dict[str, Any]:
-        rgb = _to_rgb_image(image) if self.do_convert_rgb else _to_rgb_image(image)
-        global_image = _limit_long_edge(_pad_short_edge(rgb))
+        image = _to_image(image)
+        if self.do_convert_rgb:
+            image = image.convert("RGB")
+        elif image.mode != "RGB":
+            raise ValueError("Step3-VL requires RGB images when do_convert_rgb=False")
+        global_image = _limit_long_edge(_pad_short_edge(image))
         width, height = global_image.size
         pixel = _to_tensor(
             global_image, self.image_mean, self.image_std, self.image_size
@@ -192,6 +200,8 @@ class Step3VLImageProcessor(ImageProcessingMixin):
                     flat.append(item)
         else:
             flat = [images]
+        if not flat:
+            return BatchFeature()
         prepared = [self._prepare_one(image) for image in flat]
         pixel_values = torch.cat([item["pixel"] for item in prepared], dim=0)
         num_patches = torch.tensor(

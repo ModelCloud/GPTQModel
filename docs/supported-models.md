@@ -285,11 +285,15 @@ rejects them.
 `step_robotics` loads the released Step3-VL-10B checkpoint through a package-owned
 `LocalModelLoader`; checkpoint `auto_map` values are ignored. The model accepts
 text-only prompts, `inputs_embeds`, and single- or multi-image multimodal
-prompts through `Step3VLProcessor`. The processor preserves the checkpoint
-tokenizer and chat template, accepts PIL images (including sequences) and
-prepares the global 728-pixel image plus optional 504-pixel crops. Image
-placeholders are replaced in order, and an image-token/feature count mismatch
-raises `ValueError`.
+prompts through the `processor` attached by `GPTQModel.load()`. The processor
+preserves the checkpoint tokenizer, chat template and saved image settings.
+With the released settings it prepares a 728-pixel global image and optional
+504-pixel crops for each input image. Image placeholders are replaced in order.
+Truncation that removes any part of an image expansion raises `ValueError`.
+Single-prompt generation preserves image and crop order across beams.
+
+Released tensor names are accepted on load. New dense and GPTQ exports write
+safetensors under the canonical runtime names and reload through GPT-QModel.
 
 GPTQ targets the dense Qwen3 decoder attention and MLP projections declared by
 the module tree. The vision tower, modality projector, token embeddings, norms

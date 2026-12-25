@@ -46,26 +46,34 @@ def _pad_sequences(
     *,
     padding: Any = False,
     max_length: int | None = None,
+    padding_side: str = "right",
 ) -> tuple[list[list[int]], list[list[int]]]:
     lengths = [len(seq) for seq in sequences]
     if not sequences:
         return [], []
     if padding == "max_length":
-        target = max_length if max_length is not None else max(lengths)
+        target = max(max(lengths), max_length or 0)
     elif padding in (True, "longest"):
         target = max(lengths)
     elif padding in (False, None, "do_not_pad"):
         return sequences, [[1] * len(seq) for seq in sequences]
     else:
         raise ValueError(f"Unsupported padding mode: {padding!r}")
+    if padding_side not in ("left", "right"):
+        raise ValueError(f"Unsupported padding side: {padding_side!r}")
     input_ids = []
     attention_mask = []
     for seq in sequences:
-        if len(seq) > target:
-            seq = seq[:target]
         pad = target - len(seq)
-        input_ids.append(seq + [pad_token_id] * pad)
-        attention_mask.append([1] * len(seq) + [0] * pad)
+        pad_ids = [pad_token_id] * pad
+        token_mask = [1] * len(seq)
+        pad_mask = [0] * pad
+        if padding_side == "left":
+            input_ids.append(pad_ids + seq)
+            attention_mask.append(pad_mask + token_mask)
+        else:
+            input_ids.append(seq + pad_ids)
+            attention_mask.append(token_mask + pad_mask)
     return input_ids, attention_mask
 
 
@@ -97,7 +105,7 @@ class Step3VLProcessor(ProcessorMixin):
 
     def _token_id(self, token: str) -> int:
         token_id = self.tokenizer.convert_tokens_to_ids(token)
-        if token_id is None:
+        if token_id is None or token_id == self.tokenizer.unk_token_id:
             raise ValueError(f"Tokenizer does not define the token {token!r}")
         return int(token_id)
 
@@ -128,6 +136,7 @@ class Step3VLProcessor(ProcessorMixin):
             if key in kwargs
         }
         processor_data: dict[str, Any] = {}
+        image_settings = None
         for filename in ("processor_config.json", "preprocessor_config.json"):
             path = cached_file(
                 pretrained_model_name_or_path,
@@ -135,22 +144,42 @@ class Step3VLProcessor(ProcessorMixin):
                 _raise_exceptions_for_missing_entries=False,
                 **transport,
             )
-            if path is not None:
-                with open(path, encoding="utf-8") as stream:
-                    loaded = json.load(stream)
-                if isinstance(loaded, dict):
+            if path is None:
+                continue
+            with open(path, encoding="utf-8") as stream:
+                loaded = json.load(stream)
+            if not isinstance(loaded, dict):
+                raise ValueError(f"{filename} must contain a JSON object")
+            if filename == "processor_config.json":
+                processor_data = loaded
+                image_settings = loaded.get("image_processor")
+            else:
+                image_settings = loaded
+                if not processor_data:
                     processor_data = loaded
+            if image_processor is not None or image_settings is not None:
                 break
-        if config is None:
-            try:
+        if image_processor is None:
+            if image_settings is None:
+                image_settings = {}
+            if not isinstance(image_settings, dict):
+                raise ValueError("image_processor settings must contain a JSON object")
+            image_options = {
+                key: image_settings[key]
+                for key in Step3VLImageProcessor.valid_kwargs.__annotations__
+                if key in image_settings
+            }
+            image_processor = Step3VLImageProcessor(**image_options)
+        if tokenizer is None:
+            if config is None and cached_file(
+                pretrained_model_name_or_path,
+                "config.json",
+                _raise_exceptions_for_missing_entries=False,
+                **transport,
+            ) is not None:
                 config = StepRoboticsConfig.from_pretrained(
                     pretrained_model_name_or_path, **transport
                 )
-            except Exception:
-                config = None
-        if image_processor is None:
-            image_processor = Step3VLImageProcessor()
-        if tokenizer is None:
             if config is not None:
                 tokenizer = load_hf_tokenizer(
                     str(pretrained_model_name_or_path),
@@ -270,6 +299,7 @@ class Step3VLProcessor(ProcessorMixin):
         padding = kwargs.pop("padding", False)
         truncation = kwargs.pop("truncation", False)
         max_length = kwargs.pop("max_length", None)
+        padding_side = kwargs.pop("padding_side", None) or self.tokenizer.padding_side
         add_special_tokens = kwargs.pop("add_special_tokens", True)
         # Accept and ignore the modality container kwargs processors commonly
         # receive; the Step3-VL processor has no video or audio path.
@@ -296,6 +326,7 @@ class Step3VLProcessor(ProcessorMixin):
             encoded = self.tokenizer(
                 texts,
                 padding=padding,
+                padding_side=padding_side,
                 truncation=truncation,
                 max_length=max_length,
                 add_special_tokens=add_special_tokens,
@@ -345,13 +376,28 @@ class Step3VLProcessor(ProcessorMixin):
         pad_id = getattr(self.tokenizer, "pad_token_id", None)
         if pad_id is None:
             pad_id = 0
-        if truncation and max_length is not None:
-            tokenized = [seq[:max_length] for seq in tokenized]
+        if truncation not in (False, "do_not_truncate", None) and max_length is not None:
+            image_tokens = {
+                self.image_token_id, self.im_start_token_id, self.im_end_token_id,
+                self.patch_start_token_id, self.patch_end_token_id, self.patch_newline_token_id,
+            }
+            for index, seq in enumerate(tokenized):
+                overflow = len(seq) - max_length
+                if overflow <= 0:
+                    continue
+                if self.tokenizer.truncation_side == "left":
+                    removed, kept = seq[:overflow], seq[overflow:]
+                else:
+                    kept, removed = seq[:max_length], seq[max_length:]
+                if not image_tokens.isdisjoint(removed):
+                    raise ValueError("Truncation would remove image tokens. Increase max_length.")
+                tokenized[index] = kept
         input_ids, attention_mask = _pad_sequences(
             tokenized,
             int(pad_id),
             padding=padding,
             max_length=max_length,
+            padding_side=padding_side,
         )
         data = {
             "input_ids": input_ids,

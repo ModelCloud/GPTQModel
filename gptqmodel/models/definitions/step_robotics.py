@@ -9,7 +9,6 @@ from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..ports.step_robotics.checkpoint import (
     step_robotics_checkpoint_key_for_load,
-    step_robotics_checkpoint_key_for_save,
 )
 
 
@@ -76,7 +75,7 @@ class StepRoboticsQModel(BaseQModel):
         checkpoint_key_for_load=step_robotics_checkpoint_key_for_load,
     )
     require_trust_remote_code = False
-    require_load_processor = False
+    require_load_processor = True
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
     layer_modules_strict = False
@@ -86,11 +85,14 @@ class StepRoboticsQModel(BaseQModel):
     rotary_embedding = "model.language_model.rotary_emb"
     module_tree = _MODULE_TREE
 
+    def _resolve_processor(self, model_local_path):
+        if model_local_path is None:
+            return None
+        return super()._resolve_processor(model_local_path)
+
     @classmethod
     def checkpoint_key_for_load(cls, name: str) -> str:
         return step_robotics_checkpoint_key_for_load(name)
-
-    checkpoint_key_for_save = staticmethod(step_robotics_checkpoint_key_for_save)
 
     def awq_fold_declarations(self, layer):
         del layer

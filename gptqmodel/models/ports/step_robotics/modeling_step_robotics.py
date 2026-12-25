@@ -27,7 +27,6 @@ from ..runtime import (
 from ..runtime import initialization as init
 from .checkpoint import (
     checkpoint_mapping,
-    step_robotics_checkpoint_key_for_save,
 )
 from .configuration_step_robotics import (
     StepRoboticsConfig,
@@ -362,18 +361,9 @@ class Step3VL10BForCausalLM(
     def set_output_embeddings(self, value):
         self.lm_head = inherit_module_node(self.lm_head, value)
 
-    def save_pretrained(self, save_directory, *args, **kwargs):
-        state_dict = kwargs.pop("state_dict", None)
-        if state_dict is None:
-            state_dict = self.state_dict()
-        mapped = {
-            step_robotics_checkpoint_key_for_save(name): tensor
-            for name, tensor in state_dict.items()
-        }
+    def save_pretrained(self, *args, **kwargs):
         kwargs["save_original_format"] = False
-        return super().save_pretrained(
-            save_directory, *args, state_dict=mapped, **kwargs
-        )
+        return super().save_pretrained(*args, **kwargs)
 
     def _visual_features(
         self,
@@ -445,6 +435,33 @@ class Step3VL10BForCausalLM(
             raise ValueError("No visual features were produced")
         return torch.cat(parts, dim=0)
 
+    def _expand_inputs_for_generation(
+        self, expand_size=1, is_encoder_decoder=False, input_ids=None, **model_kwargs
+    ):
+        if expand_size == 1 or (
+            model_kwargs.get("pixel_values") is None
+            and model_kwargs.get("patch_pixel_values") is None
+        ):
+            return super()._expand_inputs_for_generation(
+                expand_size, is_encoder_decoder, input_ids, **model_kwargs
+            )
+        if input_ids.shape[0] != 1:
+            raise ValueError("Step3-VL can expand only a single multimodal prompt during generation")
+
+        # The first axis indexes images or crops. Repeat the complete media
+        # sequence for each copy of the prompt, keeping crop groups together.
+        media = {
+            name: model_kwargs.pop(name)
+            for name in ("pixel_values", "patch_pixel_values", "num_patches", "patch_newline_mask")
+            if model_kwargs.get(name) is not None
+        }
+        input_ids, model_kwargs = super()._expand_inputs_for_generation(
+            expand_size, is_encoder_decoder, input_ids, **model_kwargs
+        )
+        for name, values in media.items():
+            model_kwargs[name] = torch.cat([values] * expand_size, dim=0)
+        return input_ids, model_kwargs
+
     def prepare_inputs_for_generation(
         self,
         input_ids,
@@ -464,6 +481,7 @@ class Step3VL10BForCausalLM(
             is_first_iteration=is_first_iteration,
             **kwargs,
         )
+        result.pop("patch_newline_mask", None)
         cache = result.get("cache")
         if cache is not None and cache.get_seq_length():
             for key in ("pixel_values", "patch_pixel_values", "num_patches"):
@@ -483,6 +501,7 @@ class Step3VL10BForCausalLM(
         pixel_values=None,
         patch_pixel_values=None,
         num_patches=None,
+        patch_newline_mask=None,
         logits_to_keep=0,
         **kwargs,
     ):
