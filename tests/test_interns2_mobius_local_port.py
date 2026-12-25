@@ -1481,3 +1481,31 @@ def test_tokenizer_auto_detection_priority(tokenizer_assets):
     protein_ids = ids(protein)
     assert all(protein_offset <= value < protein_offset + 1024 for value in protein_ids)
     assert tokenizer.decode(protein_ids) == protein
+
+
+def test_cached_second_image_matches_full_prompt(tiny_model):
+    ids = torch.tensor([[5, 73, 71, 71, 71, 71]])
+    grid = torch.tensor([[2, 2, 4]])
+    pixels = torch.randn(32, 24, generator=torch.Generator().manual_seed(91))
+    with torch.inference_mode():
+        expected = tiny_model(
+            attention_mask=torch.ones(1, 12, dtype=torch.long),
+            input_ids=ids.repeat(1, 2), pixel_values=pixels, image_grid_thw=grid.repeat(2, 1), use_cache=False,
+        ).logits[:, ids.size(1):]
+        first = tiny_model(
+            input_ids=ids, attention_mask=torch.ones_like(ids), pixel_values=pixels[:16], image_grid_thw=grid, use_cache=True,
+        )
+        second = tiny_model(
+            attention_mask=torch.ones(1, 12, dtype=torch.long),
+            input_ids=ids, pixel_values=pixels[16:], image_grid_thw=grid, cache=first.cache, use_cache=True,
+        )
+        torch.testing.assert_close(second.logits, expected, atol=3e-5, rtol=2e-5)
+        assert second.cache.multimodal_rope_delta.item() == -4
+        token = torch.tensor([[9]])
+        continued = tiny_model(input_ids=token, cache=second.cache, use_cache=True)
+        full_ids = torch.cat([ids, ids, token], dim=1)
+        full = tiny_model(
+            input_ids=full_ids, attention_mask=torch.ones_like(full_ids),
+            pixel_values=pixels, image_grid_thw=grid.repeat(2, 1), use_cache=False,
+        )
+    torch.testing.assert_close(continued.logits, full.logits[:, -1:], atol=3e-5, rtol=2e-5)

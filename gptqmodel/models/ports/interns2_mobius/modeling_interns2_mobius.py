@@ -742,9 +742,16 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
                 mm_token_type_ids,
                 image_grid_thw,
                 video_grid_thw,
-                attention_mask,
+                attention_mask[:, -length:] if attention_mask is not None else None,
                 second_per_grid_ts,
             )
+            if cache is not None and cache.get_seq_length():
+                # Grid coordinates are local to this chunk. Resume after the
+                # previous maximum spatial coordinate, including text prefixes.
+                positions = positions + cache.get_seq_length()
+                delta = cache_multimodal_rope_delta(cache)
+                if delta is not None:
+                    positions = positions + delta.to(positions.device)
             return positions
         if has_media and not has_grids:
             raise ValueError("Media placeholder tokens require image_grid_thw or video_grid_thw")
@@ -895,6 +902,9 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
             )
 
         past_length = cache.get_seq_length() if cache is not None else 0
+        # Linear layers advance their scalar length tensor in place during forward.
+        if isinstance(past_length, torch.Tensor):
+            past_length = past_length.clone()
         previous_delta = cache_multimodal_rope_delta(cache)
         output = self.language_model(
             inputs_embeds=hidden,
