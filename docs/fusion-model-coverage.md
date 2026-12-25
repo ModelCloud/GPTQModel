@@ -235,6 +235,7 @@ layout alone does not authorize it.
 | `dory` | `DoryQModel` | Definition does not opt this model type into projection fusion. |
 | `dots3_note` | `Dots3NoteQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `dots3_note_text` | `Dots3NoteTextQModel` | Definition does not opt this model type into projection fusion. |
+| `dots_ocr` | `DotsOCRQModel` | Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified. |
 | `dream` | `DreamQModel` | Bidirectional diffusion attention and gated MLP have no qualified fused executor. |
 | `electra` | `ElectraDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `emu3_text_model` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |
