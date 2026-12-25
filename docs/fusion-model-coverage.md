@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **334 registered model types**: **75 qualified** and **259 not
+accounts for all **335 registered model types**: **75 qualified** and **260 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -235,6 +235,7 @@ layout alone does not authorize it.
 | `dory` | `DoryQModel` | Definition does not opt this model type into projection fusion. |
 | `dots3_note` | `Dots3NoteQModel` | Explicit native calibration/expert adapter; fusion executor is unqualified and no profile is enabled by this extraction. |
 | `dots3_note_text` | `Dots3NoteTextQModel` | Definition does not opt this model type into projection fusion. |
+| `dots_ocr` | `DotsOCRQModel` | Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified. |
 | `dream` | `DreamQModel` | Bidirectional diffusion attention and gated MLP have no qualified fused executor. |
 | `electra` | `ElectraDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `emu3_text_model` | `Emu3DecoderQModel` | Definition does not opt this model type into projection fusion. |

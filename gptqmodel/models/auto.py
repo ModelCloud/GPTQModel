@@ -128,6 +128,7 @@ from .definitions.deepseek_vl import DeepSeekVLQModel  # noqa: E402
 from .definitions.deepseek_vl_v2 import DeepSeekVLV2QModel  # noqa: E402
 from .definitions.diffusion_gemma import DiffusionGemmaQModel  # noqa: E402
 from .definitions.dots1 import Dots1QModel  # noqa: E402
+from .definitions.dots_ocr import DotsOCRQModel  # noqa: E402
 from .definitions.dream import DreamQModel  # noqa: E402
 from .definitions.ernie4_5 import Ernie4_5QModel  # noqa: E402
 from .definitions.ernie4_5_moe import Ernie4_5_MoeQModel  # noqa: E402
@@ -670,6 +671,7 @@ MODEL_MAP = {
     "deepseek_ocr2": DeepSeekOCR2QModel,
     "deepseek_vl": DeepSeekVLQModel,
     "deepseek_vl_v2": DeepSeekVLV2QModel,
+    "dots_ocr": DotsOCRQModel,
     "dots1": Dots1QModel,
     "exaone": ExaOneQModel,
     "exaone4": Exaone4QModel,

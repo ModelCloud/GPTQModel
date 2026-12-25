@@ -43,6 +43,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Doge | `doge` |
 | Dory | `dory` |
 | Dots1 / Dots3 Note | `dots1`, `dots3_note`, `dots3_note_text` |
+| Dots OCR | `dots_ocr` |
 | Dream | `dream` |
 | ELECTRA | `electra` |
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |

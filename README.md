@@ -340,6 +340,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Doge | `doge` |
 | Dory | `dory` |
 | Dots1 / Dots3 Note | `dots1`, `dots3_note`, `dots3_note_text` |
+| Dots OCR | `dots_ocr` |
 | Dream | `dream` |
 | ELECTRA | `electra` |
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |

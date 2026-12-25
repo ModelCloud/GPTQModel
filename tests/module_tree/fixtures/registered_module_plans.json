@@ -117,6 +117,7 @@
     "deepseek_vl": "DeepSeekVLQModel",
     "deepseek_vl_v2": "DeepSeekVLV2QModel",
     "diffusion_gemma": "DiffusionGemmaQModel",
+    "dots_ocr": "DotsOCRQModel",
     "dots1": "Dots1QModel",
     "dream": "DreamQModel",
     "ernie4_5": "Ernie4_5QModel",
@@ -3510,6 +3511,17 @@
         ["mlp.experts.{expert_index}.down"],
         ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
         ["mlp.shared_experts.down"]
+      ]
+    },
+    "DotsOCRQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Dots1QModel/gptq": {

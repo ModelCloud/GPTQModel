@@ -654,6 +654,15 @@
       }
     }
   },
+  "dots_ocr": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "dream": {
     "default": {
       "layers": {
