@@ -564,8 +564,6 @@
   },
   "deepseek_v41": {
   },
-  "ernie5_5_moe": {
-  },
   "deepseek_vl": {
     "default": {
       "layers": {
@@ -758,6 +756,8 @@
         ]
       }
     }
+  },
+  "ernie5_5_moe": {
   },
   "exaone": {
     "default": {
@@ -3485,24 +3485,6 @@
       }
     }
   },
-  "step5": {
-    "default": {
-      "layers": {
-        "model.layers": [
-        {"layers": "0-47", "groups": []}
-        ]
-      }
-    }
-  },
-  "step5_vl": {
-    "default": {
-      "layers": {
-        "model.layers": [
-        {"layers": "0-47", "groups": []}
-        ]
-      }
-    }
-  },
   "step_robotics": {
     "default": {
       "spec": {"overrides": {"image_token_id": 63, "text_config": {"bos_token_id": 1, "eos_token_id": 62, "head_dim": 8, "hidden_size": 32, "intermediate_size": 64, "num_attention_heads": 4, "num_hidden_layers": 2, "num_key_value_heads": 2, "rope_theta": 1000000.0, "vocab_size": 64}, "vision_config": {"heads": 2, "image_size": 32, "layers": 2, "patch_size": 4, "width": 32}}},
@@ -3530,6 +3512,26 @@
       "layers": {
         "model.language_model.layers": [
         {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
+  "step5": {
+    "default": {
+      "spec": {"overrides": {"eos_token_id": 2, "head_dim": 8, "hidden_size": 32, "intermediate_size": 64, "layer_types": ["sliding_attention", "full_attention", "sliding_attention", "full_attention"], "max_position_embeddings": 128, "max_seq_len": 128, "moe_intermediate_size": 16, "moe_layer_list": [2, 3], "moe_layers_enum": "2,3", "moe_num_experts": 3, "moe_top_k": 2, "num_attention_groups": 2, "num_attention_heads": 4, "num_hidden_layers": 4, "num_nextn_predict_layers": 0, "pad_token_id": 0, "partial_rotary_factors": 1.0, "rope_scaling": {"factor": 2.0, "high_freq_factor": 8.0, "low_freq_factor": 1.0, "original_max_position_embeddings": 64, "rope_type": "llama3"}, "rope_theta": 10000.0, "share_expert_dim": 16, "sliding_window": 4, "sparse_config": {"apply_to_layer_types": ["full_attention"], "enabled": true, "num_provider_groups": 2, "proxy_dim": 16, "region_block_size": 8, "sparse_indexer_num_heads": 2, "sparse_indexer_num_k_heads": 1, "sparse_indexer_rope_dim": 8, "topk": 2}, "swiglu_limits": 7.0, "swiglu_limits_shared": 7.0, "use_head_wise_attn_gate": true, "use_moe": true, "vocab_size": 64, "yarn_only_types": ["full_attention"]}},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
+  "step5_vl": {
+    "default": {
+      "spec": {"overrides": {"image_token_id": 60, "image_token_len": 4, "patch_token_len": 1, "projector_bias": false, "text_config": {"eos_token_id": 2, "head_dim": 8, "hidden_size": 32, "intermediate_size": 64, "layer_types": ["sliding_attention", "full_attention", "sliding_attention", "full_attention"], "max_position_embeddings": 128, "max_seq_len": 128, "model_type": "step5", "moe_intermediate_size": 16, "moe_layer_list": [2, 3], "moe_layers_enum": "2,3", "moe_num_experts": 3, "moe_top_k": 2, "num_attention_groups": 2, "num_attention_heads": 4, "num_hidden_layers": 4, "num_nextn_predict_layers": 0, "pad_token_id": 0, "partial_rotary_factors": 1.0, "rope_scaling": {"factor": 2.0, "high_freq_factor": 8.0, "low_freq_factor": 1.0, "original_max_position_embeddings": 64, "rope_type": "llama3"}, "rope_theta": 10000.0, "share_expert_dim": 16, "sliding_window": 4, "sparse_config": {"apply_to_layer_types": ["full_attention"], "enabled": true, "num_provider_groups": 2, "proxy_dim": 16, "region_block_size": 8, "sparse_indexer_num_heads": 2, "sparse_indexer_num_k_heads": 1, "sparse_indexer_rope_dim": 8, "topk": 2}, "swiglu_limits": 7.0, "swiglu_limits_shared": 7.0, "use_head_wise_attn_gate": true, "use_moe": true, "vocab_size": 64, "yarn_only_types": ["full_attention"]}, "vision_config": {"heads": 2, "image_size": 16, "layers": 1, "ls_init_value": 0.1, "mlp_ratio": 2.0, "num_channels": 3, "patch_size": 4, "use_abs_posemb": true, "use_cls_token": false, "use_ln_post": false, "use_ln_pre": true, "use_rope2d": true, "width": 16}, "vision_select_layer": -1}},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-3", "groups": []}
         ]
       }
     }

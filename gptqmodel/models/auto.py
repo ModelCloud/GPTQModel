@@ -768,9 +768,9 @@ MODEL_MAP["qwen3_5_moe"] = Qwen3_5_MoeQModel
 MODEL_MAP["qwen3_5_moe_text"] = Qwen3_5_MoeTextQModel
 MODEL_MAP["step3p5"] = Step3p5QModel
 MODEL_MAP["step3p7"] = Step3p7QModel
-MODEL_MAP["zdtaichu5_0"] = ZDTaichu5QModel
-MODEL_MAP["step5_vl"] = Step5VLQModel
 MODEL_MAP["step5"] = Step5TextQModel
+MODEL_MAP["step5_vl"] = Step5VLQModel
+MODEL_MAP["zdtaichu5_0"] = ZDTaichu5QModel
 MODEL_MAP["step_robotics"] = StepRoboticsQModel
 
 SUPPORTED_MODELS = list(MODEL_MAP.keys())

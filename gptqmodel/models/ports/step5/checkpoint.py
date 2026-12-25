@@ -1,139 +1,190 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Checkpoint-key bridge for the Step-5 Preview text and vision towers."""
+"""Released <-> canonical checkpoint key bijection for Step-5 Preview."""
 
 from __future__ import annotations
 
-import pcre
 
-from ..inkling2_loop.conversion import CheckpointRename
-
-
-_VISION_BLOCK_LOAD = (
-    (".attn.in_proj_weight", ".self_attn.fused_qkv.weight"),
-    (".attn.in_proj_bias", ".self_attn.fused_qkv.bias"),
-    (".attn.out_proj.", ".self_attn.out."),
-    (".ln_1.", ".input_layernorm."),
-    (".ln_2.", ".post_attention_layernorm."),
-    (".ls_1.", ".layer_scale_1."),
-    (".ls_2.", ".layer_scale_2."),
-    (".mlp.c_fc.", ".mlp.up."),
-    (".mlp.c_proj.", ".mlp.down."),
-)
-
-_VISION_LOAD = (
-    ("vision_model.transformer.resblocks.", "vision_model.layers."),
-    ("vision_model.conv1.", "vision_model.patch_embedding."),
-    ("vision_model.ln_pre.", "vision_model.patch_layernorm."),
-    ("vision_model.ln_post.", "vision_model.final_layernorm."),
-    ("vision_model.positional_embedding", "vision_model.position_embedding"),
-    ("vision_model.vit_downsampler1.", "vision_model.downsample.0."),
-    ("vision_model.vit_downsampler2.", "vision_model.downsample.1."),
-    ("vit_large_projector.", "modality_projector."),
-)
+_PREFIX = "model.layers."
+_ATT = "self_attn."
+_INDEX = "self_attn.indexer."
+_SPARSE = "self_attn.sparse_indexer_"
+_MLP = "mlp."
 
 
-_TEXT_LOAD = (
-    ("model.embed_tokens.", "model.token_embedding."),
-    ("model.norm.", "model.final_layernorm."),
-    (".share_expert.gate_proj.", ".mlp.shared_experts.gate."),
-    (".share_expert.up_proj.", ".mlp.shared_experts.up."),
-    (".share_expert.down_proj.", ".mlp.shared_experts.down."),
-    (".moe.gate_proj.weight", ".mlp.experts.gate"),
-    (".moe.up_proj.weight", ".mlp.experts.up"),
-    (".moe.down_proj.weight", ".mlp.experts.down"),
-    (".moe.gate.", ".mlp.router."),
-    (".moe.router_bias", ".mlp.router.bias"),
-    (".mlp.gate_proj.", ".mlp.gate."),
-    (".mlp.up_proj.", ".mlp.up."),
-    (".mlp.down_proj.", ".mlp.down."),
-    (".self_attn.q_proj.", ".self_attn.q."),
-    (".self_attn.k_proj.", ".self_attn.k."),
-    (".self_attn.v_proj.", ".self_attn.v."),
-    (".self_attn.o_proj.", ".self_attn.out."),
-    (".self_attn.g_proj.", ".self_attn.gate."),
-    (".self_attn.sparse_indexer_q_norm.", ".self_attn.indexer.q_norm."),
-    (".self_attn.sparse_indexer_k_norm.", ".self_attn.indexer.k_norm."),
-    (".self_attn.sparse_indexer_q.", ".self_attn.indexer.q."),
-    (".self_attn.sparse_indexer_k.", ".self_attn.indexer.k."),
-    (".self_attn.sparse_indexer_z.", ".self_attn.indexer.z."),
-    (".self_attn.sparse_indexer_w.", ".self_attn.indexer.w."),
-)
-
-_TEXT_SAVE = (
-    ("model.token_embedding.", "model.embed_tokens."),
-    ("model.final_layernorm.", "model.norm."),
-    (".mlp.shared_experts.gate.", ".share_expert.gate_proj."),
-    (".mlp.shared_experts.up.", ".share_expert.up_proj."),
-    (".mlp.shared_experts.down.", ".share_expert.down_proj."),
-    (".mlp.experts.gate", ".moe.gate_proj.weight"),
-    (".mlp.experts.up", ".moe.up_proj.weight"),
-    (".mlp.experts.down", ".moe.down_proj.weight"),
-    (".mlp.router.bias", ".moe.router_bias"),
-    (".mlp.router.", ".moe.gate."),
-    (".mlp.gate.", ".mlp.gate_proj."),
-    (".mlp.up.", ".mlp.up_proj."),
-    (".mlp.down.", ".mlp.down_proj."),
-    (".self_attn.q.", ".self_attn.q_proj."),
-    (".self_attn.k.", ".self_attn.k_proj."),
-    (".self_attn.v.", ".self_attn.v_proj."),
-    (".self_attn.out.", ".self_attn.o_proj."),
-    (".self_attn.gate.", ".self_attn.g_proj."),
-    (".self_attn.indexer.q_norm.", ".self_attn.sparse_indexer_q_norm."),
-    (".self_attn.indexer.k_norm.", ".self_attn.sparse_indexer_k_norm."),
-    (".self_attn.indexer.q.", ".self_attn.sparse_indexer_q."),
-    (".self_attn.indexer.k.", ".self_attn.sparse_indexer_k."),
-    (".self_attn.indexer.z.", ".self_attn.sparse_indexer_z."),
-    (".self_attn.indexer.w.", ".self_attn.sparse_indexer_w."),
-)
+def _layer(name: str):
+    if not name.startswith(_PREFIX):
+        return None
+    index, sep, suffix = name[len(_PREFIX) :].partition(".")
+    if not sep or not index.isdigit():
+        return None
+    return int(index), suffix
 
 
-def _replace_once(name: str, source: str, target: str) -> str:
-    return name.replace(source, target, 1) if source in name else name
+def _replace(text: str, pairs) -> str:
+    for source, target in pairs:
+        if text == source or text.startswith(source):
+            return target + text[len(source) :]
+    return text
+
+
+def _load_suffix(suffix: str) -> str:
+    pairs = [
+        (_ATT + source + ".", _ATT + target + ".")
+        for source, target in (
+            ("q_proj", "q"),
+            ("k_proj", "k"),
+            ("v_proj", "v"),
+            ("o_proj", "out"),
+            ("g_proj", "gate"),
+        )
+    ]
+    pairs += [
+        (_SPARSE + name + ".", _INDEX + name + ".")
+        for name in ("q_norm", "k_norm", "q", "k", "z", "w")
+    ]
+    pairs += [
+        ("moe.gate.weight", _MLP + "router.weight"),
+        ("moe.router_bias", _MLP + "router.bias"),
+        ("moe.gate_proj.weight", _MLP + "experts.gate"),
+        ("moe.up_proj.weight", _MLP + "experts.up"),
+        ("moe.down_proj.weight", _MLP + "experts.down"),
+    ]
+    pairs += [
+        (f"share_expert.{name}_proj.weight", _MLP + f"shared_experts.{name}.weight")
+        for name in ("gate", "up", "down")
+    ]
+    pairs += [
+        (_MLP + f"{name}_proj.weight", _MLP + f"{name}.weight")
+        for name in ("gate", "up", "down")
+    ]
+    return _replace(suffix, pairs)
+
+
+def _save_suffix(suffix: str) -> str:
+    pairs = [
+        (_INDEX + name + ".", _SPARSE + name + ".")
+        for name in ("q_norm", "k_norm", "q", "k", "z", "w")
+    ]
+    pairs += [
+        (_ATT + source + ".weight", _ATT + target + "_proj.weight")
+        for source, target in (
+            ("q", "q"),
+            ("k", "k"),
+            ("v", "v"),
+            ("out", "o"),
+            ("gate", "g"),
+        )
+    ]
+    pairs += [
+        (_MLP + "router.weight", "moe.gate.weight"),
+        (_MLP + "router.bias", "moe.router_bias"),
+    ]
+    pairs += [
+        (_MLP + f"experts.{name}", f"moe.{name}_proj.weight")
+        for name in ("gate", "up", "down")
+    ]
+    pairs += [
+        (_MLP + f"shared_experts.{name}.weight", f"share_expert.{name}_proj.weight")
+        for name in ("gate", "up", "down")
+    ]
+    pairs += [
+        (_MLP + f"{name}.weight", _MLP + f"{name}_proj.weight")
+        for name in ("gate", "up", "down")
+    ]
+    return _replace(suffix, pairs)
+
+
+def _load_vision(name: str) -> str:
+    for old, new in (
+        ("vision_model.conv1.", "vision_model.patch_embedding."),
+        ("vision_model.ln_pre.", "vision_model.patch_layernorm."),
+        ("vision_model.ln_post.", "vision_model.final_layernorm."),
+        ("vision_model.vit_downsampler1.", "vision_model.downsample.0."),
+        ("vision_model.vit_downsampler2.", "vision_model.downsample.1."),
+        ("vit_large_projector.", "modality_projector."),
+    ):
+        if name.startswith(old):
+            return new + name[len(old) :]
+    if name == "vision_model.positional_embedding":
+        return "vision_model.position_embedding"
+    prefix = "vision_model.transformer.resblocks."
+    if name.startswith(prefix):
+        index, sep, suffix = name[len(prefix) :].partition(".")
+        if sep and index.isdigit():
+            suffix = _replace(
+                suffix,
+                (
+                    ("attn.in_proj_", "self_attn.fused_qkv."),
+                    ("attn.out_proj.", "self_attn.out."),
+                    ("ln_1.", "input_layernorm."),
+                    ("ln_2.", "post_attention_layernorm."),
+                    ("ls_1.gamma", "layer_scale_1.gamma"),
+                    ("ls_2.gamma", "layer_scale_2.gamma"),
+                    ("mlp.c_fc.", "mlp.up."),
+                    ("mlp.c_proj.", "mlp.down."),
+                ),
+            )
+            return f"vision_model.layers.{index}.{suffix}"
+    return name
+
+
+def _save_vision(name: str) -> str:
+    for old, new in (
+        ("vision_model.patch_embedding.", "vision_model.conv1."),
+        ("vision_model.patch_layernorm.", "vision_model.ln_pre."),
+        ("vision_model.final_layernorm.", "vision_model.ln_post."),
+        ("vision_model.downsample.0.", "vision_model.vit_downsampler1."),
+        ("vision_model.downsample.1.", "vision_model.vit_downsampler2."),
+        ("modality_projector.", "vit_large_projector."),
+    ):
+        if name.startswith(old):
+            return new + name[len(old) :]
+    if name == "vision_model.position_embedding":
+        return "vision_model.positional_embedding"
+    prefix = "vision_model.layers."
+    if name.startswith(prefix):
+        index, sep, suffix = name[len(prefix) :].partition(".")
+        if sep and index.isdigit():
+            suffix = _replace(
+                suffix,
+                (
+                    ("self_attn.fused_qkv.", "transformer.resblocks.{index}.attn.in_proj_"),
+                    ("self_attn.out.", "transformer.resblocks.{index}.attn.out_proj."),
+                    ("input_layernorm.", "transformer.resblocks.{index}.ln_1."),
+                    ("post_attention_layernorm.", "transformer.resblocks.{index}.ln_2."),
+                    ("layer_scale_1.gamma", "transformer.resblocks.{index}.ls_1.gamma"),
+                    ("layer_scale_2.gamma", "transformer.resblocks.{index}.ls_2.gamma"),
+                    ("mlp.up.", "transformer.resblocks.{index}.mlp.c_fc."),
+                    ("mlp.down.", "transformer.resblocks.{index}.mlp.c_proj."),
+                ),
+            ).format(index=index)
+            return f"vision_model.{suffix}"
+    return name
 
 
 def step5_checkpoint_key_for_load(name: str) -> str:
-    """Map a released Step-5 tensor key to its canonical runtime path."""
-
-    result = name
-    for source, target in (*_VISION_LOAD, *_VISION_BLOCK_LOAD, *_TEXT_LOAD):
-        result = _replace_once(result, source, target)
-    return result
+    if name == "model.embed_tokens.weight":
+        return "model.token_embedding.weight"
+    if name == "model.norm.weight":
+        return "model.final_layernorm.weight"
+    layer = _layer(name)
+    if layer is not None:
+        index, suffix = layer
+        return f"{_PREFIX}{index}.{_load_suffix(suffix)}"
+    return _load_vision(name)
 
 
 def step5_checkpoint_key_for_save(name: str) -> str:
-    """Map a canonical runtime tensor path back to the released spelling."""
-
-    result = name
-    if result.startswith("vision_model.layers."):
-        for released, runtime in _VISION_BLOCK_LOAD:
-            result = _replace_once(result, runtime, released)
-    for released, runtime in _VISION_LOAD:
-        result = _replace_once(result, runtime, released)
-    for source, target in _TEXT_SAVE:
-        result = _replace_once(result, source, target)
-    return result
+    if name == "model.token_embedding.weight":
+        return "model.embed_tokens.weight"
+    if name == "model.final_layernorm.weight":
+        return "model.norm.weight"
+    layer = _layer(name)
+    if layer is not None:
+        index, suffix = layer
+        return f"{_PREFIX}{index}.{_save_suffix(suffix)}"
+    return _save_vision(name)
 
 
-def checkpoint_mapping() -> list[CheckpointRename]:
-    """Ordered package-engine renames from released keys to runtime keys."""
-
-    renames = []
-    for source, target in (*_VISION_LOAD, *_VISION_BLOCK_LOAD, *_TEXT_LOAD):
-        pattern = pcre.escape(source)
-        if not source.endswith("."):
-            pattern += "$"
-        renames.append(
-            CheckpointRename(
-                source_patterns=pattern,
-                target_patterns=target,
-            )
-        )
-    return renames
-
-
-__all__ = [
-    "checkpoint_mapping",
-    "step5_checkpoint_key_for_load",
-    "step5_checkpoint_key_for_save",
-]
+__all__ = ["step5_checkpoint_key_for_load", "step5_checkpoint_key_for_save"]

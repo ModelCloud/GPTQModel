@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Step-5 Preview text, vision, and multimodal model port."""
 
+from .checkpoint import step5_checkpoint_key_for_load, step5_checkpoint_key_for_save
 from .configuration_step5 import (
     Step5Config,
     Step5SparseConfig,
@@ -27,4 +27,6 @@ __all__ = [
     "Step5TextConfig",
     "Step5VisionConfig",
     "Step5VisionModel",
+    "step5_checkpoint_key_for_load",
+    "step5_checkpoint_key_for_save",
 ]

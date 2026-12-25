@@ -386,12 +386,119 @@ def _build_checkpoint_conversion_mapping():
         ]
     )
 
+    step5_layer = r"([0-9]+)"
+
+    def step5_renaming(source_suffix, target_suffix):
+        return WeightRenaming(
+            source_patterns=rf"^model\.layers\.{step5_layer}\.{source_suffix}",
+            target_patterns=rf"model.layers.\1.{target_suffix}",
+        )
+
+    step5 = [
+        WeightRenaming(r"^model\.embed_tokens\.", "model.token_embedding."),
+        WeightRenaming(r"^model\.norm\.", "model.final_layernorm."),
+        WeightRenaming(r"^vision_model\.conv1\.", "vision_model.patch_embedding."),
+        WeightRenaming(r"^vision_model\.ln_pre\.", "vision_model.patch_layernorm."),
+        WeightRenaming(r"^vision_model\.ln_post\.", "vision_model.final_layernorm."),
+        WeightRenaming(
+            r"^vision_model\.positional_embedding$", "vision_model.position_embedding"
+        ),
+        WeightRenaming(
+            r"^vision_model\.vit_downsampler1\.", "vision_model.downsample.0."
+        ),
+        WeightRenaming(
+            r"^vision_model\.vit_downsampler2\.", "vision_model.downsample.1."
+        ),
+        WeightRenaming(r"^vit_large_projector\.", "modality_projector."),
+    ]
+    for source, target in (
+        ("q_proj", "q"),
+        ("k_proj", "k"),
+        ("v_proj", "v"),
+        ("o_proj", "out"),
+        ("g_proj", "gate"),
+    ):
+        step5.append(
+            step5_renaming(rf"self_attn\.{source}\.weight", f"self_attn.{target}.weight")
+        )
+    for name in ("q_norm", "k_norm", "q", "k", "z", "w"):
+        step5.append(
+            step5_renaming(
+                rf"self_attn\.sparse_indexer_{name}\.",
+                f"self_attn.indexer.{name}.",
+            )
+        )
+    step5.extend(
+        [
+            step5_renaming(r"moe\.gate\.weight", "mlp.router.weight"),
+            step5_renaming(r"moe\.router_bias", "mlp.router.bias"),
+            step5_renaming(r"moe\.gate_proj\.weight", "mlp.experts.gate"),
+            step5_renaming(r"moe\.up_proj\.weight", "mlp.experts.up"),
+            step5_renaming(r"moe\.down_proj\.weight", "mlp.experts.down"),
+        ]
+    )
+    for source, target in (("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")):
+        step5.append(
+            step5_renaming(
+                rf"share_expert\.{source}\.weight",
+                f"mlp.shared_experts.{target}.weight",
+            )
+        )
+        step5.append(
+            step5_renaming(rf"mlp\.{source}\.weight", f"mlp.{target}.weight")
+        )
+    for layer_kind in ("weight", "bias"):
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.attn\.in_proj_{layer_kind}$",
+                rf"vision_model.layers.\1.self_attn.fused_qkv.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.attn\.out_proj\.{layer_kind}$",
+                rf"vision_model.layers.\1.self_attn.out.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.ln_1\.{layer_kind}$",
+                rf"vision_model.layers.\1.input_layernorm.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.ln_2\.{layer_kind}$",
+                rf"vision_model.layers.\1.post_attention_layernorm.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.mlp\.c_fc\.{layer_kind}$",
+                rf"vision_model.layers.\1.mlp.up.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.mlp\.c_proj\.{layer_kind}$",
+                rf"vision_model.layers.\1.mlp.down.{layer_kind}",
+            )
+        )
+    for index in ("1", "2"):
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.ls_{index}\.gamma$",
+                rf"vision_model.layers.\1.layer_scale_{index}.gamma",
+            )
+        )
     mapping = {
         # Step-3.5-Flash. Backbone layers 0..44 map to canonical runtime names;
         # MTP layers 45..47 keep their checkpoint names so the definition can
         # preserve and report them as auxiliary out-of-model tensors.
         "step3p5": step3p5,
         "step3p7": step3p7,
+        "step5": step5,
+        "step5_vl": step5,
         # Dory checkpoints store each decoder layer as an attention block followed by an mlp block
         "dory": [
             LayerPairCollapse(),

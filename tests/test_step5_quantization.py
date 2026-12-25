@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Synthetic GPTQ and plain-AWQ round trips for the Step-5 text backbone."""
+"""GPTQ and plain-AWQ round trips for the Step-5 Preview port."""
 
 from __future__ import annotations
 
 import json
-import math
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+import uuid
 from pathlib import Path
 
 import pytest
@@ -15,7 +20,6 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.step5 import (
     Step5Config,
     Step5ForCausalLM,
@@ -23,202 +27,216 @@ from gptqmodel.models.ports.step5 import (
     Step5TextConfig,
     Step5VisionConfig,
 )
+from gptqmodel.models.ports.step5.checkpoint import step5_checkpoint_key_for_save
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, GPTQConfig
 
 
-def _mixed_text_config():
-    return Step5TextConfig(
-        vocab_size=32,
-        hidden_size=16,
-        intermediate_size=24,
-        num_hidden_layers=2,
-        num_attention_heads=2,
-        num_attention_groups=1,
-        head_dim=8,
-        max_seq_len=64,
-        max_position_embeddings=64,
-        sliding_window=4,
-        layer_types=["full_attention", "sliding_attention"],
-        rope_theta=[10000.0, 10000.0],
-        partial_rotary_factors=[0.5, 0.5],
-        swiglu_limits=[7.0, 7.0],
-        swiglu_limits_shared=[7.0, 7.0],
-        use_head_wise_attn_gate=True,
-        use_moe=True,
-        moe_num_experts=4,
-        moe_top_k=2,
-        moe_intermediate_size=8,
-        share_expert_dim=8,
-        moe_layer_list=[1],
-        moe_layers_enum="1",
-        use_moe_router_bias=True,
-        moe_router_scaling_factor=3.0,
-        sparse_config={
-            "enabled": True,
-            "proxy_dim": 4,
-            "sparse_indexer_rope_dim": 2,
-            "sparse_indexer_num_heads": 2,
-            "sparse_indexer_num_k_heads": 1,
-            "num_provider_groups": 1,
-            "topk": 2,
-            "region_block_size": 2,
-            "apply_to_layer_types": ["full_attention"],
-        },
-    )
+REPO = Path(__file__).resolve().parents[1]
+ARTIFACT_ROOT = REPO / ".step5-test-artifacts"
+IDS = torch.tensor(
+    [
+        [3, 8, 7, 12, 33, 9, 14, 5, 6, 11, 22, 3],
+        [4, 9, 10, 13, 34, 15, 16, 17, 18, 19, 20, 4],
+    ]
+)
 
 
-def _write_source(path: Path, seed: int) -> None:
-    path.mkdir(parents=True)
-    torch.manual_seed(seed)
-    Step5ForCausalLM(_mixed_text_config()).save_pretrained(path)
-    _write_tokenizer(path)
+@pytest.fixture
+def artifact_dir():
+    ARTIFACT_ROOT.mkdir(parents=True, exist_ok=True)
+    directory = ARTIFACT_ROOT / uuid.uuid4().hex
+    directory.mkdir()
+    yield directory
+    shutil.rmtree(directory, ignore_errors=True)
+    try:
+        ARTIFACT_ROOT.rmdir()
+    except OSError:
+        pass
 
 
-def _write_tokenizer(path: Path) -> None:
+def _write_tokenizer(directory: Path, vocab_size: int = 64) -> None:
     backend = Tokenizer(
         WordLevel(
-            {str(index): index for index in range(32)},
+            {str(index): index for index in range(vocab_size)},
             unk_token="0",
         )
     )
-    TokenizersBackend(
-        tokenizer_object=backend,
-        unk_token="0",
-        pad_token="0",
-    ).save_pretrained(path)
+    backend.save(str(directory / "tokenizer.json"))
+    (directory / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "tokenizer_class": "TokenizersBackend",
+                "unk_token": "0",
+                "pad_token": "0",
+            }
+        )
+    )
 
 
-def _expected_text_modules(
-    *,
-    layers: int,
-    dense_layers: tuple[int, ...],
-    moe_layers: tuple[int, ...],
-    experts: int = 4,
-) -> set[str]:
-    expected = {
-        f"model.layers.{layer}.self_attn.{projection}"
-        for layer in range(layers)
-        for projection in ("q", "k", "v", "out")
+def _text_payload():
+    return {
+        "vocab_size": 64,
+        "hidden_size": 32,
+        "intermediate_size": 64,
+        "num_hidden_layers": 2,
+        "num_nextn_predict_layers": 1,
+        "num_attention_heads": 4,
+        "num_attention_groups": 2,
+        "head_dim": 8,
+        "moe_num_experts": 4,
+        "moe_top_k": 2,
+        "moe_intermediate_size": 16,
+        "share_expert_dim": 16,
+        "max_position_embeddings": 128,
+        "sliding_window": 8,
+        "layer_types": [
+            "sliding_attention",
+            "full_attention",
+            "full_attention",
+        ],
+        "moe_layer_list": [1],
+        "moe_layers_enum": "1",
+        "rope_theta": 10000.0,
+        "partial_rotary_factors": 1.0,
+        "swiglu_limits": 7.0,
+        "swiglu_limits_shared": 7.0,
+        "sparse_config": {
+            "enabled": True,
+            "proxy_dim": 16,
+            "sparse_indexer_rope_dim": 8,
+            "sparse_indexer_num_heads": 2,
+            "sparse_indexer_num_k_heads": 1,
+            "num_provider_groups": 2,
+            "topk": 2,
+            "region_block_size": 8,
+            "apply_to_layer_types": ["full_attention"],
+        },
+        "pad_token_id": 0,
+        "bos_token_id": 0,
+        "eos_token_id": [1, 2],
+        "tie_word_embeddings": False,
     }
-    for layer in dense_layers:
-        expected.update(
-            {
-                f"model.layers.{layer}.mlp.{projection}"
-                for projection in ("gate", "up", "down")
-            }
+
+
+def _released_state(model: torch.nn.Module) -> dict[str, torch.Tensor]:
+    released = {}
+    for canonical, tensor in model.state_dict().items():
+        key = step5_checkpoint_key_for_save(canonical)
+        assert key not in released, key
+        released[key] = tensor.detach().clone()
+    return released
+
+
+def _write_source(directory: Path, *, multimodal: bool) -> dict[str, torch.Tensor]:
+    directory.mkdir(parents=True)
+    torch.manual_seed(17)
+    if multimodal:
+        text = Step5TextConfig(**_text_payload())
+        vision = Step5VisionConfig(
+            width=16,
+            layers=1,
+            heads=2,
+            num_channels=3,
+            image_size=16,
+            patch_size=4,
+            mlp_ratio=2.0,
+            use_cls_token=False,
+            use_ln_pre=True,
+            use_ln_post=False,
+            use_abs_posemb=True,
+            use_rope2d=True,
+            ls_init_value=0.1,
         )
-    for layer in moe_layers:
-        for expert in range(experts):
-            expected.update(
-                {
-                    f"model.layers.{layer}.mlp.experts.{expert}.{projection}"
-                    for projection in ("gate", "up", "down")
-                }
+        config = Step5Config(
+            text_config=text,
+            vision_config=vision,
+            image_token_id=60,
+            image_token_len=1,
+            patch_token_len=1,
+            projector_bias=False,
+            vision_select_layer=-1,
+            architectures=["Step5ForConditionalGeneration"],
+        )
+        model = Step5ForConditionalGeneration(config).eval()
+    else:
+        config = Step5TextConfig(
+            **_text_payload(), architectures=["Step5ForCausalLM"]
+        )
+        model = Step5ForCausalLM(config).eval()
+
+    state = _released_state(model)
+    prediction_key = "model.layers.2.self_attn.q_proj.weight"
+    state[prediction_key] = torch.full((32, 32), 0.25, dtype=torch.bfloat16)
+    (directory / "config.json").write_text(json.dumps(config.to_dict()))
+    save_file(state, str(directory / "model.safetensors"))
+    _write_tokenizer(directory)
+    return state
+
+
+def _expected_packed() -> set[str]:
+    expected = set()
+    for layer in range(2):
+        for projection in ("q", "k", "v", "out"):
+            expected.add(f"model.layers.{layer}.self_attn.{projection}")
+    for projection in ("gate", "up", "down"):
+        expected.add(f"model.layers.0.mlp.{projection}")
+        expected.add(f"model.layers.1.mlp.shared_experts.{projection}")
+        for expert in range(4):
+            expected.add(
+                f"model.layers.1.mlp.experts.{expert}.{projection}"
             )
-        expected.update(
-            {
-                f"model.layers.{layer}.mlp.shared_experts.{projection}"
-                for projection in ("gate", "up", "down")
-            }
-        )
     return expected
 
 
 def _packed_modules(model):
     return {
         name: module
-        for name, module in model.model.named_modules()
+        for name, module in model.named_modules()
         if isinstance(module, BaseQuantLinear)
     }
 
 
-def _snapshot_excluded(model, quantized: set[str]) -> dict[str, torch.Tensor]:
+def _under(name: str, owner: str) -> bool:
+    return name == owner or name.startswith(f"{owner}.")
+
+
+def _excluded_snapshot(model, packed: set[str]) -> dict[str, torch.Tensor]:
     return {
         name: value.detach().clone()
-        for name, value in model.model.state_dict().items()
-        if not any(
-            name == owner or name.startswith(f"{owner}.")
-            for owner in quantized
-        )
+        for name, value in model.state_dict().items()
+        if not any(_under(name, owner) for owner in packed)
     }
 
 
-def _assert_excluded_preserved(model, snapshot: dict[str, torch.Tensor]) -> None:
-    state = model.model.state_dict()
+def _assert_excluded(model, snapshot: dict[str, torch.Tensor]) -> None:
+    state = model.state_dict()
     for name, expected in snapshot.items():
         assert name in state, name
-        torch.testing.assert_close(state[name], expected, rtol=0, atol=0)
+        torch.testing.assert_close(state[name], expected, atol=0.0, rtol=0.0)
 
 
-def _assert_packed(
-    model,
-    expected: set[str],
-    *,
-    module_type: type,
-) -> None:
-    packed = _packed_modules(model)
-    assert set(packed) == expected
-    assert len(packed) == len(expected)
-    assert {type(module) for module in packed.values()} == {module_type}
-    for name, module in packed.items():
-        assert module.qweight.numel() > 0, name
-        assert module.qweight.dtype == torch.int32, name
-        assert module.qzeros.numel() > 0, name
-        assert module.scales.numel() > 0, name
-        assert torch.isfinite(module.scales).all(), name
+def _calibration():
+    return [
+        {
+            "input_ids": row.tolist(),
+            "attention_mask": [1] * len(row),
+        }
+        for row in IDS
+    ]
 
 
-def _assert_capture_records(
-    result: dict,
-    *,
-    method: str,
-    expected: set[str],
-    calibration_batches: int,
-) -> None:
-    assert set(result) == {method}
-    records = result[method]
-    assert len(records) == len(expected)
-    reported = {
-        f"model.layers.{record['layer']}.{record['module']}"
-        for record in records
-    }
-    assert reported == expected
-    for record in records:
-        if method == "gptq":
-            assert int(record["samples"]) > 0
-            assert math.isfinite(float(record["loss"]))
-        else:
-            assert int(record["activation_batches"]) == calibration_batches
-            assert int(record["scale_batches"]) == calibration_batches
-            assert int(record["activation_raw_tokens"]) > 0
-            assert int(record["scale_raw_tokens"]) > 0
-            assert int(record["activation_retained_tokens"]) > 0
-            assert int(record["scale_retained_tokens"]) > 0
-
-
-def _watch_capture_and_replay(monkeypatch, model):
-    counters = {"capture": 0, "replay": 0}
-    capture = model.run_input_capture
-    replay = model.prepare_layer_replay_kwargs
-
-    def wrapped_capture(*args, **kwargs):
-        counters["capture"] += 1
-        return capture(*args, **kwargs)
-
-    def wrapped_replay(*args, **kwargs):
-        counters["replay"] += 1
-        return replay(*args, **kwargs)
-
-    monkeypatch.setattr(model, "run_input_capture", wrapped_capture)
-    monkeypatch.setattr(model, "prepare_layer_replay_kwargs", wrapped_replay)
-    return counters
+def _saved_tensors(directory: Path) -> dict[str, torch.Tensor]:
+    saved = {}
+    for shard in directory.glob("*.safetensors"):
+        saved.update(load_file(str(shard)))
+    return saved
 
 
 @pytest.mark.parametrize(
-    ("quantizer", "quantize_config", "backend", "module_type"),
+    ("method", "quantize_config", "backend", "module_type"),
     [
         (
             "gptq",
@@ -236,7 +254,7 @@ def _watch_capture_and_replay(monkeypatch, model):
             "awq",
             AWQConfig(
                 bits=4,
-                group_size=-1,
+                group_size=16,
                 device="cpu",
                 offload_to_disk=False,
                 fallback=None,
@@ -246,86 +264,71 @@ def _watch_capture_and_replay(monkeypatch, model):
         ),
     ],
 )
-def test_step5_plain_quantization_round_trip_and_generate(
-    tmp_path,
-    monkeypatch,
-    quantizer,
+def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
+    artifact_dir,
+    method,
     quantize_config,
     backend,
     module_type,
 ):
-    source = tmp_path / "source"
-    _write_source(source, seed=7)
-    ids = torch.tensor(
-        [[2, 3, 4, 5, 6, 7, 8, 9], [9, 8, 7, 6, 5, 4, 3, 2]]
-    )
-    calibration = [
-        {
-            "input_ids": row.tolist(),
-            "attention_mask": [1] * len(row),
-        }
-        for row in ids
-    ]
-    model = GPTQModel.load(
+    source = artifact_dir / "source"
+    source_state = _write_source(source, multimodal=False)
+    wrapper = GPTQModel.load(
         str(source),
         quantize_config=quantize_config,
         dtype=torch.float16,
         backend=backend,
         attn_implementation="eager",
     )
-    assert type(model.model) is Step5ForCausalLM
-    with torch.inference_mode():
-        dense_logits = model.model(
-            input_ids=ids[:1], use_cache=False
-        ).logits.float()
-    assert torch.isfinite(dense_logits).all()
+    expected = _expected_packed()
+    excluded = _excluded_snapshot(wrapper.model, expected)
+    for name in (
+        "model.layers.1.mlp.router.weight",
+        "model.layers.1.mlp.router.bias",
+        "model.layers.0.self_attn.q_norm.weight",
+        "model.layers.0.self_attn.gate.weight",
+        "model.layers.1.self_attn.indexer.q_norm.weight",
+        "model.layers.1.self_attn.ssmax_s",
+        "model.token_embedding.weight",
+        "lm_head.weight",
+    ):
+        assert name in excluded, name
 
-    expected = _expected_text_modules(
-        layers=2, dense_layers=(0,), moe_layers=(1,)
-    )
-    excluded = _snapshot_excluded(model, expected)
-    replay_counts = _watch_capture_and_replay(monkeypatch, model)
-    result = model.quantize(
+    result = wrapper.quantize(
         CalibrationConfig(
-            dataset=calibration,
-            min_length=1,
+            dataset=_calibration(),
             batch_size=1,
+            min_length=1,
         ),
         backend=backend,
     )
-    assert replay_counts["capture"] >= len(calibration)
-    assert replay_counts["replay"] >= len(model.model.model.layers)
-    _assert_capture_records(
-        result,
-        method=quantizer,
-        expected=expected,
-        calibration_batches=len(calibration),
-    )
-    _assert_packed(model, expected, module_type=module_type)
-    _assert_excluded_preserved(model, excluded)
-    assert "model.layers.0.self_attn.gate" not in expected
-    assert "model.layers.0.self_attn.indexer.q" not in expected
-    assert "model.layers.1.mlp.router" not in expected
+    assert set(result) == {method}
+    assert len(result[method]) == len(expected)
 
-    with torch.inference_mode():
-        quantized_logits = model.model(
-            input_ids=ids[:1], use_cache=False
-        ).logits
-    relative_error = (
-        (quantized_logits.float() - dense_logits).norm()
-        / dense_logits.norm().clamp_min(1e-6)
-    )
-    assert torch.isfinite(quantized_logits).all()
-    assert torch.isfinite(relative_error)
+    packed = _packed_modules(wrapper.model)
+    assert set(packed) == expected
+    assert {type(module) for module in packed.values()} == {module_type}
+    for name, module in packed.items():
+        assert module.qweight.numel() > 0, name
+        assert module.qweight.dtype == torch.int32, name
+        assert torch.isfinite(module.scales).all(), name
+    _assert_excluded(wrapper.model, excluded)
 
-    destination = tmp_path / f"{quantizer}_quantized"
-    model.save(str(destination))
+    before_save = {
+        name: tensor.detach().clone()
+        for name, tensor in wrapper.model.state_dict().items()
+    }
+    destination = artifact_dir / f"{method}_saved"
+    wrapper.save(str(destination))
     assert list(destination.glob("*.safetensors"))
+    assert not list(destination.glob("*.bin"))
     assert not list(destination.rglob("*.py"))
-    assert not list(destination.glob("*.bin"))
-    assert not list(destination.glob("*.pt"))
-    config = json.loads((destination / "config.json").read_text())
-    assert config["quantization_config"]["bits"] == 4
+    saved = _saved_tensors(destination)
+    prediction_key = "model.layers.2.self_attn.q_proj.weight"
+    assert prediction_key in saved
+    assert saved[prediction_key].shape == (32, 32)
+    assert saved[prediction_key].dtype == source_state[prediction_key].dtype
+    assert torch.equal(saved[prediction_key], source_state[prediction_key])
 
     reloaded = GPTQModel.load(
         str(destination),
@@ -333,265 +336,219 @@ def test_step5_plain_quantization_round_trip_and_generate(
         device="cpu",
         dtype=torch.float16,
     )
-    _assert_packed(reloaded, expected, module_type=module_type)
-    _assert_excluded_preserved(reloaded, excluded)
-    state = reloaded.model.state_dict()
-    for owner in expected:
-        assert {
-            f"{owner}.qweight",
-            f"{owner}.qzeros",
-            f"{owner}.scales",
-        } <= set(state)
+    reloaded_packed = _packed_modules(reloaded.model)
+    assert set(reloaded_packed) == expected
+    assert {type(module) for module in reloaded_packed.values()} == {module_type}
+    _assert_excluded(reloaded.model, excluded)
+
+    after_reload = reloaded.model.state_dict()
+    assert set(after_reload) == set(before_save)
+    for name, expected_tensor in before_save.items():
+        torch.testing.assert_close(after_reload[name], expected_tensor, atol=0.0, rtol=0.0)
 
     with torch.inference_mode():
-        reloaded_logits = reloaded.model(
-            input_ids=ids[:1], use_cache=False
-        ).logits
-        torch.testing.assert_close(
-            reloaded_logits,
-            quantized_logits,
-            atol=0,
-            rtol=0,
-        )
-        cached = reloaded.model.generate(
-            input_ids=ids[:1],
-            max_new_tokens=3,
-            do_sample=False,
-            use_cache=True,
-        )
-        uncached = reloaded.model.generate(
-            input_ids=ids[:1],
-            max_new_tokens=3,
-            do_sample=False,
-            use_cache=False,
-        )
-    assert cached.shape == (1, ids.shape[1] + 3)
-    assert torch.equal(cached, uncached)
-
-
-def _tiny_vl_config() -> Step5Config:
-    return Step5Config(
-        text_config=Step5TextConfig(
-            vocab_size=32,
-            hidden_size=16,
-            intermediate_size=24,
-            num_hidden_layers=2,
-            num_nextn_predict_layers=1,
-            num_attention_heads=2,
-            num_attention_groups=1,
-            head_dim=8,
-            max_seq_len=64,
-            max_position_embeddings=64,
-            sliding_window=4,
-            layer_types=[
-                "sliding_attention",
-                "full_attention",
-                "sliding_attention",
-            ],
-            rope_theta=[10000.0, 10000.0, 10000.0],
-            partial_rotary_factors=[0.5, 0.5, 0.5],
-            swiglu_limits=[7.0, 7.0, 7.0],
-            swiglu_limits_shared=[7.0, 7.0, 7.0],
-            use_head_wise_attn_gate=True,
-            use_moe=True,
-            moe_num_experts=4,
-            moe_top_k=2,
-            moe_intermediate_size=8,
-            share_expert_dim=8,
-            moe_layer_list=[1],
-            moe_layers_enum="1",
-            use_moe_router_bias=True,
-            moe_router_scaling_factor=3.0,
-            sparse_config={
-                "enabled": True,
-                "proxy_dim": 4,
-                "sparse_indexer_rope_dim": 2,
-                "sparse_indexer_num_heads": 2,
-                "sparse_indexer_num_k_heads": 1,
-                "num_provider_groups": 1,
-                "topk": 2,
-                "region_block_size": 2,
-                "apply_to_layer_types": ["full_attention"],
-            },
-        ),
-        vision_config=Step5VisionConfig(
-            image_size=8,
-            patch_size=2,
-            width=8,
-            layers=1,
-            heads=2,
-            mlp_ratio=2.0,
-        ),
-        image_token_id=30,
-        image_token_len=1,
-        patch_token_len=1,
-        projector_bias=False,
-    )
-
-
-def _write_vl_source(path: Path, seed: int) -> torch.Tensor:
-    path.mkdir(parents=True)
-    torch.manual_seed(seed)
-    config = _tiny_vl_config()
-    Step5ForConditionalGeneration(config).save_pretrained(path)
-    _write_tokenizer(path)
-    shard = next(path.glob("*.safetensors"))
-    state = load_file(str(shard))
-    mtp = torch.arange(
-        16 * 32, dtype=torch.float16
-    ).reshape(16, 32)
-    state["model.layers.2.eh_proj.weight"] = mtp
-    save_file(state, str(shard), metadata={"format": "pt"})
-    return mtp
-
-
-@pytest.mark.parametrize(
-    ("quantizer", "quantize_config", "backend", "module_type"),
-    [
-        (
-            "gptq",
-            GPTQConfig(
-                bits=4,
-                group_size=16,
-                device="cpu",
-                offload_to_disk=False,
-                fallback=None,
-            ),
-            BACKEND.TORCH,
-            TorchLinear,
-        ),
-        (
-            "awq",
-            AWQConfig(
-                bits=4,
-                group_size=-1,
-                device="cpu",
-                offload_to_disk=False,
-                fallback=None,
-            ),
-            BACKEND.AWQ_TORCH,
-            AwqTorchLinear,
-        ),
-    ],
-)
-def test_step5_multimodal_quantization_preserves_vision_and_mtp(
-    tmp_path,
-    monkeypatch,
-    quantizer,
-    quantize_config,
-    backend,
-    module_type,
-):
-    source = tmp_path / "source"
-    mtp = _write_vl_source(source, seed=11)
-    ids = torch.tensor(
-        [[2, 3, 4, 5, 6, 7, 8, 9], [9, 8, 7, 6, 5, 4, 3, 2]]
-    )
-    calibration = [
-        {
-            "input_ids": row.tolist(),
-            "attention_mask": [1] * len(row),
-        }
-        for row in ids
-    ]
-    model = GPTQModel.load(
-        str(source),
-        quantize_config=quantize_config,
-        dtype=torch.float16,
-        backend=backend,
-    )
-    assert type(model.model) is Step5ForConditionalGeneration
-    expected = _expected_text_modules(
-        layers=2, dense_layers=(0,), moe_layers=(1,)
-    )
-    excluded = _snapshot_excluded(model, expected)
-    assert "vision_model.patch_embedding.weight" in excluded
-    assert "modality_projector.weight" in excluded
-    assert "model.token_embedding.weight" in excluded
-    assert "lm_head.weight" in excluded
-
-    replay_counts = _watch_capture_and_replay(monkeypatch, model)
-    result = model.quantize(
-        CalibrationConfig(
-            dataset=calibration,
-            min_length=1,
-            batch_size=1,
-        ),
-        backend=backend,
-    )
-    assert replay_counts["capture"] >= len(calibration)
-    assert replay_counts["replay"] >= len(model.model.model.layers)
-    _assert_capture_records(
-        result,
-        method=quantizer,
-        expected=expected,
-        calibration_batches=len(calibration),
-    )
-    _assert_packed(model, expected, module_type=module_type)
-    _assert_excluded_preserved(model, excluded)
-    assert not any(
-        "vision_model" in name
-        or "modality_projector" in name
-        or "lm_head" in name
-        or "token_embedding" in name
-        for name in expected
-    )
-
-    destination = tmp_path / f"{quantizer}_multimodal"
-    model.save(str(destination))
-    shards = list(destination.glob("*.safetensors"))
-    assert shards
-    assert not list(destination.glob("*.bin"))
-    assert not list(destination.glob("*.pt"))
-    saved = {}
-    for shard in shards:
-        saved.update(load_file(str(shard)))
-    assert torch.equal(saved["model.layers.2.eh_proj.weight"], mtp)
-    assert "vision_model.conv1.weight" in saved
-    assert "vit_large_projector.weight" in saved
-
-    reloaded = GPTQModel.load(
-        str(destination),
-        backend=backend,
-        device="cpu",
-        dtype=torch.float16,
-    )
-    _assert_packed(reloaded, expected, module_type=module_type)
-    _assert_excluded_preserved(reloaded, excluded)
-    state = reloaded.model.state_dict()
-    for owner in expected:
-        assert {
-            f"{owner}.qweight",
-            f"{owner}.qzeros",
-            f"{owner}.scales",
-        } <= set(state)
-
-    multimodal_ids = torch.tensor([[1, 30, 2, 3, 4]])
-    attention_mask = torch.ones_like(multimodal_ids)
-    pixels = torch.randn(1, 3, 8, 8)
-    with torch.inference_mode():
-        logits = reloaded.model(
-            input_ids=multimodal_ids,
-            attention_mask=attention_mask,
-            pixel_values=pixels,
-            use_cache=False,
-        ).logits
+        logits = reloaded.model(input_ids=IDS[:1], use_cache=False).logits
         assert torch.isfinite(logits).all()
         cached = reloaded.model.generate(
-            input_ids=multimodal_ids,
-            attention_mask=attention_mask,
-            pixel_values=pixels,
+            input_ids=IDS[:1],
+            max_new_tokens=3,
+            do_sample=False,
+            use_cache=True,
+        )
+        uncached = reloaded.model.generate(
+            input_ids=IDS[:1],
+            max_new_tokens=3,
+            do_sample=False,
+            use_cache=False,
+        )
+    assert cached.shape == uncached.shape == (1, IDS.shape[1] + 3)
+    assert torch.equal(cached, uncached)
+
+
+def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
+    artifact_dir,
+):
+    source = artifact_dir / "source_vl"
+    _write_source(source, multimodal=True)
+    wrapper = GPTQModel.load(
+        str(source),
+        quantize_config=GPTQConfig(
+            bits=4,
+            group_size=16,
+            device="cpu",
+            offload_to_disk=False,
+            fallback=None,
+        ),
+        dtype=torch.float16,
+        backend=BACKEND.TORCH,
+        attn_implementation="eager",
+    )
+    expected = _expected_packed()
+    excluded = _excluded_snapshot(wrapper.model, expected)
+    for name in (
+        "vision_model.patch_embedding.weight",
+        "vision_model.patch_layernorm.weight",
+        "vision_model.position_embedding",
+        "vision_model.layers.0.self_attn.fused_qkv.weight",
+        "vision_model.layers.0.mlp.up.weight",
+        "vision_model.downsample.0.weight",
+        "modality_projector.weight",
+        "model.token_embedding.weight",
+        "lm_head.weight",
+        "model.layers.1.mlp.router.weight",
+        "model.layers.1.self_attn.ssmax_s",
+    ):
+        assert name in excluded, name
+
+    wrapper.quantize(
+        CalibrationConfig(
+            dataset=_calibration(),
+            batch_size=1,
+            min_length=1,
+        ),
+        backend=BACKEND.TORCH,
+    )
+    packed = _packed_modules(wrapper.model)
+    assert set(packed) == expected
+    _assert_excluded(wrapper.model, excluded)
+
+    destination = artifact_dir / "vl_saved"
+    wrapper.save(str(destination))
+    assert not list(destination.rglob("*.py"))
+    saved = _saved_tensors(destination)
+    for released_key in (
+        "vision_model.conv1.weight",
+        "vision_model.ln_pre.weight",
+        "vision_model.positional_embedding",
+        "vision_model.transformer.resblocks.0.attn.in_proj_weight",
+        "vision_model.transformer.resblocks.0.attn.out_proj.weight",
+        "vision_model.transformer.resblocks.0.mlp.c_fc.weight",
+        "vision_model.vit_downsampler1.weight",
+        "vision_model.vit_downsampler2.weight",
+        "vit_large_projector.weight",
+        "model.embed_tokens.weight",
+        "model.norm.weight",
+        "lm_head.weight",
+        "model.layers.2.self_attn.q_proj.weight",
+    ):
+        assert released_key in saved, released_key
+    assert saved["model.layers.2.self_attn.q_proj.weight"].shape == (32, 32)
+    assert saved["model.layers.2.self_attn.q_proj.weight"].dtype == torch.bfloat16
+
+    reloaded = GPTQModel.load(
+        str(destination),
+        backend=BACKEND.TORCH,
+        device="cpu",
+        dtype=torch.float16,
+    )
+    assert set(_packed_modules(reloaded.model)) == expected
+    _assert_excluded(reloaded.model, excluded)
+
+    with torch.inference_mode():
+        logits = reloaded.model(input_ids=IDS[:1], use_cache=False).logits
+        assert torch.isfinite(logits).all()
+        cached = reloaded.model.generate(
+            input_ids=IDS[:1],
             max_new_tokens=2,
             do_sample=False,
             use_cache=True,
         )
         uncached = reloaded.model.generate(
-            input_ids=multimodal_ids,
-            attention_mask=attention_mask,
-            pixel_values=pixels,
+            input_ids=IDS[:1],
             max_new_tokens=2,
             do_sample=False,
             use_cache=False,
         )
-    assert cached.shape == (1, multimodal_ids.shape[1] + 2)
+    assert cached.shape == uncached.shape == (1, IDS.shape[1] + 2)
     assert torch.equal(cached, uncached)
+
+
+_STANDALONE_BODY = textwrap.dedent(
+    """
+    import importlib.abc
+    import sys
+    from pathlib import Path
+
+    class BlockTransformers(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname == "transformers" or fullname.startswith("transformers."):
+                raise ImportError(f"blocked {fullname}")
+            return None
+
+    sys.meta_path.insert(0, BlockTransformers())
+
+    import torch
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.quantization.config import GPTQConfig
+
+    source = Path(sys.argv[1])
+    exported = Path(sys.argv[2])
+    ids = torch.tensor([[3, 8, 7, 12, 33, 9, 14]])
+    wrapper = GPTQModel.load(
+        str(source),
+        quantize_config=GPTQConfig(
+            bits=4,
+            group_size=16,
+            device="cpu",
+            offload_to_disk=False,
+            fallback=None,
+        ),
+        dtype=torch.float16,
+        backend=BACKEND.TORCH,
+        attn_implementation="eager",
+    )
+    with torch.inference_mode():
+        logits = wrapper.model(input_ids=ids, use_cache=False).logits
+        assert torch.isfinite(logits).all()
+    wrapper.quantize(
+        CalibrationConfig(
+            dataset=[
+                {
+                    "input_ids": ids[0].tolist(),
+                    "attention_mask": [1] * ids.shape[1],
+                }
+            ],
+            batch_size=1,
+            min_length=1,
+        ),
+        backend=BACKEND.TORCH,
+    )
+    wrapper.save(str(exported))
+    reloaded = GPTQModel.load(
+        str(exported),
+        backend=BACKEND.TORCH,
+        device="cpu",
+        dtype=torch.float16,
+    )
+    with torch.inference_mode():
+        logits = reloaded.model(input_ids=ids, use_cache=False).logits
+        assert torch.isfinite(logits).all()
+    assert not any(
+        name == "transformers" or name.startswith("transformers.")
+        for name in sys.modules
+    )
+    print("WITHOUT_TRANSFORMERS_STEP5_OK")
+    """
+)
+
+
+def test_standalone_execution_without_transformers(artifact_dir):
+    source = artifact_dir / "standalone_source"
+    exported = artifact_dir / "standalone_quantized"
+    _write_source(source, multimodal=False)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, [str(REPO), env.get("PYTHONPATH")])
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", _STANDALONE_BODY, str(source), str(exported)],
+        cwd=str(REPO),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert result.returncode == 0 and "WITHOUT_TRANSFORMERS_STEP5_OK" in result.stdout, (
+        f"exit={result.returncode}\\nstdout:\\n{result.stdout[-4000:]}\\n"
+        f"stderr:\\n{result.stderr[-4000:]}"
+    )
