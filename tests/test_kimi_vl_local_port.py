@@ -92,6 +92,8 @@ def _release_to_runtime_key(name: str) -> str:
             leaf = {
                 "q_proj": "q",
                 "o_proj": "out",
+                "kv_a_proj_with_mqa": "wkv_a",
+                "kv_b_proj": "wkv_b",
             }.get(leaf, leaf)
             return f"language_model.model.layers.{layer}.self_attn.{leaf}.{'.'.join(tail[2:])}"
         if tail[0] == "mlp":
@@ -113,6 +115,8 @@ def _release_to_runtime_key(name: str) -> str:
                     f"language_model.model.layers.{layer}.mlp.{prefix}."
                     f"{projection}.{rest[-1]}"
                 )
+    if name.startswith("multi_modal_projector."):
+        return name.replace("multi_modal_projector.", "modality_projector.", 1)
     if name.startswith("vision_tower."):
         out = name.replace("vision_tower.patch_embed.proj.", "vision_tower.patch_embedding.proj.")
         out = out.replace("vision_tower.patch_embed.pos_emb.", "vision_tower.position_embedding.")
@@ -127,7 +131,7 @@ def _release_to_runtime_key(name: str) -> str:
     return name
 
 
-def _load_fixture_model(checkpoint: Path):
+def _load_fixture_model(checkpoint: Path, dtype=torch.float32):
     from gptqmodel.models.auto import MODEL_MAP
 
     definition = MODEL_MAP["kimi_vl"]
@@ -135,7 +139,7 @@ def _load_fixture_model(checkpoint: Path):
         str(checkpoint),
         local_files_only=True,
         attn_implementation="eager",
-        dtype=torch.float32,
+        dtype=dtype,
     )
     return model.eval()
 
@@ -264,14 +268,15 @@ def test_image_processor_fixture_and_geometry_contracts():
     with pytest.raises(ValueError, match="512"):
         processor(images=[Image.new("RGB", (7168, 14))], return_tensors="pt")
 
-    # More than 4096 whole patches triggers square-root budget resizing.
-    large = Image.new("RGB", (910, 910), (32, 64, 96))
+    # The release applies its resize budget before padding to merge blocks.
+    large = Image.new("RGB", (1000, 1000), (32, 64, 96))
     resized = processor(images=[large], return_tensors="pt")
-    assert resized["image_grid_hws"].tolist() == [[64, 64]]
-    assert resized["pixel_values"].shape == (4096, 3, 14, 14)
+    assert resized["image_grid_hws"].tolist() == [[66, 66]]
+    assert resized["pixel_values"].shape == (66 * 66, 3, 14, 14)
 
 
 def test_processor_chat_fixture_expansion_and_validation():
+    from gptqmodel.models.definitions.kimi_vl import KimiVLQModel
     from gptqmodel.models.ports.kimi_vl.configuration_kimi_vl import KimiVLConfig
     from gptqmodel.models.ports.kimi_vl.image_processing_kimi_vl import KimiVLImageProcessor
     from gptqmodel.models.ports.kimi_vl.processing_kimi_vl import KimiVLProcessor
@@ -302,6 +307,17 @@ def test_processor_chat_fixture_expansion_and_validation():
     assert encoded["input_ids"].tolist() == [chat["input_ids"]]
     assert encoded["attention_mask"].tolist() == [chat["attention_mask"]]
     assert encoded["image_grid_hws"].tolist() == [[2, 4]]
+    conversation = [{
+        "role": "user",
+        "content": [
+            {"type": "image", "image": image},
+            {"type": "text", "text": "Describe 月亮!"},
+        ],
+    }]
+    calibration = KimiVLQModel.prepare_inputs_for_conversations(processor, [conversation])
+    for key, tensor in encoded.items():
+        torch.testing.assert_close(calibration[key], tensor)
+
 
     default_system = processor.apply_chat_template(
         [{"role": "user", "content": [{"type": "text", "text": "Hi"}]}],
@@ -557,15 +573,31 @@ def test_model_fixture_loading_replay_and_cache(work_root):
     run_cached("image", inputs["image"], image_pixels, image_grid)
     run_full("image", inputs["image"], image_pixels, image_grid)
 
-    # logits_to_keep and inputs_embeds follow the same prompt path.
-    output = model(
-        input_ids=inputs["text"],
-        attention_mask=torch.ones_like(inputs["text"]),
-        use_cache=False,
-        logits_to_keep=2,
+    visible = torch.ones(1, 1, inputs["text"].size(1), inputs["text"].size(1), dtype=torch.bool).tril()
+    additive = torch.zeros_like(visible, dtype=torch.float32).masked_fill(~visible, float("-inf"))
+    for mask in (visible, additive):
+        masked = model(input_ids=inputs["text"], attention_mask=mask, use_cache=False)
+        torch.testing.assert_close(masked.logits, expected["text.logits"], atol=2e-5, rtol=2e-5)
+
+    # Check what reaches the head, since slicing full logits returns the same values.
+    projected_lengths = []
+    handle = model.get_output_embeddings().register_forward_pre_hook(
+        lambda _module, args: projected_lengths.append(args[0].size(1))
     )
-    assert output.logits.shape == (1, 2, 64)
+    try:
+        output = model(
+            input_ids=inputs["text"],
+            attention_mask=torch.ones_like(inputs["text"]),
+            use_cache=False,
+            logits_to_keep=2,
+        )
+        indices = torch.tensor([0, 2])
+        indexed = model(input_ids=inputs["text"], use_cache=False, logits_to_keep=indices)
+    finally:
+        handle.remove()
+    assert projected_lengths == [2, 2]
     torch.testing.assert_close(output.logits, expected["text.logits"][:, -2:], atol=2e-5, rtol=2e-5)
+    torch.testing.assert_close(indexed.logits, expected["text.logits"][:, indices], atol=2e-5, rtol=2e-5)
     embeds = model.get_input_embeddings()(inputs["text"])
     embedded = model(
         inputs_embeds=embeds,
@@ -668,9 +700,10 @@ def test_model_strict_sentinel_save_reload_and_auto_map_isolation(work_root):
     torch.testing.assert_close(after, before, rtol=0, atol=0)
 
 
-def test_router_ties_are_stable_and_expert_selection_is_independent(work_root):
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_router_ties_are_stable_and_expert_selection_is_independent(work_root, dtype):
     torch.set_num_threads(1)
-    model = _load_fixture_model(_write_fixture_checkpoint(work_root))
+    model = _load_fixture_model(_write_fixture_checkpoint(work_root), dtype=dtype)
     router = model.language_model.model.layers[1].mlp.router
     with torch.no_grad():
         router.weight.zero_()
@@ -692,7 +725,7 @@ def test_router_ties_are_stable_and_expert_selection_is_independent(work_root):
         router.weight[2, 0] = 1.0
         router.weight[3, 1] = 1.0
         router.e_score_correction_bias.zero_()
-    hidden = torch.zeros((1, 2, 32))
+    hidden = torch.zeros((1, 2, 32), dtype=dtype)
     hidden[0, 0, 0] = 1.0
     hidden[0, 1, 1] = 1.0
     router_logits = module.router_logits(hidden)
@@ -729,9 +762,9 @@ def test_router_ties_are_stable_and_expert_selection_is_independent(work_root):
             expert = module.experts[expert_index]
             gate = torch.nn.functional.silu(token @ expert.gate.weight.T)
             value = (gate * (token @ expert.up.weight.T)) @ expert.down.weight.T
-            contribution = value * weight
+            contribution = value.float() * weight
             routed = contribution if routed is None else routed + contribution
-        expected_rows.append(routed + module.shared_experts(token))
+        expected_rows.append(routed.to(dtype) + module.shared_experts(token))
     expected = torch.stack(expected_rows).reshape(1, 2, 32)
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
 
@@ -909,7 +942,8 @@ def test_model_and_processor_import_without_transformers(work_root):
     )
 
 
-def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root):
+@pytest.mark.parametrize("offload_to_disk", [False, True], ids=["text", "lazy-image"])
+def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root, offload_to_disk):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, QuantizeConfig
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
@@ -923,17 +957,33 @@ def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root):
             group_size=-1,
             desc_act=False,
             device="cpu",
-            offload_to_disk=False,
+            offload_to_disk=offload_to_disk,
+            offload_to_disk_path=str(work_root / "offload") if offload_to_disk else None,
         ),
         backend=BACKEND.TORCH,
         dtype=torch.float32,
     )
-    samples = [
-        {
-            "input_ids": inputs["text"],
-            "attention_mask": torch.ones_like(inputs["text"]),
-        }
-    ]
+    assert (model.checkpoint_source is not None) == offload_to_disk
+    sample = {"input_ids": inputs["text"], "attention_mask": torch.ones_like(inputs["text"])}
+    samples = [sample]
+    if offload_to_disk:
+        features = _fixture_tensors("expected.safetensors")
+        pixels = features["pixel_values"][:8]
+        grids = features["image_grid_hws"][:1]
+        samples.append(
+            {
+                "input_ids": inputs["image"],
+                "attention_mask": torch.ones_like(inputs["image"]),
+                "pixel_values": pixels,
+                "image_grid_hws": grids,
+            }
+        )
+    prepared = model.prepare_dataset(samples, calibration_data_min_length=1)
+    if offload_to_disk:
+        image_row = next(row for row in prepared if "pixel_values" in row)
+        torch.testing.assert_close(image_row["pixel_values"], pixels)
+        torch.testing.assert_close(image_row["image_grid_hws"], grids)
+
     model.quantize(
         CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
@@ -941,13 +991,13 @@ def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root):
 
     expected = {
         f"language_model.model.layers.0.self_attn.{name}"
-        for name in ("q", "kv_a_proj_with_mqa", "kv_b_proj", "out")
+        for name in ("q", "wkv_a", "wkv_b", "out")
     } | {
         f"language_model.model.layers.0.mlp.{name}"
         for name in ("gate", "up", "down")
     } | {
         f"language_model.model.layers.1.self_attn.{name}"
-        for name in ("q", "kv_a_proj_with_mqa", "kv_b_proj", "out")
+        for name in ("q", "wkv_a", "wkv_b", "out")
     } | {
         f"language_model.model.layers.1.mlp.experts.{expert}.{name}"
         for expert in range(4)
@@ -963,6 +1013,8 @@ def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root):
     }
     assert packed == expected
     assert not any("router" in name or "vision" in name for name in packed)
+    q = model.model.language_model.model.layers[0].self_attn.q
+    assert (q.node_name, q.node_path) == ("q", ".text.layer.0.attention.q")
 
     with torch.no_grad():
         logits = model.model(
@@ -975,6 +1027,16 @@ def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root):
 
     saved = work_root / "quantized"
     model.save(str(saved))
+    with (saved / "config.json").open() as stream:
+        assert json.load(stream)["quantization_config"]["bits"] == 4
+    from gptqmodel.weight_loader import safe_open
+
+    saved_keys = set()
+    for shard in saved.glob("*.safetensors"):
+        with safe_open(shard, framework="pt") as handle:
+            saved_keys.update(handle.keys())
+    assert {key.removesuffix(".qweight") for key in saved_keys if key.endswith(".qweight")} == expected
+    assert "modality_projector.linear_1.weight" in saved_keys
     reloaded = GPTQModel.load(
         str(saved),
         backend=BACKEND.TORCH,

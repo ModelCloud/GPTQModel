@@ -1636,8 +1636,8 @@
       "layers": ["language_model.model.layers"],
       "blocks": [
         ["input_layernorm:!"],
-        ["self_attn.q", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_a_layernorm:!"],
-        ["self_attn.kv_b_proj"],
+        ["self_attn.q", "self_attn.wkv_a", "self_attn.kv_a_layernorm:!"],
+        ["self_attn.wkv_b"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],

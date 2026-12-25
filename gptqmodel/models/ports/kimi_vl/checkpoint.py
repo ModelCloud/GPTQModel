@@ -17,24 +17,12 @@ def is_derived_rope_key(name: str) -> bool:
     return _DERIVED_ROPE.search(name) is not None
 
 
-def normalize_checkpoint_index(index):
-    """Drop the derived RoPE frequencies from a released checkpoint index."""
-    if isinstance(index, dict):
-        return {name: value for name, value in index.items() if not is_derived_rope_key(name)}
-    refs = getattr(index, "refs", None)
-    if isinstance(refs, dict):
-        view = getattr(index, "view", None) or type(index)
-        try:
-            return view({name: ref for name, ref in refs.items() if not is_derived_rope_key(name)})
-        except TypeError:
-            return {name: ref for name, ref in refs.items() if not is_derived_rope_key(name)}
-    return index
-
-
 _LOAD_TEXT_RULES = (
     (pcre.compile(r"^language_model\.model\.embed_tokens\."), "language_model.model.token_embedding."),
     (pcre.compile(r"\.self_attn\.q_proj\."), ".self_attn.q."),
     (pcre.compile(r"\.self_attn\.o_proj\."), ".self_attn.out."),
+    (pcre.compile(r"\.self_attn\.kv_a_proj_with_mqa\."), ".self_attn.wkv_a."),
+    (pcre.compile(r"\.self_attn\.kv_b_proj\."), ".self_attn.wkv_b."),
     (pcre.compile(r"\.mlp\.gate\.e_score_correction_bias$"), ".mlp.router.e_score_correction_bias"),
     (pcre.compile(r"\.(gate|up|down)_proj\."), r".\1."),
 )
@@ -49,6 +37,7 @@ def _is_moe_router_weight(name: str) -> bool:
     if match is None:
         return False
     return int(match.group(1)) >= 1
+
 
 def _apply_rules(name: str, rules) -> str:
     for pattern, replacement in rules:
@@ -65,6 +54,8 @@ def checkpoint_key_for_load(name: str) -> str:
         if _is_moe_router_weight(name):
             return name.replace(".mlp.gate.weight", ".mlp.router.weight", 1)
         return name
+    if name.startswith("multi_modal_projector."):
+        return "modality_projector." + name.removeprefix("multi_modal_projector.")
     if name.startswith("vision_tower."):
         return (
             name.replace("vision_tower.patch_embed.proj.", "vision_tower.patch_embedding.proj.")
@@ -91,6 +82,8 @@ def checkpoint_key_for_save(name: str) -> str:
     if name.startswith("language_model."):
         name = name.replace(".self_attn.q.", ".self_attn.q_proj.", 1)
         name = name.replace(".self_attn.out.", ".self_attn.o_proj.", 1)
+        name = name.replace(".self_attn.wkv_a.", ".self_attn.kv_a_proj_with_mqa.", 1)
+        name = name.replace(".self_attn.wkv_b.", ".self_attn.kv_b_proj.", 1)
         name = _SAVE_PROJECTION.sub(r".\1_proj.", name, count=1)
         if name.endswith(".mlp.router.weight"):
             name = name.removesuffix(".mlp.router.weight") + ".mlp.gate.weight"
@@ -100,6 +93,8 @@ def checkpoint_key_for_save(name: str) -> str:
                 + ".mlp.gate.e_score_correction_bias"
             )
         return name
+    if name.startswith("modality_projector."):
+        return "multi_modal_projector." + name.removeprefix("modality_projector.")
     if name.startswith("vision_tower."):
         name = name.replace(
             "vision_tower.patch_embedding.proj.",
@@ -130,5 +125,4 @@ __all__ = [
     "checkpoint_key_for_load",
     "checkpoint_key_for_save",
     "is_derived_rope_key",
-    "normalize_checkpoint_index",
 ]

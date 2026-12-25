@@ -8,6 +8,8 @@ import math
 
 import torch
 
+from gptqmodel_torch.mla_config import LatentProjectionConfig
+
 from ..configuration import ModelingConfig
 
 
@@ -140,8 +142,10 @@ class KimiVLTextConfig(ModelingConfig):
             raise ValueError("rope_parameters must be a mapping")
         if self.rope_parameters.get("rope_type", "default") != "default":
             raise ValueError("Kimi-VL text rotary embeddings require rope_type='default'")
-        if float(self.rope_parameters.get("rope_theta", 0.0)) <= 0:
-            raise ValueError("rope_theta must be positive")
+        self.rope_parameters = {
+            "rope_type": "default",
+            "rope_theta": _positive_float("rope_theta", self.rope_parameters.get("rope_theta", 0.0)),
+        }
 
         self.vocab_size = vocab
         self.hidden_size = hidden_size
@@ -171,6 +175,16 @@ class KimiVLTextConfig(ModelingConfig):
         if self.dtype is None:
             self.dtype = torch.bfloat16
 
+    @property
+    def latent_projection(self) -> LatentProjectionConfig:
+        return LatentProjectionConfig(
+            rotary_dim=self.qk_rope_head_dim,
+            content_dim=self.qk_nope_head_dim,
+            value_dim=self.v_head_dim,
+            key_value_rank=self.kv_lora_rank,
+            query_rank=self.q_lora_rank,
+        )
+
 
 class KimiVLVisionConfig(ModelingConfig):
     """MoonViT vision tower configuration for Kimi-VL."""
@@ -199,6 +213,8 @@ class KimiVLVisionConfig(ModelingConfig):
         merge_kernel_size = _merge_kernel(self.merge_kernel_size)
         if hidden_size % attention_heads:
             raise ValueError("vision hidden_size must be divisible by num_attention_heads")
+        if (hidden_size // attention_heads) % 4:
+            raise ValueError("Kimi-VL vision head width must be divisible by four")
         self.patch_size = patch_size
         self.num_attention_heads = attention_heads
         self.num_hidden_layers = layers_hidden

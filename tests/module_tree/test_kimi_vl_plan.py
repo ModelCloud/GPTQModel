@@ -16,7 +16,6 @@ from gptqmodel.models.ports.kimi_vl.checkpoint import (
     checkpoint_key_for_load,
     checkpoint_key_for_save,
     is_derived_rope_key,
-    normalize_checkpoint_index,
 )
 from gptqmodel.models.ports.kimi_vl.configuration_kimi_vl import KimiVLConfig
 
@@ -26,8 +25,8 @@ FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "cleanroom" / "
 
 EXPECTED_BLOCKS = [
     ["input_layernorm:!"],
-    ["self_attn.q", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_a_layernorm:!"],
-    ["self_attn.kv_b_proj"],
+    ["self_attn.q", "self_attn.wkv_a", "self_attn.kv_a_layernorm:!"],
+    ["self_attn.wkv_b"],
     ["self_attn.out"],
     ["post_attention_layernorm:!"],
     ["mlp.gate", "mlp.up"],
@@ -91,15 +90,16 @@ def test_kimi_vl_live_plan_owns_quantizable_linears_only():
     assert wrapper.get_base_modules(model) == [
         "language_model.lm_head",
         "language_model.model.token_embedding",
+        "language_model.model.rotary_embeddings",
         "language_model.model.norm",
         "vision_tower",
-        "multi_modal_projector",
+        "modality_projector",
     ]
-    assert wrapper.multimodal_core_required == ("vision_tower", "multi_modal_projector")
+    assert wrapper.multimodal_core_required == ("vision_tower", "modality_projector")
     assert wrapper.calibration_vision_module == "vision_tower"
     assert wrapper.calibration_vision_input_keys == ("pixel_values", "image_grid_hws")
 
-    attention = {"self_attn.q", "self_attn.kv_a_proj_with_mqa", "self_attn.kv_b_proj", "self_attn.out"}
+    attention = {"self_attn.q", "self_attn.wkv_a", "self_attn.wkv_b", "self_attn.out"}
     dense = {"mlp.gate", "mlp.up", "mlp.down"}
     experts = {
         f"mlp.experts.{expert}.{projection}"
@@ -132,7 +132,7 @@ def test_kimi_vl_live_plan_owns_quantizable_linears_only():
         assert not spec.quantize, excluded
     assert plan.find("self_attn.q_suffix") is None
     assert plan.roles("self_attn.q") == ("q",)
-    assert plan.roles("self_attn.kv_b_proj") == ("k", "v")
+    assert plan.roles("self_attn.wkv_b") == ("k", "v")
     assert plan.roles("self_attn.out") == ("o",)
     assert plan.roles("mlp.experts.3.gate") == ("gate",)
     assert plan.roles("mlp.shared_experts.up") == ("up",)
@@ -153,14 +153,11 @@ def test_kimi_vl_released_checkpoint_mapping_and_derived_rope():
         canonical = checkpoint_key_for_load(released_name)
         assert checkpoint_key_for_save(canonical) == released_name
         assert KimiVLQModel.checkpoint_key_for_load(released_name) == canonical
-        assert KimiVLQModel.checkpoint_key_for_save(canonical) == released_name
 
     derived = "language_model.model.layers.0.self_attn.rotary_emb.inv_freq"
     retained = "language_model.model.layers.0.self_attn.q.weight"
     assert is_derived_rope_key(derived)
     assert not is_derived_rope_key(retained)
-    assert normalize_checkpoint_index({derived: 1, retained: 2}) == {retained: 2}
-    assert KimiVLQModel.normalize_checkpoint_index({derived: 1, retained: 2}) == {retained: 2}
 
 
 def test_kimi_vl_loader_registration_and_documentation():

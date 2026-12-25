@@ -14,18 +14,6 @@ def kimi_vl_checkpoint_key_for_load(name: str) -> str:
     return checkpoint_key_for_load(name)
 
 
-def kimi_vl_checkpoint_key_for_save(name: str) -> str:
-    from ..ports.kimi_vl.checkpoint import checkpoint_key_for_save
-
-    return checkpoint_key_for_save(name)
-
-
-def kimi_vl_normalize_checkpoint_index(index):
-    from ..ports.kimi_vl.checkpoint import normalize_checkpoint_index
-
-    return normalize_checkpoint_index(index)
-
-
 class KimiVLQModel(BaseQModel):
     """Quantize only the text decoder projections and routed/shared experts."""
 
@@ -47,14 +35,17 @@ class KimiVLQModel(BaseQModel):
 
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     support_batch_quantize = False
-    multimodal_core_required = ("vision_tower", "multi_modal_projector")
+    conversation_calibration = True
+    accept_processor_calibration_rows = True
+    multimodal_core_required = ("vision_tower", "modality_projector")
     pre_lm_head_norm_module = "language_model.model.norm"
     calibration_vision_module = "vision_tower"
     calibration_vision_input_keys = ("pixel_values", "image_grid_hws")
     calibration_device_modules = (
         "vision_tower",
-        "multi_modal_projector",
+        "modality_projector",
         "language_model.model.token_embedding",
+        "language_model.model.rotary_embeddings",
         "language_model.model.norm",
         "language_model.lm_head",
     )
@@ -66,8 +57,6 @@ class KimiVLQModel(BaseQModel):
 
     checkpoint_key_for_load = staticmethod(kimi_vl_checkpoint_key_for_load)
     checkpoint_key_for_lazy_load = staticmethod(kimi_vl_checkpoint_key_for_load)
-    checkpoint_key_for_save = staticmethod(kimi_vl_checkpoint_key_for_save)
-    normalize_checkpoint_index = staticmethod(kimi_vl_normalize_checkpoint_index)
 
     module_tree = [
         "language_model",
@@ -78,9 +67,9 @@ class KimiVLQModel(BaseQModel):
             "input_layernorm": ("input_layernorm:!",),
             "self_attn": (
                 "q:0:q",
-                "kv_a_proj_with_mqa:0:k:v:in=h",
+                "wkv_a:0:k:v:in=h",
                 "kv_a_layernorm:!",
-                "kv_b_proj:1:k:v:in=kv_a",
+                "wkv_b:1:k:v:in=kv_a",
                 "out:2:o",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
@@ -94,6 +83,12 @@ class KimiVLQModel(BaseQModel):
             },
         },
     ]
+
+    @classmethod
+    def prepare_inputs_for_conversations(cls, processor, conversations):
+        if len(conversations) != 1:
+            raise ValueError("Kimi-VL requires one conversation per calibration batch")
+        return super().prepare_inputs_for_conversations(processor, conversations[0])
 
     def awq_get_modules_for_scaling(self, module, input_feat, module_kwargs):
         raise NotImplementedError(

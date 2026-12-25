@@ -12,11 +12,13 @@ from torch.nn import functional as F
 
 from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.llama_layers import LlamaRMSNorm
-from gptqmodel_torch.nn import rotate_pairs
+from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
+from gptqmodel_torch.nn import apply_rotary_prefix, rotate_pairs
 from gptqmodel_torch.vision_patches import patch_windows
 
 from ..model_entry import TypedPreTrainedModel
-from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin
+from ..rotary import RotaryEmbedding, VisionRotaryEmbedding, default_rotary_frequencies
+from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin, initialization as init
 from ..runtime.base import PreTrainedModel
 from .checkpoint import checkpoint_key_for_load, checkpoint_key_for_save, is_derived_rope_key
 from .configuration_kimi_vl import KimiVLConfig
@@ -26,29 +28,15 @@ _VISION_NORM_EPS = 1e-5
 _KV_A_NORM_EPS = 1e-6
 
 
-def _rotate_adjacent_real_imag(
-    tensor: torch.Tensor,
-    cos: torch.Tensor,
-    sin: torch.Tensor,
-) -> torch.Tensor:
-    """Rotate adjacent pairs and store real channels before imaginary channels."""
-    even = tensor[..., ::2]
-    odd = tensor[..., 1::2]
-    real = even * cos - odd * sin
-    imag = even * sin + odd * cos
-    return torch.cat((real, imag), dim=-1)
+class _TextRotaryEmbedding(RotaryEmbedding):
+    output_dtype = torch.float32
 
-
-def _rope_angles(
-    position_ids: torch.Tensor,
-    theta: float,
-    rope_dim: int,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    pairs = rope_dim // 2
-    indices = torch.arange(pairs, device=position_ids.device, dtype=torch.float32)
-    inv_freq = float(theta) ** (-2.0 * indices / rope_dim)
-    angles = position_ids.float().unsqueeze(-1) * inv_freq
-    return angles.cos(), angles.sin()
+    def compute_frequencies(self, device=None):
+        return default_rotary_frequencies(
+            self.config.latent_projection.rotary_dim,
+            self.config.rope_parameters["rope_theta"],
+            device=device,
+        )
 
 
 def _sequence_positions(
@@ -78,15 +66,17 @@ def _sequence_positions(
 
 def _causal_visibility(attention_mask, offset, length, batch, device):
     total = offset + length
+    if attention_mask is not None and attention_mask.ndim == 4:
+        if attention_mask.size(-2) not in (1, length) or attention_mask.size(-1) != total:
+            raise ValueError("4-D attention_mask must cover the current and cached tokens")
+        if not attention_mask.is_floating_point():
+            attention_mask = attention_mask.bool()
+        return attention_mask.to(device)
     queries = torch.arange(length, device=device) + offset
     keys = torch.arange(total, device=device)
     causal = (keys.unsqueeze(0) <= queries.unsqueeze(1)).unsqueeze(0).unsqueeze(0)
     if attention_mask is None:
         return causal
-    if attention_mask.ndim == 4:
-        if attention_mask.size(-2) not in (1, length) or attention_mask.size(-1) != total:
-            raise ValueError("4-D attention_mask must cover the current and cached tokens")
-        return attention_mask.to(device=device, dtype=torch.bool)
     if attention_mask.ndim != 2:
         raise ValueError("attention_mask must be a 2-D padding mask or a 4-D mask")
     mask = attention_mask.to(device)
@@ -112,21 +102,22 @@ class _TextAttention(nn.Module):
         super().__init__()
         self.layer_idx = layer_idx
         self.heads = config.attention_heads
-        self.nope_dim = config.qk_nope_head_dim
-        self.rope_dim = config.qk_rope_head_dim
-        self.value_dim = config.v_head_dim
-        self.kv_lora_rank = config.kv_lora_rank
-        self.scale = 1.0 / math.sqrt(self.nope_dim + self.rope_dim)
+        latent = config.latent_projection
+        self.content_dim = latent.content_dim
+        self.rotary_dim = latent.rotary_dim
+        self.value_dim = latent.value_dim
+        self.key_value_rank = latent.key_value_rank
+        self.scale = 1.0 / math.sqrt(self.content_dim + self.rotary_dim)
         hidden = config.hidden_size
 
-        self.q = nn.Linear(hidden, self.heads * (self.nope_dim + self.rope_dim), bias=False)
-        self.kv_a_proj_with_mqa = nn.Linear(
-            hidden, self.kv_lora_rank + self.rope_dim, bias=False
+        self.q = nn.Linear(hidden, self.heads * (self.content_dim + self.rotary_dim), bias=False)
+        self.wkv_a = nn.Linear(
+            hidden, self.key_value_rank + self.rotary_dim, bias=False
         )
-        self.kv_a_layernorm = LlamaRMSNorm(self.kv_lora_rank, _KV_A_NORM_EPS)
-        self.kv_b_proj = nn.Linear(
-            self.kv_lora_rank,
-            self.heads * (self.nope_dim + self.value_dim),
+        self.kv_a_layernorm = LlamaRMSNorm(self.key_value_rank, _KV_A_NORM_EPS)
+        self.wkv_b = nn.Linear(
+            self.key_value_rank,
+            self.heads * (self.content_dim + self.value_dim),
             bias=False,
         )
         self.out = nn.Linear(self.heads * self.value_dim, hidden, bias=False)
@@ -142,43 +133,35 @@ class _TextAttention(nn.Module):
         batch, length, _ = hidden.shape
         cos = cos.to(device=hidden.device, dtype=hidden.dtype)
         sin = sin.to(device=hidden.device, dtype=hidden.dtype)
-        query = self.q(hidden).reshape(
-            batch, length, self.heads, self.nope_dim + self.rope_dim
-        )
-        query_nope, query_rope = query.split((self.nope_dim, self.rope_dim), dim=-1)
-        query_nope = query_nope.transpose(1, 2)
-        query_rope = query_rope.transpose(1, 2)
-        query_rope = _rotate_adjacent_real_imag(
-            query_rope,
-            cos.unsqueeze(1),
-            sin.unsqueeze(1),
-        )
+        q = self.q(hidden).reshape(
+            batch, length, self.heads, self.content_dim + self.rotary_dim
+        ).transpose(1, 2)
+        q_content, q_rotary = q.split((self.content_dim, self.rotary_dim), dim=-1)
+        cos = cos.unsqueeze(1)
+        sin = sin.unsqueeze(1)
+        q_rotary = apply_rotary_prefix(q_rotary, cos, sin, input_interleaved=True)
 
-        compressed = self.kv_a_proj_with_mqa(hidden)
-        latent, rope_key = compressed.split((self.kv_lora_rank, self.rope_dim), dim=-1)
+        compressed = self.wkv_a(hidden)
+        latent, k_rotary = compressed.split((self.key_value_rank, self.rotary_dim), dim=-1)
         latent = self.kv_a_layernorm(latent)
-        key_value = self.kv_b_proj(latent).reshape(
-            batch, length, self.heads, self.nope_dim + self.value_dim
-        )
-        key_nope, value = key_value.split((self.nope_dim, self.value_dim), dim=-1)
-        key_nope = key_nope.transpose(1, 2)
-        value = value.transpose(1, 2)
-        rope_key = _rotate_adjacent_real_imag(
-            rope_key.unsqueeze(1),
-            cos.unsqueeze(1),
-            sin.unsqueeze(1),
-        ).squeeze(1)
-        rope_key = rope_key.unsqueeze(1).expand(batch, self.heads, length, self.rope_dim)
+        kv = self.wkv_b(latent).reshape(
+            batch, length, self.heads, self.content_dim + self.value_dim
+        ).transpose(1, 2)
+        k_content, v = kv.split((self.content_dim, self.value_dim), dim=-1)
+        k_rotary = apply_rotary_prefix(k_rotary.unsqueeze(1), cos, sin, input_interleaved=True)
+        k_rotary = k_rotary.expand(batch, self.heads, length, self.rotary_dim)
 
-        key = torch.cat((key_nope, rope_key), dim=-1)
-        query = torch.cat((query_nope, query_rope), dim=-1)
+        k = torch.cat((k_content, k_rotary), dim=-1)
+        q = torch.cat((q_content, q_rotary), dim=-1)
         if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
+            k, v = cache.update(k, v, self.layer_idx)
 
+        if attention_mask is not None and attention_mask.is_floating_point():
+            attention_mask = attention_mask.to(q)
         context = F.scaled_dot_product_attention(
-            query,
-            key,
-            value,
+            q,
+            k,
+            v,
             attn_mask=attention_mask,
             scale=self.scale,
         )
@@ -238,7 +221,7 @@ class _MoEMLP(nn.Module):
         tokens = hidden.reshape(-1, hidden.size(-1))
         logits = self.router_logits(tokens)
         weights, selected = self.route(logits)
-        result = torch.zeros_like(tokens)
+        result = weights.new_zeros(tokens.shape)
         for expert_index, expert in enumerate(self.experts):
             mask = selected == expert_index
             rows = mask.any(dim=-1).nonzero(as_tuple=False).flatten()
@@ -248,10 +231,9 @@ class _MoEMLP(nn.Module):
             positions = (
                 mask.index_select(0, rows).to(torch.long).argmax(dim=-1, keepdim=True)
             )
-            expert_weights = (
-                weights.index_select(0, rows).gather(1, positions).to(expert_values)
-            )
-            result.index_add_(0, rows, expert_values * expert_weights)
+            expert_weights = weights.index_select(0, rows).gather(1, positions)
+            result.index_add_(0, rows, expert_values.to(expert_weights) * expert_weights)
+        result = result.to(tokens.dtype)
         if self.shared_experts is not None:
             result = result + self.shared_experts(tokens)
         return result.reshape_as(hidden)
@@ -260,7 +242,6 @@ class _MoEMLP(nn.Module):
 class _TextLayer(nn.Module):
     def __init__(self, config, layer_idx: int):
         super().__init__()
-        self.config = config
         self.input_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
         self.self_attn = _TextAttention(config, layer_idx)
         self.post_attention_layernorm = LlamaRMSNorm(
@@ -275,35 +256,8 @@ class _TextLayer(nn.Module):
         else:
             self.mlp = _DenseMLP(config.hidden_size, config.intermediate_size)
 
-    def forward(
-        self,
-        hidden,
-        attention_mask=None,
-        position_ids=None,
-        cache=None,
-        cos=None,
-        sin=None,
-        cache_offset=None,
-        **kwargs,
-    ):
-        batch, length, _ = hidden.shape
-        offset = (
-            cache_offset
-            if cache_offset is not None
-            else (cache.get_seq_length() if cache is not None else 0)
-        )
-        if cos is None or sin is None:
-            positions = _sequence_positions(
-                attention_mask, position_ids, batch, length, offset, hidden.device
-            )
-            theta = float(self.config.rope_parameters.get("rope_theta", 800000.0))
-            cos, sin = _rope_angles(positions, theta, self.config.qk_rope_head_dim)
-        if attention_mask is not None and attention_mask.ndim == 4:
-            visible = attention_mask.to(device=hidden.device, dtype=torch.bool)
-        else:
-            visible = _causal_visibility(
-                attention_mask, offset, length, batch, hidden.device
-            )
+    def forward(self, hidden, cos, sin, attention_mask=None, cache=None, **kwargs):
+        visible = attention_mask.to(hidden.device) if attention_mask is not None else None
         hidden = hidden + self.self_attn(
             self.input_layernorm(hidden),
             cos,
@@ -317,8 +271,8 @@ class _TextLayer(nn.Module):
 class _TextModel(nn.Module):
     def __init__(self, config):
         super().__init__()
-        self.config = config
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
+        self.rotary_embeddings = _TextRotaryEmbedding(config)
         self.layers = nn.ModuleList(
             _TextLayer(config, index) for index in range(config.layers_hidden)
         )
@@ -330,8 +284,7 @@ class _TextModel(nn.Module):
         positions = _sequence_positions(
             attention_mask, position_ids, batch, length, offset, hidden.device
         )
-        theta = float(self.config.rope_parameters.get("rope_theta", 800000.0))
-        cos, sin = _rope_angles(positions, theta, self.config.qk_rope_head_dim)
+        cos, sin = self.rotary_embeddings(hidden, positions)
         visible = _causal_visibility(
             attention_mask, offset, length, batch, hidden.device
         )
@@ -342,7 +295,6 @@ class _TextModel(nn.Module):
                 cache=cache,
                 cos=cos,
                 sin=sin,
-                cache_offset=offset,
             )
         return self.norm(hidden)
 
@@ -431,7 +383,8 @@ class _VisionTower(nn.Module):
 
     def __init__(self, config):
         super().__init__()
-        self.config = config
+        head_dim = config.hidden_size // config.attention_heads
+        self.rotary_embeddings = VisionRotaryEmbedding(head_dim // 2)
         self.patch_embedding = _PatchEmbedding(config)
         self.position_embedding = _PositionEmbedding(
             config.init_pos_emb_height,
@@ -457,20 +410,12 @@ class _VisionTower(nn.Module):
             position = table.squeeze(0).permute(1, 2, 0)
         return position.reshape(height * width, -1).to(dtype)
 
-    def _rotary(self, grid, device, dtype):
+    def _rotary(self, grid, dtype):
         height, width = grid
-        rows = torch.arange(height, device=device)
-        columns = torch.arange(width, device=device)
-        grid_rows, grid_columns = torch.meshgrid(rows, columns, indexing="ij")
-        coords = torch.stack((grid_rows, grid_columns), dim=-1).reshape(-1, 2)
-        head_dim = self.config.hidden_size // self.config.attention_heads
-        frequencies = head_dim // 4
-        inverse = 10000.0 ** (
-            -4.0 * torch.arange(frequencies, device=device, dtype=torch.float32) / head_dim
-        )
-        phase = (
-            coords.flip(-1).float().unsqueeze(1) * inverse[:, None]
-        ).flatten(1)
+        phases = self.rotary_embeddings(max(grid))
+        column = phases[:width].unsqueeze(0).expand(height, -1, -1)
+        row = phases[:height].unsqueeze(1).expand(-1, width, -1)
+        phase = torch.stack((column, row), dim=-1).flatten(2).flatten(0, 1)
         return phase.cos().to(dtype), phase.sin().to(dtype)
 
     def forward(self, pixels, grids):
@@ -496,7 +441,7 @@ class _VisionTower(nn.Module):
             tokens = projected[start : start + count]
             start += count
             tokens = tokens + self._position_tokens(grid, tokens.dtype)
-            cos, sin = self._rotary(grid, tokens.device, tokens.dtype)
+            cos, sin = self._rotary(grid, tokens.dtype)
             for layer in self.encoder.layers:
                 tokens = layer(tokens, cos, sin)
             tokens = self.encoder.final_layernorm(tokens)
@@ -532,21 +477,27 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = _VisionTower(config.vision_config)
-        self.multi_modal_projector = _Projector(
+        self.modality_projector = _Projector(
             config.vision_config, config.text_config.hidden_size
         )
         self.language_model = _LanguageModel(config.text_config)
         self.post_init()
+        describe_multimodal_model(
+            self, tower_paths={"language_model.model": "text", "vision_tower.encoder": "vision"}
+        )
 
     def _init_weights(self, module):
+        if isinstance(module, _TextRotaryEmbedding):
+            module.reset_frequencies()
+            return
         if isinstance(module, _Router):
             if module.weight is not None:
-                nn.init.normal_(module.weight, mean=0.0, std=0.02)
+                init.normal_(module.weight, mean=0.0, std=0.02)
             if module.e_score_correction_bias is not None:
-                nn.init.zeros_(module.e_score_correction_bias)
+                init.zeros_(module.e_score_correction_bias)
             return
         if isinstance(module, _PositionEmbedding):
-            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            init.normal_(module.weight, mean=0.0, std=0.02)
             return
         super()._init_weights(module)
 
@@ -554,7 +505,8 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         return self.language_model.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.language_model.model.token_embedding = value
+        text = self.language_model.model
+        text.token_embedding = inherit_module_node(text.token_embedding, value)
 
     def get_output_embeddings(self):
         return self.language_model.lm_head
@@ -575,7 +527,7 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         ):
             raise ValueError("image_grid_hws must be an integer [images, 2] tensor")
         grids = [(int(height), int(width)) for height, width in image_grid_hws.tolist()]
-        merge_height, merge_width = self.multi_modal_projector.kernel
+        merge_height, merge_width = self.modality_projector.kernel
         if any(
             height < 1
             or width < 1
@@ -592,7 +544,7 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         grids = self._validate_grids(pixel_values, image_grid_hws)
         outputs = self.vision_tower(pixel_values, grids)
         features = [
-            self.multi_modal_projector(tokens, grid) for tokens, grid in outputs
+            self.modality_projector(tokens, grid) for tokens, grid in outputs
         ]
         return torch.cat(features, dim=0)
 
@@ -663,12 +615,15 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
             position_ids=position_ids,
             cache=cache,
         )
-        full_logits = self.language_model.lm_head(hidden)
-        if isinstance(logits_to_keep, int) and logits_to_keep > 0:
-            logits = full_logits[:, -logits_to_keep:, :]
+        indices = slice(-logits_to_keep, None) if isinstance(logits_to_keep, int) else logits_to_keep
+        lm_head = self.language_model.lm_head
+        if labels is None:
+            logits = lm_head(hidden[:, indices, :])
+            loss = None
         else:
-            logits = full_logits
-        loss = None if labels is None else self._loss(full_logits, labels, attention_mask)
+            full_logits = lm_head(hidden)
+            logits = full_logits[:, indices, :]
+            loss = self._loss(full_logits, labels, attention_mask)
         return CausalLMOutputWithPast(loss=loss, logits=logits, cache=cache)
 
     def prepare_inputs_for_generation(self, input_ids, **kwargs):

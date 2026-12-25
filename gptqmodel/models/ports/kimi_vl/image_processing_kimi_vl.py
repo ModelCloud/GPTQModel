@@ -129,13 +129,15 @@ class KimiVLImageProcessor:
             raise ValueError("Image is smaller than one patch")
         if patches > self.max_patches:
             scale = math.sqrt(self.max_patches / patches)
-            width = max(1, int(width * scale))
-            height = max(1, int(height * scale))
-            image = image.resize((width, height), Image.Resampling.BICUBIC)
+            image = image.resize(
+                (max(1, int(width * scale)), max(1, int(height * scale))),
+                Image.Resampling.BICUBIC,
+            )
         if padding:
-            block = 2 * patch
-            target_width = ((image.width + block - 1) // block) * block
-            target_height = ((image.height + block - 1) // block) * block
+            merge_height, merge_width = self.merge_kernel_size
+            block_height, block_width = patch * merge_height, patch * merge_width
+            target_width = ((image.width + block_width - 1) // block_width) * block_width
+            target_height = ((image.height + block_height - 1) // block_height) * block_height
             if (target_width, target_height) != image.size:
                 canvas = Image.new("RGB", (target_width, target_height), (0, 0, 0))
                 canvas.paste(image, (0, 0))
@@ -156,8 +158,6 @@ class KimiVLImageProcessor:
             raise ValueError(
                 "Kimi-VL rejects an image patch dimension at or above 512"
             )
-        if grid_width * grid_height > self.max_patches:
-            raise ValueError("Image exceeds the patch budget after resizing")
 
         array = np.asarray(image, dtype=np.float32)
         tensor = torch.from_numpy(array).permute(2, 0, 1)
