@@ -31,7 +31,7 @@ def test_bf16_router_preserves_a_probability_gap_at_the_selection_boundary():
     assert torch.equal(weights, torch.ones(1, 1))
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32], ids=["bf16", "fp32"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32], ids=["bf16", "fp16", "fp32"])
 @torch.no_grad()
 def test_router_matches_transformers(dtype):
     torch.manual_seed(0)
@@ -55,7 +55,7 @@ def test_router_matches_transformers(dtype):
     )
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32], ids=["bf16", "fp32"])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32], ids=["bf16", "fp16", "fp32"])
 @torch.no_grad()
 def test_experts_weight_before_rounding_to_the_model_dtype(dtype):
     torch.manual_seed(1)
@@ -76,3 +76,24 @@ def test_experts_weight_before_rounding_to_the_model_dtype(dtype):
     if dtype == torch.bfloat16:
         # Casting routing weights before multiplication discards precision too early.
         assert not torch.equal(expected, reference(hidden, indices, weights.to(dtype)))
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
+@pytest.mark.skipif(not torch.distributed.is_available(), reason="Requires torch.distributed")
+def test_all_to_all_preserves_expert_dtype_after_fp32_routing(monkeypatch, dtype):
+    from types import SimpleNamespace
+
+    from gptqmodel.models.ports.runtime import distributed_parallel as parallel
+
+    # A single rank returns its own rows. Exercise the real slot restoration and reduction.
+    mesh = SimpleNamespace(get_group=lambda: None, size=lambda: 1)
+    dispatch = SimpleNamespace(ep_mesh=mesh, tp_mesh=mesh)
+    monkeypatch.setattr(parallel, "all_to_all_single_autograd", lambda rows, *args: rows)
+    weights = torch.tensor([[0.501, 0.499]])
+    state = parallel._AllToAllState(weights, torch.tensor([1, 0]), [2], [2], 1)
+    rows = torch.tensor([[-1.0], [1.0]], dtype=dtype)
+
+    actual = parallel.AllToAllEP._combine_tokens(dispatch, rows, state)
+
+    expected = (weights[:, :1] - weights[:, 1:]).to(dtype)
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
