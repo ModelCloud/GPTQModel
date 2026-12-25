@@ -2149,6 +2149,10 @@
       "definition": "InternS1QModel",
       "reason": "Package-owned Intern-S1 dense/MoE multimodal implementation; fusion executor has not been qualified."
     },
+    "interns2_mobius": {
+      "definition": "InternS2MobiusQModel",
+      "reason": "Package-owned Intern-S2-Mobius hybrid multimodal MoE. Projection fusion qualification is pending for the shared routed banks and layer-local experts."
+    },
     "internvl": {
       "definition": "InternVLQModel",
       "profiles": {
