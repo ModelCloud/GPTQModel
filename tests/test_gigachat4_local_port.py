@@ -317,7 +317,7 @@ def test_fully_masked_rows_have_finite_zero_attention_contribution(layout):
         for tensor in captured:
             assert torch.count_nonzero(tensor[1]) == 0
 
-        half_model = model.to(torch.float16)
+        half_model = _fixture_model(layout).to(torch.float16)
         half_output = half_model(ids, attention_mask=mask, use_cache=False)
         assert torch.isfinite(half_output.logits).all()
 
@@ -795,9 +795,10 @@ def test_disabled_cache_does_not_mutate_supplied_state():
         assert torch.equal(full.index_keys, before["index"])
 
 
-def test_four_dimensional_boolean_and_additive_masks():
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+def test_four_dimensional_boolean_and_additive_masks(backend):
     with deterministic_cpu(), torch.inference_mode():
-        model = tiny_model(attn_implementation="eager")
+        model = tiny_model(attn_implementation=backend)
         ids = torch.tensor([[1, 5, 7, 9], [2, 6, 8, 10]])
         expected = model(ids, use_cache=False).logits
         length = ids.shape[1]
@@ -810,6 +811,11 @@ def test_four_dimensional_boolean_and_additive_masks():
         additive = torch.zeros((ids.shape[0], 1, length, length))
         additive.masked_fill_(~causal, torch.finfo(torch.float32).min)
         actual = model(ids, attention_mask=additive, use_cache=False).logits
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
+
+        # A constant shift on visible keys cancels in softmax, even after sparse selection.
+        shifted = additive.masked_fill(causal, -0.75)
+        actual = model(ids, attention_mask=shifted, use_cache=False).logits
         torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
 
 

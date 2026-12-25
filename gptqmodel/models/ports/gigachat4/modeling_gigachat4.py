@@ -92,8 +92,6 @@ def _allowed_from_attention_mask(
     query_len: int,
     key_len: int,
     device: torch.device,
-    *,
-    sparse: bool,
 ) -> torch.Tensor:
     if attention_mask is None:
         return _causal_allowed(query_len, key_len, device)
@@ -115,8 +113,6 @@ def _allowed_from_attention_mask(
         if mask.dtype == torch.bool:
             return mask
         if mask.dtype.is_floating_point:
-            if sparse:
-                return mask == 0
             return mask > torch.finfo(mask.dtype).min
         return mask != 0
     raise ValueError(f"Unsupported attention_mask rank {attention_mask.ndim}")
@@ -593,7 +589,7 @@ class GigaChat4Attention(nn.Module):
         if backend != "flex_attention":
             key_len = key_states.shape[-2]
             allowed = _allowed_from_attention_mask(
-                attention_mask, seq_len, key_len, query_states.device, sparse=self.is_dsa
+                attention_mask, seq_len, key_len, query_states.device
             )
             if self.is_dsa:
                 if allowed.shape[1] != 1:
