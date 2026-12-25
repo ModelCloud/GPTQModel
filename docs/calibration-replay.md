@@ -22,6 +22,11 @@ block-sparse pattern within each document. Sparse AWQ scores the fused QKV
 projection, which is the input norm's sole reader, so sampling rows for scale
 search preserves the projection's native inputs.
 
+For ordinary prefill and decode, `Phi3SmallAttention._sparse_attention` groups
+heads that share a block pattern and gathers the visible K/V positions for
+each query block. AWQ packed replay uses `_sparse_grid_attention` to preserve
+the per-document visibility specified by the grid.
+
 ```mermaid
 flowchart LR
     A["StageInputsCapture records the token mask and positions"] --> C["Sparse layers retain the 2D token mask"]

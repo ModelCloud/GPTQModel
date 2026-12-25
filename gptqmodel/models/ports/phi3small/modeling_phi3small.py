@@ -28,6 +28,7 @@ from ..runtime import (
     create_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
+    slice_logits_to_keep,
 )
 from ..runtime import initialization as init
 from .configuration_phi3small import SUPPRESSED_TOKEN_IDS, Phi3SmallConfig
@@ -74,11 +75,16 @@ def gegelu(values, limit=None):
 
 class Phi3SmallRotaryEmbedding(RotaryEmbedding):
     layout = SPLIT_HALF
-    output_dtype = torch.float32
 
     def __init__(self, config):
         super().__init__(config)
-        self.position_scale = config.rope_position_scale
+        self.output_dtype = None if self.rope_type == "longrope" else torch.float32
+
+    def compute_frequencies(self, device=None):
+        inverse, scale = super().compute_frequencies(device)
+        if self.rope_type == "default":
+            inverse = inverse * self.config.rope_position_scale
+        return inverse, scale
 
 
 class Phi3SmallDownLinear(nn.Linear):
@@ -224,45 +230,6 @@ class Phi3SmallAttention(nn.Module):
             context = torch.where(fully_masked, mean_value, context)
         return context, None
 
-    def _visible_ranks(self, query_block, valid_count, head, device):
-        block_size = self.config.blocksparse_block_size
-        local_blocks = self.config.blocksparse_num_local_blocks
-        stride = self.config.blocksparse_vert_stride
-
-        if local_blocks:
-            local_start = max(0, query_block - local_blocks + 1)
-            local_begin = local_start * block_size
-            local_end = min((query_block + 1) * block_size, valid_count)
-            local = torch.arange(local_begin, local_end, device=device, dtype=torch.long)
-        else:
-            local_start = query_block + 1
-            local = torch.empty(0, dtype=torch.long, device=device)
-
-        if self.config.blocksparse_homo_head_pattern:
-            offset = 0
-        else:
-            offset = head * max(1, stride // self.num_heads)
-        first = (stride - 1 - offset) % stride
-        if first <= query_block:
-            vertical_blocks = torch.arange(
-                first, query_block + 1, stride, device=device, dtype=torch.long
-            )
-            # Drop blocks already covered by the local window.
-            vertical_blocks = vertical_blocks[vertical_blocks < local_start]
-            if vertical_blocks.numel():
-                base = vertical_blocks * block_size
-                offsets = torch.arange(block_size, device=device, dtype=torch.long)
-                vertical = (base[:, None] + offsets[None, :]).reshape(-1)
-                vertical = vertical[vertical < valid_count]
-                vertical, _ = torch.sort(vertical)
-            else:
-                vertical = torch.empty(0, dtype=torch.long, device=device)
-        else:
-            vertical = torch.empty(0, dtype=torch.long, device=device)
-        if vertical.numel():
-            return torch.cat((vertical, local))
-        return local
-
     @staticmethod
     def _grid_to_keep(mask):
         if mask.dtype == torch.bool:
@@ -357,75 +324,63 @@ class Phi3SmallAttention(nn.Module):
                     context[batch_index, head, query_position] = output
         return context
 
-    def _sparse_attention(self, query, key, value, attention_mask):
-        key = repeat_kv(key, self.num_key_value_groups)
-        value = repeat_kv(value, self.num_key_value_groups)
-        batch, heads, query_length, head_dim = query.shape
-        total = key.shape[-2]
-        device = query.device
+    def _sparse_attention(self, q, k, v, attention_mask):
+        batch, heads, query_length, _ = q.shape
+        key_length = k.shape[-2]
+        device = q.device
         if attention_mask is not None and attention_mask.ndim == 4:
             grid = self._packed_grid_keep(
-                attention_mask.to(device=device), batch, heads, query_length, total
+                attention_mask.to(device=device), batch, heads, query_length, key_length
             )
-            return self._sparse_grid_attention(query, key, value, grid)
+            return self._sparse_grid_attention(
+                q, repeat_kv(k, self.num_key_value_groups), repeat_kv(v, self.num_key_value_groups), grid
+            )
         if attention_mask is None:
-            valid = torch.ones((batch, total), dtype=torch.bool, device=device)
+            key_valid = torch.ones((1, key_length), dtype=torch.bool, device=device)
         else:
             if attention_mask.ndim != 2:
                 raise ValueError("Phi3Small sparse attention mask must have rank 2 or 4")
-            valid = attention_mask.to(device=device)
-            if valid.shape[0] == 1 and batch > 1:
-                valid = valid.expand(batch, -1)
-            valid = valid != 0
+            key_valid = attention_mask.to(device=device, dtype=torch.bool)
+        key_valid = key_valid.expand(batch, -1)
+        key_positions = key_valid.long().cumsum(-1) - 1
 
-        context = torch.zeros_like(query)
-        query_positions = torch.arange(
-            total - query_length, total, device=device, dtype=torch.long
-        )
+        block_size = self.config.blocksparse_block_size
+        local_blocks = self.config.blocksparse_num_local_blocks
+        stride = self.config.blocksparse_vert_stride
+        head_step = max(1, stride // heads)
+        period = 1 if self.config.blocksparse_homo_head_pattern else stride // math.gcd(stride, head_step)
+        head_patterns = []
+        for start in range(min(heads, period)):
+            q_heads = torch.arange(start, heads, period, device=device).unsqueeze(1)
+            k_heads = q_heads // self.num_key_value_groups
+            head_patterns.append((q_heads, k_heads, (-start * head_step) % stride))
+
+        context = torch.zeros_like(q)
         for batch_index in range(batch):
-            mask = valid[batch_index]
-            valid_positions = torch.nonzero(mask, as_tuple=False).flatten()
-            valid_count = int(valid_positions.numel())
-            if valid_count == 0:
-                continue
-            rank_of_position = torch.full(
-                (total,), -1, dtype=torch.long, device=device
-            )
-            rank_of_position[valid_positions] = torch.arange(
-                valid_count, device=device, dtype=torch.long
-            )
-            query_ranks = rank_of_position[query_positions]
-            valid_query_tokens = torch.nonzero(query_ranks >= 0, as_tuple=False).flatten()
-            if valid_query_tokens.numel() == 0:
-                continue
-            query_blocks = torch.div(query_ranks[valid_query_tokens], self.config.blocksparse_block_size, rounding_mode="floor")
-            unique_blocks = torch.unique(query_blocks, sorted=True)
-
-            for head in range(heads):
-                key_head = key[batch_index, head]
-                value_head = value[batch_index, head]
-                query_head = query[batch_index, head]
-                for block in unique_blocks:
-                    block = int(block.item())
-                    selected = valid_query_tokens[query_blocks == block]
-                    ranks = self._visible_ranks(block, valid_count, head, device)
-                    if ranks.numel() == 0:
+            k_positions = key_positions[batch_index]
+            q_positions = k_positions[-query_length:]
+            k_valid = key_valid[batch_index]
+            q_valid = k_valid[-query_length:]
+            k_blocks = k_positions // block_size
+            q_blocks = k_blocks[-query_length:]
+            k_phases = (k_blocks + 1) % stride
+            for block in torch.unique(q_blocks[q_valid]).tolist():
+                q_indices = torch.where(q_valid & (q_blocks == block))[0]
+                eligible = k_valid & (k_blocks <= block)
+                local = block - k_blocks < local_blocks
+                for q_heads, k_heads, phase in head_patterns:
+                    k_indices = torch.where(eligible & (local | (k_phases == phase)))[0]
+                    if k_indices.numel() == 0:
                         continue
-                    ranks = ranks[ranks <= int(query_ranks[selected].max().item())]
-                    if ranks.numel() == 0:
-                        continue
-                    positions = valid_positions[ranks]
-                    keys = key_head.index_select(0, positions)
-                    values = value_head.index_select(0, positions)
-                    queries = query_head.index_select(0, selected)
-                    scores = torch.matmul(queries.float(), keys.float().transpose(-1, -2)) * self.scaling
-                    query_rank = query_ranks[selected]
-                    keep = ranks.unsqueeze(0) <= query_rank.unsqueeze(1)
-                    scores = scores.masked_fill(~keep, -torch.inf)
-                    weights = torch.softmax(scores, dim=-1)
-                    weights = torch.nan_to_num(weights, nan=0.0)
-                    output = torch.matmul(weights, values.float()).to(query.dtype)
-                    context[batch_index, head, selected] = output
+                    keep = k_positions[k_indices][None, :] <= q_positions[q_indices][:, None]
+                    attended = F.scaled_dot_product_attention(
+                        q[batch_index, q_heads, q_indices].unsqueeze(0),
+                        k[batch_index, k_heads, k_indices].unsqueeze(0),
+                        v[batch_index, k_heads, k_indices].unsqueeze(0),
+                        attn_mask=keep,
+                        scale=self.scaling,
+                    )
+                    context[batch_index, q_heads, q_indices] = attended.squeeze(0)
         return context
 
     def forward(
@@ -696,10 +651,10 @@ class Phi3SmallModel(Phi3SmallPreTrainedModel):
         total_length = past_length + length
         if cache is not None:
             if has_sparse:
-                if not isinstance(cache, DynamicCache):
+                if not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
                     raise ValueError(
                         "Phi3Small sparse attention requires a growing cache "
-                        "(package DynamicCache)"
+                        "(package DynamicCache or paged dispatch cache)"
                     )
             elif not isinstance(cache, Cache) and not is_dispatch_cache(cache):
                 raise ValueError("Phi3Small requires a package Cache")
@@ -751,9 +706,7 @@ class Phi3SmallModel(Phi3SmallPreTrainedModel):
     ):
         batch, length = self._validate_inputs(input_ids, inputs_embeds, position_ids)
         past_length = self._cache_length(cache)
-        requested_attentions = kwargs.get(
-            "output_attentions", getattr(self.config, "output_attentions", False)
-        )
+        requested_attentions = kwargs.get("output_attentions", self.config.output_attentions)
         self._validate_cache_and_mask(
             cache, attention_mask, batch, length, past_length, requested_attentions
         )
@@ -904,23 +857,13 @@ class Phi3SmallForCausalLM(Phi3SmallPreTrainedModel, GenerationMixin):
         )
         hidden_states = outputs.last_hidden_state
 
-        if isinstance(logits_to_keep, int) and not isinstance(logits_to_keep, bool):
-            if logits_to_keep < 0:
-                raise ValueError("logits_to_keep must be non-negative")
-            if logits_to_keep > 0:
-                hidden_states = hidden_states[:, -logits_to_keep:, :]
-        else:
-            indices = torch.as_tensor(
-                logits_to_keep, device=hidden_states.device, dtype=torch.long
-            )
-            if indices.ndim == 0:
-                keep = int(indices.item())
-                if keep < 0:
-                    raise ValueError("logits_to_keep must be non-negative")
-                if keep > 0:
-                    hidden_states = hidden_states[:, -keep:, :]
-            else:
-                hidden_states = hidden_states.index_select(1, indices.reshape(-1))
+        if not isinstance(logits_to_keep, int):
+            logits_to_keep = torch.as_tensor(logits_to_keep, device=hidden_states.device)
+            if logits_to_keep.ndim == 0:
+                logits_to_keep = int(logits_to_keep.item())
+        if isinstance(logits_to_keep, int) and logits_to_keep < 0:
+            raise ValueError("logits_to_keep must be non-negative")
+        hidden_states = slice_logits_to_keep(hidden_states, logits_to_keep)
 
         logits = self.lm_head(hidden_states).float()
         width_multiplier = self.config.mup_width_multiplier

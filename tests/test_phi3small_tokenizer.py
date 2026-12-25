@@ -256,5 +256,8 @@ def test_chat_template_and_padding(work_dir):
     assert list(tokenized_ids) == tokenizer.encode(rendered, allowed_special="all")
 
     encoded = tokenizer("hi", padding="max_length", max_length=4, return_tensors="pt")
-    assert encoded["input_ids"][0].tolist() == [104, 105, 100257, 100257]
-    assert encoded["attention_mask"][0].tolist() == [1, 1, 0, 0]
+    assert encoded["input_ids"][0].tolist() == [100257, 100257, 104, 105]
+    assert encoded["attention_mask"][0].tolist() == [0, 0, 1, 1]
+    right_padded = tokenizer("hi", padding="max_length", max_length=4, padding_side="right")
+    assert right_padded["input_ids"] == [104, 105, 100257, 100257]
+    assert right_padded["attention_mask"] == [1, 1, 0, 0]

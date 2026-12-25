@@ -151,6 +151,16 @@ def test_config_normalization_and_validation():
     assert longrope.rope_parameters["long_mscale"] == pytest.approx(
         math.sqrt(1 + math.log(64 / 16) / math.log(16))
     )
+    legacy = Phi3SmallConfig.from_dict(tiny_config().to_dict() | {
+        "rope_parameters": {
+            "short_factor": [1.0, 1.0],
+            "long_factor": [2.0, 2.0],
+            "original_max_position_embeddings": 16,
+            "short_mscale": -1,
+            "long_mscale": 0,
+        },
+    })
+    assert legacy.rope_parameters == longrope.rope_parameters
 
     modern = tiny_config(
         rope_parameters={
@@ -248,9 +258,11 @@ def test_full_size_release_inventory_matches_pinned_shapes():
 
 
 
-def test_longrope_rotary_compiles_across_context_boundary():
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_longrope_rotary_compiles_across_context_boundary(dtype):
     config = tiny_config(
         max_position_embeddings=16,
+        rope_position_scale=2.0,
         rope_parameters={
             "rope_type": "longrope",
             "short_factor": [1.0, 1.25],
@@ -264,9 +276,14 @@ def test_longrope_rotary_compiles_across_context_boundary():
     rotary = Phi3SmallForCausalLM(config).eval().model.rotary_emb
     compiled = torch.compile(rotary, backend="eager", fullgraph=True)
     for length in (8, 10, 6):
-        hidden_states = torch.zeros(1, length, config.hidden_size)
+        hidden_states = torch.zeros(1, length, config.hidden_size, dtype=dtype)
         positions = torch.arange(length).unsqueeze(0)
-        torch.testing.assert_close(compiled(hidden_states, positions), eager(hidden_states, positions))
+        inverse = torch.tensor([1.0, 0.0008] if length <= 8 else [0.5, 0.0004])
+        scale = 0.8 if length <= 8 else 1.3
+        phases = positions[..., None] * inverse.repeat(2)
+        expected = ((phases.cos() * scale).to(dtype), (phases.sin() * scale).to(dtype))
+        torch.testing.assert_close(eager(hidden_states, positions), expected)
+        torch.testing.assert_close(compiled(hidden_states, positions), expected)
 
 
 
@@ -392,6 +409,28 @@ def test_greedy_generation_uses_cache_and_matches_manual_steps():
         second = model(first_ids, use_cache=False).logits[:, -1].argmax(dim=-1, keepdim=True)
     expected = torch.cat((first, second), dim=-1)
     torch.testing.assert_close(generated[:, ids.shape[1]:], expected, atol=0, rtol=0)
+
+
+def test_continuous_dispatch_matches_cached_generation():
+    model = Phi3SmallForCausalLM(tiny_config(num_hidden_layers=2)).eval()
+    randomize(model)
+    wrapper = Phi3SmallQModel(model, quantized=False, quantize_config=None)
+    prompts = [[3, 5, 7, 9, 11], [3, 5, 7, 13, 15]]
+    expected = {}
+    for request_id, prompt in enumerate(prompts):
+        result = model.generate(
+            torch.tensor([prompt]), max_new_tokens=2, eos_token_id=None, do_sample=False, use_cache=True
+        )
+        expected[request_id] = result[0, len(prompt):].tolist()
+
+    dispatch = wrapper.continuous_dispatch(page_size=2)
+    actual = {request_id: [] for request_id in expected}
+    for request_id, prompt in enumerate(prompts):
+        dispatch.submit(request_id, prompt, max_new_tokens=2)
+    for _ in range(max(map(len, prompts)) + 1):
+        for request_id, token, _ in dispatch.step():
+            actual[request_id].append(token)
+    assert actual == expected
 
 
 def test_output_hidden_states_and_sparse_attention_contract():
@@ -657,6 +696,44 @@ def test_sparse_attention_rejects_unsupported_query_key_length_pair():
             cache=prefill.cache,
         )
     assert decoded.cache.get_seq_length() == 6
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+)])
+@pytest.mark.parametrize("homogeneous,local_blocks", [(False, 2), (True, 0)])
+def test_sparse_attention_matches_dense_oracle(device, homogeneous, local_blocks):
+    config = tiny_config(
+        num_hidden_layers=1,
+        blocksparse_block_size=3,
+        blocksparse_vert_stride=2,
+        blocksparse_homo_head_pattern=homogeneous,
+        blocksparse_num_local_blocks=local_blocks,
+    )
+    attention = Phi3SmallForCausalLM(config).eval().model.layers[0].self_attn
+    generator = torch.Generator().manual_seed(21)
+    q = torch.randn(2, 4, 11, 4, generator=generator).bfloat16()
+    k, v = torch.randn(2, 2, 2, 11, 4, generator=generator).bfloat16()
+    mask = torch.tensor([[0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1], [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0]]).bool()
+    positions = mask.long().cumsum(-1) - 1
+    blocks = positions // 3
+    local = (blocks[:, :, None] - blocks[:, None, :]) < local_blocks
+    phase = torch.zeros(4, dtype=torch.long) if homogeneous else torch.arange(4)
+    vertical = (blocks[:, None, None, :] + 1 + phase[None, :, None, None]) % 2 == 0
+    causal = positions[:, None, :] <= positions[:, :, None]
+    valid = mask[:, :, None] & mask[:, None, :] & causal
+    keep = valid[:, None] & (local[:, None] | vertical)
+    k_dense = k.double().repeat_interleave(2, dim=1)
+    v_dense = v.double().repeat_interleave(2, dim=1)
+    scores = (q.double() @ k_dense.transpose(-1, -2)) * (1.5 / 4)
+    expected = scores.masked_fill(~keep, -torch.inf).softmax(-1).nan_to_num() @ v_dense
+
+    with torch.inference_mode():
+        q, k, v, mask = (tensor.to(device) for tensor in (q, k, v, mask))
+        for query_length in (11, 1):
+            actual = attention._sparse_attention(q[:, :, -query_length:], k, v, mask).cpu()
+            torch.testing.assert_close(actual, expected[:, :, -query_length:].bfloat16(), atol=0.008, rtol=0.008)
+            assert (actual[~keep[:, :, -query_length:].any(-1)] == 0).all()
 
 
 def test_sparse_attention_rejects_static_cache_before_writing():

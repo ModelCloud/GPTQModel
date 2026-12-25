@@ -1,17 +1,19 @@
 Phi-3-small port for GPT-QModel
 ===============================
 
-The Python modules in this directory are an independent implementation written by
-ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
-from a behavioral specification (configuration fields, tensor names and shapes, and the
-observable numerical behavior of the model), not from the original source code.
+The Python modules in this directory are an independent implementation by
+ModelCloud.ai. See each source file for its copyright and license notices.
 
 The implementation is compatible with the format of the published
 microsoft/Phi-3-small-8k-instruct checkpoint at revision
 188b876e997ee4055df01afe46274c14c400fe40: it reads the same config.json fields and
 state-dict keys. Model weights are not part of this repository and remain under the
 MIT license of their publisher, Microsoft Corporation; see LICENSE-MIT.
+The behavioral references are configuration_phi3_small.py, modeling_phi3_small.py,
+positional_embedding.py, tokenization_phi3_small.py, and the block-sparse mask in
+triton_flash_blocksparse_attn.py at the revision above.
 
 The tokenizer uses GPT-QModel's cl100k BPE engine and expects a user-supplied
 cl100k_base.tiktoken file. Its vocabulary format and BPE segmentation follow OpenAI
-tiktoken (MIT, Copyright (c) 2022 OpenAI, L.L.C.); no vocabulary or weights are shipped.
+tiktoken (MIT, Copyright (c) 2022 OpenAI, L.L.C.). See
+gptqmodel_torch/tokenization/LICENSE-tiktoken for its license notice.

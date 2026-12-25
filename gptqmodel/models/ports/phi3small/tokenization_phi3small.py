@@ -70,6 +70,7 @@ def _read_cl100k_ranks(vocab_file):
 class Phi3SmallTokenizer(PythonBackend):
     vocab_files_names = {"vocab_file": "cl100k_base.tiktoken"}
     model_input_names = ["input_ids", "attention_mask"]
+    padding_side = "left"
 
     def __init__(
         self,

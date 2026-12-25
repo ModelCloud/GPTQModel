@@ -429,10 +429,20 @@ def test_logits_controls_dummy_sentinels_and_loss(work_dir, cleanroom):
             position_ids=positions,
             logits_to_keep=[1, 4],
         )
+        per_row = torch.tensor([[0, 2], [3, 5]])
+        selected = model(
+            input_ids=ids, attention_mask=mask, position_ids=positions, logits_to_keep=per_row,
+        )
+        selected_mask = torch.zeros_like(ids, dtype=torch.bool).scatter_(1, per_row, True)
+        masked = model(
+            input_ids=ids, attention_mask=mask, position_ids=positions, logits_to_keep=selected_mask,
+        )
     assert torch.equal(zero.logits, full.logits)
     assert torch.equal(suffix.logits, full.logits[:, -2:])
     assert torch.equal(indices.logits, full.logits[:, [0, 2, 5]])
     assert torch.equal(listed.logits, full.logits[:, [1, 4]])
+    assert torch.equal(selected.logits, full.logits[torch.arange(2)[:, None], per_row])
+    assert torch.equal(masked.logits, full.logits[selected_mask])
 
     labels = ids.clone()
     labels[mask == 0] = -100

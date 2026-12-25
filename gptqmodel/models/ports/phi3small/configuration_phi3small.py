@@ -301,7 +301,8 @@ class Phi3SmallConfig(ModelingConfig):
             if "rope_type" in entry and entry["rope_type"] != legacy_type:
                 raise ValueError("Phi3Small rope_parameters has conflicting type and rope_type")
             entry["rope_type"] = legacy_type
-        rope_type = entry.get("rope_type", "default")
+        implicit_type = "longrope" if "short_factor" in entry or "long_factor" in entry else "default"
+        rope_type = entry.get("rope_type", implicit_type)
         if rope_type == "su":
             rope_type = "longrope"
         entry["rope_type"] = rope_type
@@ -335,21 +336,23 @@ class Phi3SmallConfig(ModelingConfig):
                         raise ValueError(f"Phi3Small longrope {key} values must be positive and finite")
                     normalized.append(float(item))
                 factors[key] = normalized
-            short_mscale = entry.get("short_mscale", 1.0)
-            _finite_positive("short_mscale", short_mscale)
             default_long_mscale = math.sqrt(
                 1 + math.log(max(1.0, self.max_position_embeddings / original)) / math.log(original)
             )
-            long_mscale = entry.get("long_mscale", default_long_mscale)
-            _finite_positive("long_mscale", long_mscale)
+            mscales = {}
+            for key, default in (("short_mscale", 1.0), ("long_mscale", default_long_mscale)):
+                value = entry.get(key, default)
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                    raise ValueError(f"Phi3Small {key} must be finite")
+                # Earlier config files used nonpositive values to request the default.
+                mscales[key] = float(value) if value > 0 else default
             return {
                 "rope_type": "longrope",
                 "rope_theta": float(theta),
                 "original_max_position_embeddings": original,
                 "short_factor": factors["short_factor"],
                 "long_factor": factors["long_factor"],
-                "short_mscale": float(short_mscale),
-                "long_mscale": float(long_mscale),
+                **mscales,
             }
         raise ValueError(f"Phi3Small does not support rope_type={rope_type!r}")
 
