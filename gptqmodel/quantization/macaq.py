@@ -978,6 +978,7 @@ class Macaq:
     def free(self) -> None:
         with self.lock:
             self.H2 = None
+            self.nsamples = 0
             self._materialized_samples = 0
             self._device_hessian_partials.clear()
             self._device_sample_counts.clear()

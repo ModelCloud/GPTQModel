@@ -1959,15 +1959,15 @@ def test_macaq_free_resets_materialized_samples_before_recapture():
     task.add_batch(x1)
     task.materialize_hessian(torch.device("cpu"))
     task.free()
+    assert task.nsamples == 0
     assert task.H2 is None
     assert task._materialized_samples == 0
     assert task._device_sample_counts == {}
 
     task.add_batch(x2)
+    assert task.nsamples == len(x2)
     rematerialized = task.materialize_hessian(torch.device("cpu"))
     torch.testing.assert_close(rematerialized, x2.T @ x2, rtol=0, atol=0)
     assert task.nsamples == len(x2)
     assert task._materialized_samples == len(x2)
     assert task._device_sample_counts == {}
-
-
