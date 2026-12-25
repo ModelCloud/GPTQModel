@@ -308,6 +308,22 @@ with unequal rotary widths as the control and check each buffer has half its
 type's rotary width. See the [OLMo Hybrid parity test](../../../tests/test_native_port_parity.py)
 and [Dots3 Note layer-type fixtures](../../../tests/module_tree/test_dots3_note_fork_plan.py).
 
+### Cold kernel discovery and meta templates
+
+Run [backend selection](../../../tests/test_lazy_kernel_registry_import.py)
+in a fresh interpreter under `with torch.device("meta"):`. Import the
+selector inside the scope. Check that the codec under test enters
+`sys.modules` during discovery and assert the selected class. For example,
+selecting AWQ can import FITQ. A warm registry hides import-time reads
+such as `.item()` on a meta tensor.
+
+Check [packed templates](../../../tests/test_meta_packed_module_buffers.py)
+both by direct construction under meta and through `restore_packed_module`.
+Compare every persistent tensor's key, shape and dtype with a nonempty
+CPU control, including optional bias and transform buffers. Require every
+template tensor to be on meta before materialization. Moving a CPU fixture
+to meta after construction hides the allocation.
+
 ### Packed checkpoint validation
 
 When a base class validates checkpoints in `post_init()`, load the same valid
@@ -321,6 +337,21 @@ checkpoint, corrupt one stored factor, and load it into a fresh instance through
 the production initialization path. Passing an invalid argument to the packer
 only exercises the writer. Calling a private validator directly can also pass
 when the loader never calls it.
+
+**Finite fields can overflow together.** Keep shapes, dtypes and individual
+fields legal. Change only the selected codes at a fixed extreme scale.
+For [MACaQ](../../../tests/test_qlinear_decode_finite_validation_10630.py),
+E8M0 byte `254` represents `2**127`. Packed byte `0x77` selects magnitude
+six twice, which overflows FP32 after scaling. Require a decode error at
+load or `post_init()`. With `0x00` and the same scale, require a successful
+load and exact zero decode. A check of fields alone accepts both, while a
+worst-case bound alone can reject both.
+
+Test the [order of operations](../gptqmodel-torch-oracle-numerics/SKILL.md#loaded-weight-range)
+and the values the loader installs. For FTQ, start with a valid built-in
+table and corrupt only its incoming copy. Separately load FP32 bias
+`65536` into a fresh FP16 destination per mode. Require a bias error on
+copy and the exact FP32 value with `assign=True` where supported.
 
 **Packed index fields.** When a codec decodes integer words into table indices,
 validate every field against its table size at the public decoder entry before
@@ -454,6 +485,14 @@ fail if reached on those calls. Outside that guard, run a valid one-row
 control and check invalid widths. For AWQ, require shape errors on
 `(2, 0)` and `(0, K + 1)`. Catch the expected exception specifically so a
 division by zero inside decode cannot pass as width validation.
+
+Make the zero-row call the **first** eager forward on a fresh, inference-eligible
+[CPU layer](../../../tests/test_cpu_torch_empty_batch_10639.py) in eval mode
+under `no_grad()`. Allow packed layout preparation while forbidding dense
+decode and GEMM. Snapshot named buffer dtypes after that call. On the same
+instance, run one real row of the same dtype and verify fused dispatch,
+the expected values and [unchanged buffer dtypes](../../../contracts/kernel/forward-dtype.md).
+A warm-up can hide setup deferred past the dtype lock.
 
 For [differentiable paths](../../../tests/test_torchlinear_empty_batch_autograd_10267.py),
 start with a frozen input and enable each supported trainable operand

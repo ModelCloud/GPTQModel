@@ -107,7 +107,9 @@ Fill every field. Write "n/a" instead of leaving a field out.
 5. **Runtime contract.** When `SUPPORTS_GRAPH_CAPTURE` is declared, capture and
    replay with changed inputs must equal eager. When determinism is promised,
    repeated runs must be bitwise identical. Follow the forward dtype contract's
-   testing rules.
+   testing rules. For kernels preparing packed buffers on first use, include
+   an [empty first call followed by a real row](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
+   and verify the second call uses the prepared layout.
 6. **Every consumer.** When a shared header, decode helper or packer changes,
    run the tests of every kernel that includes it (search `gptqmodel_ext/` and
    `gptqmodel/nn_modules/qlinear/`), or show that the consumer's binary is
