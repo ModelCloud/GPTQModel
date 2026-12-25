@@ -638,3 +638,33 @@ def test_cached_chunks_match_dense_prefix():
             previous = end
     assert cache.get_seq_length() == 8
     assert isinstance(cache, MiniCPMSALACache)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("offset", [0.0, 100.0, -120.0])
+def test_sparse_block_selection_preserves_local_blocks_under_logit_shifts(device, offset):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("Requires an accelerator")
+    sparse = {"kernel_size": 1, "kernel_stride": 1, "init_blocks": 0,
+              "block_size": 1, "window_size": 1, "topk": 2}
+    keys = torch.tensor([0., 1., 0., 0.], device=device).view(1, 4, 1) + offset
+    values = torch.tensor([0., 1., 2., 3.], device=device).view(1, 4, 1)
+    output = _sparse_block_output(
+        torch.ones(1, 1, 1, device=device), keys, values, keys, keys.mean(dim=1, keepdim=True),
+        torch.tensor([4], device=device), sparse, scale=1.0,
+    )
+    # Block 1 wins the free slot. Local blocks 2 and 3 must always survive.
+    assert output.item() == pytest.approx((math.e + 5) / (math.e + 2))
+
+
+def test_saturated_sparse_scores_cannot_displace_pinned_blocks():
+    sparse = {"kernel_size": 1, "kernel_stride": 1, "init_blocks": 0,
+              "block_size": 1, "window_size": 1, "topk": 2}
+    keys = torch.tensor([100., 100., 100., -300.]).view(1, 4, 1)
+    values = torch.tensor([0., 9., 2., 3.]).view(1, 4, 1)
+    output = _sparse_block_output(
+        torch.ones(1, 1, 1), keys, values, keys, keys.mean(dim=1, keepdim=True),
+        torch.tensor([4]), sparse, scale=1.0,
+    )
+    # Blocks 0 and 1 tie for the free slot. Block 3 has negligible attention.
+    assert output.item() == pytest.approx(1.0)

@@ -90,12 +90,17 @@ def _sparse_block_output(q, k, v, compressed_k1, compressed_k2, visible_lengths,
     if compressed_k2.shape[1]:
         coarse_visible = _visible_windows(visible_lengths, compressed_k2, 4 * width, 4 * stride)
         coarse_scores = torch.einsum("hgqd,hkd->hgqk", q_grouped, compressed_k2.float()) * scale
-        normalizer = coarse_scores.masked_fill(~coarse_visible, -torch.inf).exp().sum(-1, keepdim=True)
+        coarse_scores = coarse_scores.masked_fill(~coarse_visible, -torch.inf)
         has_coarse = coarse_visible.any(-1, keepdim=True)
+        # Leave ordinary ratios bit-exact. For extreme rows, cancel a common
+        # offset so the FP32 exponential sum neither overflows nor vanishes.
+        peak = coarse_scores.amax(dim=-1, keepdim=True)
+        shift = torch.where(has_coarse & (peak.abs() > 60), peak, 0.0)
+        normalizer = (coarse_scores - shift).exp().sum(-1, keepdim=True)
         normalizer = normalizer.masked_fill(~has_coarse, 1.0)
         fine_logits = torch.einsum("hgqd,hkd->hgqk", q_grouped, compressed_k1.float()) * scale
         # Form the FP32 ratio before the BF16 rounding that determines block rank.
-        fine_scores = (fine_logits.exp() / normalizer).masked_fill(~has_coarse, 0.0).sum(dim=1)
+        fine_scores = ((fine_logits - shift).exp() / normalizer).masked_fill(~has_coarse, 0.0).sum(dim=1)
 
     # Pool adjacent compressed windows after the reference BF16 rounding step.
     fine_scores = fine_scores.to(torch.bfloat16).float().masked_fill(~fine_visible, -torch.inf)
@@ -109,6 +114,8 @@ def _sparse_block_output(q, k, v, compressed_k1, compressed_k2, visible_lengths,
     block_ids = torch.arange(blocks, device=k.device)
     query_blocks = (visible_lengths[:, None] - 1) // block_size
     pinned = (block_ids < sparse["init_blocks"]) | (block_ids >= query_blocks - window_blocks)
+    # Reserve infinity for pinned blocks even when a BF16 ratio saturates.
+    block_scores = block_scores.clamp_max(torch.finfo(torch.bfloat16).max)
     priorities = block_scores.masked_fill(pinned, torch.inf).masked_fill(block_ids > query_blocks, -torch.inf)
     capacity = min(sparse["topk"] + window_blocks, blocks)
     selected = priorities.argsort(dim=-1, descending=True, stable=True)[..., :capacity]
