@@ -1183,6 +1183,19 @@ Supply `pixel_values` as normalized `[patches, 3, patch_size, patch_size]` tenso
 
 Both released BF16 shards match the 770 runtime tensor names and shapes and contain 3,830,665,968 parameters. Conversion packs 252 language projections and preserves the release's separate `vocab.json` and `merges.txt`, token and processor metadata, and chat template. The canonical tensor name and shape SHA-256 is `67fc345c4957c37e6208f139cb5ac39cd039cb3e95bf00589d6d1f781b4d81cc`.
 
+## PaddleOCR-VL integrated port
+
+The `paddleocr_vl` route is implemented as an integrated, package-owned port;
+this change does not publish a separate `gptqmodel_torch` standalone decoder.
+The integrated definition quantizes the text decoder with plain AWQ or GPTQ,
+while the vision tower, projector and head stay dense. `PaddleOCRVLProcessor`
+and `PaddleOCRVLImageProcessor` render the released prompt template and produce
+single-frame patch tensors for `pixel_values` and `image_grid_thw`. The released
+`PaddlePaddle/PaddleOCR-VL-1.5` revision
+`c58f4eb0888f3eef2be7a5e9b093476b27f4af51` is cited in the port `NOTICE`; video,
+audio, trained-weight quality, accelerator kernels and fusion are outside this
+route.
+
 ## Byte Latent Transformer byte generation
 
 The `blt` route converts the public BLT-1B Hugging Face-layout checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. It packs the global patch transformer's 175 projections. The entropy patcher, local byte encoder and decoder, n-gram hash table, and byte embedding and output head retain their stored floating-point checkpoint representation. [Pinned BLT-1B conversion](https://huggingface.co/itazap/blt-1b-hf/tree/91aa6b8e168046ad91e517d2191e1e974f50cc01) · [BLT paper](https://aclanthology.org/2025.acl-long.453/)

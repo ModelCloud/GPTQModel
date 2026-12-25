@@ -1,0 +1,14 @@
+PaddleOCR-VL port for GPT-QModel
+================================
+
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, image
+preprocessing, prompt rendering, and observable numerical behavior), not from the
+original source code.
+
+The implementation is compatible with the format of the published
+PaddlePaddle/PaddleOCR-VL-1.5 checkpoints at revision
+c58f4eb0888f3eef2be7a5e9b093476b27f4af51: it reads the same config.json fields and
+state-dict keys. Model weights are not part of this repository and remain under the
+terms their publisher distributes them with.

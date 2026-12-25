@@ -2668,6 +2668,16 @@
       }
     }
   },
+  "paddleocr_vl": {
+    "default": {
+      "spec": {"fixture": "fixtures/cleanroom/paddleocr_vl/config.json"},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "param2moe": {
     "default": {
       "layers": {

@@ -312,6 +312,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
             ] + [{"attention": {"n_heads_in_group": 2}, "ffn": {"ffn_mult": 2.0}}],
         }},
     },
+    "paddleocr_vl": {"default": {"fixture": "fixtures/cleanroom/paddleocr_vl/config.json"}},
     "qwen3_omni_moe": {"no_audio": {"overrides": {"enable_audio_output": False}}},
     "qwen4_exp_text": {"parity": _released("native_parity/qwen4_exp.json", "config")},
     # tests/test_qwen4_exp_support.py builds the outer model from this tiny config.

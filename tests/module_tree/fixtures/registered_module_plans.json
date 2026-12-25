@@ -249,6 +249,7 @@
     "ovis2_5": "Ovis2_5QModel",
     "ovis2_6_moe": "Ovis2_6_MoeQModel",
     "ovis2_6_next": "Ovis2_6_NextQModel",
+    "paddleocr_vl": "PaddleOCRVLQModel",
     "phi": "PhiQModel",
     "phi3": "Phi3QModel",
     "phi3small": "Phi3SmallQModel",
@@ -4545,6 +4546,17 @@
         ["mlp.experts.{expert_index}.down"],
         ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
         ["mlp.shared_experts.down"]
+      ]
+    },
+    "PaddleOCRVLQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
 

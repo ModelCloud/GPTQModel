@@ -1265,14 +1265,6 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns=r"^text_model", target_patterns="model.text_model"),
             WeightRenaming(source_patterns=r"^vqmodel", target_patterns="model.vqmodel"),
         ],
-        "paddleocr_vl": [
-            WeightRenaming(source_patterns=r"^mlp_AR", target_patterns="model.projector"),
-            WeightRenaming(source_patterns=r"^visual", target_patterns="model.visual"),
-            WeightRenaming(
-                source_patterns=r"^model(?!(\.visual|\.projector|\.language_model))",
-                target_patterns="model.language_model",
-            ),
-        ],
         "Qwen2VLModel": [
             PrefixChange(prefix_to_add="language_model", model_prefix="model"),
         ],
