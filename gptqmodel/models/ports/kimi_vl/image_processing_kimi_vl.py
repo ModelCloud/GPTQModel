@@ -125,8 +125,6 @@ class KimiVLImageProcessor:
         width, height = image.size
         patch = self.patch_size
         patches = (height // patch) * (width // patch)
-        if patches < 1:
-            raise ValueError("Image is smaller than one patch")
         if patches > self.max_patches:
             scale = math.sqrt(self.max_patches / patches)
             image = image.resize(

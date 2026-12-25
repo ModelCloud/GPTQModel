@@ -264,6 +264,11 @@ def test_image_processor_fixture_and_geometry_contracts():
     cropped = processor(images=[Image.new("RGB", (30, 30), (255, 0, 0))], padding=False, return_tensors="pt")
     assert cropped["image_grid_hws"].tolist() == [[2, 2]]
 
+    small = Image.new("RGB", (7, 9), (255, 0, 0))
+    assert processor(images=small, return_tensors="pt")["image_grid_hws"].tolist() == [[2, 2]]
+    with pytest.raises(ValueError, match="smaller than one patch"):
+        processor(images=small, padding=False)
+
     # A patch dimension at or above 512 is rejected before constructing a tensor.
     with pytest.raises(ValueError, match="512"):
         processor(images=[Image.new("RGB", (7168, 14))], return_tensors="pt")
