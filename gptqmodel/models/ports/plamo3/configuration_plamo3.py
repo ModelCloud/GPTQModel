@@ -358,6 +358,7 @@ class Plamo3Config(ModelingConfig):
     """PLaMo 3 Translate decoder configuration."""
 
     model_type = "plamo3"
+    keys_to_ignore_at_inference = ["cache"]
     architectures = ["Plamo3ForCausalLM"]
 
     def __init__(

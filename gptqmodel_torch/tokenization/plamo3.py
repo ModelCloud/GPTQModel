@@ -12,6 +12,7 @@ from typing import Any
 
 import pcre
 
+from gptqmodel_torch.hub import CHAT_TEMPLATE_DIR, snapshot_download
 from gptqmodel_torch.runtime.tokenization import AddedToken, PythonBackend
 
 
@@ -500,15 +501,38 @@ class Plamo3Tokenizer(PythonBackend):
         ids = list(token_ids_0)
         if token_ids_1 is not None:
             ids.extend(token_ids_1)
+        prefix, suffix = self._special_token_affixes(ids)
+        return prefix + ids + suffix
+
+    def _special_token_affixes(self, ids: list[int]) -> tuple[list[int], list[int]]:
         bos_id = self.bos_token_id
-        if self.add_bos_token and bos_id is not None:
-            if not ids or ids[0] != bos_id:
-                ids = [bos_id] + ids
         eos_id = self.eos_token_id
-        if self.add_eos_token and eos_id is not None:
-            if not ids or ids[-1] != eos_id:
-                ids = ids + [eos_id]
-        return ids
+        prefix = [bos_id] if self.add_bos_token and bos_id is not None and ids[:1] != [bos_id] else []
+        tail = ids or prefix
+        suffix = [eos_id] if self.add_eos_token and eos_id is not None and tail[-1:] != [eos_id] else []
+        return prefix, suffix
+
+    def get_special_tokens_mask(
+        self,
+        token_ids_0: list[int],
+        token_ids_1: list[int] | None = None,
+        already_has_special_tokens: bool = False,
+    ) -> list[int]:
+        if already_has_special_tokens:
+            return super().get_special_tokens_mask(token_ids_0, token_ids_1, already_has_special_tokens=True)
+        ids = token_ids_0 + (token_ids_1 or [])
+        prefix, suffix = self._special_token_affixes(ids)
+        return [1] * len(prefix) + [0] * len(ids) + [1] * len(suffix)
+
+    def create_token_type_ids_from_sequences(
+        self,
+        token_ids_0: list[int],
+        token_ids_1: list[int] | None = None,
+    ) -> list[int]:
+        if token_ids_1 is None or self.token_type_ids_pattern != "bert_style" or not self.token_type_ids_include_special_tokens:
+            return super().create_token_type_ids_from_sequences(token_ids_0, token_ids_1)
+        prefix, suffix = self._special_token_affixes(token_ids_0 + token_ids_1)
+        return [0] * (len(prefix) + len(token_ids_0)) + [1] * (len(token_ids_1) + len(suffix))
 
     def save_vocabulary(
         self,
@@ -544,6 +568,26 @@ class Plamo3Tokenizer(PythonBackend):
             raise ValueError("Plamo3Tokenizer.from_pretrained accepts keyword arguments only")
         path = Path(pretrained_model_name_or_path)
         subfolder = kwargs.pop("subfolder", None)
+        if not path.exists() and not path.is_absolute() and kwargs.get("vocab_file") is None:
+            filenames = [
+                "tokenizer.jsonl",
+                "tokenizer.json",
+                "tokenizer_config.json",
+                "special_tokens_map.json",
+                "added_tokens.json",
+                "chat_template.jinja",
+                f"{CHAT_TEMPLATE_DIR}/*.jinja",
+                "chat_templates/*.jinja",
+            ]
+            path = Path(snapshot_download(
+                str(pretrained_model_name_or_path),
+                revision=revision,
+                cache_dir=cache_dir,
+                force_download=force_download,
+                local_files_only=local_files_only,
+                token=token,
+                allow_patterns=[f"{subfolder}/{name}" if subfolder else name for name in filenames],
+            ))
         if subfolder:
             path = path / subfolder
         bundle_settings: dict[str, Any] = {}
@@ -658,16 +702,17 @@ class Plamo3Tokenizer(PythonBackend):
             template_file = directory / "chat_template.jinja"
             if chat_template is None and template_file.is_file():
                 chat_template = template_file.read_text(encoding="utf-8")
-            template_dir = directory / "chat_templates"
-            if template_dir.is_dir():
-                templates = {
-                    file.stem: file.read_text(encoding="utf-8")
-                    for file in sorted(template_dir.glob("*.jinja"))
-                }
-                if chat_template is not None:
+            templates = {
+                file.stem: file.read_text(encoding="utf-8")
+                for template_dir in ("chat_templates", CHAT_TEMPLATE_DIR)
+                for file in sorted((directory / template_dir).glob("*.jinja"))
+            }
+            if templates:
+                if isinstance(chat_template, dict):
+                    templates = {**chat_template, **templates}
+                elif chat_template is not None:
                     templates.setdefault("default", chat_template)
-                if templates:
-                    chat_template = templates
+                chat_template = templates
             if chat_template is not None:
                 init_kwargs["chat_template"] = chat_template
         if added_file is not None and "added_tokens_decoder" not in kwargs:

@@ -104,6 +104,11 @@ class Plamo3RMSNorm(nn.Module):
         return normalized * (self.weight.to(dtype) + self.offset)
 
 
+class Plamo3Embedding(nn.Embedding):
+    def forward(self, input_ids: torch.LongTensor) -> torch.Tensor:
+        return super().forward(input_ids) * math.sqrt(self.embedding_dim)
+
+
 class Plamo3RotaryEmbedding(PatternRotaryEmbedding):
     """PLaMo 3 rotary patterns: split-half ordinary and YaRN frequencies."""
 
@@ -180,6 +185,7 @@ class Plamo3Attention(nn.Module):
         self.num_key_value_groups = self.heads // self.kv_heads
         self.scaling = self.head_dim**-0.5
         self.is_causal = True
+        self.sliding_window = config.sliding_window if self.layer_type == "sliding_attention" else None
 
         q_width = self.heads * self.head_dim
         kv_width = self.kv_heads * self.head_dim
@@ -218,6 +224,22 @@ class Plamo3Attention(nn.Module):
         query = self.q_norm(query)
         key = self.k_norm(key)
 
+        if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 4:
+            mask_queries, mask_keys = attention_mask.shape[-2:]
+            key_length, key_offset = (
+                cache.get_mask_sizes(sequence_length, self.layer_idx)
+                if cache is not None
+                else (sequence_length, 0)
+            )
+            query_offset = 0
+            if mask_queries > sequence_length and cache is not None:
+                query_offset = cache.get_seq_length(self.layer_idx)
+            if mask_keys <= key_length:
+                key_offset = 0
+            attention_mask = attention_mask[
+                ..., query_offset : query_offset + sequence_length, key_offset : key_offset + key_length
+            ]
+
         if cache is not None:
             key, value = cache.update(key, value, self.layer_idx)
 
@@ -247,28 +269,16 @@ class Plamo3Attention(nn.Module):
         key = apply_rotary(key, key_cos.unsqueeze(1), key_sin.unsqueeze(1))
         query = apply_rotary(query, query_cos.unsqueeze(1), query_sin.unsqueeze(1))
 
-        if attention_mask is not None and attention_mask.ndim == 4:
-            if attention_mask.shape[-2] < sequence_length or attention_mask.shape[-1] < key_length:
-                raise ValueError(
-                    "A 4D attention mask must cover the current query and key sequence"
-                )
-            attention_mask = attention_mask[
-                :, :, -sequence_length:, -key_length:
-            ]
-
         backend = attention_backend_name(self.config._attn_implementation)
-        if backend == "sdpa" and attention_mask is not None:
-            if attention_mask.dtype == torch.bool:
-                pass
-            elif attention_mask.is_floating_point():
+        if backend == "sdpa" and attention_mask is not None and attention_mask.dtype != torch.bool:
+            if attention_mask.is_floating_point():
                 visible = attention_mask > torch.finfo(attention_mask.dtype).min
-                attention_mask = torch.where(
-                    visible,
-                    attention_mask,
-                    torch.full_like(attention_mask, float("-inf")),
-                ).to(query.dtype)
+                attention_mask = attention_mask.masked_fill(~visible, float("-inf")).to(query.dtype)
             else:
                 attention_mask = attention_mask != 0
+        if backend == "flex_attention":
+            # A decode tile must fit the sparse mask's 128-token blocks.
+            kwargs.setdefault("kernel_options", {"BLOCK_M": 128, "BLOCK_N": 128})
 
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
@@ -281,6 +291,7 @@ class Plamo3Attention(nn.Module):
             attention_mask,
             scaling=self.scaling,
             dropout=0.0,
+            sliding_window=self.sliding_window,
             **kwargs,
         )
         output = self.out(context.reshape(batch, sequence_length, -1))
@@ -342,6 +353,8 @@ class Plamo3PreTrainedModel(TypedPreTrainedModel):
     _no_split_modules = ["Plamo3DecoderLayer"]
     _skip_keys_device_placement = ["cache"]
     _supports_sdpa = True
+    _supports_flash_attn = True
+    _supports_flex_attn = True
     _supports_attention_backend = True
     _can_record_outputs = {
         "hidden_states": Plamo3DecoderLayer,
@@ -389,7 +402,8 @@ class Plamo3Model(Plamo3PreTrainedModel):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
-        self.token_embedding = nn.Embedding(
+        embedding_type = Plamo3Embedding if config.scale_embedding else nn.Embedding
+        self.token_embedding = embedding_type(
             config.vocab, config.hidden_size, padding_idx=self.padding_idx
         )
         self.layers = nn.ModuleList(
@@ -429,6 +443,7 @@ class Plamo3Model(Plamo3PreTrainedModel):
 
         if self.gradient_checkpointing and self.training:
             use_cache = False
+            cache = None
 
         if cache is not None and not isinstance(cache, DynamicCache) and not is_dispatch_cache(cache):
             raise TypeError(
@@ -437,20 +452,17 @@ class Plamo3Model(Plamo3PreTrainedModel):
 
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
-        elif use_cache and isinstance(cache, DynamicCache) and not cache.layers:
+        elif isinstance(cache, DynamicCache) and not cache.layers:
             cache.layers = DynamicCache(config=self.config).layers
-        active_cache = cache if use_cache else None
 
         if input_ids is not None:
             hidden_states = self.token_embedding(input_ids)
-            if self.config.scale_embedding:
-                hidden_states = hidden_states * math.sqrt(self.config.hidden_size)
         else:
             hidden_states = inputs_embeds
 
         batch, sequence_length, _ = hidden_states.shape
         if position_ids is None:
-            offset = active_cache.get_seq_length() if active_cache is not None else 0
+            offset = cache.get_seq_length() if cache is not None else 0
             position_ids = torch.arange(
                 offset,
                 offset + sequence_length,
@@ -460,12 +472,12 @@ class Plamo3Model(Plamo3PreTrainedModel):
         layer_types = self.config.layer_types
         kinds = tuple(dict.fromkeys(layer_types))
         if isinstance(attention_mask, dict):
-            masks = attention_mask
+            masks = {kind: attention_mask[kind] for kind in kinds}
         else:
             masks = {}
             mask_cache = (
-                active_cache
-                if active_cache is not None and active_cache.get_seq_length() > 0
+                cache
+                if cache is not None and cache.get_seq_length() > 0
                 else None
             )
             for kind in kinds:
@@ -492,8 +504,8 @@ class Plamo3Model(Plamo3PreTrainedModel):
         rotary_embeddings = {}
         for kind in kinds:
             first_layer = layer_types.index(kind)
-            if active_cache is not None:
-                key_length = active_cache.get_mask_sizes(
+            if cache is not None:
+                key_length = cache.get_mask_sizes(
                     sequence_length, first_layer
                 )[0]
             else:
@@ -516,8 +528,7 @@ class Plamo3Model(Plamo3PreTrainedModel):
                 sin.to(hidden_states.device),
             )
 
-        for layer, kind in zip(self.layers, layer_types):
-            mask = masks.get(kind) if isinstance(masks, dict) else None
+        for layer, kind in zip(self.layers, layer_types, strict=True):
             position_embeddings = rotary_embeddings[kind]
             if position_embeddings[0].device != hidden_states.device:
                 position_embeddings = (
@@ -526,9 +537,9 @@ class Plamo3Model(Plamo3PreTrainedModel):
                 )
             hidden_states = layer(
                 hidden_states,
-                attention_mask=mask,
+                attention_mask=masks[kind],
                 position_ids=position_ids,
-                cache=active_cache,
+                cache=cache,
                 layer_type=kind,
                 position_embeddings=position_embeddings,
                 **kwargs,
@@ -536,7 +547,7 @@ class Plamo3Model(Plamo3PreTrainedModel):
 
         return BaseModelOutputWithPast(
             last_hidden_state=self.final_layernorm(hidden_states),
-            cache=active_cache if use_cache else None,
+            cache=cache if use_cache else None,
         )
 
 
@@ -547,11 +558,8 @@ class Plamo3ForCausalLM(Plamo3PreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.model = Plamo3Model(config)
         self.vocab_size = config.vocab
-        self.lm_head = nn.Linear(
-            config.hidden_size,
-            max(config.vocab, config.hidden_size),
-            bias=False,
-        )
+        output_rows = ((config.vocab + 15) // 16) * 16
+        self.lm_head = nn.Linear(config.hidden_size, output_rows, bias=False)
         describe_text_model(self)
         self.post_init()
 

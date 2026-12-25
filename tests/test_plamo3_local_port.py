@@ -522,9 +522,7 @@ def test_fixture_replay_numerics_and_cache(prefix):
         packed = model(ids, position_ids=inputs["positions"], use_cache=False).logits
         assert_close(packed, expected["packed"], FORWARD_TOL)
 
-        embeddings = model.model.token_embedding(ids)
-        if config.scale_embedding:
-            embeddings = embeddings * math.sqrt(config.hidden_size)
+        embeddings = model.get_input_embeddings()(ids)
         tail = model(inputs_embeds=embeddings, use_cache=False).logits[:, -2:]
         assert_close(tail, expected["tail"], FORWARD_TOL)
 
@@ -1121,3 +1119,130 @@ def test_sdpa_additive_mask_matches_eager_and_hidden_rows():
     assert torch.isfinite(sdpa_out).all()
     assert_close(sdpa_out, eager_out, FORWARD_TOL)
     assert_close(plain_sdpa, plain_eager, FORWARD_TOL)
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available() or torch.version.hip is not None,
+    reason="NVIDIA CUDA attention backends unavailable",
+)
+@pytest.mark.parametrize("implementation", ["flash_attention_2", "flex_attention"])
+def test_optional_cuda_attention_backends_match_eager(implementation):
+    from gptqmodel.models.ports.runtime import is_torch_flex_attn_available
+
+    if implementation == "flash_attention_2":
+        pytest.importorskip("flash_attn")
+    elif not is_torch_flex_attn_available():
+        pytest.skip("PyTorch flex attention unavailable")
+    # 16:1 GQA exercises flex decode with the sparse 128-token block mask.
+    overrides = {
+        "hidden_size": 1024,
+        "vocab_size": 128,
+        "intermediate_size": 128,
+        "num_hidden_layers": 2,
+        "num_attention_heads": 16,
+        "num_key_value_heads": 1,
+        "head_dim": 64,
+    }
+    eager = tiny_model(attn_implementation="eager", **overrides).to(device="cuda", dtype=torch.bfloat16)
+    backend = tiny_model(attn_implementation=implementation, **overrides).to(device="cuda", dtype=torch.bfloat16)
+    backend.load_state_dict(eager.state_dict())
+    ids = torch.tensor([[1, 5, 7, 3, 9, 2, 11, 4, 6, 8, 10, 12]], device="cuda")
+    mask = torch.ones_like(ids)
+    with torch.inference_mode():
+        expected = eager(ids, attention_mask=mask, use_cache=False).logits
+        actual = backend(ids, attention_mask=mask, use_cache=False).logits
+        expected_generation = eager.generate(
+            ids, attention_mask=mask, do_sample=False, max_new_tokens=4
+        )
+        actual_generation = backend.generate(
+            ids, attention_mask=mask, do_sample=False, max_new_tokens=4
+        )
+    assert actual.isfinite().all()
+    assert torch.equal(actual.argmax(-1), expected.argmax(-1))
+    assert torch.equal(actual_generation, expected_generation)
+    torch.testing.assert_close(actual, expected, atol=0.1, rtol=0.1)
+
+
+def test_explicit_cache_is_consumed_when_cache_output_is_disabled():
+    model = tiny_model()
+    with torch.no_grad():
+        full = model(INPUT, use_cache=False).logits
+        cache = model(INPUT[:, :-1], use_cache=True).cache
+        continuation = model(INPUT[:, -1:], cache=cache, use_cache=False)
+    assert continuation.cache is None
+    assert cache.get_seq_length() == INPUT.size(1)
+    assert_close(continuation.logits, full[:, -1:], FORWARD_TOL)
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+def test_precomputed_attention_mask_keeps_broadcast_queries_and_key_prefix(backend):
+    model = tiny_model(attn_implementation=backend)
+    # All queries may attend only to key zero. The last columns are placeholders
+    # for future keys outside the current model input.
+    visible = torch.zeros(1, 1, 1, INPUT.size(1) + 3, dtype=torch.bool)
+    visible[..., 0] = True
+    explicit = visible[..., :INPUT.size(1)].expand(-1, -1, INPUT.size(1), -1)
+    with torch.no_grad():
+        actual = model(INPUT, attention_mask=visible, use_cache=False).logits
+        expected = model(INPUT, attention_mask=explicit, use_cache=False).logits
+    assert_close(actual, expected, FORWARD_TOL)
+
+
+def test_partial_mask_mapping_requires_every_attention_pattern():
+    model = tiny_model()
+    mask = torch.ones(1, 1, INPUT.size(1), INPUT.size(1), dtype=torch.bool).tril()
+    cache = DynamicCache(config=model.config)
+    with pytest.raises(KeyError, match="full_attention"):
+        model(INPUT, attention_mask={"sliding_attention": mask}, cache=cache, use_cache=True)
+    assert cache.get_seq_length() == 0
+
+
+def test_direct_loader_preserves_existing_padded_lm_head(work_dir):
+    config = tiny_config(hidden_size=32)
+    model = Plamo3ForCausalLM(config)
+    head_weight = torch.arange(48 * config.hidden_size, dtype=torch.float32).reshape(48, -1) / 1000
+    checkpoint = {**model.state_dict(), "lm_head.weight": head_weight}
+    config.save_pretrained(work_dir)
+    save_file(checkpoint, work_dir / "model.safetensors")
+
+    restored = Plamo3ForCausalLM.from_pretrained(work_dir, dtype=torch.float32)
+    torch.testing.assert_close(restored.lm_head.weight, head_weight)
+    assert restored(INPUT).logits.shape[-1] == 37
+
+
+@pytest.mark.parametrize("backend", ["eager", "sdpa"])
+def test_precomputed_mask_uses_absolute_rows_with_sliding_cache(backend):
+    model = tiny_model(attn_implementation=backend)
+    positions = torch.arange(INPUT.size(1) + 2)
+    distance = positions[:, None] - positions[None, :]
+    masks = {
+        "sliding_attention": ((distance >= 0) & (distance < 4))[None, None],
+        "full_attention": (distance >= 0)[None, None],
+    }
+    with torch.no_grad():
+        full = model(INPUT, use_cache=False).logits
+        cache = model(INPUT[:, :5], use_cache=True).cache
+        result = model(INPUT[:, 5:], attention_mask=masks, cache=cache, use_cache=True)
+    assert_close(result.logits, full[:, 5:], FORWARD_TOL)
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="Two accelerators required for split placement")
+def test_cached_forward_with_split_layer_placement(work_dir):
+    from gptqmodel.weight_loader import Placement
+
+    source, _ = _fixture_source(work_dir)
+    expected = load_file(FIXTURE / "1-expected.safetensors")["logits"]
+    model = GPTQModel.load(
+        str(source),
+        placement=Placement({"": "accel:0", "model.layers.[1:]": "accel:1"}),
+        dtype=torch.float32,
+        attn_implementation="eager",
+    ).model
+    assert model.model.rotary_emb.full_attention_inv_freq.device == torch.device("cuda:0")
+    assert model.model.layers[1].self_attn.fused_qkv.weight.device == torch.device("cuda:1")
+    with torch.inference_mode():
+        actual = model(INPUT, use_cache=False).logits
+        prefix = model(INPUT[:, :5], use_cache=True)
+        suffix = model(INPUT[:, 5:], cache=prefix.cache, use_cache=True)
+    assert_close(actual.cpu(), expected, FORWARD_TOL)
+    assert_close(torch.cat((prefix.logits.cpu(), suffix.logits.cpu()), dim=1), expected, FORWARD_TOL)

@@ -534,6 +534,34 @@ from that configuration, so the pre-quantization shell, checkpoint and
 calibration agree. Standalone MPT retains its existing fourfold admission
 requirement.
 
+## PLaMo 3 rotary placement
+
+GPT-QModel provides Apache-2.0 compatibility code for PLaMo 3.
+PFN's model code, tokenizer and weights have separate terms under the
+[PLaMo Community License Agreement](https://plamo.preferredai.jp/info/plamo-community-license-en).
+See the [port notice](../gptqmodel/models/ports/plamo3/NOTICE) for the
+reference revisions and the provenance of the test outputs.
+
+`Plamo3Model.forward` prepares a rotary table for each active attention
+pattern. A cached forward uses the visible key length from
+`cache.get_mask_sizes`. A sliding layer sees the retained window and the
+current chunk. Each layer receives its mask and rotary table through the
+same placement and replay hooks as its activations. A supplied cache is
+consumed even when the caller requests outputs without a cache.
+
+| Step | Before | After |
+| --- | --- | --- |
+| Cached prefill and continuation | Attention could recompute the phase from backbone buffers on a separate device | The backbone builds each table before the decoder layers run |
+| Uncached calibration replay | Layers consume captured tables when available | Layers receive the same rotary input as a regular forward |
+
+```mermaid
+flowchart LR
+    F["Plamo3Model.forward"] --> G["Read the visible key length per pattern"]
+    G --> R["Build masks and local rotary tables"]
+    R --> D["Place decoder inputs"]
+    D --> A["Plamo3Attention updates the cache and rotates Q and K"]
+```
+
 ## MiniCPM-SALA attention masks
 
 MiniCPM-SALA accepts a two-dimensional visibility mask for hybrid decoders.

@@ -234,3 +234,53 @@ def test_added_special_tokens_chat_template_and_subfolder(work_dir):
     config_path.write_text(json.dumps(config))
     (root / "nested" / "chat_template.jinja").unlink()
     assert Plamo3Tokenizer.from_pretrained(root, subfolder="nested").chat_template == "{{ legacy }}"
+
+
+def test_special_tokens_mask_tracks_inserted_tokens():
+    _, tokenizer = _load_fixture()
+    tokenizer.add_eos_token = True
+    for text, ids, expected_mask in (
+        ("hello", [1, 273, 1], [1, 0, 1]),
+        ("<|plamo:bos|>hello", [1, 273, 1], [0, 0, 1]),
+        ("<|plamo:bos|>hello<|plamo:bos|>", [1, 273, 1], [0, 0, 0]),
+    ):
+        result = tokenizer(text, return_special_tokens_mask=True)
+        assert result["input_ids"] == ids
+        assert result["special_tokens_mask"] == expected_mask
+
+    result = tokenizer("hello", "world", return_special_tokens_mask=True, return_token_type_ids=True)
+    assert result["input_ids"] == [1, 273, 274, 1]
+    assert result["special_tokens_mask"] == [1, 0, 0, 1]
+    assert result["token_type_ids"] == [0, 0, 1, 1]
+
+
+def test_named_chat_templates_round_trip(work_dir):
+    _, tokenizer = _load_fixture()
+    tokenizer.chat_template = {"default": "{{ messages }}", "translation": "{{ messages[0].content }}"}
+    tokenizer.save_pretrained(work_dir)
+    restored = Plamo3Tokenizer.from_pretrained(work_dir)
+    assert restored.chat_template == tokenizer.chat_template
+
+
+def test_hub_tokenizer_uses_the_requested_snapshot(work_dir, monkeypatch):
+    from gptqmodel_torch.tokenization import plamo3
+
+    _, tokenizer = _load_fixture()
+    tokenizer.save_pretrained(work_dir / "assets")
+    requested = {}
+
+    def resolve(repo_id, **kwargs):
+        requested.update(repo_id=repo_id, **kwargs)
+        return str(work_dir)
+
+    monkeypatch.setattr(plamo3, "snapshot_download", resolve)
+    loaded = Plamo3Tokenizer.from_pretrained(
+        "example/translate", subfolder="assets", revision="test-rev", local_files_only=True,
+        add_bos_token=False,
+    )
+    assert requested["repo_id"] == "example/translate"
+    assert requested["revision"] == "test-rev"
+    assert requested["local_files_only"] is True
+    assert "assets/tokenizer.jsonl" in requested["allow_patterns"]
+    assert all(pattern.startswith("assets/") for pattern in requested["allow_patterns"])
+    assert loaded("hello")["input_ids"] == [273]
