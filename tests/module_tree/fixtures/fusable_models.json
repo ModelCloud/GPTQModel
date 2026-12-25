@@ -5662,6 +5662,10 @@
       "definition": "SarvamMoEQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "sdar": {
+      "definition": "SDARQModel",
+      "reason": "Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified."
+    },
     "trocr": {
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."

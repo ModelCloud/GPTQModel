@@ -638,6 +638,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.rwkv.RwkvConfig": [
         "rwkv"
     ],
+    "gptqmodel.models.ports.sdar.SDARConfig": [
+        "sdar"
+    ],
     "gptqmodel.models.ports.sensenova_loop.SenseNovaLoopConfig": [
         "sensenova_loop"
     ],

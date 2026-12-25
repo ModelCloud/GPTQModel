@@ -198,6 +198,7 @@ from .definitions.lfm3_vl import LFM3VLQModel  # noqa: E402
 from .definitions.llada2 import LLaDA2MoeQModel
 from .definitions.dory import DoryQModel  # noqa: E402
 from .definitions.ergo import ErgoQModel  # noqa: E402
+from .definitions.sdar import SDARQModel  # noqa: E402
 from .definitions.granite_docling import GraniteDoclingQModel  # noqa: E402
 from .definitions.hy_v4_vl import HYV4VLQModel  # noqa: E402
 from .definitions.inkling2 import Inkling2QModel  # noqa: E402
@@ -550,6 +551,7 @@ MODEL_MAP = {
     "kolibri1_1": Kolibri1_1QModel,
     "dory": DoryQModel,
     "ergo": ErgoQModel,
+    "sdar": SDARQModel,
     "hy_v4_vl": HYV4VLQModel,
     "llama": LlamaQModel,
     "smollm3": LlamaQModel,  # llama-compatible quantization module tree

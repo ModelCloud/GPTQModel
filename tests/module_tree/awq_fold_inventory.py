@@ -319,6 +319,11 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     },
     "paddleocr_vl": {"default": {"fixture": "fixtures/cleanroom/paddleocr_vl/config.json"}},
     "qwen3_omni_moe": {"no_audio": {"overrides": {"enable_audio_output": False}}},
+    "sdar": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48,
+        "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+        "head_dim": 8, "max_position_embeddings": 32, "pad_token_id": 0,
+    }}},
     "qwen4_exp_text": {"parity": _released("native_parity/qwen4_exp.json", "config")},
     # tests/test_qwen4_exp_support.py builds the outer model from this tiny config.
     "qwen4_exp": {"tiny": {"overrides": {

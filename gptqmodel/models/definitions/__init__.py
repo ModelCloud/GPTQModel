@@ -186,3 +186,4 @@ from .lara_mini import LaraMiniQModel
 from .llava_onevision1_5 import LlavaOnevision15QModel
 from .minicpm5_moe import MiniCPM5MoeQModel
 from .omniasr import OmniASRQModel
+from .sdar import SDARQModel

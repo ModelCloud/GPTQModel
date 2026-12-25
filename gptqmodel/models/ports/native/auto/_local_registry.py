@@ -55,6 +55,7 @@ _FAMILIES = {
     "qwen4_moe": "qwen4_moe.Qwen4Moe",
     "qwen4_moe_text": "qwen4_moe.Qwen4MoeText",
     "qwen4_moe_vision": "qwen4_moe.Qwen4MoeVision",
+    "sdar": "sdar.SDAR",
     "wavtokenizer": "wavtokenizer.WavTokenizer",
     "wavtokenizer_encoder": "wavtokenizer.WavTokenizerEncoder",
 }
@@ -244,7 +245,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "roberta": "bert_decoders.modeling.RobertaForCausalLM",
     "bert-generation": "bert_decoders.modeling.BertGenerationDecoder",
     "bert": "bert_decoders.modeling.BertLMHeadModel",
-    **{key: _FAMILIES[key] + "ForCausalLM" for key in ("dory", "ergo", "kolibri1_1", "lara_mini", "minicpm5_moe")},
+    **{key: _FAMILIES[key] + "ForCausalLM" for key in ("dory", "ergo", "kolibri1_1", "lara_mini", "minicpm5_moe", "sdar")},
     "qwen4": "qwen4.Qwen4ForCausalLM",
     "qwen4_text": "qwen4.Qwen4ForCausalLM",
     "qwen4_moe": "qwen4_moe.Qwen4MoeForCausalLM",
@@ -312,6 +313,7 @@ TOKENIZER = vendored.TOKENIZER | _entries({
     "ergo": "ergo.ErgoTokenizer",
     "phi3small": "phi3small.Phi3SmallTokenizer",
     "plamo3": "plamo3.Plamo3Tokenizer",
+    "sdar": "qwen.tokenization_qwen2.Qwen2Tokenizer",
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "aria": "aria.processing.AriaImageProcessor",
