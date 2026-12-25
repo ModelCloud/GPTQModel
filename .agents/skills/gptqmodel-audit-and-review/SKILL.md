@@ -128,10 +128,14 @@ and link any corresponding repository issues.
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before
   proposing a fix. A bad output can originate in an earlier stage.
-- For changes to packed checkpoint validation, check which concrete loader the
-  tests instantiate, where corrupt state enters, and how much weight data a
-  valid load expands. Use the [packed checkpoint regression guidance](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation)
-  to select an independent control for each affected path.
+- For [packed checkpoint validation](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation),
+  trace incoming fields through each concrete loader and check peak decode
+  storage. Can the test distinguish two legal code streams at the same scale
+  when only one overflows? Check the first failing intermediate and its dtype.
+- For [meta construction](../gptqmodel-regression-test-design/SKILL.md#cold-kernel-discovery-and-meta-templates),
+  check which import first populates the registry and inspect the persistent
+  tensors before any device move. A successful selection can still leave
+  the restored template holding real CPU storage.
 - For [re-saves](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint),
   verify which instance produced the second export and whether a changed
   layout field reaches validation on the same-format path.

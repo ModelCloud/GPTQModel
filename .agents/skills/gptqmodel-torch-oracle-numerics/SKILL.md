@@ -149,6 +149,17 @@ The weight fits, but the first product overflows FP32 before cancellation.
 Include a unit-scale channel in the same output tile. Compare both channels
 exactly after rounding the FP64 result once to BF16.
 
+## Loaded weight range
+
+For a format requiring finite FP32 decode, evaluate selected codes in the
+decoder's operation order. Track the range at each FP32 step alongside
+the wide reference. In [FITQ](../../../tests/test_qlinear_decode_finite_validation_10630.py),
+choose a finite unit that overflows the centered code product before a
+zero or tiny row scale is applied. Multiplying the scales together first
+can hide that overflow. Conversely, a large unused CPTC table entry can
+exceed the bound without affecting any selected value. Check that the
+loaded layer still returns the expected finite output in that case.
+
 ## Mixed scale and activation precision
 
 A decoder must not narrow stored scales into the activation dtype unless every
