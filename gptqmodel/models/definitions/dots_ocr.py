@@ -5,7 +5,7 @@
 from ...utils.model import MODALITY, get_module
 from ..base import BaseQModel
 from ..local import LocalModelLoader
-from ..ports.dots_ocr.checkpoint import checkpoint_key_for_load, checkpoint_key_for_save
+from ..ports.dots_ocr.checkpoint import checkpoint_key_for_load
 
 
 class DotsOCRQModel(BaseQModel):
@@ -18,12 +18,11 @@ class DotsOCRQModel(BaseQModel):
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key_for_load)
     checkpoint_key_for_lazy_load = checkpoint_key_for_load
-    checkpoint_key_for_save = staticmethod(checkpoint_key_for_save)
 
     fusable = None
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
     require_trust_remote_code = False
-    require_load_processor = False
+    require_load_processor = True
     conversation_calibration = False
     support_batch_quantize = False
 
@@ -61,6 +60,11 @@ class DotsOCRQModel(BaseQModel):
             if get_module(model, name) is not None:
                 modules.append(name)
         return modules
+
+    def _resolve_processor(self, model_local_path):
+        if model_local_path is None or not self._checkpoint_declares_processor(model_local_path):
+            return None
+        return super()._resolve_processor(model_local_path)
 
     def awq_fold_declarations(self, layer):
         del layer

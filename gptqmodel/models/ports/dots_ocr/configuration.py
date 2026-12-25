@@ -32,10 +32,9 @@ class DotsVisionConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        if self._attn_implementation is None:
-            # The released checkpoint requests Flash Attention 2 for the vision
-            # tower. CPU parity tests override this with eager attention.
-            self._attn_implementation = "flash_attention_2"
+        if self._attn_implementation in (None, "flash_attention_2"):
+            # Use the package's portable attention backend for the released vision config.
+            self._attn_implementation = "sdpa"
         self.validate_architecture()
 
     def validate_architecture(self):
@@ -130,6 +129,8 @@ class DotsOCRConfig(ModelingConfig):
             if any(layer_type != "full_attention" for layer_type in self.layer_types):
                 raise ValueError("dots_ocr supports full_attention decoder layers only")
 
+        if self.attention_heads <= 0 or self.layers_hidden <= 0:
+            raise ValueError("dots_ocr head and layer counts must be positive")
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.attention_heads
         if self.head_dim is None:
@@ -138,7 +139,7 @@ class DotsOCRConfig(ModelingConfig):
             self.head_dim = self.hidden_size // self.attention_heads
         if self.head_dim % 2:
             raise ValueError("dots_ocr head_dim must be even for split-half RoPE")
-        if self.attention_heads <= 0 or self.layers_hidden <= 0 or self.head_dim <= 0:
+        if self.head_dim <= 0:
             raise ValueError("dots_ocr attention geometry must be positive")
         if self.head_dim * self.attention_heads != self.hidden_size:
             raise ValueError("dots_ocr query width must equal hidden_size")
@@ -150,11 +151,10 @@ class DotsOCRConfig(ModelingConfig):
         super().__post_init__(**kwargs)
 
         # A parent config without an explicit backend propagates ``None`` into
-        # sub-configs. Preserve the released vision-tower preference unless the
-        # caller selected one.
+        # sub-configs. Preserve the declared vision backend when supplied.
         if self.vision_config._attn_implementation is None:
             self.vision_config._attn_implementation = (
-                declared_vision_attn or "flash_attention_2"
+                "sdpa" if declared_vision_attn in (None, "flash_attention_2") else declared_vision_attn
             )
 
         if self.layer_types is None:

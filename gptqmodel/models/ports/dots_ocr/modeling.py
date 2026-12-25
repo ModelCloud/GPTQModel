@@ -4,10 +4,14 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
+from itertools import accumulate
+
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.nn import init as nn_init
+
+from gptqmodel_torch.attention import eager_attention
 
 from ..native.auto import NativePreTrainedModel
 from ..native.qwen2.modeling_qwen2 import (
@@ -18,13 +22,18 @@ from ..native.qwen2.modeling_qwen2 import (
 )
 from ..rotary import VisionRotaryEmbedding
 from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
     CausalLMOutputWithPast,
     GenerationMixin,
+    GradientCheckpointingLayer,
     can_return_tuple,
     deprecate_kwarg,
     get_vision_position_ids,
     slice_logits_to_keep,
+)
+from ..runtime import (
+    initialization as init,
 )
 from .configuration import DotsOCRConfig, DotsVisionConfig
 
@@ -59,8 +68,9 @@ class DotsVisionAttention(nn.Module):
     def __init__(self, config: DotsVisionConfig):
         super().__init__()
         self.config = config
-        self.num_heads = config.attention_heads
-        self.head_dim = config.embed_dim // self.num_heads
+        self.attention_heads = config.attention_heads
+        self.head_dim = config.embed_dim // self.attention_heads
+        self.is_causal = False
         self.scaling = self.head_dim**-0.5
         self.fused_qkv = nn.Linear(
             config.embed_dim, config.embed_dim * 3, bias=config.use_bias
@@ -76,7 +86,7 @@ class DotsVisionAttention(nn.Module):
     ) -> torch.Tensor:
         total = hidden_states.shape[0]
         qkv = self.fused_qkv(hidden_states).reshape(
-            total, 3, self.num_heads, self.head_dim
+            total, 3, self.attention_heads, self.head_dim
         )
         q, k, v = qkv.unbind(dim=1)
         cos = cos.float().unsqueeze(-2)
@@ -84,17 +94,18 @@ class DotsVisionAttention(nn.Module):
         q = (q.float() * cos + rotate_half(q.float()) * sin).to(v.dtype)
         k = (k.float() * cos + rotate_half(k.float()) * sin).to(v.dtype)
 
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention)
         contexts = []
-        offset = 0
-        for length in lengths:
-            q_part = q[offset : offset + length].transpose(0, 1)
-            k_part = k[offset : offset + length].transpose(0, 1)
-            v_part = v[offset : offset + length].transpose(0, 1)
-            scores = torch.matmul(q_part, k_part.transpose(-1, -2)) * self.scaling
-            probs = torch.softmax(scores.float(), dim=-1).to(dtype=v_part.dtype)
-            context = torch.matmul(probs, v_part).transpose(0, 1)
-            contexts.append(context)
-            offset += length
+        for q_image, k_image, v_image in zip(q.split(lengths), k.split(lengths), v.split(lengths), strict=True):
+            context, _ = attend(
+                self,
+                q_image.transpose(0, 1).unsqueeze(0),
+                k_image.transpose(0, 1).unsqueeze(0),
+                v_image.transpose(0, 1).unsqueeze(0),
+                attention_mask=None,
+                scaling=self.scaling,
+            )
+            contexts.append(context.squeeze(0))
         context = torch.cat(contexts, dim=0).reshape(total, -1)
         return self.out(context)
 
@@ -110,7 +121,7 @@ class DotsVisionMLP(nn.Module):
         return self.down(F.silu(self.gate(hidden_states)) * self.up(hidden_states))
 
 
-class DotsVisionBlock(nn.Module):
+class DotsVisionBlock(GradientCheckpointingLayer):
     def __init__(self, config: DotsVisionConfig):
         super().__init__()
         self.input_layernorm = Qwen2RMSNorm(config.embed_dim, config.rms_norm_eps)
@@ -135,9 +146,6 @@ class DotsVisionMerger(nn.Module):
             nn.GELU(approximate="none"),
             nn.Linear(merged_width, config.hidden_size, bias=True),
         )
-        self.mlp[0]._dots_init_std = config.init_merger_std
-        self.mlp[2]._dots_init_std = config.init_merger_std
-        self.merge_area = config.spatial_merge_size**2
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         normalized = self.ln_q(hidden_states)
@@ -149,7 +157,7 @@ class DotsVisionTower(NativePreTrainedModel):
     config_class = DotsVisionConfig
     base_model_prefix = "vision_tower"
     _supports_sdpa = True
-    _supports_flash_attn = True
+    _supports_flash_attn = False
     _supports_flex_attn = False
     _supports_attention_backend = True
     _no_split_modules = ["DotsVisionBlock"]
@@ -170,19 +178,17 @@ class DotsVisionTower(NativePreTrainedModel):
         self.post_init()
 
     def _init_weights(self, module):
-        if isinstance(module, nn.Conv2d):
-            nn_init.normal_(module.weight, mean=0.0, std=self.config.initializer_range)
+        if isinstance(module, (nn.Conv2d, nn.Linear)):
+            std = self.config.initializer_range
+            if module is self.merger.mlp[0] or module is self.merger.mlp[2]:
+                std = self.config.init_merger_std
+            init.normal_(module.weight, mean=0.0, std=std)
             if module.bias is not None:
-                nn_init.zeros_(module.bias)
-        elif isinstance(module, nn.Linear):
-            std = getattr(module, "_dots_init_std", self.config.initializer_range)
-            nn_init.normal_(module.weight, mean=0.0, std=std)
-            if module.bias is not None:
-                nn_init.zeros_(module.bias)
+                init.zeros_(module.bias)
         elif isinstance(module, (nn.LayerNorm, Qwen2RMSNorm)):
-            nn_init.ones_(module.weight)
-            if getattr(module, "bias", None) is not None:
-                nn_init.zeros_(module.bias)
+            init.ones_(module.weight)
+            if isinstance(module, nn.LayerNorm):
+                init.zeros_(module.bias)
 
     def get_dtype(self):
         return self.patch_embedding.proj.weight.dtype
@@ -191,16 +197,15 @@ class DotsVisionTower(NativePreTrainedModel):
         return self.patch_embedding.proj.weight.device
 
     def _validate_and_reshape(self, pixel_values, grid_thw):
-        if not torch.is_tensor(pixel_values):
-            pixel_values = torch.as_tensor(pixel_values)
-        if not torch.is_tensor(grid_thw):
-            grid_thw = torch.tensor(grid_thw, dtype=torch.long, device=pixel_values.device)
-        else:
-            grid_thw = grid_thw.to(device=pixel_values.device)
+        if grid_thw is None:
+            raise ValueError("image_grid_thw is required when pixel_values are provided")
+        pixel_values = torch.as_tensor(pixel_values)
+        grid_thw = torch.as_tensor(grid_thw, device=pixel_values.device)
         if grid_thw.ndim != 2 or grid_thw.shape[-1] != 3 or grid_thw.shape[0] == 0:
             raise ValueError("image_grid_thw must be a nonempty [images, 3] tensor")
-        if grid_thw.is_floating_point() or grid_thw.is_complex():
+        if grid_thw.dtype == torch.bool or grid_thw.is_floating_point() or grid_thw.is_complex():
             raise ValueError("image_grid_thw must contain integers")
+        grid_thw = grid_thw.to(dtype=torch.long)
         if bool((grid_thw <= 0).any()):
             raise ValueError("image_grid_thw entries must be positive")
         if bool((grid_thw[:, 0] != 1).any()):
@@ -272,7 +277,9 @@ class DotsOCRTextModel(Qwen2Model):
 class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
     config_class = DotsOCRConfig
     base_model_prefix = "model"
-    _tied_weights_keys = {}
+    _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
+    _supports_flash_attn = False
+    _supports_flex_attn = False
     _no_split_modules = ["Qwen2DecoderLayer", "DotsVisionBlock"]
     _can_record_outputs = {}
 
@@ -300,6 +307,45 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
 
     def set_output_embeddings(self, new_embeddings):
         self.lm_head = new_embeddings
+
+    def save_pretrained(self, *args, **kwargs):
+        kwargs.setdefault("save_original_format", False)
+        return super().save_pretrained(*args, **kwargs)
+
+    def _expand_inputs_for_generation(self, expand_size=1, is_encoder_decoder=False, input_ids=None, **kwargs):
+        if expand_size == 1 or kwargs.get("pixel_values") is None:
+            return super()._expand_inputs_for_generation(expand_size, is_encoder_decoder, input_ids, **kwargs)
+
+        pixel_values = kwargs.pop("pixel_values")
+        grid = kwargs.pop("image_grid_thw", None)
+        if kwargs.get("inputs_embeds") is not None:
+            return super()._expand_inputs_for_generation(expand_size, is_encoder_decoder, input_ids, **kwargs)
+        if input_ids is None or grid is None:
+            raise ValueError("Image generation requires input_ids and image_grid_thw")
+        pixel_values, grid = self.vision_tower._validate_and_reshape(pixel_values, grid)
+        patch_offsets = list(accumulate(grid.prod(dim=-1).tolist(), initial=0))
+        merge_area = self.config.vision_config.spatial_merge_size**2
+        slots_per_row = input_ids.eq(self.config.image_token_id).sum(dim=-1).tolist()
+
+        # The processor packs whole images in text-row order. Repeat each row's
+        # image group in the same order as the text rows are expanded.
+        patch_start = image_start = 0
+        expanded_pixels, expanded_grids = [], []
+        for slot_count in slots_per_row:
+            patch_end = min(patch_start + slot_count * merge_area, patch_offsets[-1])
+            image_end = bisect_left(patch_offsets, patch_end, lo=image_start)
+            if patch_offsets[image_end] != patch_end:
+                raise ValueError("Each image must fit within its input row's image placeholders")
+            expanded_pixels.extend([pixel_values[patch_start:patch_end]] * expand_size)
+            expanded_grids.extend([grid[image_start:image_end]] * expand_size)
+            patch_start, image_start = patch_end, image_end
+        if patch_start != patch_offsets[-1]:
+            raise ValueError("Image feature count exceeds image placeholder count")
+
+        input_ids, kwargs = super()._expand_inputs_for_generation(expand_size, is_encoder_decoder, input_ids, **kwargs)
+        kwargs["pixel_values"] = torch.cat(expanded_pixels)
+        kwargs["image_grid_thw"] = torch.cat(expanded_grids)
+        return input_ids, kwargs
 
     def get_image_features(self, pixel_values, image_grid_thw=None, **kwargs):
         pixels, grid = self.vision_tower._validate_and_reshape(
@@ -334,12 +380,7 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
             raise ValueError("image_grid_thw is required when pixel_values are provided")
         if input_ids.numel() == 0:
             raise ValueError("empty input batch cannot accept image features")
-        if not torch.is_tensor(pixel_values):
-            pixel_values = torch.as_tensor(pixel_values)
-        pixel_values, grid = self.vision_tower._validate_and_reshape(
-            pixel_values, image_grid_thw
-        )
-        features = self.vision_tower(pixel_values=pixel_values, image_grid_thw=grid).pooler_output
+        features = self.vision_tower(pixel_values=pixel_values, image_grid_thw=image_grid_thw).pooler_output
         features = features.to(device=embeds.device, dtype=embeds.dtype)
         mask = input_ids.eq(self.config.image_token_id)
         slot_count = int(mask.sum().item())

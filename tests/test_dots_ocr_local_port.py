@@ -33,8 +33,9 @@ from gptqmodel.models.ports.dots_ocr import (
     DotsVisionConfig,
     DotsVLProcessor,
 )
-from gptqmodel.models.ports.dots_ocr.checkpoint import checkpoint_key_for_save
 from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.quantization.config import FORMAT, AWQConfig
+from gptqmodel.utils.safe import safetensors_save_file
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "cleanroom" / "dots_ocr"
@@ -63,7 +64,7 @@ def _close(actual, expected, *, kind: str):
     torch.testing.assert_close(actual, expected, atol=tol, rtol=tol)
 
 
-def _load_fixture_model():
+def _load_fixture_model(attn_implementation="eager"):
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     staged = Path(tempfile.mkdtemp(prefix="dots-ocr-model-", dir=ARTIFACTS))
     try:
@@ -71,7 +72,7 @@ def _load_fixture_model():
         shutil.copy2(FIXTURES / "weights.safetensors", staged / "model.safetensors")
         model, info = DotsOCRQModel.loader.from_pretrained(
             staged,
-            attn_implementation="eager",
+            attn_implementation=attn_implementation,
             dtype=torch.float32,
             output_loading_info=True,
         )
@@ -174,7 +175,7 @@ def test_released_defaults_and_tiny_config():
     assert vision.use_bias is False
     assert vision.is_causal is False
     assert vision.init_merger_std == 0.02
-    assert vision._attn_implementation == "flash_attention_2"
+    assert vision._attn_implementation == "sdpa"
 
     tiny = DotsOCRConfig.from_pretrained(FIXTURES)
     assert tiny.vocab == 64
@@ -185,6 +186,37 @@ def test_released_defaults_and_tiny_config():
     assert tiny.vision_config._attn_implementation == "eager"
 
 
+def _released_inventory_key(name):
+    if name.startswith("model.token_embedding."):
+        return name.replace("model.token_embedding.", "model.embed_tokens.", 1)
+    if name.startswith("vision_tower.patch_embedding."):
+        return name.replace("vision_tower.patch_embedding.", "vision_tower.patch_embed.patchifier.", 1)
+    if name.startswith("vision_tower.final_layernorm."):
+        return name.replace("vision_tower.final_layernorm.", "vision_tower.post_trunk_norm.", 1)
+    if name.startswith("vision_tower.layers."):
+        _, _, index, tail = name.split(".", 3)
+        prefixes = {
+            "self_attn.fused_qkv.": "attn.qkv.",
+            "self_attn.out.": "attn.proj.",
+            "input_layernorm.": "norm1.",
+            "post_attention_layernorm.": "norm2.",
+            "mlp.gate.": "mlp.fc1.",
+            "mlp.up.": "mlp.fc3.",
+            "mlp.down.": "mlp.fc2.",
+        }
+        for canonical, released in prefixes.items():
+            if tail.startswith(canonical):
+                return f"vision_tower.blocks.{index}.{released}{tail[len(canonical):]}"
+    if name.startswith("model.layers."):
+        container, projection = name.split(".")[3:5]
+        if container == "self_attn" and projection in ("q", "k", "v", "out"):
+            release_leaf = "o" if projection == "out" else projection
+            return name.replace(f".self_attn.{projection}.", f".self_attn.{release_leaf}_proj.", 1)
+        if container == "mlp":
+            return name.replace(f".mlp.{projection}.", f".mlp.{projection}_proj.", 1)
+    return name
+
+
 def test_released_checkpoint_inventory_matches_spec_digest():
     config = DotsOCRConfig()
     with torch.device("meta"):
@@ -192,7 +224,7 @@ def test_released_checkpoint_inventory_matches_spec_digest():
     rows = []
     byte_count = 0
     for name, tensor in model.state_dict().items():
-        released = checkpoint_key_for_save(name)
+        released = _released_inventory_key(name)
         dimensions = "[" + ", ".join(str(dim) for dim in tensor.shape) + "]"
         rows.append(f"{released}{dimensions}\n")
         byte_count += tensor.numel() * 2
@@ -207,6 +239,7 @@ def test_released_checkpoint_inventory_matches_spec_digest():
 
 @pytest.mark.parametrize("invalid", [
     {"use_sliding_window": True},
+    {"num_attention_heads": 0},
     {"layer_types": ["sliding_attention"]},
     {"rope_scaling": {"rope_type": "yarn", "factor": 2.0}},
     {"vision_config": {"spatial_merge_size": 3}},
@@ -263,15 +296,16 @@ def test_fixture_text_embeddings_forward_cache_decode_and_offsets():
     assert loss is not None and torch.isfinite(loss).all()
 
 
+@pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])
 @torch.no_grad()
-def test_fixture_image_embeddings_vision_forward_cache_and_decode():
+def test_fixture_image_embeddings_vision_forward_cache_and_decode(attn_implementation):
     inputs = _tensors("inputs")
     expected = _tensors("expected")
     ids = inputs["image.input_ids"]
     grid = inputs["image.image_grid_thw"]
     pixels = inputs["image.pixel_values"]
     mask = torch.ones_like(ids)
-    model = _load_fixture_model()
+    model = _load_fixture_model(attn_implementation)
 
     tower = model.vision_tower(pixels, grid)
     _close(tower.pooler_output, expected["vision"], kind="vision")
@@ -331,6 +365,38 @@ def test_fixture_greedy_generation_cached_and_uncached():
     for cached, name in ((True, "image.generateTrue"), (False, "image.generateFalse")):
         generated = model.generate(**image_args, use_cache=cached, **kwargs)
         assert torch.equal(generated, expected[name])
+
+
+@pytest.mark.parametrize("use_cache", [True, False])
+@torch.no_grad()
+def test_beam_generation_preserves_each_samples_packed_images(use_cache):
+    model = _load_fixture_model()
+    inputs = _tensors("inputs")
+    pixels = torch.cat([inputs["image.pixel_values"], inputs["image.pixel_values"][:4].flip(0)])
+    # Two different images in the first row, a third image in the last row,
+    # and a text-only row between them.
+    grid = torch.tensor([[1, 2, 2], [1, 2, 4], [1, 2, 2]])
+    ids = torch.tensor([[1, 62, 2, 62, 62, 3], [1, 4, 5, 6, 7, 3], [1, 62, 8, 9, 10, 3]])
+    generation = {
+        **_greedy_kwargs(),
+        "num_beams": 2,
+        "use_cache": use_cache,
+        "return_dict_in_generate": True,
+        "output_logits": True,
+    }
+    batched = model.generate(
+        ids, pixel_values=pixels[:16], image_grid_thw=grid, **generation
+    )
+    row_inputs = [
+        {"pixel_values": pixels[:12], "image_grid_thw": grid[:2]},
+        {},
+        {"pixel_values": pixels[12:16], "image_grid_thw": grid[2:]},
+    ]
+    for row, image_args in enumerate(row_inputs):
+        single = model.generate(ids[row : row + 1], **image_args, **generation)
+        assert torch.equal(batched.sequences[row : row + 1], single.sequences)
+        for actual, expected in zip(batched.logits, single.logits, strict=True):
+            _close(actual[row * 2 : row * 2 + 2], expected, kind="logits")
 
 
 @torch.no_grad()
@@ -415,8 +481,8 @@ def test_checkpoint_keys_round_trip_and_sentinel_values():
         saved = path / "saved"
         model.save_pretrained(saved)
         saved_weights = load_file(str(saved / "model.safetensors"))
-        assert set(saved_weights) == set(source)
-        for key, value in source.items():
+        assert set(saved_weights) == set(state)
+        for key, value in state.items():
             assert torch.equal(saved_weights[key], value), key
         reloaded, info = DotsOCRQModel.loader.from_pretrained(
             saved, attn_implementation="eager", dtype=torch.float32, output_loading_info=True
@@ -427,8 +493,41 @@ def test_checkpoint_keys_round_trip_and_sentinel_values():
             assert torch.equal(reloaded.state_dict()[key], state[key]), key
 
 
+def test_partial_vision_checkpoint_preserves_loaded_conv_weight():
+    source = _tensors("weights")
+    released_weight = "vision_tower.patch_embed.patchifier.proj.weight"
+    released_bias = "vision_tower.patch_embed.patchifier.proj.bias"
+    source[released_weight].fill_(0.125)
+    del source[released_bias]
+    with _artifact_dir("dots-ocr-partial") as path:
+        shutil.copy2(FIXTURES / "config.json", path / "config.json")
+        safetensors_save_file(source, str(path / "model.safetensors"))
+        model, info = DotsOCRQModel.loader.from_pretrained(
+            path, attn_implementation="eager", dtype=torch.float32, output_loading_info=True
+        )
+    projection = model.vision_tower.patch_embedding.proj
+    assert info["missing_keys"] == {"vision_tower.patch_embedding.proj.bias"}
+    assert torch.equal(projection.weight, source[released_weight])
+    assert torch.count_nonzero(projection.bias) == 0
+
+
+def test_configured_tied_head_survives_canonical_save_and_reload():
+    config = DotsOCRConfig.from_pretrained(FIXTURES, tie_word_embeddings=True)
+    model = DotsOCRForCausalLM(config)
+    assert model.lm_head.weight is model.model.token_embedding.weight
+    with _artifact_dir("dots-ocr-tied") as path:
+        model.save_pretrained(path)
+        saved = load_file(str(path / "model.safetensors"))
+        assert "lm_head.weight" not in saved
+        assert torch.equal(saved["model.token_embedding.weight"], model.model.token_embedding.weight)
+        reloaded = DotsOCRQModel.loader.from_pretrained(path)
+    assert reloaded.lm_head.weight is reloaded.model.token_embedding.weight
+    assert torch.equal(reloaded.lm_head.weight, model.lm_head.weight)
+
+
+@pytest.mark.parametrize("method", ["gptq", "awq_lazy"])
 @torch.no_grad()
-def test_text_only_gptq_quantizes_decoder_projections_and_round_trips():
+def test_text_only_quantizes_decoder_projections_and_round_trips(method):
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
@@ -436,14 +535,15 @@ def test_text_only_gptq_quantizes_decoder_projections_and_round_trips():
     try:
         shutil.copy2(FIXTURES / "config.json", staged / "config.json")
         shutil.copy2(FIXTURES / "weights.safetensors", staged / "model.safetensors")
-        config = QuantizeConfig(
-            bits=4,
-            group_size=16,
-            device="cpu",
-            desc_act=False,
-            sym=True,
-            offload_to_disk=False,
-        )
+        if method == "gptq":
+            config = QuantizeConfig(
+                bits=4, group_size=16, device="cpu", desc_act=False, sym=True, offload_to_disk=False
+            )
+        else:
+            config = AWQConfig(
+                bits=4, group_size=16, format=FORMAT.GEMM, device="cpu", fallback=None,
+                offload_to_disk=True, offload_to_disk_path=str(staged / "offload"),
+            )
         wrapper = GPTQModel.load(
             str(staged),
             quantize_config=config,
@@ -452,6 +552,9 @@ def test_text_only_gptq_quantizes_decoder_projections_and_round_trips():
             attn_implementation="eager",
             tokenizer=_synthetic_tokenizer(),
         )
+        if method == "awq_lazy":
+            assert wrapper.checkpoint_source is not None
+            assert wrapper.model.vision_tower.patch_embedding.proj.weight.is_meta
         row = {
             "input_ids": torch.tensor([[1, 2, 3, 4, 5, 6, 7, 8]]),
             "attention_mask": torch.ones((1, 8), dtype=torch.long),
@@ -495,6 +598,20 @@ def test_text_only_gptq_quantizes_decoder_projections_and_round_trips():
 
         saved = staged / "quantized"
         wrapper.save_quantized(str(saved))
+        saved_keys = {
+            key
+            for shard in saved.glob("*.safetensors")
+            for key in load_file(str(shard))
+        }
+        assert {key.removesuffix(".qweight") for key in saved_keys if key.endswith(".qweight")} == expected
+        reference = _tensors("weights")["vision_tower.patch_embed.patchifier.proj.weight"].half()
+        for shard in saved.glob("*.safetensors"):
+            payload = load_file(str(shard))
+            if "vision_tower.patch_embedding.proj.weight" in payload:
+                assert torch.equal(payload["vision_tower.patch_embedding.proj.weight"], reference)
+                break
+        else:
+            pytest.fail("Missing canonical vision projection in the packed checkpoint")
         assert list(saved.glob("*.safetensors"))
         assert not list(saved.glob("*.bin"))
         loaded = GPTQModel.load(
@@ -526,6 +643,15 @@ def test_text_only_gptq_quantizes_decoder_projections_and_round_trips():
             eos_token_id=None,
         )
         assert generated.shape == (1, 5)
+        image = _tensors("inputs")
+        image_logits = loaded.model(
+            input_ids=image["image.input_ids"],
+            pixel_values=image["image.pixel_values"],
+            image_grid_thw=image["image.image_grid_thw"],
+            use_cache=False,
+        ).logits
+        assert image_logits.shape == (*image["image.input_ids"].shape, loaded.model.config.vocab)
+        assert torch.isfinite(image_logits).all()
     finally:
         shutil.rmtree(staged, ignore_errors=True)
 
@@ -706,6 +832,25 @@ def test_local_qwen2_tokenizer_wrapper_loads_synthetic_bpe():
         assert tokenizer.eos_token == "<|endoftext|>"
         assert tokenizer.convert_tokens_to_ids("<|imgpad|>") > 0
         assert tokenizer("abc").input_ids
+
+
+def test_public_load_exposes_dots_processor():
+    with _artifact_dir("dots-ocr-processor") as path:
+        shutil.copy2(FIXTURES / "config.json", path / "config.json")
+        shutil.copy2(FIXTURES / "weights.safetensors", path / "model.safetensors")
+        (path / "preprocessor_config.json").write_text(json.dumps({
+            "image_processor_type": "Qwen2VLImageProcessor",
+            "processor_class": "DotsVLProcessor",
+            "min_pixels": 3136,
+            "max_pixels": 6272,
+            "temporal_patch_size": 1,
+        }))
+        loaded = GPTQModel.load(str(path), device="cpu", dtype=torch.float32, tokenizer=_synthetic_tokenizer())
+
+    assert isinstance(loaded.processor, DotsVLProcessor)
+    inputs = loaded.processor(text="A<|imgpad|>B", images=[_tensors("inputs")["rgb"]], return_tensors="pt")
+    assert inputs["image_grid_thw"].tolist() == [[1, 4, 6]]
+    assert loaded.processor.image_processor.size["longest_edge"] == 6272
 
 
 def test_hostile_auto_map_is_ignored_for_loader_and_public_load(monkeypatch):
