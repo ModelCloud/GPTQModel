@@ -188,7 +188,6 @@ pages below document specific features, compatibility boundaries, and implementa
 - [Module tree subset ordering](module-tree-ordering.md)
 - [Native calibration batch split](native-calibration-batch-split.md)
 - [Parallel module trees](parallel-module-trees.md)
-- [SDAR block-diffusion port](sdar.md)
 
 ### Checkpoints and interoperability
 
