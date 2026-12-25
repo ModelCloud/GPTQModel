@@ -716,18 +716,19 @@ def _awq_symmetric_code_bound(
     """
 
     # MPS has no float64; the bound is a per-group column, so the quotient runs
-    # on the host there and the result returns to the scales' device. The
-    # finiteness recheck is computed in the same float64 domain, then cast back.
+    # on the host there and the result returns to the scales' device.
     stored = scales.to(decode_dtype)
     wide_stored = wide_float64(stored)
     # A Python float divides as the same float64 scalar without allocating a
     # device tensor for every candidate group.
     limit = float(torch.finfo(decode_dtype).max)
     bound = torch.floor(limit / wide_stored).clamp(max=max_code)
-    # `bound` lives on the host for MPS, so recheck against the host copy of
-    # the stored scales; mixing it with the device-side `stored` raises.
+    # Reuse the host copy on MPS. Widening was exact, so converting back
+    # recovers the stored values for the decode-dtype product.
+    if wide_stored.device != stored.device:
+        stored = wide_stored.to(decode_dtype)
     bound = torch.where(
-        torch.isfinite(bound.to(decode_dtype) * stored.to(device=bound.device)), bound, bound - 1
+        torch.isfinite(bound.to(decode_dtype) * stored), bound, bound - 1
     )
     return bound.clamp_(min=0).to(device=scales.device, dtype=scales.dtype)
 
