@@ -430,6 +430,17 @@ def test_multimodal_cache_reorders_and_resets_position_offsets(tiny_model):
         assert cache.multimodal_rope_delta is None
 
 
+def test_framework_cache_can_continue_mobius_text(tiny_model):
+    framework = pytest.importorskip("transformers.cache_utils")
+    ids = fixture_tensors("inputs.safetensors")["text"]
+    cache = framework.DynamicCache(config=tiny_model.config.text_config)
+    with torch.inference_mode():
+        expected = tiny_model(input_ids=ids, use_cache=False).logits[:, -1:]
+        prefill = tiny_model(input_ids=ids[:, :-1], cache=cache, use_cache=True)
+        actual = tiny_model(input_ids=ids[:, -1:], cache=prefill.cache, use_cache=True).logits
+    torch.testing.assert_close(actual, expected, atol=3e-5, rtol=2e-5)
+
+
 def test_inputs_embeds_substitution_and_placeholder_errors(tiny_model):
     inputs = fixture_tensors("inputs.safetensors")
     ids = inputs["image"]

@@ -108,6 +108,15 @@ class InternS2MobiusQModel(BaseQwen3VLGPTQ):
         captured.pop("bank", None)
         return captured
 
+    def _build_layer_type_attention_mask(self, text_config, layer_type, hidden_states, raw_attention_mask, position_ids):
+        if layer_type == "linear_attention":
+            from ..ports.interns2_mobius.modeling_interns2_mobius import _create_linear_mask
+
+            return _create_linear_mask(raw_attention_mask, hidden_states, cache=None)
+        return super()._build_layer_type_attention_mask(
+            text_config, layer_type, hidden_states, raw_attention_mask, position_ids
+        )
+
     def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
         from ..ports.interns2_mobius.modeling_interns2_mobius import InternS2MobiusDecoderLayer
 
@@ -118,7 +127,7 @@ class InternS2MobiusQModel(BaseQwen3VLGPTQ):
             decoder = self.model.get_decoder()
             bank = decoder.bank_for_layer(layer)
             with self._checkpoint_source_lock:
-                if bank.router.weight.is_meta:
+                if any(parameter.is_meta for parameter in bank.parameters()):
                     # Each decoder replica can read the same dense bank without
                     # moving its weights between replay devices.
                     bank = self.shell_module_materialize(bank, CPU)

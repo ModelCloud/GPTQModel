@@ -224,6 +224,36 @@ def test_module_plan_quantizes_layer_projections_and_preserves_shared_owners(mon
     )
 
 
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_replay_uses_the_native_linear_attention_mask(monkeypatch, batch_size):
+    model = _tiny_model()
+    wrapper = _wrapper(model, monkeypatch)
+    layer = model.get_decoder().layers[0]
+    example = {
+        "input_ids": torch.tensor([[7, 4, 2, 1], [3, 2, 7, 4]])[:batch_size],
+        "attention_mask": torch.tensor([[0, 1, 1, 1], [1, 1, 1, 1]])[:batch_size],
+    }
+    captured = []
+    with torch.inference_mode():
+        hook = layer.register_forward_hook(
+            lambda module, args, kwargs, output: captured.append((args, kwargs, output)),
+            with_kwargs=True,
+        )
+        try:
+            model(**example, use_cache=False)
+        finally:
+            hook.remove()
+        args, kwargs, expected = captured[0]
+        device = args[0].device
+        wrapper.begin_input_capture_example(example, device)
+        try:
+            replay = wrapper.capture_layer_type_replay_kwargs(args, kwargs, device, dict(kwargs))
+        finally:
+            wrapper.end_input_capture_example()
+        replay = wrapper.prepare_layer_replay_kwargs(layer, list(args), replay, device)
+        torch.testing.assert_close(layer(*args, **replay), expected, atol=0, rtol=0)
+
+
 def test_awq_plain_packing_quantizes_every_selected_linear(monkeypatch):
     model = _tiny_model()
     wrapper = _wrapper(model, monkeypatch)

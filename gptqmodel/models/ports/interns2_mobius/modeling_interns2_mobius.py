@@ -54,6 +54,7 @@ from ..runtime import (
 from ..runtime import (
     initialization as init,
 )
+from ..runtime.cache import cache_multimodal_rope_delta
 from .configuration_interns2_mobius import (
     InternS2MobiusConfig,
     InternS2MobiusTextConfig,
@@ -748,11 +749,12 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
         if has_media and not has_grids:
             raise ValueError("Media placeholder tokens require image_grid_thw or video_grid_thw")
 
-        if cache is not None and cache.multimodal_rope_delta is not None:
-            device = inputs_embeds.device if inputs_embeds is not None else input_ids.device
-            delta = cache.multimodal_rope_delta.to(device)
-            tokens = torch.arange(length, device=device)
-            return (tokens + cache.get_seq_length() + delta).unsqueeze(0).expand(3, -1, -1)
+        delta = cache_multimodal_rope_delta(cache)
+        if delta is not None:
+            source = inputs_embeds if inputs_embeds is not None else input_ids
+            device = source.device if source is not None else mm_token_type_ids.device
+            positions = torch.arange(length, device=device) + cache.get_seq_length() + delta.to(device)
+            return positions.unsqueeze(0).expand(3, -1, -1)
         return None
 
     def _feature_list(self, output, grid):
@@ -893,6 +895,7 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
             )
 
         past_length = cache.get_seq_length() if cache is not None else 0
+        previous_delta = cache_multimodal_rope_delta(cache)
         output = self.language_model(
             inputs_embeds=hidden,
             attention_mask=attention_mask,
@@ -904,10 +907,11 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
         )
         if output.cache is not None and position_ids is not None and position_ids.ndim == 3:
             next_position = position_ids[-3:].amax(dim=(0, 2)).unsqueeze(-1) + 1
-            previous_delta = output.cache.multimodal_rope_delta
             if previous_delta is not None:
                 next_position = torch.maximum(next_position, previous_delta.to(next_position.device) + past_length)
             output.cache.multimodal_rope_delta = next_position - output.cache.get_seq_length()
+        elif cache is not None and past_length == 0:
+            cache.multimodal_rope_delta = None
         return self.output_class(
             last_hidden_state=output.last_hidden_state,
             cache=output.cache,
@@ -990,11 +994,11 @@ class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2M
         )
         if "image" not in self.input_modalities:
             return text_positions
-        cache = model_kwargs.get("cache")
-        if cache is not None and cache.multimodal_rope_delta is not None:
+        delta = cache_multimodal_rope_delta(model_kwargs.get("cache"))
+        if delta is not None:
             # The generation loop provides a full-length mask during cache continuation.
             physical = torch.arange(text_positions.size(-1), device=text_positions.device)
-            spatial = physical + cache.multimodal_rope_delta.to(text_positions.device)
+            spatial = physical + delta.to(text_positions.device)
             return torch.cat((text_positions[None], spatial.expand(3, -1, -1)))
 
         has_grids = (

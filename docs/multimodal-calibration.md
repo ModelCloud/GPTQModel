@@ -216,6 +216,7 @@ outer-loop substitution and position selection.
 | Operation | Before the review fix | Current behavior |
 | --- | --- | --- |
 | Replay a decoder layer | First-layer capture carried its bank into other layers. | `prepare_layer_replay_kwargs` selects the bank for the replayed layer and materializes lazy banks on demand. |
+| Replay a padded linear-attention layer | The generic mask builder changed the single-row forward. | Replay uses the same linear-attention mask builder as the model. |
 | Generate new tokens | Only the final rotary axis advanced from the maximum visual coordinate. | All three rotary axes advance from that coordinate. The causal plane tracks text order. |
 | Resume a cached request | The model instance held the most recent request's rotary offset. | The request cache owns its rotary offset and reorders it with the cached rows. |
 

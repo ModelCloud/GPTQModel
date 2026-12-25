@@ -72,6 +72,12 @@ def _is_exact_framework_class(candidate: type, name: str) -> bool:
     return vars(framework_module).get(name) is candidate
 
 
+def cache_multimodal_rope_delta(cache):
+    """Read a request's rotary offset, including caches supplied by Transformers."""
+    delta = getattr(cache, "multimodal_rope_delta", None)
+    return delta if delta is not None and cache.get_seq_length() else None
+
+
 def is_exact_cache_class(value, package_cls) -> bool:
     """Return whether ``value`` is exactly ``package_cls`` or its loaded framework counterpart.
 
