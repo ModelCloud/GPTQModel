@@ -47,6 +47,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | ELECTRA | `electra` |
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |
 | Ergo | `ergo` |
+| SDAR 1.7B Chat | `sdar` |
 | ERNIE decoder / 4.5 / 5.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie5_5_moe`, `ernie` |
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
@@ -162,6 +163,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | StableLM | `stablelm`, `stablelm_epoch` |
 | StarCoder2 | `starcoder2` |
 | Step-3.5-Flash | `step3p5` |
+| Step-5 / Step-5-VL | `step5`, `step5_vl` |
 | TeleChat2 | `telechat` |
 | TrOCR | `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |

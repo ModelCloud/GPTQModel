@@ -1,0 +1,14 @@
+ModelCloud independently implemented this port from JetLM/SDAR-1.7B-Chat
+revision 14fcc4b796f05b9a11aa565b2353199af757d079. The published config.json,
+configuration_sdar.py, modeling_sdar.py, model.safetensors,
+generation_config.json, tokenizer assets and chat_template.jinja are
+Apache-2.0 licensed and attributed to the Qwen team, Alibaba Group and the
+HuggingFace Inc. team (2024 configuration, 2025 modeling).
+
+The block-diffusion generation behavior follows JetAstra/SDAR generate.py at
+revision 4c2749ba103448f45520e8411533710a1e66574d, MIT licensed, copyright
+2025 JetAstra. The publisher checkpoint pair is matched by released key and
+separates cache reads from writes. SGLang exposes comparable block attention
+through its serving runtime; no dedicated SDAR module was present in
+Transformers or vLLM. No publisher source, remote code or weights are
+executed or shipped by this package.

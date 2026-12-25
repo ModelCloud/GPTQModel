@@ -315,6 +315,7 @@
     "kimi_linear": "KimiLinearQModel",
     "dory": "DoryQModel",
     "ergo": "ErgoQModel",
+    "sdar": "SDARQModel",
     "granite_docling": "GraniteDoclingQModel",
     "hy_v4_vl": "HYV4VLQModel",
     "inkling2": "Inkling2QModel",
@@ -1983,6 +1984,17 @@
         ["mlp.experts.up:!", "mlp.experts.down:!", "mlp.experts.up_proj_scale:!", "mlp.experts.down_proj_scale:!", "mlp.experts.post_expert_norm:!"],
         ["mlp.shared_experts.up", "mlp.shared_experts.norm:!"],
         ["mlp.shared_experts.down"]
+      ]
+    },
+    "SDARQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "HYV4VLQModel/gptq": {

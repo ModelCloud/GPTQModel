@@ -3257,6 +3257,16 @@
       }
     }
   },
+  "sdar": {
+    "default": {
+      "spec": {"overrides": {"head_dim": 8, "hidden_size": 32, "intermediate_size": 48, "max_position_embeddings": 32, "num_attention_heads": 4, "num_hidden_layers": 2, "num_key_value_heads": 2, "pad_token_id": 0, "vocab_size": 64}},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "seed_oss": {
     "default": {
       "layers": {
