@@ -3667,6 +3667,7 @@ TOKENIZER_HUB_CLASS_OVERRIDES = [
     "vipllava"
 ]
 TOKENIZER_BACKEND_MODEL_IDS = [
+    "stepfun-ai/step-3.7-*",
     "deepseek-ai/deepseek-r1-distill-llama-*",
     "deepseek-ai/deepseek-coder-*",
     "allenai/dolma2-tokenizer",
@@ -3675,5 +3676,4 @@ TOKENIZER_BACKEND_MODEL_IDS = [
     "salesforce/blip2-opt-*",
     "salesforce/blip2-flan-t5-*",
     "salesforce/instructblip-flan-t5-*",
-    "stepfun-ai/step-3.7-*"
 ]

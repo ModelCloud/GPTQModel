@@ -167,6 +167,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | StableLM | `stablelm`, `stablelm_epoch` |
 | StarCoder2 | `starcoder2` |
 | Step-3.5-Flash | `step3p5` |
+| Step-3.7-Flash | `step3p7` |
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | TeleChat2 | `telechat` |
 | TrOCR | `trocr` |

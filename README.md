@@ -464,6 +464,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | StableLM | `stablelm`, `stablelm_epoch` |
 | StarCoder2 | `starcoder2` |
 | Step-3.5-Flash | `step3p5` |
+| Step-3.7-Flash | `step3p7` |
 | Step-5 Preview / VL | `step5`, `step5_vl` |
 | TeleChat2 | `telechat` |
 | TrOCR | `trocr` |

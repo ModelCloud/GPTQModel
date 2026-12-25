@@ -150,6 +150,14 @@ MODEL_CONFIG = {
             }
         ],
     },
+    "step3p7": {
+        PATCH.EXPERTS_DEFUSE: [
+            {
+                "module_class": "gptqmodel.models.ports.step3p7.modeling_step3p7.Step3p7Experts",
+                "forward_impl": "linear_loop",
+            }
+        ],
+    },
     "qwen3_next": {
         PATCH.REPLACE_MODULE: [
             (
