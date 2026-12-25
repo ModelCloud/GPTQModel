@@ -3524,6 +3524,16 @@
       }
     }
   },
+  "step3p7": {
+    "default": {
+      "spec": {"fixture": "fixtures/cleanroom/step3p7/config.json"},
+      "layers": {
+        "model.language_model.layers": [
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    }
+  },
   "telechat": {
     "default": {
       "layers": {

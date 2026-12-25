@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **339 registered model types**: **75 qualified** and **264 not
+accounts for all **341 registered model types**: **75 qualified** and **266 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -424,6 +424,7 @@ layout alone does not authorize it.
 | `stablelm_epoch` | `LlamaQModel` | Source-matched native Transformers 5 StableLM Epoch adapter; fusion executor has not been qualified. |
 | `starcoder2` | `Starcoder2QModel` | Native forward hides the declared projection calls; projection fusion is not eligible. |
 | `step3p5` | `Step3p5QModel` | Package-owned Step-3.5-Flash hybrid attention/MoE decoder; fusion executor has not been qualified. |
+| `step3p7` | `Step3p7QModel` | Package-owned Step-3.7-Flash multimodal hybrid attention/MoE decoder; fusion executor has not been qualified. |
 | `step5` | `Step5TextQModel` | Step-5 sparse-indexed MoE decoder has not been qualified for projection fusion. |
 | `step5_vl` | `Step5VLQModel` | Step-5 multimodal sparse-indexed MoE decoder has not been qualified for projection fusion. |
 | `step_robotics` | `StepRoboticsQModel` | Step3-VL-10B multimodal decoder has not been qualified for projection fusion. |

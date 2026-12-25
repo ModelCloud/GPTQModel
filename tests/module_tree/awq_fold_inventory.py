@@ -224,6 +224,9 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "swiglu_limits": [0, 0, 0, 7, 7], "swiglu_limits_shared": [0, 0, 0, 0, 16],
         "use_rope_layers": [], "moe_router_scaling_factor": 3.0, "pad_token_id": 0, "eos_token_id": 2,
     }}},
+    "step3p7": {"default": {
+        "fixture": "fixtures/cleanroom/step3p7/config.json",
+    }},
     "step_robotics": {"default": {"overrides": {
         "image_token_id": 63,
         "text_config": {

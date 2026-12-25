@@ -97,6 +97,7 @@ def tokenizer_class_from_name(class_name: str):
 
 # model_type -> default tokenizer class name (Transformers 5.26 ABI).
 TOKENIZER_MAPPING_NAMES = {
+    "step3p7": "TokenizersBackend",
     "EvollaModel": "TokenizersBackend",
     "aimv2": "CLIPTokenizer",
     "albert": "AlbertTokenizer",

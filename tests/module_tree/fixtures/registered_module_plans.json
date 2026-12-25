@@ -305,6 +305,7 @@
     "stablelm_epoch": "LlamaQModel",
     "starcoder2": "Starcoder2QModel",
     "step3p5": "Step3p5QModel",
+    "step3p7": "Step3p7QModel",
     "telechat": "TeleChat2QModel",
     "unlimited_ocr": "UnlimitedOCRQModel",
     "unlimited-ocr": "UnlimitedOCRQModel",
@@ -2648,6 +2649,24 @@
     },
     "Step3p5QModel/gptq": {
       "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.router_bias:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Step3p7QModel/gptq": {
+      "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!"],
