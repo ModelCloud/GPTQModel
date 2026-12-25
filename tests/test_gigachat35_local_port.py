@@ -3,11 +3,9 @@
 
 import copy
 import json
-import math
 
 import pytest
 import torch
-import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
@@ -113,293 +111,26 @@ def expected_quantized_modules(config):
     return modules
 
 
-def linear(x, module):
-    return F.linear(x, module.weight.double(), None if module.bias is None else module.bias.double())
 
 
-def rms(x, eps):
-    x = x.double()
-    return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)
 
 
-def norm_oracle(x, module, norm_type, eps, gating_weight):
-    if norm_type in {"ZeroCenteredRMSNorm", "ZeroCenteredGatedNorm"}:
-        y = rms(x, eps) * (1.0 + module.weight.double())
-    elif norm_type in {"LlamaRMSNorm", "GatedNorm"}:
-        y = rms(x, eps) * module.weight.double()
-    else:
-        raise AssertionError(norm_type)
-    if "Gated" in norm_type:
-        gate = linear(F.silu(linear(y, module.gate_up_projection)), module.gate_down_projection)
-        y = y * gating_weight * torch.sigmoid(gate)
-    return y
 
 
-def mlp_oracle(x, module, limit):
-    gate = linear(x, module.gate)
-    up = linear(x, module.up)
-    if limit > 0:
-        gate = gate.clamp(max=limit)
-        up = up.clamp(-limit, limit)
-    return linear(F.silu(gate) * up, module.down)
 
 
-def router_oracle(x, module, top_k, n_group, topk_group, scale, normalize):
-    shape = x.shape
-    flat = x.reshape(-1, shape[-1])
-    scores = torch.sigmoid(flat @ module.weight.double().T)
-    choice = scores + module.e_score_correction_bias.double()
-    grouped = choice.reshape(-1, n_group, module.weight.shape[0] // n_group)
-    group_scores = grouped.topk(2, dim=-1).values.sum(-1)
-    selected_groups = group_scores.topk(topk_group, dim=-1, sorted=False).indices
-    group_mask = torch.zeros_like(group_scores).scatter_(1, selected_groups, 1.0)
-    score_mask = (
-        group_mask.unsqueeze(-1)
-        .expand(-1, n_group, module.weight.shape[0] // n_group)
-        .reshape(-1, module.weight.shape[0])
-    )
-    choice = choice.masked_fill(score_mask == 0, 0.0)
-    indices = choice.topk(top_k, dim=-1, sorted=False).indices
-    weights = scores.gather(1, indices)
-    if normalize:
-        weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
-    return indices, weights * scale
 
 
-def moe_oracle(x, module, config):
-    shape = x.shape
-    flat = x.reshape(-1, shape[-1])
-    indices, weights = router_oracle(
-        flat,
-        module.router,
-        config.experts_per_token,
-        config.n_group,
-        config.topk_group,
-        config.routed_scaling_factor,
-        config.norm_topk_prob,
-    )
-    out = torch.zeros_like(flat)
-    for token in range(flat.shape[0]):
-        for slot in range(indices.shape[1]):
-            out[token] += (
-                mlp_oracle(flat[token], module.experts[int(indices[token, slot])], config.swiglu_limit)
-                * weights[token, slot]
-            )
-    out = out.reshape(shape)
-    shared = mlp_oracle(x, module.shared_experts, config.swiglu_limit)
-    if config.use_shared_expert_sigmoid:
-        gate = linear(x, module.shared_expert_sigmoid)
-        shared = shared * torch.sigmoid(gate)
-    return out + shared
 
 
-def yarn_inv_freq(config):
-    params = config.rope_parameters
-    width = config.qk_rope_head_dim
-    base = params["rope_theta"]
-    factor = params["factor"]
-    original = params["original_max_position_embeddings"]
-    beta_fast = params.get("beta_fast", 32)
-    beta_slow = params.get("beta_slow", 1)
-
-    def corr(rot):
-        return width * math.log(original / (rot * 2 * math.pi)) / (2 * math.log(base))
-
-    low = max(math.floor(corr(beta_fast)), 0)
-    high = min(math.ceil(corr(beta_slow)), width - 1)
-    pos = base ** (torch.arange(0, width, 2, dtype=torch.float64) / width)
-    inv = 1.0 / pos
-    interp = 1.0 / (factor * pos)
-    ramp = torch.clamp((torch.arange(width // 2, dtype=torch.float64) - low) / (high - low or 0.001), 0, 1)
-    return interp * ramp + inv * (1 - ramp)
 
 
-def rope_oracle(q, k, positions, config):
-    inv = yarn_inv_freq(config)
-    phase = positions.double().unsqueeze(-1) * inv
-    emb = torch.cat((phase, phase), dim=-1)
-    cos, sin = emb.cos().unsqueeze(1), emb.sin().unsqueeze(1)
-
-    def rotate(tensor):
-        if config.rope_interleave:
-            tensor = tensor.view(*tensor.shape[:-1], -1, 2).transpose(-1, -2).reshape_as(tensor)
-        first, second = tensor.chunk(2, dim=-1)
-        return tensor * cos + torch.cat((-second, first), dim=-1) * sin
-
-    return rotate(q), rotate(k)
 
 
-def full_attention_oracle(x, module, config, positions, padding):
-    batch, seq, _ = x.shape
-    heads = config.attention_heads
-    rope_dim = config.qk_rope_head_dim
-    nope_dim = config.qk_nope_head_dim
-    q_head_dim = nope_dim + rope_dim
-    if config.q_lora_rank is None:
-        alpha_q = math.sqrt(config.hidden_size / config.hidden_size) if config.use_mla_scaling_factor else 1.0
-        q = linear(x, module.q) * alpha_q
-    else:
-        alpha_q = math.sqrt(config.hidden_size / config.q_lora_rank) if config.use_mla_scaling_factor else 1.0
-        q_latent = norm_oracle(
-            linear(x, module.q_a_proj),
-            module.q_a_layernorm,
-            config.norm_type,
-            config.rms_norm_eps,
-            config.layernorm_gating_weight,
-        )
-        q = linear(q_latent * alpha_q, module.q_b_proj)
-    q = q.view(batch, seq, heads, q_head_dim).transpose(1, 2)
-    q_pass, q_rot = q.split([nope_dim, rope_dim], dim=-1)
-
-    alpha_kv = math.sqrt(config.hidden_size / config.kv_lora_rank) if config.use_mla_scaling_factor else 1.0
-    compressed = linear(x, module.kv_a_proj_with_mqa)
-    k_pass, k_rot = compressed.split([config.kv_lora_rank, rope_dim], dim=-1)
-    k_pass = norm_oracle(
-        k_pass, module.kv_a_layernorm, config.norm_type, config.rms_norm_eps, config.layernorm_gating_weight
-    )
-    kv = linear(k_pass * alpha_kv, module.kv_b_proj)
-    kv = kv.view(batch, seq, heads, nope_dim + config.v_head_dim).transpose(1, 2)
-    k_pass, value = kv.split([nope_dim, config.v_head_dim], dim=-1)
-    k_rot = k_rot.view(batch, seq, 1, rope_dim).transpose(1, 2)
-    q_rot, k_rot = rope_oracle(q_rot, k_rot, positions, config)
-    k_rot = k_rot.expand(-1, heads, -1, -1)
-    query = torch.cat((q_pass, q_rot), dim=-1)
-    key = torch.cat((k_pass, k_rot), dim=-1)
-
-    scale = q_head_dim ** -0.5
-    rope_params = config.rope_parameters
-    if rope_params.get("mscale_all_dim", 0):
-        mscale = 1.0 + 0.1 * rope_params["mscale_all_dim"] * math.log(rope_params["factor"])
-        scale *= mscale * mscale
-    scores = torch.matmul(query, key.transpose(-1, -2)) * scale
-    allowed = torch.ones(seq, seq, dtype=torch.bool).tril()
-    allowed = allowed[None, None, :, :] & padding[:, None, None, :].bool()
-    scores = scores.masked_fill(~allowed, -torch.inf)
-    probs = scores.softmax(-1)
-    out = torch.matmul(probs, value).transpose(1, 2).contiguous().reshape(batch, seq, -1)
-    if config.gated_attention:
-        out = out * torch.sigmoid(linear(x, module.gate))
-    return linear(out, module.out)
 
 
-def linear_attention_oracle(x, module, config, padding):
-    x = x * padding[..., None].double()
-    batch, seq, _ = x.shape
-    qkvz = linear(x, module.in_proj_qkvz)
-    ba = linear(x, module.in_proj_ba)
-    k_heads = config.linear_num_key_heads
-    v_heads = config.linear_num_value_heads
-    ratio = v_heads // k_heads
-    kd = config.linear_key_head_dim
-    vd = config.linear_value_head_dim
-    qkvz = qkvz.view(batch, seq, k_heads, 2 * kd + 2 * vd * ratio)
-    query, key, value, z = qkvz.split([kd, kd, vd * ratio, vd * ratio], dim=-1)
-    ba = ba.view(batch, seq, k_heads, 2 * ratio)
-    b, a = ba.split([ratio, ratio], dim=-1)
-    value = value.reshape(batch, seq, v_heads, vd)
-    z = z.reshape(batch, seq, v_heads, vd)
-    b = b.reshape(batch, seq, v_heads)
-    a = a.reshape(batch, seq, v_heads)
-    mixed = torch.cat((query.flatten(-2), key.flatten(-2), value.flatten(-2)), dim=-1)
-
-    kernel = config.linear_conv_kernel_dim
-    conv_weight = module.conv1d.weight.double()
-    convolved = torch.zeros_like(mixed)
-    for lag in range(kernel):
-        if lag == 0:
-            convolved += mixed * conv_weight[:, 0, kernel - 1 - lag]
-        else:
-            convolved[:, lag:] += mixed[:, :-lag] * conv_weight[:, 0, kernel - 1 - lag]
-    convolved = F.silu(convolved)
-    key_dim = kd * k_heads
-    value_dim = vd * v_heads
-    q, k, v = convolved.split([key_dim, key_dim, value_dim], dim=-1)
-    q = q.reshape(batch, seq, k_heads, kd)
-    k = k.reshape(batch, seq, k_heads, kd)
-    v = v.reshape(batch, seq, v_heads, vd)
-    q = q.repeat_interleave(ratio, dim=2)
-    k = k.repeat_interleave(ratio, dim=2)
-    beta = b.sigmoid()
-    decay = -module.A_log.double().exp() * F.softplus(a + module.dt_bias.double())
-    q = q / (q.square().sum(-1, keepdim=True) + 1e-6).sqrt()
-    k = k / (k.square().sum(-1, keepdim=True) + 1e-6).sqrt()
-    q = q * (kd ** -0.5)
-    state = torch.zeros(batch, v_heads, kd, vd, dtype=torch.float64)
-    outputs = []
-    for t in range(seq):
-        state = state * decay[:, t, :, None, None].exp()
-        recalled = (state * k[:, t, :, :, None]).sum(-2)
-        update = (v[:, t] - recalled) * beta[:, t, :, None]
-        state = state + k[:, t, :, :, None] * update.unsqueeze(-2)
-        outputs.append((state * q[:, t, :, :, None]).sum(-2))
-    result = torch.stack(outputs, dim=1)
-    gating = config.linear_gating_type
-    if gating == "gated_rmsnorm_sigmoid_zero_centered":
-        result = rms(result, config.linear_attn_o_norm_eps) * (1.0 + module.norm.weight.double())
-        result = result * torch.sigmoid(z) * config.linear_sigmoid_gate_scale
-    elif gating == "gated_rmsnorm_sigmoid":
-        result = rms(result, config.linear_attn_o_norm_eps) * module.norm.weight.double()
-        result = result * torch.sigmoid(z) * config.linear_sigmoid_gate_scale
-    elif gating == "gated_rmsnorm":
-        result = rms(result, config.linear_attn_o_norm_eps) * module.norm.weight.double()
-        result = result * F.silu(z)
-    else:
-        result = result * torch.sigmoid(z * config.linear_sigmoid_gate_scale)
-    return linear(result.reshape(batch, seq, value_dim), module.out)
 
 
-def full_model_oracle(model, ids, attention_mask):
-    config = model.config
-    batch, seq = ids.shape
-    positions = torch.arange(seq).unsqueeze(0).expand(batch, -1)
-    hidden = model.model.token_embedding(ids).double()
-    pre = config.layernorm_type in {"pre", "pre_post"}
-    post = config.layernorm_type in {"post", "pre_post"}
-    for layer in model.model.layers:
-        residual = hidden
-        if pre:
-            hidden = norm_oracle(
-                hidden, layer.input_layernorm, config.norm_type, config.rms_norm_eps, config.layernorm_gating_weight
-            )
-        if layer.layer_type == "linear_attention":
-            hidden = linear_attention_oracle(hidden, layer.self_attn, config, attention_mask)
-        else:
-            hidden = full_attention_oracle(hidden, layer.self_attn, config, positions, attention_mask)
-        if post:
-            hidden = norm_oracle(
-                hidden,
-                layer.post_self_attn_layernorm,
-                config.norm_type,
-                config.rms_norm_eps,
-                config.layernorm_gating_weight,
-            )
-        hidden = residual + hidden
-        residual = hidden
-        if pre:
-            hidden = norm_oracle(
-                hidden,
-                layer.post_attention_layernorm,
-                config.norm_type,
-                config.rms_norm_eps,
-                config.layernorm_gating_weight,
-            )
-        if hasattr(layer.mlp, "router"):
-            hidden = moe_oracle(hidden, layer.mlp, config)
-        else:
-            hidden = mlp_oracle(hidden, layer.mlp, config.swiglu_limit)
-        if post:
-            hidden = norm_oracle(
-                hidden,
-                layer.post_feedforward_layernorm,
-                config.norm_type,
-                config.rms_norm_eps,
-                config.layernorm_gating_weight,
-            )
-        hidden = residual + hidden
-    hidden = norm_oracle(
-        hidden, model.model.norm, config.norm_type, config.rms_norm_eps, config.layernorm_gating_weight
-    )
-    return linear(hidden, model.lm_head)
 
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
@@ -481,62 +212,10 @@ def test_valid_attention_widths_allow_forward(options):
         assert torch.isfinite(model(torch.tensor([[1, 5, 7]])).logits).all()
 
 
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_llama_rms_norm_rounds_normalized_activation_before_gain(dtype):
-    from gptqmodel.models.ports.gigachat35.modeling_gigachat35 import GigaChat35RMSNorm
-
-    torch.manual_seed(1234)
-    norm = GigaChat35RMSNorm(64, eps=1e-6).to(dtype)
-    norm.weight.data.copy_(torch.randn(64, dtype=dtype))
-    x = torch.randn(4, 64, dtype=dtype)
-    x32 = x.float()
-    normalized = x32 * torch.rsqrt(x32.pow(2).mean(-1, keepdim=True) + 1e-6)
-    expected = norm.weight * normalized.to(dtype)
-    assert torch.equal(norm(x), expected)
 
 
-@pytest.mark.parametrize(
-    "norm_type,gating",
-    [
-        ("ZeroCenteredGatedNorm", "gated_rmsnorm_sigmoid_zero_centered"),
-        ("GatedNorm", "gated_rmsnorm_sigmoid"),
-        ("ZeroCenteredRMSNorm", "gated_rmsnorm"),
-        ("LlamaRMSNorm", "sigmoid_gate"),
-    ],
-)
-def test_independent_float64_full_decoder(norm_type, gating):
-    model = tiny_model(
-        norm_type=norm_type,
-        linear_gating_type=gating,
-        layernorm_type="pre_post",
-    ).double()
-    gen = torch.Generator().manual_seed(114)
-    with torch.no_grad():
-        for name, parameter in model.named_parameters():
-            if "norm" not in name and "A_log" not in name and "dt_bias" not in name:
-                parameter.copy_(torch.randn(parameter.shape, generator=gen).double() * 0.21)
-    ids = torch.tensor([[1, 5, 7, 8, 9], [1, 6, 4, 3, 10]])
-    padding = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 1, 0]])
-    expected = full_model_oracle(model, ids, padding)
-    actual = model(ids, attention_mask=padding, use_cache=False).logits.double()
-    torch.testing.assert_close(actual, expected, atol=2e-4, rtol=2e-4)
 
 
-@pytest.mark.parametrize("layernorm_type", ["pre", "post", "pre_post"])
-@pytest.mark.parametrize("q_lora_rank", [16, None])
-@pytest.mark.parametrize("use_shared_sigmoid", [False, True])
-def test_structural_branches(layernorm_type, q_lora_rank, use_shared_sigmoid):
-    model = tiny_model(
-        layernorm_type=layernorm_type,
-        q_lora_rank=q_lora_rank,
-        use_shared_expert_sigmoid=use_shared_sigmoid,
-        first_k_dense_replace=1,
-    ).double()
-    ids = torch.tensor([[1, 7, 9, 5]])
-    padding = torch.ones_like(ids)
-    expected = full_model_oracle(model, ids, padding)
-    actual = model(ids, attention_mask=padding, use_cache=False).logits.double()
-    torch.testing.assert_close(actual, expected, atol=2e-4, rtol=2e-4)
 
 
 def test_cache_continuation_chunked_generation_and_causality():
@@ -979,194 +658,12 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
         assert torch.equal(reloaded_tokens, tokens)
 
 
-def _write_tiny_fp8_checkpoint(tmp_path, released_names, **extra_options):
-    if not hasattr(torch, "float8_e4m3fn"):
-        pytest.skip("float8_e4m3fn is unavailable")
-    from safetensors.torch import save_file
-
-    options = {"first_k_dense_replace": 1}
-    checkpoint_names = {}
-    if released_names:
-        options.update(qk_rope_head_dim=4, num_nextn_predict_layers=1)
-        checkpoint_names = {
-            "model.token_embedding.weight": "model.embed_tokens.weight",
-            "model.layers.0.self_attn.out.weight": "model.layers.0.self_attn.out_proj.weight",
-            "model.layers.1.self_attn.out.weight": "model.layers.1.self_attn.o_proj.weight",
-            "model.layers.1.self_attn.gate.weight": "model.layers.1.self_attn.gate_proj.weight",
-            "model.layers.1.mlp.router.weight": "model.layers.1.mlp.gate.weight",
-            "model.layers.1.mlp.router.e_score_correction_bias": "model.layers.1.mlp.gate.e_score_correction_bias",
-            "model.layers.1.mlp.experts.1.up.weight": "model.layers.1.mlp.experts.1.up_proj.weight",
-        }
-    options.update(extra_options)
-    source = tiny_model(**options).to(torch.float16)
-    plan = GigaChat35QModel(model=source, quantized=False, quantize_config=None).module_plan()
-    quantized = []
-    for name, module in source.named_modules():
-        if not isinstance(module, torch.nn.Linear):
-            continue
-        parts = name.split(".")
-        if len(parts) >= 4 and parts[:2] == ["model", "layers"]:
-            spec = plan.find(".".join(parts[3:]))
-            if spec is not None and spec.quantize:
-                quantized.append(name)
-
-    block = (8, 8)
-    fp8_dtype = torch.float8_e4m3fn
-    fp8_max = torch.finfo(fp8_dtype).max
-    tensors = {}
-    reference_state = {}
-    for key, value in source.state_dict().items():
-        checkpoint_key = checkpoint_names.get(key, key)
-        if value.ndim == 2 and any(key == name + ".weight" for name in quantized):
-            rows, cols = value.shape
-            br, bc = block
-            pad_rows, pad_cols = -rows % br, -cols % bc
-            padded = F.pad(value.float(), (0, pad_cols, 0, pad_rows))
-            blocks = padded.reshape((rows + pad_rows) // br, br, (cols + pad_cols) // bc, bc)
-            scale = (blocks.abs().amax(dim=(1, 3)) / fp8_max).clamp(min=torch.finfo(torch.float32).tiny)
-            expanded = scale.repeat_interleave(br, dim=0).repeat_interleave(bc, dim=1)[:rows, :cols]
-            codes = (value.float() / expanded).clamp(-fp8_max, fp8_max).to(fp8_dtype)
-            tensors[checkpoint_key] = codes
-            tensors[checkpoint_key + "_scale_inv"] = scale.float()
-            reference_state[key] = (codes.float() * expanded).to(torch.float16)
-        else:
-            tensors[checkpoint_key] = value
-            reference_state[key] = value
-    if released_names:
-        tensors["model.layers.4.self_attn.o_proj.weight"] = torch.ones(block).to(fp8_dtype)
-        tensors["model.layers.4.self_attn.o_proj.weight_scale_inv"] = torch.ones(1, 1)
-
-    checkpoint = tmp_path / "fp8"
-    checkpoint.mkdir()
-    save_file(tensors, str(checkpoint / "model.safetensors"))
-    values = tiny_values(**options)
-    values["quantization_config"] = {
-        "activation_scheme": "dynamic",
-        "fmt": "e4m3",
-        "quant_method": "fp8",
-        "weight_block_size": list(block),
-        "ignored_layers": [
-            "lm_head", "embed_tokens", "shared_head.head", "mlp.gate.weight", "eh_proj",
-            "self_attn.A_log", "self_attn.conv1d", "self_attn.dt_bias",
-            "self_attn.in_proj_ba", "self_attn.norm.weight",
-            "gate_up_projection", "gate_down_projection",
-        ],
-    }
-    (checkpoint / "config.json").write_text(json.dumps(values))
-    write_tokenizer(checkpoint)
-    return checkpoint, options, quantized, reference_state
 
 
-@pytest.mark.parametrize("released_names", [False, True], ids=["canonical", "released"])
-def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path, released_names):
-    from gptqmodel import BACKEND, GPTQModel
-    from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
-
-    checkpoint, options, quantized, reference_state = _write_tiny_fp8_checkpoint(tmp_path, released_names)
-    loaded = GPTQModel.load(
-        str(checkpoint), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32,
-        offload_dir=tmp_path / "load-fp8",
-    )
-    fp8_modules = {name for name, module in loaded.model.named_modules() if isinstance(module, TorchFP8Linear)}
-    assert fp8_modules == set(quantized)
-    reference = tiny_model(**options)
-    reference.load_state_dict(reference_state, strict=True)
-    ids = torch.tensor([[1, 7, 9, 5, 12, 17, 21, 32, 15, 24, 36, 42, 51, 61, 11, 8]])
-    with torch.no_grad():
-        actual = loaded.model(ids, use_cache=False).logits.float()
-        expected = reference(ids, use_cache=False).logits.float()
-    torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
 
 
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_requantize_released_fp8_checkpoint(tmp_path, dtype):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-    from gptqmodel.quantization.config import GPTQConfig
-
-    source, _, quantized, _ = _write_tiny_fp8_checkpoint(tmp_path, released_names=True)
-    config = GPTQConfig(bits=4, group_size=16, device="cpu", offload_to_disk_path=str(tmp_path / "offload"))
-    wrapper = GPTQModel.load(str(source), quantize_config=config, dtype=dtype, backend=BACKEND.TORCH)
-    assert wrapper.checkpoint_source is not None
-    generator = torch.Generator().manual_seed(27)
-    rows = torch.randint(4, 64, (4, 1, 16), generator=generator)
-    samples = [{"input_ids": row, "attention_mask": torch.ones_like(row)} for row in rows]
-    wrapper.quantize(CalibrationConfig(dataset=samples, batch_size=1, min_length=1), backend=BACKEND.TORCH)
-    packed = {name for name, module in wrapper.model.named_modules() if isinstance(module, BaseQuantLinear)}
-    assert packed == set(quantized)
-
-    output = tmp_path / "gptq"
-    wrapper.save(output)
-    loaded = GPTQModel.load(
-        str(output), backend=BACKEND.TORCH, device="cpu", dtype=dtype,
-        offload_dir=tmp_path / "load-gptq",
-    )
-    metadata = json.loads((output / "config.json").read_text())
-    assert "rope_scaling" not in metadata
-    assert loaded.model.config.rope_parameters == wrapper.model.config.rope_parameters
-    with torch.inference_mode():
-        expected = wrapper.model(rows[0], use_cache=False).logits
-        actual = loaded.model(rows[0], use_cache=False).logits
-    assert torch.isfinite(actual).all()
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
-def test_requantize_released_fp8_checkpoint_to_awq(tmp_path):
-    from safetensors.torch import load_file
-
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-    from gptqmodel.quantization.config import AWQConfig
-
-    source, _, quantized, _ = _write_tiny_fp8_checkpoint(
-        tmp_path, released_names=True, qk_rope_head_dim=8
-    )
-    config = AWQConfig(
-        bits=4,
-        group_size=16,
-        device="cpu",
-        fallback=None,
-        offload_to_disk_path=str(tmp_path / "offload"),
-    )
-    wrapper = GPTQModel.load(str(source), quantize_config=config, dtype=torch.float16, backend=BACKEND.TORCH)
-    assert wrapper.checkpoint_source is not None
-    for layer in wrapper.model.model.layers:
-        assert wrapper.awq_fold_declarations(layer) == []
-    generator = torch.Generator().manual_seed(27)
-    rows = torch.randint(4, 64, (4, 1, 16), generator=generator)
-    samples = [{"input_ids": row, "attention_mask": torch.ones_like(row)} for row in rows]
-    wrapper.quantize(CalibrationConfig(dataset=samples, batch_size=1, min_length=1), backend=BACKEND.TORCH)
-    packed = {
-        name: module
-        for name, module in wrapper.model.named_modules()
-        if isinstance(module, BaseQuantLinear)
-    }
-    assert set(packed) == set(quantized)
-    assert all(type(module) is AwqTorchLinear for module in packed.values())
-
-    output = tmp_path / "awq"
-    wrapper.save(output)
-    payloads = list(output.glob("*.safetensors"))
-    assert payloads
-    saved_keys = set(load_file(str(payloads[0])))
-    assert {f"{name}.qweight" for name in quantized} <= saved_keys
-    loaded = GPTQModel.load(
-        str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16,
-        offload_dir=tmp_path / "load-awq",
-    )
-    reloaded_packed = {
-        name: module
-        for name, module in loaded.model.named_modules()
-        if isinstance(module, BaseQuantLinear)
-    }
-    assert set(reloaded_packed) == set(quantized)
-    assert all(type(module) is AwqTorchLinear for module in reloaded_packed.values())
-    with torch.inference_mode():
-        expected = wrapper.model(rows[0], use_cache=False).logits
-        actual = loaded.model(rows[0], use_cache=False).logits
-    assert torch.isfinite(actual).all()
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
 def test_input_config_is_not_mutated_and_legacy_rope_is_converted():

@@ -2,14 +2,31 @@
 # SPDX-License-Identifier: Apache-2.0
 """GigaChat 3.5 configuration on the GPT-QModel 5.26 ABI."""
 
+from __future__ import annotations
+
+import math
+
 from huggingface_hub.dataclasses import strict
 
 from ..configuration import ModelingConfig
-from ..rope_parameters import RopeParameters
+from ..rope_parameters import ROPE_INIT_FUNCTIONS, RopeParameters
 
 
+_NORM_TYPES = (
+    "LlamaRMSNorm",
+    "ZeroCenteredRMSNorm",
+    "GatedNorm",
+    "ZeroCenteredGatedNorm",
+)
+_GATING_TYPES = (
+    "gated_rmsnorm",
+    "gated_rmsnorm_sigmoid",
+    "gated_rmsnorm_sigmoid_zero_centered",
+    "sigmoid_gate",
+)
+_ROPE_TYPES = frozenset(ROPE_INIT_FUNCTIONS) | {"default"}
 _DEFAULT_FULL_ATTENTION_LAYERS = (3, 7, 11, 15, 19, 23, 27, 31, 35, 39)
-_DEFAULT_ROPE_PARAMETERS = {
+_DEFAULT_YARN = {
     "rope_type": "yarn",
     "factor": 8.0,
     "original_max_position_embeddings": 32768,
@@ -18,13 +35,24 @@ _DEFAULT_ROPE_PARAMETERS = {
     "mscale": 1.0,
     "mscale_all_dim": 1.0,
 }
-_NORM_TYPES = ("LlamaRMSNorm", "ZeroCenteredRMSNorm", "GatedNorm", "ZeroCenteredGatedNorm")
-_GATING_TYPES = (
-    "gated_rmsnorm",
-    "gated_rmsnorm_sigmoid",
-    "gated_rmsnorm_sigmoid_zero_centered",
-    "sigmoid_gate",
-)
+
+
+def _validate_index_list(name: str, values: list[int] | None, depth: int) -> list[int]:
+    if values is None:
+        return []
+    if not isinstance(values, (list, tuple)):
+        raise ValueError(f"{name} must be a list of layer indices")
+    result = list(values)
+    seen = set()
+    for index in result:
+        if isinstance(index, bool) or not isinstance(index, int):
+            raise ValueError(f"{name} must contain integers, got {index!r}")
+        if index < 0 or index >= depth:
+            raise ValueError(f"{name} contains out-of-range layer index {index}")
+        if index in seen:
+            raise ValueError(f"{name} contains duplicate layer index {index}")
+        seen.add(index)
+    return result
 
 
 @strict
@@ -93,64 +121,95 @@ class GigaChat35Config(ModelingConfig):
     swiglu_limit: float | int = 10.0
 
     def __post_init__(self, **kwargs):
-        legacy_rope_scaling = kwargs.pop("rope_scaling", None)
-        if self.rope_parameters is None:
-            self.rope_parameters = _DEFAULT_ROPE_PARAMETERS if legacy_rope_scaling is None else legacy_rope_scaling
-        self.rope_parameters = dict(self.rope_parameters)
-        legacy_type = self.rope_parameters.pop("type", None)
-        if legacy_type is not None:
-            self.rope_parameters.setdefault("rope_type", legacy_type)
+        if self.architectures is None:
+            self.architectures = ["GigaChat35ForCausalLM"]
 
+        legacy_rope_scaling = kwargs.pop("rope_scaling", None)
+        raw_rope_parameters = self.rope_parameters
+        if raw_rope_parameters is None:
+            rope_parameters = (
+                dict(legacy_rope_scaling)
+                if legacy_rope_scaling is not None
+                else dict(_DEFAULT_YARN)
+            )
+        else:
+            rope_parameters = dict(raw_rope_parameters)
+        legacy_type = rope_parameters.pop("type", None)
+        if legacy_type is not None:
+            rope_parameters.setdefault("rope_type", legacy_type)
+        rope_type = rope_parameters.get("rope_type")
+        if rope_type is None:
+            rope_parameters["rope_type"] = "yarn"
+            rope_type = "yarn"
+        if rope_type not in _ROPE_TYPES:
+            raise ValueError(f"Unknown rope_type {rope_type!r}")
+        if rope_type == "yarn":
+            for key, value in _DEFAULT_YARN.items():
+                if key == "rope_type":
+                    continue
+                rope_parameters.setdefault(key, value)
+        self.rope_parameters = rope_parameters
+
+        def positive(name: str, value):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
+        def nonnegative(name: str, value):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+
+        positive("num_hidden_layers", self.num_hidden_layers)
+        positive("hidden_size", self.hidden_size)
+        positive("vocab_size", self.vocab_size)
+        positive("num_attention_heads", self.num_attention_heads)
+        nonnegative("num_nextn_predict_layers", self.num_nextn_predict_layers)
         if self.num_key_value_heads is None:
             self.num_key_value_heads = self.num_attention_heads
-        if self.qk_head_dim is None:
-            self.qk_head_dim = self.qk_nope_head_dim + self.qk_rope_head_dim
-        elif self.qk_head_dim != self.qk_nope_head_dim + self.qk_rope_head_dim:
-            raise ValueError("qk_head_dim must equal qk_nope_head_dim + qk_rope_head_dim")
-        self.head_dim = self.qk_rope_head_dim
+        positive("num_key_value_heads", self.num_key_value_heads)
 
-        if self.linear_attn_o_norm_eps is None:
-            self.linear_attn_o_norm_eps = self.rms_norm_eps
-
+        if isinstance(self.first_k_dense_replace, bool) or not isinstance(
+            self.first_k_dense_replace, int
+        ):
+            raise ValueError("first_k_dense_replace must be an integer")
+        if not 0 <= self.first_k_dense_replace <= self.num_hidden_layers:
+            raise ValueError(
+                "first_k_dense_replace must be between 0 and num_hidden_layers"
+            )
         if self.layernorm_type not in {"pre", "post", "pre_post"}:
             raise ValueError(
-                f"layernorm_type must be one of {{'pre', 'post', 'pre_post'}}, got {self.layernorm_type!r}"
+                "layernorm_type must be one of {'pre', 'post', 'pre_post'}"
             )
         if self.norm_type not in _NORM_TYPES:
-            raise ValueError(f"norm_type must be one of {_NORM_TYPES}, got {self.norm_type!r}")
+            raise ValueError(f"norm_type must be one of {_NORM_TYPES}")
         if self.linear_gating_type not in _GATING_TYPES:
             raise ValueError(
-                f"linear_gating_type must be one of {_GATING_TYPES}, got {self.linear_gating_type!r}"
+                f"linear_gating_type must be one of {_GATING_TYPES}"
             )
         if self.hidden_act != "silu":
             raise ValueError(f"hidden_act must be 'silu', got {self.hidden_act!r}")
-        if self.num_hidden_layers < 1:
-            raise ValueError("num_hidden_layers must be positive")
-        if self.num_attention_heads < 1 or self.num_key_value_heads < 1:
-            raise ValueError("num_attention_heads and num_key_value_heads must be positive")
+        if self.linear_attention_type not in (None, "GigaChat35GatedDeltaNet"):
+            raise ValueError(
+                f"Unsupported linear_attention_type {self.linear_attention_type!r}"
+            )
         if (
-            self.linear_num_key_heads < 1
-            or self.linear_num_value_heads < 1
-            or self.linear_num_value_heads % self.linear_num_key_heads
+            isinstance(self.partial_rotary_factor, bool)
+            or not isinstance(self.partial_rotary_factor, (int, float))
+            or not 0.0 <= self.partial_rotary_factor <= 1.0
         ):
-            raise ValueError("linear_num_value_heads must be divisible by linear_num_key_heads")
-        if self.linear_conv_kernel_dim < 1:
-            raise ValueError("linear_conv_kernel_dim must be positive")
-        if not 0 <= self.first_k_dense_replace <= self.num_hidden_layers:
-            raise ValueError("first_k_dense_replace must be between 0 and num_hidden_layers")
+            raise ValueError("partial_rotary_factor must be between 0 and 1")
 
         if self.linear_attention_type is None:
             self.full_attention_layers = list(range(self.num_hidden_layers))
             derived = ["full_attention"] * self.num_hidden_layers
         else:
-            if self.full_attention_layers is None:
-                self.full_attention_layers = list(_DEFAULT_FULL_ATTENTION_LAYERS)
-            self.full_attention_layers = list(self.full_attention_layers)
-            if any(
-                index < 0 or index >= self.num_hidden_layers
-                for index in self.full_attention_layers
-            ):
-                raise ValueError("full_attention_layers indices must be within num_hidden_layers")
+            requested = (
+                list(_DEFAULT_FULL_ATTENTION_LAYERS)
+                if self.full_attention_layers is None
+                else self.full_attention_layers
+            )
+            self.full_attention_layers = _validate_index_list(
+                "full_attention_layers", requested, self.num_hidden_layers
+            )
             full = set(self.full_attention_layers)
             derived = [
                 "full_attention" if index in full else "linear_attention"
@@ -159,51 +218,94 @@ class GigaChat35Config(ModelingConfig):
         if self.layer_types is not None and list(self.layer_types) != derived:
             raise ValueError("layer_types must match full_attention_layers")
         self.layer_types = derived
-        if "linear_attention" in derived and (self.linear_key_head_dim < 1 or self.linear_value_head_dim < 1):
-            raise ValueError("linear_key_head_dim and linear_value_head_dim must be positive")
-        if self.full_attention_layers:
-            if self.qk_rope_head_dim < 1 or self.v_head_dim < 1:
-                raise ValueError("qk_rope_head_dim and v_head_dim must be positive")
-            if self.qk_nope_head_dim < 0:
-                raise ValueError("qk_nope_head_dim must be non-negative")
-            if self.num_key_value_heads != self.num_attention_heads:
-                raise ValueError("GigaChat 3.5 MLA requires num_key_value_heads to equal num_attention_heads")
-            if self.kv_lora_rank is None or self.kv_lora_rank < 1:
-                raise ValueError("GigaChat 3.5 MLA requires a positive kv_lora_rank")
-            if self.q_lora_rank is not None and self.q_lora_rank < 1:
-                raise ValueError("q_lora_rank must be positive when supplied")
 
+        has_full = "full_attention" in derived
+        has_linear = "linear_attention" in derived
+
+        if self.qk_head_dim is None:
+            self.qk_head_dim = self.qk_nope_head_dim + self.qk_rope_head_dim
+        elif self.qk_head_dim != self.qk_nope_head_dim + self.qk_rope_head_dim:
+            raise ValueError(
+                "qk_head_dim must equal qk_nope_head_dim + qk_rope_head_dim"
+            )
+        if self.head_dim is not None and self.head_dim != self.qk_rope_head_dim:
+            raise ValueError("head_dim must equal qk_rope_head_dim")
+        self.head_dim = self.qk_rope_head_dim
+
+        if has_full:
+            if self.num_key_value_heads != self.num_attention_heads:
+                raise ValueError(
+                    "num_key_value_heads must equal num_attention_heads for MLA"
+                )
+            positive("qk_rope_head_dim", self.qk_rope_head_dim)
+            nonnegative("qk_nope_head_dim", self.qk_nope_head_dim)
+            positive("v_head_dim", self.v_head_dim)
+            if (
+                self.kv_lora_rank is None
+                or isinstance(self.kv_lora_rank, bool)
+                or not isinstance(self.kv_lora_rank, int)
+                or self.kv_lora_rank < 1
+            ):
+                raise ValueError("kv_lora_rank must be positive")
+            if self.q_lora_rank is not None and (
+                isinstance(self.q_lora_rank, bool)
+                or not isinstance(self.q_lora_rank, int)
+                or self.q_lora_rank < 1
+            ):
+                raise ValueError("q_lora_rank must be positive when supplied")
+            pairs = math.ceil(
+                self.qk_rope_head_dim * self.partial_rotary_factor / 2.0
+            )
+            rotary_width = pairs * 2
+            if rotary_width > self.qk_rope_head_dim:
+                raise ValueError(
+                    "rounded rotary width exceeds qk_rope_head_dim "
+                    f"({rotary_width} > {self.qk_rope_head_dim})"
+                )
+
+        if has_linear:
+            positive("linear_num_key_heads", self.linear_num_key_heads)
+            positive("linear_num_value_heads", self.linear_num_value_heads)
+            if self.linear_num_value_heads % self.linear_num_key_heads:
+                raise ValueError(
+                    "linear_num_value_heads must be divisible by linear_num_key_heads"
+                )
+            positive("linear_key_head_dim", self.linear_key_head_dim)
+            positive("linear_value_head_dim", self.linear_value_head_dim)
+            positive("linear_conv_kernel_dim", self.linear_conv_kernel_dim)
+
+        if self.first_k_dense_replace > 0:
+            positive("intermediate_size", self.intermediate_size)
         if self.num_hidden_layers > self.first_k_dense_replace:
-            if self.n_routed_experts < 2:
-                raise ValueError("n_routed_experts must be at least two")
-            if self.n_group < 1 or self.n_routed_experts % self.n_group:
+            positive("n_routed_experts", self.n_routed_experts)
+            positive("n_shared_experts", self.n_shared_experts)
+            positive("moe_intermediate_size", self.moe_intermediate_size)
+            positive("n_group", self.n_group)
+            if self.n_routed_experts % self.n_group:
                 raise ValueError("n_group must divide n_routed_experts")
-            if self.n_routed_experts // self.n_group < 2:
-                raise ValueError("Each expert group must contain at least two experts")
+            per_group = self.n_routed_experts // self.n_group
+            if per_group < 2:
+                raise ValueError(
+                    "n_group must leave at least two experts in every group"
+                )
             if not 1 <= self.topk_group <= self.n_group:
                 raise ValueError("topk_group must be between 1 and n_group")
-            if not 1 <= self.num_experts_per_tok <= self.topk_group * (
-                self.n_routed_experts // self.n_group
-            ):
-                raise ValueError("num_experts_per_tok exceeds the selected expert groups")
+            if not 1 <= self.num_experts_per_tok <= self.topk_group * per_group:
+                raise ValueError(
+                    "num_experts_per_tok exceeds the retained experts"
+                )
+
+        if self.linear_attn_o_norm_eps is None:
+            self.linear_attn_o_norm_eps = self.rms_norm_eps
 
         super().__post_init__(**kwargs)
-        if self.full_attention_layers:
-            # Each frequency rotates a pair, including the last pair of a partial prefix.
-            factor = self.rope_parameters["partial_rotary_factor"]
-            if not 0 <= factor <= 1:
-                raise ValueError("partial_rotary_factor must be between 0 and 1")
-            width = int(self.qk_rope_head_dim * factor)
-            if width + width % 2 > self.qk_rope_head_dim:
-                raise ValueError("Rotary pairs must fit within qk_rope_head_dim")
 
-    @property
-    def _use_pre_layernorm(self) -> bool:
-        return self.layernorm_type in {"pre", "pre_post"}
-
-    @property
-    def _use_post_layernorm(self) -> bool:
-        return self.layernorm_type in {"post", "pre_post"}
+        if has_full and self.qk_rope_head_dim:
+            pairs = math.ceil(
+                self.qk_rope_head_dim * self.partial_rotary_factor / 2.0
+            )
+            effective = (pairs * 2) / self.qk_rope_head_dim
+            self.rope_parameters["partial_rotary_factor"] = effective
 
 
 __all__ = ["GigaChat35Config"]

@@ -21,6 +21,7 @@ class GigaChat35QModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
+    fp8_modules_from_checkpoint = True
 
     @property
     def out_of_model_tensors(self):
