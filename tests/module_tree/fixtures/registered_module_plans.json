@@ -210,6 +210,7 @@
     "mimo_v2_flash": "MimoV2FlashQModel",
     "minicpm": "MiniCPMGPTQ",
     "minicpm3": "MiniCpm3QModel",
+    "minicpm_sala": "MiniCPMSALAQModel",
     "minicpmo": "MiniCPMOQModel",
     "minicpmv": "MiniCPMVQModel",
     "minicpmv4_6": "MiniCPMV4_6QModel",
@@ -324,7 +325,6 @@
     "lara_mini": "LaraMiniQModel",
     "llava_onevision1_5": "LlavaOnevision15QModel",
     "minicpm5_moe": "MiniCPM5MoeQModel",
-    "minicpm_sala": "MiniCPMSALAQModel",
     "omniasr": "OmniASRQModel",
     "param2moe": "Param2MoeQModel",
     "sarvam_mla": "SarvamMLAQModel",
@@ -1892,25 +1892,6 @@
         ["mlp.down"]
       ]
     },
-    "MiniCPMSALAQModel/gptq": {
-      "layers": ["model.layers"],
-      "blocks": [
-        ["input_layernorm:!"],
-        [
-          "self_attn.q",
-          "self_attn.k",
-          "self_attn.v",
-          "self_attn.q_norm:!",
-          "self_attn.k_norm:!",
-          "self_attn.gate",
-          "self_attn.o_norm:!"
-        ],
-        ["self_attn.out"],
-        ["post_attention_layernorm:!"],
-        ["mlp.gate", "mlp.up"],
-        ["mlp.down"]
-      ]
-    },
     "Molmo3QModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
@@ -2903,6 +2884,17 @@
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "MiniCPMSALAQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.o_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],

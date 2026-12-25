@@ -259,6 +259,34 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "v2_5": _released("minicpmv/release_inventory.json", "MiniCPM-Llama3-V-2_5", "config"),
         "v4_5": _released("minicpmv/release_inventory.json", "MiniCPM-V-4_5", "config"),
     },
+    "minicpm_sala": {
+        "default": {"overrides": {
+            "vocab_size": 64, "hidden_size": 64, "intermediate_size": 96,
+            "num_hidden_layers": 2, "num_attention_heads": 8, "num_key_value_heads": 2,
+            "head_dim": 8, "lightning_nh": 8, "lightning_nkv": 8,
+            "lightning_head_dim": 8, "max_position_embeddings": 128,
+            "mixer_types": ["minicpm4", "lightning-attn"],
+            "attn_use_rope": False, "attn_use_output_gate": True,
+            "qk_norm": True, "use_output_norm": True, "use_output_gate": True,
+            "tie_word_embeddings": False, "pad_token_id": 0,
+            "scale_depth": 1.4, "scale_emb": 12, "dim_model_base": 8,
+        }},
+        "sparse": {"overrides": {
+            "vocab_size": 64, "hidden_size": 64, "intermediate_size": 96,
+            "num_hidden_layers": 2, "num_attention_heads": 8, "num_key_value_heads": 2,
+            "head_dim": 8, "lightning_nh": 8, "lightning_nkv": 8,
+            "lightning_head_dim": 8, "max_position_embeddings": 128,
+            "mixer_types": ["minicpm4", "lightning-attn"],
+            "attn_use_rope": False, "attn_use_output_gate": True,
+            "qk_norm": True, "use_output_norm": True, "use_output_gate": True,
+            "tie_word_embeddings": False, "pad_token_id": 0,
+            "scale_depth": 1.4, "scale_emb": 12, "dim_model_base": 8,
+            "sparse_config": {
+                "kernel_size": 4, "kernel_stride": 2, "block_size": 4,
+                "window_size": 4, "topk": 3, "dense_len": 8,
+            },
+        }},
+    },
     # Nemotron-Ultra-253B: one block per distinct (n_heads_in_group, ffn_mult) of the
     # released 162-layer schedule (tests/module_tree/test_decilm_local_port.py), plus
     # every attention/FFN replacement kind.
