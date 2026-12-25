@@ -1,21 +1,27 @@
-GPT-QModel Phi-3-small port
-Copyright 2026 ModelCloud.ai
-SPDX-License-Identifier: Apache-2.0
+Phi-3-small 8K independent port notice
+=======================================
 
-Microsoft Corporation, microsoft/Phi-3-small-8k-instruct
-https://huggingface.co/microsoft/Phi-3-small-8k-instruct/tree/188b876e997ee4055df01afe46274c14c400fe40
+Source model: microsoft/Phi-3-small-8k-instruct
+Model publisher: Microsoft Corporation
+Model license: MIT
+Reference model revision: 188b876e997ee4055df01afe46274c14c400fe40
+GPT-QModel compatibility baseline: ba2d8c384ae8381aaa4b5e92c275582935612ef9
 
-The test fixture tests/fixtures/ports/phi3small/released_config.json is the
-unmodified config.json from this release. The special-token names and IDs
-follow tokenization_phi3_small.py. Microsoft's copyright and permission
-notice is reproduced verbatim in LICENSE-MIT.
+This package contains an independent implementation of the Phi-3-small text
+causal language model behavior described by the project's clean-room
+specification. It does not contain, copy, or mechanically adapt external
+modeling source code. The local MIT license text is retained in LICENSE-MIT.
 
-The independent implementation uses configuration_phi3_small.py,
-modeling_phi3_small.py, positional_embedding.py and the block-sparse mask
-in triton_flash_blocksparse_attn.py as behavioral references. The model
-registration was checked against SGLang at revision
-8c280cee550980edb842ff692e2cacee75b2641f.
+The tokenizer uses the package cl100k BPE engine and expects a user-supplied
+cl100k_base.tiktoken vocabulary file. No cl100k mergeable-rank table, trained
+model weights, or checkpoint files are included in this distribution. The
+cl100k vocabulary format and BPE segmentation behavior derive from OpenAI
+tiktoken (Copyright (c) 2022 OpenAI, L.L.C.), distributed under the MIT
+license; see its upstream license for the full terms.
 
-The cl100k pattern and byte-pair encoding follow OpenAI's tiktoken.
-See gptqmodel_torch/tokenization/LICENSE-tiktoken for its MIT notice.
-This port ships neither trained weights nor the cl100k vocabulary.
+Scope: text-only causal language modeling, tokenization, generation metadata,
+and GPT-QModel quantization integration. Checkpoint storage may be BF16; the
+caller selects the compute dtype. This distribution does not implement a
+classification head, multimodal processor, or claim validation at 128K
+context. Compatibility observations recorded for this port were synthetic CPU
+checks, not real-checkpoint quality measurements.

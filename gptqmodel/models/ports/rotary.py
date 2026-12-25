@@ -53,6 +53,7 @@ class RotaryEmbedding(nn.Module):
 
     layout = SPLIT_HALF
     output_dtype = None
+    position_scale = None
 
     def __init__(self, config, device=None):
         super().__init__()
@@ -100,6 +101,7 @@ class RotaryEmbedding(nn.Module):
             self.output_dtype or x.dtype,
             self.attention_scaling,
             interleaved=self.layout == INTERLEAVED,
+            position_scale=self.position_scale,
         )
 
 
@@ -107,6 +109,7 @@ class PatternRotaryEmbedding(nn.Module):
     """One rope pattern per layer type, selected by ``layer_type``."""
 
     layout = SPLIT_HALF
+    position_scale = None
 
     def __init__(self, config, device=None, layer_types=None):
         super().__init__()
@@ -160,6 +163,7 @@ class PatternRotaryEmbedding(nn.Module):
             x.dtype,
             self.attention_scaling[layer_type],
             interleaved=self.layout == INTERLEAVED,
+            position_scale=self.position_scale,
         )
 
 
