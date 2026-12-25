@@ -60,7 +60,9 @@ test runnable without optional native dependencies: scope integration imports,
 fixtures and skips to the nodes that need them. For a native-path guard, use
 the backend's actual runtime/build prerequisite and assert which implementation
 served the call. Collection, a skipped node, or a passing fallback is not a
-pass for the target path.
+pass for the target path. In a mixed backend matrix, [gate each case before
+construction](../gptqmodel-device-families/SKILL.md#validation). Check the
+skip list alongside the portable cases that must still run.
 
 Calling a context-manager or decorator factory such as
 `torch._dynamo.disable()` without applying its result is a no-op. Drive the
@@ -502,6 +504,21 @@ with gradients set to `None`, call `out.sum().backward()`, and require a
 present, correctly shaped zero gradient for every participating leaf.
 Check that frozen leaves keep `grad is None` and `no_grad()` builds no graph.
 
+**Vary the empty axis.** Where [zero output width](../../../tests/test_zero_output_width_linear_10603.py)
+is supported, pass real data of shape `(2, 3, K)` with positive `K` and
+require `(2, 3, 0)`. A guard on `x.numel()` misses all six rows. Verify
+width and activation dtype errors still surface on fresh instances. For a
+flattened adapter, check one call with shapes `(6, K)` and `(6, 0)`. After
+backward, check the input's full-sized zero gradient. Test `K = 0` with
+positive output width separately under the backend's input-width policy.
+
+**Match each dispatch path.** Make activation quantization, tiled decode and
+fused launches fail if reached for a valid empty output. Use a positive-size
+control to prove which path runs and which leaves receive gradients. Match
+that set on the empty call. For example, [Paro](../../../tests/test_paro_empty_batch_gradients_10602.py)
+keeps bias, rotation angles and channel scales connected on both paths.
+Only the Torch path differentiates the packed layer's weight scales.
+
 ### Adapter application across linear paths
 
 Trace each return to the point where the adapter runs. The tensor helper
@@ -675,6 +692,24 @@ calibration objectives and candidate ranking, use the
 - For [row-normalized codebooks](../gptqmodel-quantization-quality/SKILL.md#row-normalized-codebook-fitting),
   use a ranking reversal to test assignment and a single cluster with
   unequal member scales to isolate the centroid update.
+
+#### Effective weight in model coordinates
+
+A correct forward can bypass `effective_weight()` entirely. Call it on each
+concrete packed class used for dense reconstruction. Choose unequal input
+and output widths and check the documented axes before comparing values.
+[TWLA](../../../tests/test_twla.py) returns `[out, in]` and
+[SINQ](../../../tests/test_sinq.py) returns `[in, out]`. Check the next
+consumer's projection or weight error against the same independent matrix.
+
+Pair a nonidentity rotation or nonuniform column scale with an identity
+control. Build the [model-frame oracle](../gptqmodel-torch-oracle-numerics/SKILL.md#effective-weight)
+from stored values. Prove omitting the transform changes the expected
+result. With activation quantization and adapters disabled, compare the
+bias-free forward on the original input with the dense projection.
+When [activation precision](../../../tests/test_effective_weight_10629.py)
+is configurable, vary it on fresh modules with identical weight payloads
+and require the same effective weight.
 
 #### AWQ affine rounding
 
