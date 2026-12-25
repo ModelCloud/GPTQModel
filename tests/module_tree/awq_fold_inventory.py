@@ -165,11 +165,10 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "v_head_dim": 8, "n_routed_experts": 4, "n_shared_experts": 1,
         "num_experts_per_tok": 2, "n_group": 1, "topk_group": 1,
         "first_k_dense_replace": 1, "full_attention_layers": [1, 3],
-        "dense_attention_layers": [], "max_position_embeddings": 128,
-        "linear_num_key_heads": 2, "linear_num_value_heads": 4,
-        "linear_key_head_dim": 4, "linear_value_head_dim": 4,
+        "index_n_heads": 2, "index_head_dim": 8, "index_topk": 4,
+        "max_position_embeddings": 128, "linear_num_key_heads": 2,
+        "linear_num_value_heads": 4, "linear_key_head_dim": 4, "linear_value_head_dim": 4,
         "linear_conv_kernel_dim": 4, "swiglu_limit": 10.0,
-        "index_n_heads": 4, "index_head_dim": 8, "index_topk": 2,
     }}},
     "k2_horizon": {
         "k2_horizon_0_9b": _released("k2_horizon/checkpoint_layouts.json", 0, "config"),
@@ -180,25 +179,6 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     # Attention-head layouts the generic planner branches on (GQA v -> o width).
     "exaone": {"gqa": {"overrides": {"num_key_value_heads": 16}}},
     "minimax": {"mha": {"overrides": {"num_key_value_heads": 32}}},
-    "mistral_large4": {"default": {"overrides": {
-        "text_config": {
-            "vocab_size": 32, "hidden_size": 32, "intermediate_size": 64,
-            "moe_intermediate_size": 16, "num_hidden_layers": 4,
-            "num_attention_heads": 4, "num_key_value_heads": 4, "head_dim": 8,
-            "qk_nope_head_dim": 8, "qk_rope_head_dim": 8, "kv_lora_rank": 8,
-            "v_head_dim": 8, "index_n_heads": 2, "index_head_dim": 16,
-            "index_topk": 10, "n_routed_experts": 4, "num_experts_per_tok": 2,
-            "n_shared_experts": 1, "first_k_dense_replace": 1,
-            "max_position_embeddings": 128, "pad_token_id": 0,
-            "bos_token_id": 1, "eos_token_id": 2,
-        },
-        "vision_config": {
-            "hidden_size": 32, "intermediate_size": 64,
-            "num_hidden_layers": 2, "num_attention_heads": 4,
-            "patch_size": 4, "hidden_act": "silu",
-        },
-        "image_token_index": 10,
-    }}},
     "hymba": {"released": _released("hymba/upstream_config.json")},
     "intern_s2_preview": {"released": _released("intern_s2_preview/upstream_config.json")},
     "lfm3_vl": {"released": _released("lfm3_vl/checkpoint_config.json")},
@@ -375,6 +355,7 @@ UNBUILDABLE: dict[str, str] = {
     "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
     "deepseek_v41": "DeepSeekV41FlashQModel needs a text_config checkpoint (none vendored) and rejects METHOD.AWQ",
     "ernie5_5_moe": "Ernie5_5QModel needs a tiny ERNIE 5.5 checkpoint (none vendored) and rejects METHOD.AWQ",
+    "mistral_large4": "MistralLarge4QModel rejects METHOD.AWQ; plain quantization only",
 }
 
 

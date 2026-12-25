@@ -101,6 +101,13 @@ and the role-only embedding kernel. Exercise HIP aliases, explicit ROCm,
 NVIDIA behavior, concrete ordinals, and architecture rejection where relevant.
 Mocks establish dispatch behavior; they do not establish kernel correctness.
 
+In parametrized tests, check the concrete backend before constructing its
+fixture. Use [`requires_nvidia_cuda()`](../../../tests/accelerator_gates.py)
+for NVIDIA-only cases and keep portable cases active on HIP. For AVX512-BF16
+classes, check `cls.cached_validate_once()` before `cls(**kwargs)` and skip
+that case with the reported hardware reason on unsupported CPUs. Keep ATen
+controls running. Let unexpected construction and execution errors fail.
+
 Validate an explicit placement against the instantiated model before reading a
 checkpoint. Every rule must name a module, parameter or buffer, and every tensor
 must resolve to exactly one target. An unmatched rule is a typo, not an implicit
