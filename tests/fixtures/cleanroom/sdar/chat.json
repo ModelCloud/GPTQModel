@@ -1,0 +1,46 @@
+{
+  "<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n": {
+    "input_ids": [
+      151644,
+      872,
+      198,
+      13048,
+      151645,
+      198,
+      151644,
+      77091,
+      198
+    ],
+    "attention_mask": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "<|MASK|>": {
+    "input_ids": [
+      151669
+    ],
+    "attention_mask": [
+      1
+    ]
+  },
+  "<MASK>": {
+    "input_ids": [
+      33274,
+      7384,
+      29
+    ],
+    "attention_mask": [
+      1,
+      1,
+      1
+    ]
+  }
+}
