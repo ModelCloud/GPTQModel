@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **340 registered model types**: **75 qualified** and **265 not
+accounts for all **341 registered model types**: **75 qualified** and **266 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -299,6 +299,7 @@ layout alone does not authorize it.
 | `internlm2` | `InternLM2QModel` | Package-owned InternLM2/2.5 packed KV-group-interleaved QKV; fusion executor has not been qualified. |
 | `internlm3` | `InternLM3QModel` | Definition does not opt this model type into projection fusion. |
 | `interns1` | `InternS1QModel` | Package-owned Intern-S1 dense/MoE multimodal implementation; fusion executor has not been qualified. |
+| `interns2_mobius` | `InternS2MobiusQModel` | Package-owned Intern-S2-Mobius hybrid multimodal MoE. Projection fusion qualification is pending for the shared routed banks and layer-local experts. |
 | `internvl_chat` | `InternVLChatQModel` | Package-owned legacy wrapper; decoder-specific fusion execution is unqualified. |
 | `iquestcoder` | `IQuestCoderQModel` | Definition does not opt this model type into projection fusion. |
 | `iquestloopcoder` | `IQuestLoopCoderQModel` | Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified. |

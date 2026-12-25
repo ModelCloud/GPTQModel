@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-owned ERNIE 5.5 Flash causal language model."""
+"""ERNIE 5.5 Flash ported causal language model."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -8,15 +8,7 @@ from dataclasses import dataclass
 
 import torch
 
-from gptqmodel_torch.ernie5_5.attention import (
-    ErnieCache,
-    ErnieDraftAttention,
-    ErnieHcaAttention,
-    ErnieMlaAttention,
-)
-from gptqmodel_torch.ernie5_5.backbone import (
-    ErnieBackbone,
-)
+from gptqmodel_torch.ernie5_5.model import ErnieBackbone
 
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple, deprecate_kwarg
@@ -35,11 +27,20 @@ class Ernie5_5ForCausalLM(ErnieBackbone, TypedPreTrainedModel, GenerationMixin):
     config_class = Ernie5_5Config
     _no_split_modules = ["ErnieDecoderLayer", "ErnieDraftLayer"]
     _is_stateful = True
-    backbone_output = ErnieCausalLMOutput
+
+    output_type = ErnieCausalLMOutput
 
     def __init__(self, config, *, dtype=None):
         super().__init__(config)
         self.init_backbone(config, dtype=dtype)
+        generation = self.generation_config
+        generation.do_sample = True
+        generation.temperature = 1.0
+        generation.top_p = 0.95
+        generation.top_k = 0
+        generation.bos_token_id = config.bos_token_id
+        generation.pad_token_id = config.pad_token_id
+        generation.eos_token_id = config.eos_token_id
 
     def is_calibrating(self):
         return self in _CALIBRATION_MODELS.get()
@@ -51,6 +52,20 @@ class Ernie5_5ForCausalLM(ErnieBackbone, TypedPreTrainedModel, GenerationMixin):
             yield
         finally:
             _CALIBRATION_MODELS.reset(token)
+
+    @property
+    def device(self):
+        return self.token_embedding.weight.device
+
+    @property
+    def dtype(self):
+        return self.token_embedding.weight.dtype
+
+    def get_input_embeddings(self):
+        return self.token_embedding
+
+    def get_output_embeddings(self):
+        return self.lm_head
 
     @classmethod
     def _supports_default_dynamic_cache(cls):
@@ -70,24 +85,33 @@ class Ernie5_5ForCausalLM(ErnieBackbone, TypedPreTrainedModel, GenerationMixin):
         output_mtp_features=False,
     ):
         return self.forward_backbone(
-            input_ids,
-            attention_mask,
-            cache,
-            inputs_embeds,
-            use_cache,
-            logits_to_keep,
-            output_mtp_features,
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            cache=cache,
+            inputs_embeds=inputs_embeds,
+            use_cache=use_cache,
+            logits_to_keep=logits_to_keep,
+            output_mtp_features=output_mtp_features,
         )
 
-    def initialize_engram(self, tokenizer):
-        del tokenizer
-
-
-__all__ = [
-    "Ernie5_5ForCausalLM",
-    "ErnieCausalLMOutput",
-    "ErnieCache",
-    "ErnieDraftAttention",
-    "ErnieHcaAttention",
-    "ErnieMlaAttention",
-]
+    @torch.no_grad()
+    def forward_spec(
+        self,
+        anchor_ids=None,
+        main_hidden=None,
+        start_pos=0,
+        *,
+        queries=None,
+        cache=None,
+        temperature=0.0,
+    ):
+        if self.is_calibrating():
+            raise RuntimeError("ERNIE draft execution is disabled during quantization")
+        return self.forward_spec_backbone(
+            anchor_ids=anchor_ids,
+            main_hidden=main_hidden,
+            start_pos=start_pos,
+            queries=queries,
+            cache=cache,
+            temperature=temperature,
+        )

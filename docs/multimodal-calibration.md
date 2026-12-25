@@ -199,6 +199,47 @@ calls now pass `padding=True`
 (`gptqmodel/models/definitions/llava.py:121`,
 `lfm2_vl.py:125`, `smolvlm.py:95`).
 
+## Intern-S2-Mobius
+
+`InternS2MobiusQModel` inherits `BaseQwen3VLGPTQ`, including conversation
+split, padding and the shared layer-replay hooks. The model has no DeepStack
+residuals, so the outer media work happens before the decoder stack: the
+processor resizes images and videos to the target 32-pixel factor, normalizes
+with `(channel / 255 - 0.5) / 0.5`, expands image pads to the merged grid and
+emits timestamped video spans; the model substitutes pooled visual rows and
+computes three-axis positions from placeholder IDs or exact placeholder
+embeddings. `mm_token_type_ids` marks only image pads as `1`; video pads and
+text are `0`, and the model still derives video positions from its video
+placeholders. Calibration therefore replays per-layer inputs after this
+outer-loop substitution and position selection.
+
+| Operation | Before the review fix | Current behavior |
+| --- | --- | --- |
+| Replay a decoder layer | First-layer capture carried its bank into other layers. | `prepare_layer_replay_kwargs` selects the bank for the replayed layer and materializes lazy banks on demand. |
+| Replay a padded linear-attention layer | The generic mask builder changed the single-row forward. | Replay uses the same linear-attention mask builder as the model. |
+| Generate new tokens | Only the final rotary axis advanced from the maximum visual coordinate. | All three rotary axes advance from that coordinate. The causal plane tracks text order. |
+| Resume a cached request | The model instance held the most recent request's rotary offset. | The request cache owns its rotary offset and reorders it with the cached rows. |
+
+```mermaid
+flowchart LR
+    A[First-layer capture] --> B[Layer inputs and attention masks]
+    B --> C[prepare_layer_replay_kwargs]
+    C --> D[bank_for_layer]
+    D --> E[InternS2MobiusDecoderLayer]
+    F[Multimodal prompt] --> G[get_rope_index]
+    G --> H[Visual rotary positions]
+    H --> I[Request cache stores rotary offset]
+    I --> J[Cache continuation or beam reorder]
+```
+
+The processor sizes are image area 65536–16777216 and video area
+4096–25165824, with patch 16, spatial merge 2 and temporal patch 2. Image and
+video pixel outputs and the image/video fixture IDs and masks are covered by
+`tests/test_interns2_mobius_local_port.py`. Real release tokenizer assets are
+not present in the public handoff payload, so exact `tokens.json` IDs are not
+replayed locally; synthetic assets cover NFC, explicit spans, detection order,
+`MOLFORMULA` protection and asset validation.
+
 ## Contracts
 
 | Situation | Behaviour |
