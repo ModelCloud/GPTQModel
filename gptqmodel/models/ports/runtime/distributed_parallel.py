@@ -1001,7 +1001,8 @@ class AllToAllEP(EPImplementation):
         token_outputs = torch.empty_like(recv_out)
         token_outputs[state.order] = recv_out
         token_outputs = token_outputs.view(*state.top_k_weights.shape, hidden_dim)
-        output = (token_outputs * state.top_k_weights.unsqueeze(-1)).sum(dim=1)
+        # Keep FP32 routing through the reduction and restore the expert dtype before gathering.
+        output = (token_outputs * state.top_k_weights.unsqueeze(-1)).sum(dim=1).to(expert_output.dtype)
         if self.tp_mesh.size() == 1:
             return output
         # Shard(0) -> Replicate is one all-gather of the row slices, uneven or empty ones too.
