@@ -4,6 +4,7 @@
 
 from .configuration_gigachat4 import GigaChat4Config
 from .modeling_gigachat4 import (
+    GigaChat4DynamicCache,
     GigaChat4ForCausalLM,
     GigaChat4Model,
     GigaChat4MTPLayer,
@@ -12,6 +13,7 @@ from .modeling_gigachat4 import (
 
 __all__ = [
     "GigaChat4Config",
+    "GigaChat4DynamicCache",
     "GigaChat4ForCausalLM",
     "GigaChat4Model",
     "GigaChat4MTPLayer",
