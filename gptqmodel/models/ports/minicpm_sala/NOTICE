@@ -1,17 +1,25 @@
-MiniCPM-SALA independent GPT-QModel port
-
-Copyright 2026 ModelCloud.ai
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
 SPDX-License-Identifier: Apache-2.0
 
-Publisher identity and tensor authority: openbmb/MiniCPM-SALA
-9180fe1db74f71fb81bc7105efe88f6b19c959b0 (config.json,
-model.safetensors.index.json, configuration_minicpm_sala.py and
-modeling_minicpm_sala.py), OpenBMB Team 2025, Apache-2.0.
-Credit ModelCloud.ai 2026, Apache-2.0.
+MiniCPM-SALA port for GPT-QModel
+================================
 
-This package contains an independently written behavioral replacement.
-It was implemented from the frozen behavioral contract and fixtures and
-does not copy or mechanically translate upstream model source code.
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, and the
+observable numerical behavior of the model), not from the original source code.
+
+The implementation is compatible with the published openbmb/MiniCPM-SALA checkpoint
+format. It reads the same config.json fields and released state-dict keys. Model weights
+are not part of this repository and remain under the terms their publisher distributes
+them with.
+
+Publisher identity and tensor authority: openbmb/MiniCPM-SALA at revision
+9180fe1db74f71fb81bc7105efe88f6b19c959b0 (config.json, model.safetensors.index.json,
+configuration_minicpm_sala.py and modeling_minicpm_sala.py), OpenBMB Team 2025,
+Apache-2.0. Credit ModelCloud.ai 2026, Apache-2.0.
+
+This package does not copy or mechanically translate upstream model source code.
 
 Behavioral reference attribution:
 - OpenBMB MiniCPM technical report, commit
@@ -26,5 +34,4 @@ Behavioral reference attribution:
   (Apache-2.0 per project; Tri Dao credit).
 - arXiv 2509.24663 and 2405.17381.
 
-These identifiers record behavioral provenance only and confer no
-dependency requirement.
+These identifiers record behavioral provenance only and confer no dependency requirement.
