@@ -139,6 +139,7 @@ from .spark2_5 import Spark2_5QModel
 from .starcoder2 import Starcoder2QModel
 from .step3p5 import Step3p5QModel
 from .step3p7 import Step3p7QModel
+from .step5 import Step5TextQModel, Step5VLQModel
 from .step_robotics import StepRoboticsQModel
 from .telechat2 import TeleChat2QModel
 from .unlimited_ocr import UnlimitedOCRQModel

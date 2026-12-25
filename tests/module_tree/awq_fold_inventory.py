@@ -69,6 +69,35 @@ def _released(path, *key):
 # descends into it) and ``overrides`` applied on top (shallow). Every other
 # variant exists because a definition or the generic planner branches on that
 # field, or because the repository pins a released config for the definition.
+_STEP5_TEXT_OVERRIDES = {
+    "vocab_size": 64, "hidden_size": 32, "intermediate_size": 64,
+    "num_hidden_layers": 4, "num_nextn_predict_layers": 0,
+    "num_attention_heads": 4, "num_attention_groups": 2, "head_dim": 8,
+    "moe_num_experts": 3, "moe_top_k": 2, "moe_intermediate_size": 16, "share_expert_dim": 16,
+    "max_position_embeddings": 128, "max_seq_len": 128, "sliding_window": 4,
+    "layer_types": ["sliding_attention", "full_attention", "sliding_attention", "full_attention"],
+    "moe_layer_list": [2, 3], "moe_layers_enum": "2,3",
+    "rope_theta": 10000.0, "partial_rotary_factors": 1.0,
+    "rope_scaling": {"rope_type": "llama3", "factor": 2.0, "original_max_position_embeddings": 64,
+                     "low_freq_factor": 1.0, "high_freq_factor": 8.0},
+    "yarn_only_types": ["full_attention"],
+    "swiglu_limits": 7.0, "swiglu_limits_shared": 7.0,
+    "sparse_config": {"enabled": True, "proxy_dim": 16, "sparse_indexer_rope_dim": 8,
+                      "sparse_indexer_num_heads": 2, "sparse_indexer_num_k_heads": 1,
+                      "num_provider_groups": 2, "topk": 2, "region_block_size": 8,
+                      "apply_to_layer_types": ["full_attention"]},
+    "use_moe": True, "use_head_wise_attn_gate": True, "pad_token_id": 0, "eos_token_id": 2,
+}
+_STEP5_VL_OVERRIDES = {
+    "text_config": {**_STEP5_TEXT_OVERRIDES, "model_type": "step5"},
+    "vision_config": {
+        "width": 16, "layers": 1, "heads": 2, "num_channels": 3, "image_size": 16, "patch_size": 4,
+        "mlp_ratio": 2.0, "use_cls_token": False, "use_ln_pre": True, "use_ln_post": False,
+        "use_abs_posemb": True, "use_rope2d": True, "ls_init_value": 0.1,
+    },
+    "image_token_id": 60, "image_token_len": 4, "patch_token_len": 1,
+    "projector_bias": False, "vision_select_layer": -1,
+}
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "xlnet": {"default": {"overrides": {"attn_type": "uni"}}},
     "reformer": {"default": {"overrides": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0}}},
@@ -227,6 +256,8 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "step3p7": {"default": {
         "fixture": "fixtures/cleanroom/step3p7/config.json",
     }},
+    "step5": {"default": {"overrides": _STEP5_TEXT_OVERRIDES}},
+    "step5_vl": {"default": {"overrides": _STEP5_VL_OVERRIDES}},
     "step_robotics": {"default": {"overrides": {
         "image_token_id": 63,
         "text_config": {
