@@ -217,6 +217,10 @@ NOT_EXECUTED_BLOCKS = {
          "0f0fa22a03ab", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/cptc.md", 1): (
         "03deebec97b0", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
+    ("docs/dots-ocr.md", 0): (
+        "9fbd1b7985e3", "requires a local released dots.ocr checkpoint"),
+    ("docs/dots-ocr.md", 1): (
+        "b12e8a1f607d", "requires local dots.ocr processor assets and an image file"),
     ("docs/fitq.md", 0): (
         "eebbc92a98fe", "downloads a model and quantizes it; `calibration` comes from the prose"),
     ("docs/deepseek-v41-module-inventory.md", 0): (

@@ -570,6 +570,10 @@
         }
       ]
     },
+    "dots_ocr": {
+      "definition": "DotsOCRQModel",
+      "reason": "Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified."
+    },
     "dots1": {
       "definition": "Dots1QModel",
       "profiles": {
