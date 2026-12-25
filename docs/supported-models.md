@@ -247,16 +247,17 @@ These entry points load safetensors locally with `from_pretrained`. WavTokenizer
 
 The `paddleocr_vl` definition loads the released PaddleOCR-VL configuration and
 weights through a package-owned local port. The text decoder is quantized; the
-vision tower, patch projector (`mlp_AR`) and output head remain dense. The
+vision tower, patch projector (`modality_projector`) and output head remain dense. The
 released checkpoint format includes vision packing-position and head tensors
 that are preserved for strict load and round trip even though OCR inference
-does not execute them. AWQ uses plain packing without scale folding, and
-projection fusion is not qualified.
+does not execute them. Exports use canonical tensor paths. AWQ uses plain
+packing without scale folding. Projection fusion remains unqualified.
 
 `PaddleOCRVLProcessor` loads tokenizer assets through shared tokenization,
 renders the publisher's `User:`/`Assistant:` template without automatic
 BOS/EOS additions, and expands each image placeholder to the merged patch
-count. Pass a PIL image, NumPy array or tensor to `PaddleOCRVLImageProcessor`:
+count. Use `apply_chat_template(..., tokenize=True, return_dict=True)` to
+return the model inputs together. Pass a PIL image, NumPy array or tensor to `PaddleOCRVLImageProcessor`:
 it applies bicubic smart resize, RGB normalization and raster patch packing.
 The model accepts `input_ids` with `pixel_values` and `image_grid_thw`; a 2D
 mask covers the full prefix and a supplied 4D boolean or additive mask is also

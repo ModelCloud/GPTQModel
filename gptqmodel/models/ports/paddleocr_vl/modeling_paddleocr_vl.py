@@ -11,6 +11,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
+
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -515,9 +517,11 @@ def _prepare_attention_mask(
     batch: int,
     query_length: int,
     past_length: int,
+    cache: Cache | None,
     device,
-) -> torch.Tensor | None:
-    key_length = past_length + query_length
+) -> torch.Tensor:
+    prefix_length = past_length + query_length
+    key_length, key_offset = cache.get_mask_sizes(query_length, 0) if cache is not None else (prefix_length, 0)
     if attention_mask is not None and attention_mask.ndim == 4:
         if attention_mask.shape[0] != batch:
             raise ValueError("4D attention_mask batch size does not match the model input")
@@ -525,27 +529,29 @@ def _prepare_attention_mask(
             raise ValueError(
                 f"4D attention_mask key length must be {key_length}, got {attention_mask.shape[-1]}"
             )
-        if attention_mask.shape[-2] not in (query_length, key_length):
+        if attention_mask.shape[-2] not in (query_length, prefix_length):
             raise ValueError(
-                f"4D attention_mask query length must be {query_length} or {key_length}, "
+                f"4D attention_mask query length must be {query_length} or {prefix_length}, "
                 f"got {attention_mask.shape[-2]}"
             )
         mask = attention_mask.to(device=device)
-        if mask.shape[-2] == key_length and query_length != key_length:
+        if mask.shape[-2] != query_length:
             mask = mask[..., -query_length:, :]
         return mask
 
     if attention_mask is not None and attention_mask.ndim == 2:
-        if attention_mask.shape[0] != batch or attention_mask.shape[-1] != key_length:
+        if attention_mask.shape[0] != batch or attention_mask.shape[-1] != prefix_length:
             raise ValueError(
-                f"2D attention_mask must have shape {(batch, key_length)}, got {tuple(attention_mask.shape)}"
+                f"2D attention_mask must have shape {(batch, prefix_length)}, got {tuple(attention_mask.shape)}"
             )
         valid_keys = attention_mask.to(device=device) != 0
+        end = key_offset + key_length
+        valid_keys = F.pad(valid_keys, (0, max(0, end - prefix_length)))[:, key_offset:end]
     else:
         valid_keys = torch.ones((batch, key_length), dtype=torch.bool, device=device)
 
-    query_positions = torch.arange(past_length, key_length, device=device)
-    key_positions = torch.arange(key_length, device=device)
+    query_positions = torch.arange(past_length, prefix_length, device=device)
+    key_positions = torch.arange(key_length, device=device) + key_offset
     causal = key_positions[None, :] <= query_positions[:, None]
     allowed = valid_keys[:, None, None, :] & causal[None, None, :, :]
     return allowed
@@ -559,34 +565,21 @@ def _compute_positions(
     length: int,
     image_token_id: int,
     merge_size: int,
+    device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    device = input_ids.device if input_ids is not None else attention_mask.device
-    if input_ids is None:
-        positions = torch.zeros((3, batch, length), dtype=torch.long, device=device)
-        if attention_mask is not None and attention_mask.ndim == 2:
-            valid = attention_mask.to(device=device) != 0
-            for row in range(batch):
-                cursor = 0
-                for index in range(length):
-                    if bool(valid[row, index]):
-                        positions[:, row, index] = cursor
-                        cursor += 1
-                    else:
-                        positions[:, row, index] = 1
-        else:
-            cursor = torch.arange(length, device=device)
-            positions = cursor.view(1, 1, length).expand(3, batch, length).clone()
-        width = attention_mask.shape[-1] if attention_mask is not None and attention_mask.ndim == 2 else length
-        delta = positions.amax(dim=(0, 2)) + 1 - width
-        return positions, delta.to(dtype=torch.long)
-
     grids = _normalize_grids(image_grid_thw) if image_grid_thw is not None else []
+    valid = attention_mask if attention_mask is not None and attention_mask.ndim == 2 else None
+    valid = _validity_mask(valid, batch, length, device)
+
+    if not grids:
+        positions = (valid.long().cumsum(-1) - 1).masked_fill(~valid, 1)
+        delta = valid.sum(dim=-1) - length
+        return positions.unsqueeze(0).expand(3, -1, -1), delta
+
+    if input_ids is None:
+        raise ValueError("image_grid_thw requires input_ids")
     positions = torch.ones((3, batch, length), dtype=torch.long, device=device)
-    valid = (
-        attention_mask.to(device=device) != 0
-        if attention_mask is not None and attention_mask.ndim == 2
-        else torch.ones((batch, length), dtype=torch.bool, device=device)
-    )
+    end_positions = []
     image_index = 0
     for row in range(batch):
         next_position = 0
@@ -625,13 +618,13 @@ def _compute_positions(
             else:
                 positions[:, row, column] = 1
             column += 1
+        end_positions.append(next_position)
     if image_index != len(grids):
         raise ValueError(
             f"image_grid_thw has {len(grids)} images but input_ids contains {image_index} image spans"
         )
-    width = attention_mask.shape[-1] if attention_mask is not None and attention_mask.ndim == 2 else length
-    delta = positions.amax(dim=(0, 2)) + 1 - width
-    return positions, delta.to(dtype=torch.long)
+    delta = torch.tensor(end_positions, dtype=torch.long, device=device) - length
+    return positions, delta
 
 
 def _replace_image_tokens(
@@ -675,31 +668,87 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
         super().__init__(config)
         self.model = PaddleOCRVLTextModel(config)
         self.visual = PaddleOCRVisionTower(config)
-        self.mlp_AR = PaddleOCRProjector(config)
+        self.modality_projector = PaddleOCRProjector(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
+        describe_multimodal_model(
+            self,
+            tower_paths={
+                "model": "text",
+                "visual.vision_model.encoder": "vision",
+                "visual.vision_model": "vision",
+            },
+        )
+
+    def save_pretrained(self, *args, save_original_format=False, **kwargs):
+        return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
 
     def get_input_embeddings(self):
         return self.model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.token_embedding = value
+        self.model.token_embedding = inherit_module_node(self.model.token_embedding, value)
 
     def get_output_embeddings(self):
         return self.lm_head
 
     def set_output_embeddings(self, new_embeddings):
-        self.lm_head = new_embeddings
+        self.lm_head = inherit_module_node(self.lm_head, new_embeddings)
 
     def get_decoder(self):
         return self.model
 
     def set_decoder(self, decoder):
-        self.model = decoder
+        self.model = inherit_module_node(self.model, decoder)
 
     def get_image_features(self, pixel_values: torch.Tensor, image_grid_thw) -> torch.Tensor:
         patches = self.visual(pixel_values, image_grid_thw)
-        return self.mlp_AR(patches, image_grid_thw, self.config.vision_config.spatial_merge_size)
+        return self.modality_projector(patches, image_grid_thw, self.config.vision_config.spatial_merge_size)
+
+    def _prepare_position_ids_for_generation(self, inputs_tensor, model_kwargs):
+        # Forward computes the three-axis image positions and the cached continuation offset.
+        return None
+
+    def _expand_inputs_for_generation(
+        self, expand_size=1, is_encoder_decoder=False, input_ids=None, **model_kwargs,
+    ):
+        if expand_size == 1 or model_kwargs.get("pixel_values") is None:
+            return super()._expand_inputs_for_generation(
+                expand_size=expand_size, is_encoder_decoder=is_encoder_decoder,
+                input_ids=input_ids, **model_kwargs,
+            )
+
+        pixels = model_kwargs.pop("pixel_values")
+        grids = _normalize_grids(model_kwargs.pop("image_grid_thw", None))
+        patch_counts = [height * width for _, height, width in grids]
+        merge_area = self.config.vision_config.spatial_merge_size ** 2
+        token_counts = (input_ids == self.config.image_token_id).sum(dim=-1).tolist()
+
+        # The packed image tensors have no batch dimension. Expand whole prompt
+        # segments in the same order as the generation mixin expands input_ids.
+        row_grids = []
+        row_patch_counts = []
+        image_index = 0
+        for count in token_counts:
+            start = image_index
+            while count > 0 and image_index < len(grids):
+                count -= patch_counts[image_index] // merge_area
+                image_index += 1
+            if count != 0:
+                raise ValueError("Each prompt must contain complete image placeholder spans")
+            row_grids.extend(grids[start:image_index] * expand_size)
+            row_patch_counts.append(sum(patch_counts[start:image_index]))
+        if image_index != len(grids) or sum(row_patch_counts) != pixels.shape[0]:
+            raise ValueError("Packed images do not match the prompt batch")
+
+        input_ids, model_kwargs = super()._expand_inputs_for_generation(
+            expand_size=expand_size, is_encoder_decoder=is_encoder_decoder,
+            input_ids=input_ids, **model_kwargs,
+        )
+        chunks = pixels.split(row_patch_counts)
+        model_kwargs["pixel_values"] = torch.cat([chunk for chunk in chunks for _ in range(expand_size)])
+        model_kwargs["image_grid_thw"] = torch.tensor(row_grids, dtype=torch.long, device=pixels.device).reshape(-1, 3)
+        return input_ids, model_kwargs
 
     def prepare_inputs_for_generation(
         self,
@@ -735,8 +784,6 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(
         self,
-        pixel_values: torch.Tensor | None = None,
-        image_grid_thw=None,
         input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         position_ids: torch.LongTensor | None = None,
@@ -747,6 +794,8 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
         logits_to_keep: int | torch.Tensor = 0,
         output_hidden_states: bool | None = None,
         output_attentions: bool | None = None,
+        pixel_values: torch.Tensor | None = None,
+        image_grid_thw=None,
         **kwargs,
     ) -> PaddleOCRVLOutput:
         if (input_ids is None) == (inputs_embeds is None):
@@ -754,9 +803,9 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
         if use_cache is None:
             use_cache = bool(self.config.use_cache)
         if output_hidden_states is None:
-            output_hidden_states = bool(getattr(self.config, "output_hidden_states", False))
+            output_hidden_states = self.config.output_hidden_states
         if output_attentions is None:
-            output_attentions = bool(getattr(self.config, "output_attentions", False))
+            output_attentions = self.config.output_attentions
 
         if input_ids is not None:
             batch, length = input_ids.shape
@@ -769,7 +818,7 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
             raise ValueError(f"PaddleOCR-VL expects a Cache instance, got {type(cache).__name__}")
         if use_cache and cache is None:
             cache = DynamicCache(config=self.config)
-        past_length = cache.get_seq_length() if cache is not None else 0
+        past_length = int(cache.get_seq_length()) if cache is not None else 0
 
         projected = None
         if pixel_values is not None:
@@ -808,9 +857,8 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
                 length,
                 self.config.image_token_id,
                 self.config.vision_config.spatial_merge_size,
+                device,
             )
-            if cache is not None:
-                cache._paddleocr_vl_delta = delta.to(device=device)
 
         if position_ids is not None:
             if position_ids.ndim == 2:
@@ -820,9 +868,12 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
                     f"position_ids must be [3, {batch}, {length}], got {tuple(position_ids.shape)}"
                 )
             positions = position_ids.to(device=device, dtype=torch.long)
+            delta = positions.amax(dim=(0, 2)) + 1 - (past_length + length)
+        if cache is not None and (past_length == 0 or position_ids is not None):
+            cache._paddleocr_vl_delta = delta
 
         attention_mask_4d = _prepare_attention_mask(
-            attention_mask, batch, length, past_length, device
+            attention_mask, batch, length, past_length, cache, device
         )
         cos, sin = _text_rope(positions, self.config)
         position_embeddings = (cos, sin)
@@ -837,6 +888,8 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
             output_attentions=output_attentions,
         )
         hidden_states = outputs.last_hidden_state
+        if labels is None:
+            hidden_states = slice_logits_to_keep(hidden_states, logits_to_keep)
         logits = self.lm_head(hidden_states)
 
         loss = None
@@ -853,7 +906,6 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
                 ignore_index=-100,
             )
 
-        if not isinstance(logits_to_keep, int) or logits_to_keep != 0:
             logits = slice_logits_to_keep(logits, logits_to_keep)
 
         return PaddleOCRVLOutput(

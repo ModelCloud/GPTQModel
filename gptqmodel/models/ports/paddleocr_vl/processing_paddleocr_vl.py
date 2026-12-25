@@ -68,7 +68,6 @@ def _normalize_messages(conversation):
 
 def _render_messages(messages, add_generation_prompt, eos_token):
     chunks = [BOS_TOKEN]
-    last_role = None
     for message in messages:
         if not isinstance(message, dict):
             raise ValueError("Each conversation message must be a mapping")
@@ -82,8 +81,7 @@ def _render_messages(messages, add_generation_prompt, eos_token):
             chunks.append("Assistant:\n" + text + eos_token)
         else:
             raise ValueError(f"Unsupported message role {role!r}")
-        last_role = role
-    if add_generation_prompt and last_role in (None, "user", "system"):
+    if add_generation_prompt:
         chunks.append("Assistant:\n")
     return "".join(chunks)
 
@@ -247,7 +245,11 @@ class PaddleOCRVLProcessor(ProcessorMixin):
             return rendered if batch else rendered[0]
         token_kwargs = dict(kwargs)
         token_kwargs["add_special_tokens"] = False
-        encoded = self.tokenizer(rendered if batch else rendered[0], **token_kwargs)
+        encoded = self(
+            text=rendered if batch else rendered[0],
+            images=self.process_vision_info(conversations),
+            **token_kwargs,
+        )
         if return_dict:
             return encoded
         ids = encoded["input_ids"]

@@ -390,6 +390,10 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   decode. Generation can supply a dictionary of prebuilt masks keyed by layer
   type. Compare scores with dynamic-cache generation on a left-padded prompt
   longer than the sliding window.
+- For multimodal RoPE, compare `generate(output_logits=True)` step by step
+  with a direct forward on unequal image grids. Compare both cache and
+  full-prefix paths. Text-only positions injected during generation can
+  overwrite the image axes without changing the winning tokens.
 - For changed configuration, test [inherited options](references/configuration-and-replay.md#inherited-quantizer-options)
   globally and per layer. Give the override and default different observable
   effects and follow resolution into dispatch. For calibration replay, preserve

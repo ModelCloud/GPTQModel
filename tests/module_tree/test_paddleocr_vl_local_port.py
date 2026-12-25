@@ -94,7 +94,7 @@ def test_real_decoder_plan_and_owner_coverage(method):
         "model.token_embedding",
         "model.norm",
         "visual",
-        "mlp_AR",
+        "modality_projector",
         "lm_head",
     }
     assert wrapper.awq_groups_from_tree_order is False
@@ -104,14 +104,14 @@ def test_real_decoder_plan_and_owner_coverage(method):
 def test_released_inventory_owners_on_meta():
     import hashlib
 
-    from gptqmodel.models.ports.paddleocr_vl.checkpoint import checkpoint_key_for_save
+    from gptqmodel.models.ports.paddleocr_vl.checkpoint import released_checkpoint_key
     from gptqmodel.models.ports.paddleocr_vl.modeling_paddleocr_vl import PaddleOCRVLForConditionalGeneration
 
     with torch.device("meta"):
         model = PaddleOCRVLForConditionalGeneration(PaddleOCRVLConfig())
     state = model.state_dict()
     released = {
-        checkpoint_key_for_save(name): list(tensor.shape)
+        released_checkpoint_key(name): list(tensor.shape)
         for name, tensor in state.items()
     }
     digest = hashlib.sha256(
@@ -132,7 +132,7 @@ def test_released_inventory_owners_on_meta():
                     "model.token_embedding.",
                     "model.norm.",
                     "visual.",
-                    "mlp_AR.",
+                    "modality_projector.",
                     "lm_head.",
                 )
             ), name

@@ -18,7 +18,7 @@ from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.paddleocr_vl import PaddleOCRVLQModel
 from gptqmodel.models.ports.paddleocr_vl.checkpoint import (
     checkpoint_key_for_load,
-    checkpoint_key_for_save,
+    released_checkpoint_key,
 )
 from gptqmodel.models.ports.paddleocr_vl.configuration_paddleocr_vl import (
     PaddleOCRVisionConfig,
@@ -139,7 +139,7 @@ def test_released_inventory_digest_and_runtime_canonical_names():
     state = model.state_dict()
     assert len(state) == 620
     released = {
-        checkpoint_key_for_save(name): list(tensor.shape)
+        released_checkpoint_key(name): list(tensor.shape)
         for name, tensor in state.items()
     }
     assert len(released) == 620
@@ -162,6 +162,12 @@ def test_released_inventory_digest_and_runtime_canonical_names():
     assert "visual.vision_model.encoder.layers.0.self_attn.q.weight" in state
     assert "visual.vision_model.head.self_attn.fused_qkv.weight" in state
     assert "visual.vision_model.head.mlp.up.weight" in state
+    assert model.model.layers[0].self_attn.q.node_path == ".text.layer.0.attention.q"
+    assert model.visual.vision_model.encoder.layers[0].self_attn.q.node_path == ".vision.layer.0.attention.q"
+    replacement = torch.nn.Embedding(config.vocab, config.hidden_size, device="meta")
+    model.set_input_embeddings(replacement)
+    assert replacement.node_name == "token_embedding"
+    assert replacement.node_path == ".text.token_embedding"
 
 
 def test_strict_load_grouped_ingress_sentinels_and_roundtrip(tmp_path, fixture_tensors):
@@ -173,7 +179,7 @@ def test_strict_load_grouped_ingress_sentinels_and_roundtrip(tmp_path, fixture_t
         runtime = checkpoint_key_for_load(released)
         assert runtime in state
         assert torch.equal(state[runtime], tensor), released
-        assert checkpoint_key_for_save(runtime) == released
+        assert released_checkpoint_key(runtime) == released
 
     grouped = {}
     for released, tensor in weights.items():
@@ -195,7 +201,7 @@ def test_strict_load_grouped_ingress_sentinels_and_roundtrip(tmp_path, fixture_t
     assert torch.equal(grouped_model.lm_head.weight, sentinel)
     assert torch.equal(grouped_model.model.token_embedding.weight, weights["model.embed_tokens.weight"])
     assert torch.equal(grouped_model.visual.vision_model.head.probe, weights["visual.vision_model.head.probe"])
-    assert torch.equal(grouped_model.mlp_AR.linear_2.weight, weights["mlp_AR.linear_2.weight"])
+    assert torch.equal(grouped_model.modality_projector.linear_2.weight, weights["mlp_AR.linear_2.weight"])
 
     assert checkpoint_key_for_load("model.layers.0.self_attn.q_extra.weight") == (
         "model.layers.0.self_attn.q_extra.weight"
@@ -207,9 +213,11 @@ def test_strict_load_grouped_ingress_sentinels_and_roundtrip(tmp_path, fixture_t
     saved = tmp_path / "saved"
     model.save_pretrained(saved)
     saved_weights = load_file(str(saved / "model.safetensors"))
-    assert set(saved_weights) == set(weights)
-    for released, tensor in weights.items():
-        assert torch.equal(saved_weights[released], tensor), released
+    assert set(saved_weights) == set(state)
+    assert "modality_projector.linear_2.weight" in saved_weights
+    assert "model.layers.0.self_attn.q.weight" in saved_weights
+    for name, tensor in state.items():
+        assert torch.equal(saved_weights[name], tensor), name
     reloaded = _load(saved)
     for name, tensor in model.state_dict().items():
         assert torch.equal(reloaded.state_dict()[name], tensor), name
@@ -363,8 +371,13 @@ def test_generation_cached_and_full(fixture_model, fixture_tensors):
             max_new_tokens=3,
             do_sample=False,
             use_cache=cache,
+            return_dict_in_generate=True,
+            output_logits=True,
         )
-        assert torch.equal(packed, outputs["packed.cached.generate" if cache else "packed.full.generate"])
+        assert torch.equal(packed.sequences, outputs["packed.cached.generate" if cache else "packed.full.generate"])
+        for step, logits in enumerate(packed.logits):
+            mode = "cached" if cache else "full"
+            _close(logits, outputs[f"packed.{mode}{step}.logits"][:, -1])
         text = fixture_model.generate(
             input_ids=inputs["text.input_ids"],
             attention_mask=inputs["text.attention_mask"],
@@ -373,6 +386,58 @@ def test_generation_cached_and_full(fixture_model, fixture_tensors):
             use_cache=cache,
         )
         assert torch.equal(text, outputs["text.cached.generate" if cache else "text.full.generate"])
+
+
+@torch.inference_mode()
+def test_beam_generation_with_packed_images(fixture_model, fixture_tensors):
+    inputs = fixture_tensors["inputs"]
+    kwargs = {
+        key: inputs[f"packed.{key}"]
+        for key in ("input_ids", "attention_mask", "pixel_values", "image_grid_thw")
+    }
+    dense = fixture_model(**kwargs, use_cache=False).logits[:, -1]
+    generated = fixture_model.generate(
+        **kwargs, num_beams=2, max_new_tokens=2, use_cache=True,
+        return_dict_in_generate=True, output_logits=True,
+    )
+    _close(generated.logits[0], dense.expand(2, -1))
+
+
+@torch.inference_mode()
+def test_static_cache_generation_matches_fixture(fixture_model, fixture_tensors):
+    inputs = fixture_tensors["inputs"]
+    kwargs = {
+        key: inputs[f"packed.{key}"]
+        for key in ("input_ids", "attention_mask", "pixel_values", "image_grid_thw")
+    }
+    generated = fixture_model.generate(
+        **kwargs, max_new_tokens=3, use_cache=True, cache_implementation="static",
+        disable_compile=True, return_dict_in_generate=True, output_logits=True,
+    )
+    for step, logits in enumerate(generated.logits):
+        _close(logits, fixture_tensors["outputs"][f"packed.cached{step}.logits"][:, -1])
+
+
+@torch.inference_mode()
+def test_cached_continuation_after_single_left_padded_token(fixture_model):
+    prefill = fixture_model(
+        input_ids=torch.tensor([[0, 0, 5]]), attention_mask=torch.tensor([[0, 0, 1]]), use_cache=True,
+    )
+    continuation = fixture_model(
+        input_ids=torch.tensor([[6]]), attention_mask=torch.tensor([[0, 0, 1, 1]]), cache=prefill.cache,
+    )
+    dense = fixture_model(input_ids=torch.tensor([[5, 6]]))
+    assert continuation.positions.flatten().tolist() == [1, 1, 1]
+    _close(continuation.logits[:, -1], dense.logits[:, -1])
+
+
+@torch.inference_mode()
+def test_inputs_embeds_without_attention_mask(fixture_model, fixture_tensors):
+    ids = fixture_tensors["inputs"]["text.input_ids"]
+    dense = fixture_model(ids, use_cache=False)
+    embeds = fixture_model.get_input_embeddings()(ids)
+    embedded = fixture_model(inputs_embeds=embeds, use_cache=False)
+    _close(embedded.logits, dense.logits)
 
 
 @torch.inference_mode()
@@ -565,7 +630,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
     ]
     model = GPTQModel.load(
         str(target),
-        quantize_config=AWQConfig(device="cpu", group_size=16),
+        quantize_config=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         trust_remote_code=False,
@@ -580,6 +645,9 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
         assert torch.equal(state[name].cpu(), tensor), name
     out = tmp_path / "quantized"
     model.save(str(out))
+    keys = load_file(str(out / "model.safetensors"))
+    assert "model.layers.0.self_attn.q.qweight" in keys
+    assert "modality_projector.linear_2.weight" in keys
     reloaded = GPTQModel.load(str(out), backend=BACKEND.TORCH, device="cpu")
     reloaded_quantized = [
         name for name, module in reloaded.model.named_modules() if isinstance(module, AwqTorchLinear)
@@ -633,6 +701,9 @@ def test_tiny_gptq_quantize_save_reload(tmp_path):
         assert torch.equal(state[name].cpu(), tensor), name
     out = tmp_path / "quantized"
     model.save(str(out))
+    keys = load_file(str(out / "model.safetensors"))
+    assert "model.layers.0.self_attn.q.qweight" in keys
+    assert "modality_projector.linear_2.weight" in keys
     reloaded = GPTQModel.load(str(out), backend=BACKEND.TORCH, device="cpu")
     reloaded_quantized = [
         name for name, module in reloaded.model.named_modules() if isinstance(module, TorchLinear)

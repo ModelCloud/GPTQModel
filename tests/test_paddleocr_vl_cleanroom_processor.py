@@ -233,6 +233,14 @@ def test_prompt_fixture_ids_mask_and_pixel_outputs(inputs, outputs):
     assert result["image_grid_thw"].tolist() == [[1, 18, 34]]
     assert result["input_ids"].shape == (1, 166)
 
+    combined = processor.apply_chat_template(
+        messages, tokenize=True, return_dict=True, return_tensors="pt",
+        add_generation_prompt=True,
+    )
+    assert combined.keys() == result.keys()
+    for key in result:
+        torch.testing.assert_close(combined[key], result[key])
+
 
 def test_template_rendering_and_no_automatic_special_tokens(inputs):
     tokenizer = _FixtureTokenizer()
@@ -258,8 +266,7 @@ def test_template_rendering_and_no_automatic_special_tokens(inputs):
     )
     conversation = messages + [{"role": "assistant", "content": "answer"}]
     rendered = processor.apply_chat_template(conversation, tokenize=False, add_generation_prompt=True)
-    assert rendered.endswith("Assistant:\nanswer<|end_of_sentence|>")
-    assert "Assistant:\nAssistant:" not in rendered
+    assert rendered.endswith("Assistant:\nanswer<|end_of_sentence|>Assistant:\n")
 
     ids = processor.apply_chat_template(messages, tokenize=True, add_generation_prompt=True)
     assert isinstance(ids, list)

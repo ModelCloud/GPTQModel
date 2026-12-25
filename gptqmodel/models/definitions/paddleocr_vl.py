@@ -13,9 +13,6 @@ from ..local import LocalModelLoader
 from ..ports.paddleocr_vl.checkpoint import (
     checkpoint_key_for_load as _checkpoint_key_for_load,
 )
-from ..ports.paddleocr_vl.checkpoint import (
-    checkpoint_key_for_save as _checkpoint_key_for_save,
-)
 from ._vlm_calibration import prepare_vlm_calibration_dataset
 
 
@@ -43,7 +40,7 @@ class PaddleOCRVLQModel(BaseQModel):
         "model.token_embedding",
         "model.norm",
         "visual",
-        "mlp_AR",
+        "modality_projector",
         "lm_head",
     )
 
@@ -62,7 +59,6 @@ class PaddleOCRVLQModel(BaseQModel):
     ]
 
     checkpoint_key_for_load = staticmethod(_checkpoint_key_for_load)
-    checkpoint_key_for_save = staticmethod(_checkpoint_key_for_save)
     checkpoint_key_for_lazy_load = staticmethod(_checkpoint_key_for_load)
 
     @classmethod
@@ -72,7 +68,7 @@ class PaddleOCRVLQModel(BaseQModel):
             "model.token_embedding",
             "model.norm",
             "visual",
-            "mlp_AR",
+            "modality_projector",
             "lm_head",
         ):
             if getattr(model, name.split(".", 1)[0], None) is not None:

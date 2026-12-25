@@ -388,6 +388,7 @@ TOKENIZER_MAPPING_NAMES = {
     "phi3": "TokenizersBackend",
     "phi3_v": "TokenizersBackend",
     "internlm2": "TokenizersBackend",
+    "paddleocr_vl": "TokenizersBackend",
     "llava": "TokenizersBackend",
     "step3_vl": "TokenizersBackend",
     "ernie4_5": "TokenizersBackend",

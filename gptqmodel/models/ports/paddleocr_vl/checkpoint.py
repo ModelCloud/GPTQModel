@@ -12,7 +12,7 @@ from ..runtime import register_checkpoint_conversion_mapping
 
 _LOAD_PREFIXES = (
     ("model.visual.", "visual."),
-    ("model.projector.", "mlp_AR."),
+    ("model.projector.", "modality_projector."),
     ("model.language_model.", "model."),
 )
 
@@ -46,6 +46,7 @@ _TEXT_LAYERS = "model.layers"
 _HEAD = "visual.vision_model.head"
 
 _rules = [
+    _prefix("mlp_AR", "modality_projector"),
     _sub("model", "embed_tokens", "token_embedding"),
     _sub("visual.vision_model", "post_layernorm", "final_layernorm"),
     _indexed(_VISION_LAYERS, "layer_norm1", "input_layernorm"),
@@ -96,7 +97,7 @@ def checkpoint_key_for_load(name: str) -> str:
     return _apply(name, _LOAD_RULES)
 
 
-def checkpoint_key_for_save(name: str) -> str:
+def released_checkpoint_key(name: str) -> str:
     return _apply(name, _REVERSE_RULES)
 
 
@@ -104,4 +105,4 @@ def register_mapping() -> None:
     register_checkpoint_conversion_mapping("paddleocr_vl", list(_CHECKPOINT_RENAMES))
 
 
-__all__ = ["checkpoint_key_for_load", "checkpoint_key_for_save", "register_mapping"]
+__all__ = ["checkpoint_key_for_load", "released_checkpoint_key", "register_mapping"]
