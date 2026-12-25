@@ -349,6 +349,7 @@ EXPECTED_CHAT_TEMPLATE_CALLS = {
     "LlavaOnevision15QModel": _TEMPLATE,
     "LlavaQModel": _PADDING,
     "LlavaQwen2QModel": _PADDING,
+    "MistralLarge4QModel": _PROCESSOR_PADDING,
     "MossTranscribeDiarizeQModel": _PADDING,
     "MuseGlimmerQModel": _TEMPLATE,
     "OmniASRQModel": _PADDING,

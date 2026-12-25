@@ -399,6 +399,10 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
 
 ### Stateful execution
 
+- Activation checkpointing must recompute each layer with the state it saw on
+  the original forward. Use a reader whose shared KV or index selection differs
+  from a later layer's state. Compare the reader's projection gradients and the
+  KV owner's gradients with a forward and backward without checkpointing.
 - For recurrent prefill, include a one-token chunk with a masked row and an
   unmasked row. Compare valid logits after cache continuation with an
   unchunked forward. A one-token prefill chunk can still contain padding.

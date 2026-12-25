@@ -4150,8 +4150,9 @@ def ModelLoader(cls):
                 lm_head=native_gguf_qspec.lm_head_quantized,
             )
         else:
-            qcfg = QuantizeConfig.from_pretrained(
+            qcfg = cls._load_quantized_checkpoint_config(
                 checkpoint_dir,
+                config,
                 format=format_override,
                 **kwargs_without_internal,
             )
