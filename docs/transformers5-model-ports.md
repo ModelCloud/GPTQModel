@@ -561,6 +561,58 @@ flowchart LR
     D --> A["Plamo3Attention updates the cache and rotates Q and K"]
 ```
 
+## MiniCPM-SALA attention masks
+
+MiniCPM-SALA accepts a two-dimensional visibility mask for hybrid decoders.
+Nonzero entries mark visible keys. A short mask supplies an all-visible
+prefix, while an overlong mask aligns to the right. The current suffix
+controls Lightning-token validity; masked Lightning tokens emit zero and
+leave the recurrent state unchanged, including decay.
+
+Full-only configurations may supply a custom four-dimensional mask. Any
+non-two-dimensional mask with a Lightning layer raises `ValueError`. Sparse
+full layers use valid-token positions for compression windows, fall back to
+dense causal attention for short rows or incomplete fine windows, and select
+original visible tokens for the final softmax. Masked queries are zeroed only
+when the sparse path is active; short rows retain ordinary causal behavior.
+
+```mermaid
+flowchart LR
+    M["2D visibility mask"] --> A{"Short or overlong?"}
+    A -->|Short| P["Prepend visible prefix"]
+    A -->|Overlong| R["Align to the right"]
+    P --> L["Lightning validity and full-layer visibility"]
+    R --> L
+    L --> S{"Sparse full layer eligible?"}
+    S -->|Yes| B["Compress valid windows and select blocks"]
+    S -->|No| C["Dense causal softmax"]
+```
+
+## MiniCPM-SALA hybrid cache
+
+The cache combines full-attention keys and values with per-layer Lightning
+recurrent state. Full keys are stored after optional rotation and include
+physical sequence length and padding; Lightning state is FP32. Sparse full
+layers keep per-row fine and coarse complete-window means plus compact
+unfinished tails, starting compression independently when a row reaches
+`dense_len` and extending windows without overlap.
+
+`use_cache` creates a cache when none is supplied, and an explicit cache
+carries continuation state. Reorder, selection and repeat transform every
+batch state consistently, including duplicate rows. Reset drops all state and
+allows a different batch size. Nonzero crop raises `NotImplementedError`;
+callers replay the prefix for a shorter context.
+
+```mermaid
+flowchart LR
+    I["Input tokens and visibility mask"] --> C{"Cache supplied?"}
+    C -->|No| N["Create MiniCPMSALACache"]
+    C -->|Yes| U["Continue physical sequence"]
+    N --> L["Update full KV, sparse windows and Lightning state"]
+    U --> L
+    L --> O["Return cache with physical length"]
+```
+
 ## Integrated definitions
 
 | Definition / model type | Implementation | Limits |
@@ -625,45 +677,14 @@ flowchart LR
 | `LocateAnythingQModel` / `locateanything` | Clean-room Apache-2.0 implementation compatible with the released checkpoint format (see the port NOTICE); native Qwen2/Qwen3 decoders | No trained weights, GPU/Magi/FlashAttention, compiler, concurrent execution or fusion qualification; decoded PIL frames only, no container/live video qualification |
 | `MageVLQModel` / `mage_vl` | Pinned Microsoft source, Apache/MIT licenses and notices | Neural DCVC rejected; traditional codec lifecycle fixture only; optional StreamMind gate unqualified; no trained weights, GPU, concurrent execution or fusion qualification |
 | `MiniCPMGPTQ` / `minicpm` | Original MiniCPM scaled dense/8x2B MoE port, Apache-2.0 | Uses the bundled legacy serialized-BPE normalization; no trained weights, actual 128k execution, GPU or fusion qualification |
+| `MiniCPMSALAQModel` / `minicpm_sala` | Clean-room MiniCPM4/Lightning hybrid decoder with sparse full attention, hybrid cache and released-schema checkpoint translation (see the port NOTICE) | CPU FP32/FP16 fixture replay and Torch GPTQ/plain AWQ checkpoint round trips verified; no trained-checkpoint quality, GPU/accelerator throughput, maximum-context, vision/audio, processor, fusion or foreign-cache qualification |
 | `MiniCPMVQModel` / `minicpmv` | Six legacy MiniCPM-V vision/resampler/decoder layouts, Apache-2.0 | Native MiniCPM-V 4.6 remains separate; no trained weights, GPU, foreign-cache or fusion qualification |
-| `MiniCPMSALAQModel` / `minicpm_sala` | Pinned OpenBMB MiniCPM-SALA hybrid sparse/linear decoder, Apache-2.0 | Pure-PyTorch sparse selection and hybrid cache. See [attention masks and cache](#minicpm-sala-attention-masks-and-cache). |
 | `MiniMaxQModel`, `MiniMaxM2GPTQ` | Owned Text-01 hybrid attention/cache and exact native M2, MIT/Apache notices | No trained weights, GPU, long-context RoPE or fusion qualification |
 | `MimoV2QModel` / `mimo_v2` | Source-matched XiaomiMiMo hybrid decoder, pinned provenance and MIT notices | Separate from original MiMo and native MiMo-V2-Flash; no trained weights, GPU or fusion qualification |
 | `MobileLLMQModel` / `mobilellm` | Clean-room Apache-2.0 implementation from a behavioral specification (see the port's NOTICE); checkpoint-format compatible | Official HF assets returned HTTP 401: architecture qualification only; no released-checkpoint/tokenizer or trained-weight quality claim; published weights keep their own license terms |
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
-
-## MiniCPM-SALA attention masks and cache
-
-Lightning layers use a two-dimensional padding mask with one sequence per
-batch row. Each forward slices it to the incoming tokens, including
-single-token cache updates. A padding mask covering only the incoming tokens
-assumes a visible cached prefix. Full and Lightning layers use the same
-alignment. A custom four-dimensional mask requires a full-attention-only
-configuration.
-
-```mermaid
-flowchart LR
-    F["MiniCPMSALAModel.forward"] --> A{"Sparse path eligible?"}
-    A -->|Dense| M["create_causal_mask"]
-    A -->|Sparse| B["MiniCPMSALAAttention._sparse_batch"]
-    B -->|Enough valid keys| S["sparse_gqa_attention"]
-    B -->|Short sequence| D["MiniCPMSALAAttention._dense_sequence"]
-    F --> L["MiniCPMSALALightningAttention uses local padding mask"]
-```
-
-| Scenario | Initial port | Current behavior |
-| --- | --- | --- |
-| Dense attention weights requested under SDPA | The SDPA mask could be implicit during the eager fallback. | The eager computation receives an explicit causal mask. |
-| Long prefill with padding | The decoder allocated a batch-wide causal mask before sparse dispatch. | Sparse dispatch uses the padding mask. Short rows build their own dense causal scores. |
-| Masked single-token input | The recurrent-mask helper skipped the padding check. | The Lightning cache preserves the masked row's recurrent state. |
-| Hybrid cache reset | Zeroing Lightning state retained the old batch shape and could fail outside inference mode. | Reset releases the recurrent state along with the dense and compressed keys. The next prefill determines the batch size. |
-| K1/K2 cache update | Each rolling tail could share the backing storage of the full prefill. | The update mean-pools completed windows and stores each tail in compact storage. |
-
-Validation uses randomly initialized models at the released sparse cutoff.
-Trained-weight numerics, maximum-context memory and performance, foreign
-caches, and fusion remain unqualified.
 
 ## Falcon grouped-query attention
 

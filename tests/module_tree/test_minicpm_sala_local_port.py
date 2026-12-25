@@ -1,6 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+"""MiniCPM-SALA released inventory, module-plan ownership, and AWQ policy."""
 
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,154 +11,173 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.models.auto import MODEL_MAP
-from gptqmodel.models.definitions.minicpm_sala import (
-    MiniCPMSALAQModel,
-    checkpoint_key_for_load,
-)
+from gptqmodel.models.definitions.minicpm_sala import MiniCPMSALAQModel
+from gptqmodel.models.loader import _convert_model_with_defuser
+from gptqmodel.models.local import LocalModelLoader
 from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.minicpm_sala import MiniCPMSALAConfig, MiniCPMSALAForCausalLM
-from tests.test_minicpm_sala_local_port import tiny_config
+from gptqmodel.models.ports.minicpm_sala import (
+    MiniCPMSALAConfig,
+    MiniCPMSALAForCausalLM,
+)
+from gptqmodel.weight_loader.translate import CheckpointTranslator
 
 
-FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/ports/minicpm_sala/released_config.json"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "cleanroom" / "minicpm_sala"
+RELEASE_DIGEST = "596564e1ac0a3c8f2cc5f206433d9a899eb61a25ebc50941576b04b9d5aa040b"
+RELEASED_FULL_LAYERS = (0, 9, 16, 17, 22, 29, 30, 31)
 
 
-def test_released_meta_model_is_fully_owned_by_the_module_plan():
-    config = MiniCPMSALAConfig.from_pretrained(FIXTURE)
-    with torch.device("meta"):
-        model = MiniCPMSALAForCausalLM(config)
-    plan = ModulePlan.from_tree(MiniCPMSALAQModel.module_tree)
-    for layer_idx, layer in enumerate(model.model.layers):
-        mixer = config.mixer_types[layer_idx]
-        for name in layer.state_dict():
-            owner = name.rsplit(".", 1)[0]
-            spec = plan.find(owner)
-            assert spec is not None, (layer_idx, name)
-            if owner.startswith(("input_layernorm", "post_attention_layernorm")):
-                assert not spec.quantize
-            elif owner.startswith("mlp."):
-                assert spec.quantize
-            elif owner.endswith(("q_norm", "k_norm", "o_norm")):
-                assert not spec.quantize
-                assert mixer == "lightning-attn"
-            elif owner.endswith((".q", ".k", ".v", ".gate", ".out")):
-                assert spec.quantize
-            else:
-                raise AssertionError(owner)
-    assert MODEL_MAP["minicpm_sala"] is MiniCPMSALAQModel
+def _fixture_config(case):
+    return MiniCPMSALAConfig(**json.loads((FIXTURES / case / "config.json").read_text()))
+
+
+def _release_config():
+    mixers = ["lightning-attn"] * 32
+    for layer in RELEASED_FULL_LAYERS:
+        mixers[layer] = "minicpm4"
+    return MiniCPMSALAConfig(
+        vocab_size=73448,
+        hidden_size=4096,
+        intermediate_size=16384,
+        num_hidden_layers=32,
+        num_attention_heads=32,
+        num_key_value_heads=2,
+        head_dim=128,
+        lightning_nh=32,
+        lightning_nkv=32,
+        lightning_head_dim=128,
+        initializer_range=0.1,
+        max_position_embeddings=524288,
+        eos_token_id=[2, 73440],
+        pad_token_id=2,
+        tie_word_embeddings=False,
+        scale_emb=12,
+        scale_depth=1.4,
+        dim_model_base=256,
+        attn_use_rope=False,
+        attn_use_output_gate=True,
+        qk_norm=True,
+        use_output_norm=True,
+        use_output_gate=True,
+        mixer_types=mixers,
+    )
+
+
+def test_definition_loader_and_registration_contract():
+    assert isinstance(MiniCPMSALAQModel.loader, LocalModelLoader)
+    assert MiniCPMSALAQModel.loader.processor_class is None
+    assert MiniCPMSALAQModel.loader.tokenizer_class is None
+    assert MiniCPMSALAQModel.require_trust_remote_code is False
     assert MiniCPMSALAQModel.fusable is None
     assert MiniCPMSALAQModel.pre_lm_head_norm_module == "model.final_layernorm"
+    assert MiniCPMSALAQModel.rotary_embedding == "model.rotary_emb"
 
 
-@pytest.mark.parametrize("device", ["meta", "cpu"])
-@pytest.mark.parametrize(
-    "mixer_types",
-    [
-        ["minicpm4", "lightning-attn", "lightning-attn", "minicpm4"],
-        ["lightning-attn", "minicpm4", "lightning-attn", "minicpm4"],
-    ],
-)
-def test_tiny_layer_owners_and_quantization_flags(device, mixer_types):
-    config = tiny_config(mixer_types=mixer_types, attention_bias=True)
-    with torch.device(device):
+def test_release_inventory_count_elements_and_digest():
+    with torch.device("meta"):
+        model = MiniCPMSALAForCausalLM(_release_config())
+    mapping = MiniCPMSALAQModel.resolve_hf_conversion_map_reversed(model)
+    released = {}
+    for runtime, tensor in model.state_dict().items():
+        name = CheckpointTranslator.convert_hf_checkpoint_key(runtime, mapping)
+        released[name] = list(tensor.shape)
+    assert len(released) == 395
+    assert sum(torch.tensor(shape).prod().item() if shape else 1 for shape in released.values()) == 9477203968
+    digest = hashlib.sha256(
+        json.dumps(dict(sorted(released.items())), separators=(",", ":")).encode()
+    ).hexdigest()
+    assert digest == RELEASE_DIGEST
+    assert released["model.embed_tokens.weight"] == [73448, 4096]
+    assert released["model.norm.weight"] == [4096]
+    assert released["lm_head.weight"] == [73448, 4096]
+    assert released["model.layers.0.self_attn.o_gate.weight"] == [4096, 4096]
+    assert released["model.layers.1.self_attn.z_proj.weight"] == [4096, 4096]
+    assert released["model.layers.1.self_attn.o_norm.weight"] == [4096]
+
+
+@pytest.mark.parametrize("case", ("hybrid", "sparse", "grouped"))
+def test_real_weight_owners_resolve_to_exact_module_plan(case):
+    config = _fixture_config(case)
+    with torch.device("cpu"):
         model = MiniCPMSALAForCausalLM(config)
-    plan = ModulePlan.from_tree(MiniCPMSALAQModel.module_tree)
-    quantized = {
+    _convert_model_with_defuser(MiniCPMSALAQModel, model, cleanup_original=False)
+    wrapper = MiniCPMSALAQModel(model=model, quantized=False, quantize_config=None)
+    plan = wrapper.module_plan()
+    declared = {
         name
-        for block in MiniCPMSALAQModel.simple_layer_modules(config, SimpleNamespace(dynamic=None))
-        for name in block
+        for group in wrapper.simple_layer_modules(
+            config, SimpleNamespace(dynamic=None)
+        )
+        for name in group
     }
     for layer in model.model.layers:
-        for name in layer.state_dict():
-            owner = name.rsplit(".", 1)[0]
+        actual_linears = {
+            name.rsplit(".", 1)[0]
+            for name, _ in layer.named_parameters()
+            if name.endswith(".weight")
+            and isinstance(layer.get_submodule(name.rsplit(".", 1)[0]), nn.Linear)
+        }
+        if layer.layer_type == "full_attention":
+            expected_linears = {
+                "self_attn.q",
+                "self_attn.k",
+                "self_attn.v",
+                "self_attn.out",
+                "mlp.gate",
+                "mlp.up",
+                "mlp.down",
+            }
+            if config.attn_use_output_gate:
+                expected_linears.add("self_attn.gate")
+        else:
+            expected_linears = {
+                "self_attn.q",
+                "self_attn.k",
+                "self_attn.v",
+                "self_attn.out",
+                "mlp.gate",
+                "mlp.up",
+                "mlp.down",
+            }
+            if config.use_output_gate:
+                expected_linears.add("self_attn.gate")
+        assert actual_linears == expected_linears
+        assert expected_linears <= declared
+        assert declared - actual_linears <= {"self_attn.gate"}
+
+        for key in layer.state_dict():
+            owner = key.rsplit(".", 1)[0]
             spec = plan.find(owner)
-            assert spec is not None, owner
-            assert spec.quantize == (owner in quantized), owner
-            if spec.quantize:
-                assert isinstance(layer.get_submodule(owner), nn.Linear)
+            assert spec is not None, (case, key)
+            if owner in actual_linears:
+                assert spec.quantize, (case, owner)
+                assert owner in declared, (case, owner)
+            else:
+                assert not spec.quantize, (case, owner)
+                assert "!" in spec.flags, (case, owner)
+
+        assert plan.find("self_attn.q.undeclared") is None
+        assert plan.find("self_attn.undeclared") is None
+        assert MiniCPMSALAQModel.awq_fold_declarations(wrapper, layer) == []
+        assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
 
 
-@pytest.mark.parametrize(
-    "mixer_types",
-    [
-        ["minicpm4", "lightning-attn", "lightning-attn", "minicpm4"],
-        ["lightning-attn", "minicpm4", "lightning-attn", "minicpm4"],
-    ],
-)
-def test_quantization_targets_and_exclusions_are_exact(mixer_types):
-    config = tiny_config(mixer_types=mixer_types, attention_bias=True)
-    model = MiniCPMSALAForCausalLM(config)
+def test_module_plan_canonical_roles_and_exclusions():
     plan = ModulePlan.from_tree(MiniCPMSALAQModel.module_tree)
-    blocks = MiniCPMSALAQModel.simple_layer_modules(config, SimpleNamespace(dynamic=None))
-    quantized = {name for block in blocks for name in block}
-    expected_targets = {
-        "self_attn.q",
-        "self_attn.k",
-        "self_attn.v",
-        "self_attn.gate",
-        "self_attn.out",
-        "mlp.gate",
-        "mlp.up",
-        "mlp.down",
-    }
-    assert quantized == expected_targets
-
-    excluded = {
-        "input_layernorm",
-        "post_attention_layernorm",
+    assert plan.find("self_attn.q").roles == ("q",)
+    assert plan.find("self_attn.k").roles == ("k",)
+    assert plan.find("self_attn.v").roles == ("v",)
+    assert plan.find("self_attn.out").roles == ("o",)
+    assert plan.find("self_attn.gate").roles == ("gate",)
+    assert plan.find("self_attn.q_extra") is None
+    assert plan.find("self_attn.extra") is None
+    assert plan.find("mlp.extra") is None
+    for excluded in (
         "self_attn.q_norm",
         "self_attn.k_norm",
         "self_attn.o_norm",
-    }
-    for path in excluded:
-        spec = plan.find(path)
-        assert spec is not None, path
-        assert not spec.quantize, path
-
-    for layer_index, layer in enumerate(model.model.layers):
-        layer_type = config.mixer_types[layer_index]
-        for path in excluded:
-            module = None
-            try:
-                module = layer.get_submodule(path)
-            except AttributeError:
-                pass
-            if module is None:
-                continue
-            if path.endswith("_norm"):
-                assert layer_type == "lightning-attn"
-            assert not isinstance(module, nn.Linear)
-        for path in expected_targets:
-            assert isinstance(layer.get_submodule(path), nn.Linear)
-
-    assert not isinstance(model.get_submodule("model.token_embedding"), nn.Linear)
-    assert not isinstance(model.get_submodule("model.final_layernorm"), nn.Linear)
-    assert isinstance(model.get_submodule("lm_head"), nn.Linear)
-
-
-def test_checkpoint_key_mapping_is_bijective_for_released_layout():
-    config = MiniCPMSALAConfig.from_pretrained(FIXTURE)
-    with torch.device("meta"):
-        model = MiniCPMSALAForCausalLM(config)
-    mapping = MiniCPMSALAQModel.resolve_hf_conversion_map_reversed(model)
-    from gptqmodel.weight_loader.translate import CheckpointTranslator
-
-    for runtime_name in model.state_dict():
-        released_name = CheckpointTranslator.convert_hf_checkpoint_key(runtime_name, mapping)
-        assert checkpoint_key_for_load(released_name) == runtime_name
-    assert checkpoint_key_for_load("model.embed_tokens.weight") == "model.token_embedding.weight"
-    assert checkpoint_key_for_load("model.norm.weight") == "model.final_layernorm.weight"
-    assert checkpoint_key_for_load("model.layers.0.self_attn.o_gate.weight") == "model.layers.0.self_attn.gate.weight"
-    assert checkpoint_key_for_load("model.layers.1.self_attn.z_proj.weight") == "model.layers.1.self_attn.gate.weight"
-    assert checkpoint_key_for_load("model.layers.0.mlp.up_proj.weight") == "model.layers.0.mlp.up.weight"
-
-
-def test_awq_policy_is_plain_quantization_with_no_folds():
-    config = tiny_config(mixer_types=["minicpm4", "lightning-attn"])
-    model = MiniCPMSALAForCausalLM(config)
-    wrapper = MiniCPMSALAQModel(model=model, quantized=False, quantize_config=None)
-    assert MiniCPMSALAQModel.awq_groups_from_tree_order is False
-    for layer in model.model.layers:
-        assert wrapper.awq_fold_declarations(layer) == []
-        assert wrapper.awq_get_modules_for_scaling(layer, {}, None) == []
+        "input_layernorm",
+        "post_attention_layernorm",
+    ):
+        spec = plan.find(excluded)
+        assert spec is not None and not spec.quantize and "!" in spec.flags

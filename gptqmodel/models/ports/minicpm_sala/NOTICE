@@ -1,50 +1,30 @@
-MiniCPM-SALA Transformers 5 local port for GPT-QModel
+MiniCPM-SALA independent GPT-QModel port
 
-Architecture, configuration, checkpoint layout, and the InfLLM-v2 sparse
-attention behavior are derived from the released OpenBMB MiniCPM-SALA
-snapshot:
+Copyright 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
 
-  openbmb/MiniCPM-SALA
-  revision 9180fe1db74f71fb81bc7105efe88f6b19c959b0
-  https://huggingface.co/openbmb/MiniCPM-SALA/tree/9180fe1db74f71fb81bc7105efe88f6b19c959b0
+Publisher identity and tensor authority: openbmb/MiniCPM-SALA
+9180fe1db74f71fb81bc7105efe88f6b19c959b0 (config.json,
+model.safetensors.index.json, configuration_minicpm_sala.py and
+modeling_minicpm_sala.py), OpenBMB Team 2025, Apache-2.0.
+Credit ModelCloud.ai 2026, Apache-2.0.
 
-  configuration_minicpm_sala.py and modeling_minicpm_sala.py
-  Copyright 2025 The OpenBMB Team. All rights reserved.
-  Apache License, Version 2.0 (see LICENSE at the repository root).
+This package contains an independently written behavioral replacement.
+It was implemented from the frozen behavioral contract and fixtures and
+does not copy or mechanically translate upstream model source code.
 
-The test fixture tests/fixtures/ports/minicpm_sala/released_config.json
-reproduces config.json unchanged from the Apache-2.0 release above.
-The Python files serve as behavioral references for this independent
-implementation. The port does not import or execute checkpoint Python.
+Behavioral reference attribution:
+- OpenBMB MiniCPM technical report, commit
+  29148046773a8a083a690323479c9636fbdffc4e (Apache-2.0).
+- SGLang, commit 215710f142d1b4e64bd996da585a7fbb824469e9,
+  SGLang Team (Apache-2.0).
+- flash-linear-attention, commit
+  322e4b985df40a7e7624a41e96d6273efe058a4a,
+  Yang, Zhang, Li (MIT).
+- OpenBMB infllmv2_cuda_impl, commit
+  ed98dfc9c14bec7ecdb504eccb4f952695551bc2
+  (Apache-2.0 per project; Tri Dao credit).
+- arXiv 2509.24663 and 2405.17381.
 
-Additional pinned behavioral references:
-  MiniCPM-SALA technical report:
-    https://raw.githubusercontent.com/OpenBMB/MiniCPM/29148046773a8a083a690323479c9636fbdffc4e/docs/MiniCPM_SALA.pdf
-  SGLang MiniCPM-SALA implementation:
-    Copyright 2023-2024 SGLang Team (Apache-2.0)
-    sgl-project/sglang commit 215710f142d1b4e64bd996da585a7fbb824469e9
-    (MiniCPM-SALA registration commit 092d85eb87f6aa5978300767a64044d252f1a2cc)
-    https://github.com/sgl-project/sglang/blob/215710f142d1b4e64bd996da585a7fbb824469e9/python/sglang/srt/models/minicpm.py#L619
-  FLA simple GLA reference:
-    Copyright (c) 2023-2026 Songlin Yang, Yu Zhang, Zhiyuan Li
-    fla-org/flash-linear-attention commit 322e4b985df40a7e7624a41e96d6273efe058a4a,
-    fla/ops/simple_gla/naive.py (MIT License)
-  InfLLM-v2 reference:
-    InfLLM-V2 paper, arXiv:2509.24663. Block selection is described in
-    compressed_attention in the OpenBMB modeling file above.
-    OpenBMB/sglang at d29fb130c7fc797902d113027ca68860e1a54d41 pins
-    3rdparty/infllmv2_cuda_impl to OpenBMB/infllmv2_cuda_impl at
-    ed98dfc9c14bec7ecdb504eccb4f952695551bc2 (Apache-2.0 per its README).
-    Stage 1 and pooling references at that revision:
-      infllm_v2/infllmv2_sparse_attention.py (Copyright (c) 2023, Tri Dao.)
-      infllm_v2/max_pooling_1d.py and csrc/max_pooling_1d.cuh
-  Lightning Attention paper:
-    Qin et al., ICML 2024, OpenReview Lwm6TiUP4X, arXiv:2405.17381
-
-Adaptations for Transformers 5.26 ABI, canonical GPT-QModel module names,
-recurrent cache state, pure-PyTorch sparse block selection, and quantized
-linear layers are copyright 2026 ModelCloud.ai under Apache-2.0.
-
-This port includes no SGLang, FLA or InfLLM-v2 source files or binaries.
-No trained model weights are included. The released checkpoint tensors are
-distributed separately by OpenBMB under the terms of the upstream repository.
+These identifiers record behavioral provenance only and confer no
+dependency requirement.

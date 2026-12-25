@@ -2109,9 +2109,18 @@
   },
   "minicpm_sala": {
     "default": {
+      "spec": {"overrides": {"attn_use_output_gate": true, "attn_use_rope": false, "dim_model_base": 8, "head_dim": 8, "hidden_size": 64, "intermediate_size": 96, "lightning_head_dim": 8, "lightning_nh": 8, "lightning_nkv": 8, "max_position_embeddings": 128, "mixer_types": ["minicpm4", "lightning-attn"], "num_attention_heads": 8, "num_hidden_layers": 2, "num_key_value_heads": 2, "pad_token_id": 0, "qk_norm": true, "scale_depth": 1.4, "scale_emb": 12, "tie_word_embeddings": false, "use_output_gate": true, "use_output_norm": true, "vocab_size": 64}},
       "layers": {
         "model.layers": [
-        {"layers": "0-31", "groups": []}
+        {"layers": "0-1", "groups": []}
+        ]
+      }
+    },
+    "sparse": {
+      "spec": {"overrides": {"attn_use_output_gate": true, "attn_use_rope": false, "dim_model_base": 8, "head_dim": 8, "hidden_size": 64, "intermediate_size": 96, "lightning_head_dim": 8, "lightning_nh": 8, "lightning_nkv": 8, "max_position_embeddings": 128, "mixer_types": ["minicpm4", "lightning-attn"], "num_attention_heads": 8, "num_hidden_layers": 2, "num_key_value_heads": 2, "pad_token_id": 0, "qk_norm": true, "scale_depth": 1.4, "scale_emb": 12, "sparse_config": {"block_size": 4, "dense_len": 8, "kernel_size": 4, "kernel_stride": 2, "topk": 3, "window_size": 4}, "tie_word_embeddings": false, "use_output_gate": true, "use_output_norm": true, "vocab_size": 64}},
+      "layers": {
+        "model.layers": [
+        {"layers": "0-1", "groups": []}
         ]
       }
     }

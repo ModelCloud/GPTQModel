@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Normalized configuration for the released MiniCPM-SALA checkpoint."""
-
-from __future__ import annotations
+"""MiniCPM-SALA configuration at the checkpoint boundary."""
 
 import math
 from dataclasses import dataclass
@@ -13,125 +11,33 @@ from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 
 
-_MIXER_TYPES = ("minicpm4", "lightning-attn")
-_LIGHTNING_ALIASES = ("lightning", "lightning_attn", "lightning-attn")
-_LIGHTNING_SCALES = ("1/sqrt(d)", "1/d", "1")
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _integer(name: str, value, *, minimum: int = 1) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
-        qualifier = "non-negative" if minimum == 0 else "positive"
-        raise ValueError(f"{name} must be a {qualifier} integer, got {value!r}")
+def _positive_int(value, name, *, allow_zero=False):
+    if type(value) is not int or (value <= 0 if not allow_zero else value < 0):
+        qualifier = "non-negative" if allow_zero else "positive"
+        raise ValueError(f"{name} must be a {qualifier} integer")
     return value
 
 
-def _finite_positive(name: str, value) -> float:
-    if (
-        not isinstance(value, (int, float))
-        or isinstance(value, bool)
-        or not math.isfinite(value)
-        or value <= 0
-    ):
-        raise ValueError(f"{name} must be finite and positive, got {value!r}")
-    return float(value)
-
-
-class MiniCPMSALASparseConfig(dict):
-    """Normalized sparse-attention parameters stored as a JSON mapping.
-
-    The released checkpoint serializes these values under ``sparse_config``.
-    Exposing them as attributes keeps modeling reads explicit while preserving
-    the released mapping for save/load.
-    """
-
-    def __init__(
-        self,
-        kernel_size: int = 32,
-        kernel_stride: int = 16,
-        init_blocks: int = 1,
-        block_size: int = 64,
-        window_size: int = 2048,
-        topk: int = 64,
-        use_nope: bool = False,
-        dense_len: int = 8192,
-        **extra,
-    ):
-        kernel_size = _integer("sparse_config.kernel_size", kernel_size)
-        kernel_stride = _integer("sparse_config.kernel_stride", kernel_stride)
-        init_blocks = _integer("sparse_config.init_blocks", init_blocks, minimum=0)
-        block_size = _integer("sparse_config.block_size", block_size)
-        window_size = _integer("sparse_config.window_size", window_size)
-        topk = _integer("sparse_config.topk", topk, minimum=0)
-        dense_len = _integer("sparse_config.dense_len", dense_len)
-        if not isinstance(use_nope, bool):
-            raise ValueError("sparse_config.use_nope must be a boolean")
-        if use_nope:
-            raise ValueError("MiniCPM-SALA sparse_config.use_nope=True is not implemented")
-        if kernel_stride > kernel_size:
-            raise ValueError("sparse_config.kernel_stride must be at most kernel_size")
-        if block_size % kernel_stride:
-            raise ValueError("sparse_config.block_size must be divisible by kernel_stride")
-        if window_size % block_size:
-            raise ValueError("sparse_config.window_size must be divisible by block_size")
-        if topk <= init_blocks:
-            raise ValueError("sparse_config.topk must cover the initial blocks and the current block")
-        super().__init__(
-            kernel_size=kernel_size,
-            kernel_stride=kernel_stride,
-            init_blocks=init_blocks,
-            block_size=block_size,
-            window_size=window_size,
-            topk=topk,
-            use_nope=use_nope,
-            dense_len=dense_len,
-            **extra,
-        )
-
-    @property
-    def kernel_size(self) -> int:
-        return self["kernel_size"]
-
-    @property
-    def kernel_stride(self) -> int:
-        return self["kernel_stride"]
-
-    @property
-    def init_blocks(self) -> int:
-        return self["init_blocks"]
-
-    @property
-    def block_size(self) -> int:
-        return self["block_size"]
-
-    @property
-    def window_size(self) -> int:
-        return self["window_size"]
-
-    @property
-    def topk(self) -> int:
-        return self["topk"]
-
-    @property
-    def use_nope(self) -> bool:
-        return self["use_nope"]
-
-    @property
-    def dense_len(self) -> int:
-        return self["dense_len"]
+def _finite_positive(value, name):
+    if not _is_number(value) or not math.isfinite(float(value)) or float(value) <= 0:
+        raise ValueError(f"{name} must be a finite positive number")
+    return value
 
 
 @dataclass(frozen=True)
-class MiniCPMSALALightningConfig(FlatConfigGroup):
-    """Projection geometry and operations for a Lightning attention layer."""
-
-    attention_heads: int
-    key_value_heads: int
-    head_dim: int
-    scale: str
-    use_rope: bool
-    qk_norm: bool
-    output_norm: bool
-    output_gate: bool
+class _LightningConfig(FlatConfigGroup):
+    attention_heads: int = 0
+    key_value_heads: int = 0
+    head_dim: int = 0
+    scale: str = "1/sqrt(d)"
+    use_rope: bool = True
+    qk_norm: bool = False
+    output_norm: bool = False
+    output_gate: bool = False
 
     wire_fields = {
         "lightning_nh": "attention_heads",
@@ -144,236 +50,356 @@ class MiniCPMSALALightningConfig(FlatConfigGroup):
         "use_output_gate": "output_gate",
     }
 
+    @classmethod
+    def from_members(cls, config, members):
+        query_heads = config.get("num_attention_heads", 32)
+        kv_heads = config.get("num_key_value_heads")
+        if kv_heads is None:
+            kv_heads = query_heads
+        head_dim = config.get("head_dim")
+        if head_dim is None:
+            head_dim = config.get("hidden_size", 4096) // query_heads
+        defaults = {
+            "attention_heads": query_heads,
+            "key_value_heads": kv_heads,
+            "head_dim": head_dim,
+            "scale": config.get("lightning_scale", "1/sqrt(d)"),
+            "use_rope": config.get("lightning_use_rope", True),
+            "qk_norm": config.get("qk_norm", False),
+            "output_norm": config.get("use_output_norm", False),
+            "output_gate": config.get("use_output_gate", False),
+        }
+        defaults.update({name: value for name, value in members.items() if value is not None})
+        return cls(**defaults)
+
+    def __post_init__(self):
+        for name in ("attention_heads", "key_value_heads", "head_dim"):
+            _positive_int(getattr(self, name), f"lightning {name}")
+        if self.head_dim % 2:
+            raise ValueError("lightning head_dim must be even")
+        if self.attention_heads % self.key_value_heads:
+            raise ValueError("lightning attention heads must be a multiple of key/value heads")
+        if self.scale not in ("1/sqrt(d)", "1/d", "1"):
+            raise ValueError("lightning_scale must be one of '1/sqrt(d)', '1/d', or '1'")
+        for name in ("use_rope", "qk_norm", "output_norm", "output_gate"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"lightning {name} must be a boolean")
+
+
+class MiniCPMSALASparseConfig(dict):
+    """Sparse InfLLM-v2 geometry with mapping and attribute access."""
+
+    DEFAULTS = {
+        "kernel_size": 32,
+        "kernel_stride": 16,
+        "init_blocks": 1,
+        "block_size": 64,
+        "window_size": 2048,
+        "topk": 64,
+        "dense_len": 8192,
+        "use_nope": False,
+    }
+
+    def __init__(self, kernel_size=None, kernel_stride=None, init_blocks=None,
+                 block_size=None, window_size=None, topk=None, dense_len=None,
+                 use_nope=None, **kwargs):
+        if kwargs:
+            raise ValueError(f"Unknown sparse_config fields: {sorted(kwargs)}")
+        values = {
+            "kernel_size": self.DEFAULTS["kernel_size"] if kernel_size is None else kernel_size,
+            "kernel_stride": self.DEFAULTS["kernel_stride"] if kernel_stride is None else kernel_stride,
+            "init_blocks": self.DEFAULTS["init_blocks"] if init_blocks is None else init_blocks,
+            "block_size": self.DEFAULTS["block_size"] if block_size is None else block_size,
+            "window_size": self.DEFAULTS["window_size"] if window_size is None else window_size,
+            "topk": self.DEFAULTS["topk"] if topk is None else topk,
+            "dense_len": self.DEFAULTS["dense_len"] if dense_len is None else dense_len,
+            "use_nope": self.DEFAULTS["use_nope"] if use_nope is None else use_nope,
+        }
+        self.validate_values(values)
+        super().__init__(values)
+
+    @classmethod
+    def validate_values(cls, values):
+        for name in ("kernel_size", "kernel_stride", "block_size", "window_size", "topk", "dense_len"):
+            _positive_int(values[name], f"sparse_config.{name}")
+        _positive_int(values["init_blocks"], "sparse_config.init_blocks", allow_zero=True)
+        if values["kernel_stride"] > values["kernel_size"]:
+            raise ValueError("sparse_config.kernel_stride must not exceed kernel_size")
+        if values["block_size"] % values["kernel_stride"]:
+            raise ValueError("sparse_config.kernel_stride must divide block_size")
+        if values["window_size"] % values["block_size"]:
+            raise ValueError("sparse_config.block_size must divide window_size")
+        if values["topk"] < values["init_blocks"] + 1:
+            raise ValueError("sparse_config.topk must be at least init_blocks + 1")
+        if values["use_nope"] is not False:
+            raise ValueError("sparse_config.use_nope supports only False")
+
+    @classmethod
+    def from_value(cls, value):
+        if value is None or isinstance(value, cls):
+            return value
+        if isinstance(value, dict):
+            return cls(**value)
+        if hasattr(value, "to_dict"):
+            return cls(**value.to_dict())
+        raise ValueError("sparse_config must be a mapping or MiniCPMSALASparseConfig")
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+    def __setattr__(self, name, value):
+        if name in self:
+            values = dict(self)
+            values[name] = value
+            self.validate_values(values)
+            self[name] = value
+        else:
+            raise AttributeError(name)
+
+    def to_dict(self):
+        return dict(self)
+
 
 class MiniCPMSALAConfig(GroupedConfigMixin, ModelingConfig):
-    """Configuration for the MiniCPM-SALA hybrid sparse/linear decoder."""
-
     model_type = "minicpm_sala"
     keys_to_ignore_at_inference = ["cache"]
-    config_groups = {"lightning": MiniCPMSALALightningConfig}
+    config_groups = {"lightning": _LightningConfig}
 
     def __init__(
         self,
-        vocab_size: int = 32000,
-        hidden_size: int = 4096,
-        intermediate_size: int = 11008,
-        num_hidden_layers: int = 32,
-        num_attention_heads: int = 32,
-        num_key_value_heads: int | None = None,
-        hidden_act: str = "silu",
-        max_position_embeddings: int = 2048,
-        initializer_range: float = 0.02,
-        rms_norm_eps: float = 1e-6,
-        use_cache: bool = True,
-        pad_token_id: int | None = None,
-        bos_token_id: int = 1,
-        eos_token_id: int | list[int] = 2,
-        pretraining_tp: int = 1,
-        tie_word_embeddings: bool = True,
-        rope_theta: float = 10000.0,
-        rope_scaling: dict | None = None,
-        rope_parameters: dict | None = None,
-        attention_bias: bool = False,
-        attention_dropout: float = 0.0,
-        scale_emb: float = 1,
-        dim_model_base: float = 1,
-        scale_depth: float = 1,
-        mup_denominator: int = 32,
-        sparse_config: dict | None = None,
-        mixer_types: list[str] | None = None,
-        head_dim: int | None = None,
-        use_output_gate: bool = False,
-        use_output_norm: bool = False,
-        lightning_use_rope: bool = True,
-        lightning_nkv: int | None = None,
-        lightning_nh: int | None = None,
-        qk_norm: bool = False,
-        lightning_head_dim: int | None = None,
-        rand_init: bool = False,
-        train_mlp: bool = True,
-        attn_use_rope: bool = True,
-        lightning_scale: str = "1/sqrt(d)",
-        shift_labels: bool = True,
-        attn_use_output_gate: bool = False,
+        vocab_size=32000,
+        hidden_size=4096,
+        intermediate_size=11008,
+        num_hidden_layers=32,
+        num_attention_heads=32,
+        num_key_value_heads=None,
+        head_dim=None,
+        lightning_nh=None,
+        lightning_nkv=None,
+        lightning_head_dim=None,
+        lightning_scale="1/sqrt(d)",
+        lightning_use_rope=True,
+        qk_norm=False,
+        use_output_norm=False,
+        use_output_gate=False,
+        hidden_act="silu",
+        initializer_range=0.02,
+        rms_norm_eps=1e-6,
+        max_position_embeddings=2048,
+        rope_theta=10000,
+        rope_parameters=None,
+        rope_scaling=None,
+        bos_token_id=1,
+        eos_token_id=2,
+        pad_token_id=None,
+        use_cache=True,
+        tie_word_embeddings=True,
+        attention_bias=False,
+        attention_dropout=0.0,
+        scale_emb=1,
+        scale_depth=1,
+        dim_model_base=1,
+        mup_denominator=32,
+        attn_use_rope=True,
+        attn_use_output_gate=False,
+        pretraining_tp=1,
+        rand_init=False,
+        train_mlp=True,
+        shift_labels=True,
+        mixer_types=None,
+        sparse_config=None,
         **kwargs,
     ):
-        super().__init__(
-            pad_token_id=pad_token_id,
-            bos_token_id=bos_token_id,
-            eos_token_id=eos_token_id,
-            tie_word_embeddings=tie_word_embeddings,
-            **kwargs,
-        )
-        self.vocab_size = _integer("vocab_size", vocab_size)
-        self.hidden_size = _integer("hidden_size", hidden_size)
-        self.intermediate_size = _integer("intermediate_size", intermediate_size)
-        self.num_hidden_layers = _integer("num_hidden_layers", num_hidden_layers)
-        self.num_attention_heads = _integer("num_attention_heads", num_attention_heads)
         if num_key_value_heads is None:
             num_key_value_heads = num_attention_heads
-        self.num_key_value_heads = _integer("num_key_value_heads", num_key_value_heads)
-        self.hidden_act = hidden_act
-        if not isinstance(hidden_act, str) or not hidden_act:
-            raise ValueError("hidden_act must be a non-empty activation name")
-        self.max_position_embeddings = _integer("max_position_embeddings", max_position_embeddings)
-        self.initializer_range = _finite_positive("initializer_range", initializer_range)
-        self.rms_norm_eps = _finite_positive("rms_norm_eps", rms_norm_eps)
-        self.use_cache = bool(use_cache)
-        self.pretraining_tp = _integer("pretraining_tp", pretraining_tp)
-        if self.pretraining_tp != 1:
-            raise ValueError("MiniCPM-SALA supports only pretraining_tp=1")
-        self.tie_word_embeddings = bool(tie_word_embeddings)
-        self.attention_bias = bool(attention_bias)
-        if (
-            not isinstance(attention_dropout, (int, float))
-            or isinstance(attention_dropout, bool)
-            or not 0 <= attention_dropout < 1
-        ):
-            raise ValueError("attention_dropout must be in [0, 1)")
-        self.attention_dropout = float(attention_dropout)
-        self.scale_emb = _finite_positive("scale_emb", scale_emb)
-        self.dim_model_base = _finite_positive("dim_model_base", dim_model_base)
-        self.scale_depth = _finite_positive("scale_depth", scale_depth)
-        self.mup_denominator = _integer("mup_denominator", mup_denominator)
-
-        if self.hidden_size % self.num_attention_heads:
-            raise ValueError("hidden_size must be divisible by num_attention_heads")
-        if self.num_attention_heads % self.num_key_value_heads:
-            raise ValueError("num_attention_heads must be divisible by num_key_value_heads")
-        derived_head_dim = self.hidden_size // self.num_attention_heads
         if head_dim is None:
-            head_dim = derived_head_dim
-        if _integer("head_dim", head_dim) != derived_head_dim:
-            raise ValueError(
-                "MiniCPM-SALA full attention uses head_dim = hidden_size // num_attention_heads"
-            )
-        if head_dim % 2:
-            raise ValueError("head_dim must be even")
-        self.head_dim = head_dim
+            if hidden_size % num_attention_heads:
+                raise ValueError("hidden_size must be divisible by num_attention_heads when head_dim is omitted")
+            head_dim = hidden_size // num_attention_heads
+        if lightning_nh is None:
+            lightning_nh = num_attention_heads
+        if lightning_nkv is None:
+            lightning_nkv = num_key_value_heads
         if lightning_head_dim is None:
             lightning_head_dim = head_dim
-        if _integer("lightning_head_dim", lightning_head_dim) != head_dim:
-            raise ValueError("MiniCPM-SALA uses one rotary width; lightning_head_dim must equal head_dim")
-        self.lightning_head_dim = lightning_head_dim
-        if lightning_nh is None:
-            lightning_nh = self.num_attention_heads
-        self.lightning_nh = _integer("lightning_nh", lightning_nh)
-        if lightning_nkv is None:
-            lightning_nkv = self.num_key_value_heads
-        self.lightning_nkv = _integer("lightning_nkv", lightning_nkv)
-        if self.lightning_nh % self.lightning_nkv:
-            raise ValueError("lightning_nh must be divisible by lightning_nkv")
-        if lightning_scale not in _LIGHTNING_SCALES:
-            raise ValueError(f"lightning_scale must be one of {_LIGHTNING_SCALES}")
-        self.lightning_scale = lightning_scale
-        self.use_output_gate = bool(use_output_gate)
-        self.use_output_norm = bool(use_output_norm)
-        self.lightning_use_rope = bool(lightning_use_rope)
-        self.qk_norm = bool(qk_norm)
-        self.attn_use_rope = bool(attn_use_rope)
-        self.attn_use_output_gate = bool(attn_use_output_gate)
-        self.shift_labels = bool(shift_labels)
 
-        if sparse_config is None:
-            self.sparse_config = None
-        elif isinstance(sparse_config, MiniCPMSALASparseConfig):
-            self.sparse_config = sparse_config
-        elif isinstance(sparse_config, dict):
-            self.sparse_config = MiniCPMSALASparseConfig(**sparse_config)
-        else:
-            raise ValueError("sparse_config must be a mapping or None")
-
-        if mixer_types is None or len(mixer_types) == 0:
-            mixers = ["minicpm4"] * self.num_hidden_layers
-        else:
-            if not isinstance(mixer_types, (list, tuple)):
-                raise ValueError("mixer_types must be a list or tuple")
-            if len(mixer_types) > self.num_hidden_layers:
-                raise ValueError("mixer_types has more entries than num_hidden_layers")
-            repeated = list(mixer_types)
-            if len(repeated) < self.num_hidden_layers:
-                repeated = (repeated * self.num_hidden_layers)[: self.num_hidden_layers]
-            mixers = []
-            for value in repeated:
-                if value == "minicpm4":
-                    mixers.append(value)
-                elif value in _LIGHTNING_ALIASES:
-                    mixers.append("lightning-attn")
-                else:
-                    raise ValueError(f"Unsupported mixer type {value!r}")
-            if not all(value in _MIXER_TYPES for value in mixers):
-                raise ValueError("mixer_types must contain minicpm4 or lightning-attn")
-        self.mixer_types = mixers
-
-        params = dict(rope_parameters or rope_scaling or {})
-        if "type" in params and "rope_type" not in params:
-            params["rope_type"] = params.pop("type")
-        params.pop("type", None)
-        params.setdefault("rope_type", "default")
-        theta = _finite_positive("rope_theta", params.get("rope_theta", rope_theta))
-        params["rope_theta"] = theta
-        self.rope_theta = theta
-        self.rope_parameters = params
-        self._validate_rope()
-
-    def _validate_rope(self):
-        kind = self.rope_parameters["rope_type"]
-        if kind == "default":
-            return
-        if kind in ("linear", "dynamic"):
-            factor = self.rope_parameters.get("factor")
-            if (
-                not isinstance(factor, (int, float))
-                or isinstance(factor, bool)
-                or not math.isfinite(factor)
-                or factor <= 1
-            ):
-                raise ValueError("rope_scaling.factor must be finite and greater than one")
-            if kind == "dynamic" and self.head_dim <= 2:
-                raise ValueError("dynamic RoPE requires head_dim > 2")
-            return
-        if kind != "longrope":
-            raise ValueError("MiniCPM-SALA supports only linear, dynamic or longrope RoPE scaling")
-        original = self.rope_parameters.get("original_max_position_embeddings")
-        if not isinstance(original, int) or isinstance(original, bool) or original <= 1:
-            raise ValueError("longrope requires original_max_position_embeddings > 1")
-        for name in ("short_factor", "long_factor"):
-            factors = self.rope_parameters.get(name)
-            if (
-                not isinstance(factors, (list, tuple))
-                or len(factors) != self.head_dim // 2
-                or not all(
-                    isinstance(value, (int, float))
-                    and not isinstance(value, bool)
-                    and math.isfinite(value)
-                    and value > 0
-                    for value in factors
-                )
-            ):
-                raise ValueError(
-                    f"longrope {name} must contain {self.head_dim // 2} finite positive values"
-                )
-        ratio = self.max_position_embeddings / original
-        attention_factor = self.rope_parameters.get("attention_factor")
-        if attention_factor is None:
-            attention_factor = (
-                1.0 if ratio <= 1 else math.sqrt(1 + math.log(ratio) / math.log(original))
-            )
-        if (
-            not isinstance(attention_factor, (int, float))
-            or isinstance(attention_factor, bool)
-            or not math.isfinite(attention_factor)
-            or attention_factor <= 0
+        for name, value in (
+            ("vocab_size", vocab_size),
+            ("hidden_size", hidden_size),
+            ("intermediate_size", intermediate_size),
+            ("num_hidden_layers", num_hidden_layers),
+            ("num_attention_heads", num_attention_heads),
+            ("num_key_value_heads", num_key_value_heads),
+            ("head_dim", head_dim),
+            ("lightning_nh", lightning_nh),
+            ("lightning_nkv", lightning_nkv),
+            ("lightning_head_dim", lightning_head_dim),
+            ("max_position_embeddings", max_position_embeddings),
+            ("mup_denominator", mup_denominator),
         ):
-            raise ValueError("longrope attention_factor must be finite and positive")
-        self.rope_parameters["attention_factor"] = float(attention_factor)
+            _positive_int(value, name)
+        if type(pretraining_tp) is not int or pretraining_tp != 1:
+            raise ValueError("pretraining_tp must be equal to one")
+        if not isinstance(hidden_act, str) or not hidden_act:
+            raise ValueError("hidden_act must be a non-empty string")
+        for name, value in (
+            ("initializer_range", initializer_range),
+            ("rms_norm_eps", rms_norm_eps),
+            ("rope_theta", rope_theta),
+            ("scale_emb", scale_emb),
+            ("scale_depth", scale_depth),
+            ("dim_model_base", dim_model_base),
+        ):
+            _finite_positive(value, name)
+        if not _is_number(attention_dropout) or not 0 <= attention_dropout < 1:
+            raise ValueError("attention_dropout must be in [0, 1)")
+        if hidden_size != num_attention_heads * head_dim:
+            raise ValueError("head_dim must equal hidden_size divided by num_attention_heads")
+        if head_dim % 2:
+            raise ValueError("head_dim must be even")
+        if head_dim != lightning_head_dim:
+            raise ValueError("lightning_head_dim must equal head_dim")
+        if num_attention_heads % num_key_value_heads:
+            raise ValueError("num_attention_heads must be a multiple of num_key_value_heads")
+        if lightning_nh % lightning_nkv:
+            raise ValueError("lightning_nh must be a multiple of lightning_nkv")
 
-    @property
-    def layer_types(self) -> list[str]:
-        return [
+        self.vocab_size = vocab_size
+        self.hidden_size = hidden_size
+        self.intermediate_size = intermediate_size
+        self.num_hidden_layers = num_hidden_layers
+        self.num_attention_heads = num_attention_heads
+        self.num_key_value_heads = num_key_value_heads
+        self.head_dim = head_dim
+        self.lightning_nh = lightning_nh
+        self.lightning_nkv = lightning_nkv
+        self.lightning_head_dim = lightning_head_dim
+        self.lightning_scale = lightning_scale
+        self.lightning_use_rope = lightning_use_rope
+        self.qk_norm = qk_norm
+        self.use_output_norm = use_output_norm
+        self.use_output_gate = use_output_gate
+        self.hidden_act = hidden_act
+        self.initializer_range = initializer_range
+        self.rms_norm_eps = rms_norm_eps
+        self.max_position_embeddings = max_position_embeddings
+        self.rope_theta = rope_theta
+        self.attention_bias = attention_bias
+        self.attention_dropout = attention_dropout
+        self.scale_emb = scale_emb
+        self.scale_depth = scale_depth
+        self.dim_model_base = dim_model_base
+        self.mup_denominator = mup_denominator
+        self.attn_use_rope = attn_use_rope
+        self.attn_use_output_gate = attn_use_output_gate
+        self.pretraining_tp = pretraining_tp
+        self.rand_init = rand_init
+        self.train_mlp = train_mlp
+        self.shift_labels = shift_labels
+        self.use_cache = use_cache
+
+        self.mixer_types = self._normalize_mixers(mixer_types, num_hidden_layers)
+        self.layer_types = [
             "full_attention" if mixer == "minicpm4" else "linear_attention"
             for mixer in self.mixer_types
         ]
+        self.sparse_config = MiniCPMSALASparseConfig.from_value(sparse_config)
+        self.rope_parameters = self._normalize_rope(rope_parameters, rope_scaling)
+
+        super().__init__(
+            bos_token_id=bos_token_id,
+            eos_token_id=eos_token_id,
+            pad_token_id=pad_token_id,
+            use_cache=use_cache,
+            tie_word_embeddings=tie_word_embeddings,
+            **kwargs,
+        )
+
+    @staticmethod
+    def _normalize_mixers(mixer_types, num_layers):
+        if mixer_types is None or mixer_types == [] or mixer_types == ():
+            return ["minicpm4"] * num_layers
+        if not isinstance(mixer_types, (list, tuple)):
+            raise ValueError("mixer_types must be a sequence")
+        if len(mixer_types) > num_layers:
+            raise ValueError("mixer_types cannot be longer than num_hidden_layers")
+        if len(mixer_types) == 0:
+            return ["minicpm4"] * num_layers
+        aliases = {
+            "minicpm4": "minicpm4",
+            "lightning-attn": "lightning-attn",
+            "lightning": "lightning-attn",
+            "lightning_attn": "lightning-attn",
+        }
+        normalized = []
+        for kind in mixer_types:
+            if not isinstance(kind, str) or kind not in aliases:
+                raise ValueError(f"Unsupported mixer type {kind!r}")
+            normalized.append(aliases[kind])
+        return [normalized[index % len(normalized)] for index in range(num_layers)]
+
+    def _normalize_rope(self, rope_parameters, rope_scaling):
+        if rope_parameters is not None:
+            source = rope_parameters
+        elif rope_scaling is not None:
+            source = rope_scaling
+        else:
+            source = {}
+        if not isinstance(source, dict):
+            raise ValueError("rope_parameters must be a mapping")
+        params = dict(source)
+        legacy_type = params.pop("type", None)
+        rope_type = legacy_type if legacy_type is not None else params.get("rope_type", "default")
+        params["rope_type"] = rope_type
+        theta = params.setdefault("rope_theta", self.rope_theta)
+        if not _is_number(theta) or not math.isfinite(float(theta)) or theta <= 0:
+            raise ValueError("rope_theta must be finite and positive")
+        if rope_type not in ("default", "linear", "dynamic", "longrope"):
+            raise ValueError(f"Unsupported RoPE scaling type {rope_type!r}")
+        if rope_type in ("linear", "dynamic"):
+            factor = params.get("factor")
+            if not _is_number(factor) or not math.isfinite(float(factor)) or factor <= 1:
+                raise ValueError(f"{rope_type} RoPE requires finite factor greater than one")
+            if rope_type == "dynamic" and self.head_dim <= 2:
+                raise ValueError("dynamic RoPE requires head_dim greater than two")
+        if rope_type == "longrope":
+            original = params.get("original_max_position_embeddings", self.max_position_embeddings)
+            if not isinstance(original, int) or isinstance(original, bool) or original <= 1:
+                raise ValueError("longrope original_max_position_embeddings must exceed one")
+            params["original_max_position_embeddings"] = original
+            half = self.head_dim // 2
+            for key in ("short_factor", "long_factor"):
+                factors = params.get(key)
+                if not isinstance(factors, (list, tuple)) or len(factors) != half:
+                    raise ValueError(f"longrope {key} must have {half} entries")
+                for value in factors:
+                    if not _is_number(value) or not math.isfinite(float(value)) or value <= 0:
+                        raise ValueError(f"longrope {key} entries must be finite positive numbers")
+                params[key] = list(factors)
+            attention_factor = params.get("attention_factor")
+            if attention_factor is None:
+                maximum = self.max_position_embeddings
+                if maximum <= original:
+                    attention_factor = 1.0
+                else:
+                    attention_factor = math.sqrt(1.0 + math.log(maximum / original) / math.log(original))
+                params["attention_factor"] = attention_factor
+            elif not _is_number(attention_factor) or not math.isfinite(float(attention_factor)) or attention_factor <= 0:
+                raise ValueError("longrope attention_factor must be finite and positive")
+        return params
+
+    def to_dict(self):
+        data = super().to_dict()
+        if self.sparse_config is None:
+            data.pop("sparse_config", None)
+        else:
+            data["sparse_config"] = self.sparse_config.to_dict()
+        if data.get("rope_scaling") is None:
+            data.pop("rope_scaling", None)
+        return data
 
 
 __all__ = ["MiniCPMSALAConfig", "MiniCPMSALASparseConfig"]
