@@ -554,6 +554,8 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
         logits = self.lm_head(hidden_states)
         loss = None
         if labels is not None:
+            if labels.shape == outputs.last_hidden_state.shape[:2]:
+                labels = slice_logits_to_keep(labels.unsqueeze(-1), logits_to_keep).squeeze(-1)
             loss = F.cross_entropy(
                 logits.reshape(-1, logits.shape[-1]).float(),
                 labels.reshape(-1),
@@ -720,7 +722,7 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
                         )
                         selected = candidates[order[:quota]]
                 if selected.numel():
-                    output[0, block_start + selected] = samples[0, selected]
+                    output[0, block_start + selected] = samples[0, selected].to(output.dtype)
                     resolved[selected] = True
             if not bool(resolved.all()):
                 raise ValueError(

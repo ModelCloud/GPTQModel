@@ -638,7 +638,7 @@ def test_gptqmodel_generate_accepts_tensor_and_tokenized_prompt(tmp_path):
     options = {"max_new_tokens": 2, "block_size": 2, "mask_token_id": 31, "top_k": 1}
     torch.manual_seed(31)
     expected = wrapper.model.generate(prompt["input_ids"], **options)
-    for inputs in (prompt["input_ids"], prompt, text):
+    for inputs in (prompt["input_ids"], prompt["input_ids"].int(), prompt, text):
         torch.manual_seed(31)
         assert torch.equal(wrapper.generate(inputs, **options), expected)
     wrapper.model.config.return_dict = False
@@ -672,6 +672,18 @@ def test_calibration_keeps_block_boundaries_for_left_padding():
     for keep in (padded_mask, padding_only):
         visibility = wrapper._block_visibility(keep)
         assert torch.equal(normalize_seq_mask(visibility), keep.bool())
+
+
+@pytest.mark.parametrize("keep", [2, torch.tensor([3, 1, 0, 2])])
+def test_loss_selects_matching_label_positions(keep):
+    model = tiny_model()
+    ids = torch.tensor([[1, 4, 7, 9]])
+    labels = torch.tensor([[4, 7, 9, -100]])
+    with torch.inference_mode():
+        output = model(ids, attention_mask=block_mask(4, 2), labels=labels, logits_to_keep=keep)
+    targets = labels[:, -keep:] if isinstance(keep, int) else labels[:, keep]
+    expected = torch.nn.functional.cross_entropy(output.logits.float().reshape(-1, 32), targets.flatten())
+    assert torch.equal(output.loss, expected)
 
 
 def test_loss_logits_to_keep_and_generation_strategies():
