@@ -627,6 +627,10 @@ calibration objectives and candidate ranking, use the
   actual dispatch, retained storage, output shape and dtype. For folding or
   fusion, compare with the unfused reference before and after storage rounding
   and verify rollback on rejection.
+- For packed routed experts, repeat tokens that select the same experts.
+  Profile the forward and bound temporary allocation by activation size. An
+  advanced index into the weight bank can allocate a full projection per
+  routing slot even when every token selects the same expert.
 - Vary [ambient autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve)
   independently during first capture, later accumulation and solve. Check
   moment values and selected codes. FP32 storage can hide a rounded product.

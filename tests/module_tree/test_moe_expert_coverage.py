@@ -34,6 +34,10 @@ from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
 
 def _auto_config(model_type, **kwargs):
     """Build the default config with the class the definition's loader expects."""
+    if model_type == "step3p5":
+        from tests.module_tree.awq_fold_inventory import CONFIG_VARIANTS
+
+        kwargs = {**CONFIG_VARIANTS[model_type]["default"]["overrides"], **kwargs}
     loader = getattr(MODEL_MAP.get(model_type), "loader", None)
     if isinstance(loader, LocalModelLoader) and loader.config_class.startswith("gptqmodel.models.ports.native."):
         return NativeAutoConfig.for_model(model_type, **kwargs)

@@ -168,6 +168,7 @@ MODEL_CONFIG = {
             {
                 "module_class": "gptqmodel.models.ports.step3p5.modeling_step3p5.Step3p5Experts",
                 "forward_impl": "linear_loop",
+                "preserve_routing_weights_dtype": True,
             }
         ],
     },

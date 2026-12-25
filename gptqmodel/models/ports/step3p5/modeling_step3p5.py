@@ -55,11 +55,11 @@ def _rope_enabled(schedule, index: int) -> bool:
 
 def _attention_shape(config, layer_type: str):
     if layer_type == "sliding_attention":
-        setting = config.attention_other_setting
+        geometry = config.sliding_attention
         return (
-            setting["num_attention_heads"],
-            setting["num_attention_groups"],
-            setting["head_dim"],
+            geometry.attention_heads,
+            geometry.key_value_heads,
+            geometry.head_dim,
         )
     return (
         config.attention_heads,
@@ -119,6 +119,7 @@ class Step3p5Attention(nn.Module):
         self.config = config
         self.layer_idx = layer_idx
         self.layer_type = config.layer_types[layer_idx]
+        self.is_causal = config.is_causal
         self.num_heads, self.num_key_value_heads, self.head_dim = _attention_shape(
             config, self.layer_type
         )
@@ -178,9 +179,10 @@ class Step3p5Attention(nn.Module):
         cache,
     ):
         mask = self._layer_mask(attention_mask)
-        mask = self._normalize_prepared_mask(mask, hidden_states.dtype)
         if isinstance(mask, torch.Tensor) and mask.ndim == 4:
-            return mask
+            if self.config._attn_implementation == "sdpa":
+                return mask
+            return self._normalize_prepared_mask(mask, hidden_states.dtype)
         if self.layer_type == "sliding_attention":
             return create_sliding_window_causal_mask(
                 self.config,
@@ -189,7 +191,6 @@ class Step3p5Attention(nn.Module):
                 cache=cache,
                 position_ids=None,
                 layer_idx=self.layer_idx,
-                allow_is_causal_skip=False,
             )
         return create_causal_mask(
             self.config,
@@ -198,7 +199,6 @@ class Step3p5Attention(nn.Module):
             cache=cache,
             position_ids=None,
             layer_idx=self.layer_idx,
-            allow_is_causal_skip=False,
         )
 
     def forward(
@@ -209,30 +209,31 @@ class Step3p5Attention(nn.Module):
         cache=None,
         rotary_emb=None,
         position_embeddings=None,
+        output_attentions=False,
     ):
         batch_size, seq_len, _ = hidden_states.shape
         gate = None
         if self.gate is not None:
             gate = torch.sigmoid(self.gate(hidden_states))
 
-        query = self.q(hidden_states).view(
+        q = self.q(hidden_states).view(
             batch_size, seq_len, self.num_heads, self.head_dim
         )
-        key = self.k(hidden_states).view(
+        k = self.k(hidden_states).view(
             batch_size, seq_len, self.num_key_value_heads, self.head_dim
         )
-        value = self.v(hidden_states).view(
+        v = self.v(hidden_states).view(
             batch_size, seq_len, self.num_key_value_heads, self.head_dim
         )
 
         if self.q_norm is not None:
-            query = self.q_norm(query)
-            key = self.k_norm(key)
+            q = self.q_norm(q)
+            k = self.k_norm(k)
 
         if position_embeddings is not None:
             cos, sin = position_embeddings
         elif rotary_emb is not None:
-            cos, sin = rotary_emb(query, position_ids, self.layer_type)
+            cos, sin = rotary_emb(q, position_ids, self.layer_type)
         else:
             cos = sin = None
 
@@ -241,37 +242,46 @@ class Step3p5Attention(nn.Module):
         ):
             cos = cos.unsqueeze(2)
             sin = sin.unsqueeze(2)
-            query = apply_rotary_prefix(query, cos, sin)
-            key = apply_rotary_prefix(key, cos, sin)
+            q = apply_rotary_prefix(q, cos, sin).to(q.dtype)
+            k = apply_rotary_prefix(k, cos, sin).to(k.dtype)
 
-        query = query.transpose(1, 2)
-        key = key.transpose(1, 2)
-        value = value.transpose(1, 2)
+        q = q.transpose(1, 2)
+        k = k.transpose(1, 2)
+        v = v.transpose(1, 2)
 
         # Build the mask before updating the cache: mask sizing uses the
         # pre-update cache length and offsets.
         mask = self._attention_mask(hidden_states, attention_mask, cache)
         if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
+            k, v = cache.update(k, v, self.layer_idx)
 
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, _eager_attention_forward
         )
         attn_output, attn_weights = attention_interface(
             self,
-            query,
-            key,
-            value,
+            q,
+            k,
+            v,
             attention_mask=mask,
-            dropout=self.config.attention_dropout,
+            dropout=self.config.attention_dropout if self.training else 0.0,
             scaling=self.scaling,
-            is_causal=False,
+            is_causal=self.is_causal,
+            output_attentions=output_attentions,
         )
 
         if gate is not None:
             attn_output = attn_output * gate.unsqueeze(-1)
         attn_output = attn_output.reshape(batch_size, seq_len, -1)
         return self.out(attn_output), attn_weights
+
+
+def _swiglu(gate: torch.Tensor, up: torch.Tensor, limit: float) -> torch.Tensor:
+    gate = F.silu(gate)
+    if limit > 0:
+        gate = gate.clamp(max=limit)
+        up = up.clamp(min=-limit, max=limit)
+    return gate * up
 
 
 class Step3p5MLP(nn.Module):
@@ -290,12 +300,7 @@ class Step3p5MLP(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         gate = self.gate(hidden_states)
         up = self.up(hidden_states)
-        if self.swiglu_limit > 0:
-            gate = F.silu(gate).clamp(max=self.swiglu_limit)
-            up = up.clamp(min=-self.swiglu_limit, max=self.swiglu_limit)
-        else:
-            gate = F.silu(gate)
-        return self.down(gate * up)
+        return self.down(_swiglu(gate, up, self.swiglu_limit))
 
 
 class Step3p5Router(nn.Linear):
@@ -307,7 +312,8 @@ class Step3p5Router(nn.Linear):
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         if self.need_fp32_gate:
-            return F.linear(hidden_states.float(), self.weight.float())
+            with torch.autocast(device_type=hidden_states.device.type, enabled=False):
+                return F.linear(hidden_states.float(), self.weight.float())
         return F.linear(hidden_states, self.weight).float()
 
 
@@ -340,12 +346,7 @@ class Step3p5Experts(nn.Module):
 
     def _apply_gate(self, gate_up: torch.Tensor) -> torch.Tensor:
         gate, up = gate_up.chunk(2, dim=-1)
-        if self.swiglu_limit > 0:
-            gate = F.silu(gate).clamp(max=self.swiglu_limit)
-            up = up.clamp(min=-self.swiglu_limit, max=self.swiglu_limit)
-        else:
-            gate = F.silu(gate)
-        return gate * up
+        return _swiglu(gate, up, self.swiglu_limit)
 
     def forward(
         self,
@@ -353,42 +354,34 @@ class Step3p5Experts(nn.Module):
         top_k_index: torch.Tensor,
         top_k_weights: torch.Tensor,
     ) -> torch.Tensor:
-        original_shape = hidden_states.shape
-        if hidden_states.dim() == 3:
-            hidden_states = hidden_states.reshape(-1, hidden_states.shape[-1])
-            top_k_index = top_k_index.reshape(-1, top_k_index.shape[-1])
-            top_k_weights = top_k_weights.reshape(-1, top_k_weights.shape[-1])
+        if hidden_states.numel() == 0:
+            return hidden_states
+        hidden = hidden_states.reshape(-1, hidden_states.shape[-1])
+        experts_per_token = top_k_index.shape[-1]
+        expert_ids, slots = top_k_index.flatten().sort(stable=True)
+        experts = torch.arange(1, self.num_experts + 1, device=expert_ids.device)
+        ends = torch.searchsorted(expert_ids, experts).tolist()
 
-        num_tokens = hidden_states.shape[0]
-        num_top_k = top_k_index.shape[-1]
-        selected_hidden = hidden_states.repeat_interleave(num_top_k, dim=0)
-        expert_ids = top_k_index.reshape(-1)
+        # Group token rows so each projection reads a view of one expert's weights.
+        outputs = []
+        start = 0
+        for expert_idx, end in enumerate(ends):
+            if start == end:
+                continue
+            expert_hidden = hidden[slots[start:end] // experts_per_token]
+            gate = F.linear(expert_hidden, self.gate[expert_idx])
+            up = F.linear(expert_hidden, self.up[expert_idx])
+            activated = _swiglu(gate, up, self.swiglu_limit)
+            outputs.append(F.linear(activated, self.down[expert_idx]))
+            start = end
 
-        gate_weights = self.gate[expert_ids]
-        up_weights = self.up[expert_ids]
-        gate = torch.bmm(gate_weights, selected_hidden.unsqueeze(-1)).squeeze(-1)
-        up = torch.bmm(up_weights, selected_hidden.unsqueeze(-1)).squeeze(-1)
-        if self.swiglu_limit > 0:
-            activated = F.silu(gate).clamp(max=self.swiglu_limit) * up.clamp(
-                min=-self.swiglu_limit, max=self.swiglu_limit
-            )
-        else:
-            activated = F.silu(gate) * up
-        down_weights = self.down[expert_ids]
-        expert_output = torch.bmm(
-            down_weights, activated.unsqueeze(-1)
-        ).squeeze(-1)
-
-        weights = top_k_weights.reshape(-1).unsqueeze(-1)
-        expert_output = expert_output * weights
-        output = (
-            expert_output.view(num_tokens, num_top_k, -1)
-            .sum(dim=1)
-            .to(hidden_states.dtype)
-        )
-        if len(original_shape) == 3:
-            output = output.view(original_shape[0], original_shape[1], -1)
-        return output
+        grouped = torch.cat(outputs, dim=0)
+        # Restore each token's original routing order before its weighted reduction.
+        expert_output = torch.empty_like(grouped).index_copy_(0, slots, grouped)
+        expert_output = expert_output.reshape(hidden.shape[0], experts_per_token, hidden.shape[-1])
+        routing_weights = top_k_weights.reshape(hidden.shape[0], experts_per_token, 1)
+        output = (expert_output * routing_weights).sum(dim=1)
+        return output.to(hidden_states.dtype).reshape(hidden_states.shape)
 
 
 class Step3p5MoE(nn.Module):
@@ -483,6 +476,7 @@ class Step3p5DecoderLayer(GradientCheckpointingLayer):
         cache=None,
         rotary_emb=None,
         position_embeddings=None,
+        output_attentions=False,
         **kwargs,
     ):
         del kwargs
@@ -495,6 +489,7 @@ class Step3p5DecoderLayer(GradientCheckpointingLayer):
             cache=cache,
             rotary_emb=rotary_emb,
             position_embeddings=position_embeddings,
+            output_attentions=output_attentions,
         )
         hidden_states = residual + attn_output
 
@@ -520,9 +515,11 @@ def _ensure_dynamic_cache_layout(cache, config):
 
 
 class Step3p5Model(NativePreTrainedModel):
-    config_class = None
+    config_class = Step3p5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
+    _supports_sdpa = True
+    _supports_flex_attn = True
     _keep_in_fp32_modules_strict = ["router_bias"]
     _no_split_modules = ["Step3p5DecoderLayer"]
     _can_record_outputs = {
@@ -545,6 +542,8 @@ class Step3p5Model(NativePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
+        if config.sink:
+            raise NotImplementedError("Step-3.5-Flash attention does not support `sink=True`")
         self.gradient_checkpointing = False
         layer_types = config.layer_types
         if layer_types is None:
@@ -667,15 +666,8 @@ class Step3p5Model(NativePreTrainedModel):
         elif use_cache:
             cache = DynamicCache(config=self.config)
 
-        past_length = 0
-        if cache is not None:
-            past_length = cache.get_seq_length(0)
-            if torch.is_tensor(past_length):
-                past_length = int(past_length.item())
-            else:
-                past_length = int(past_length)
-
         if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 2:
+            past_length = int(cache.get_seq_length(0)) if cache is not None else 0
             expected = past_length + seq_len
             if attention_mask.shape[0] != batch_size or attention_mask.shape[1] != expected:
                 raise ValueError(
@@ -694,12 +686,12 @@ class Step3p5Model(NativePreTrainedModel):
                     )
 
         if position_ids is None:
-            position_ids = torch.arange(
-                past_length,
-                past_length + seq_len,
-                dtype=torch.long,
-                device=device,
-            ).unsqueeze(0)
+            position_ids = torch.arange(seq_len, dtype=torch.long, device=device).unsqueeze(0)
+            if cache is not None:
+                past_length = cache.get_seq_length(0)
+                if torch.is_tensor(past_length):
+                    past_length = past_length.to(device)
+                position_ids = position_ids + past_length
         else:
             if not isinstance(position_ids, torch.Tensor) or position_ids.ndim != 2:
                 raise ValueError("`position_ids` must have shape [1, sequence] or [batch, sequence]")
@@ -733,7 +725,6 @@ class Step3p5Model(NativePreTrainedModel):
                     cache=cache,
                     position_ids=None,
                     layer_idx=full_layers[0],
-                    allow_is_causal_skip=False,
                 )
             if sliding_layers:
                 sliding_mask = create_sliding_window_causal_mask(
@@ -743,7 +734,6 @@ class Step3p5Model(NativePreTrainedModel):
                     cache=cache,
                     position_ids=None,
                     layer_idx=sliding_layers[0],
-                    allow_is_causal_skip=False,
                 )
             prepared_masks = {
                 "full_attention": full_mask,
@@ -770,6 +760,7 @@ class Step3p5Model(NativePreTrainedModel):
                 position_ids=position_ids,
                 cache=cache,
                 position_embeddings=position_embeddings_for(kind),
+                output_attentions=output_attentions,
             )
             hidden_states = layer_outputs[0]
 
@@ -784,6 +775,8 @@ class Step3p5ForCausalLM(NativePreTrainedModel, GenerationMixin):
     config_class = Step3p5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
+    _supports_sdpa = True
+    _supports_flex_attn = True
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _keep_in_fp32_modules_strict = ["router_bias"]
     _no_split_modules = ["Step3p5DecoderLayer"]
@@ -883,7 +876,7 @@ class Step3p5ForCausalLM(NativePreTrainedModel, GenerationMixin):
         if labels is not None:
             logits = self.lm_head(hidden_states)
             loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=config.vocab
+                logits=logits, labels=labels, vocab_size=config.vocab, **kwargs
             )
             logits = self._select_positions(logits, logits_to_keep)
         else:
@@ -898,9 +891,6 @@ class Step3p5ForCausalLM(NativePreTrainedModel, GenerationMixin):
             attentions=model_output.attentions,
             router_logits=model_output.router_logits,
         )
-
-
-Step3p5Model.config_class = Step3p5Config
 
 
 __all__ = [

@@ -6,6 +6,8 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
+from gptqmodel_torch.inkling_sliding import SlidingAttentionConfig
+
 from ..runtime import PreTrainedConfig
 
 
@@ -81,6 +83,7 @@ class Step3p5Config(PreTrainedConfig):
 
     model_type = "step3p5"
     base_model_prefix = "model"
+    is_causal = True
     keys_to_ignore_at_inference = ["cache"]
     ignore_keys_at_rope_validation = {"head_dim"}
 
@@ -221,8 +224,6 @@ class Step3p5Config(PreTrainedConfig):
 
         if sliding_window is not None:
             sliding_window = _positive_int(sliding_window, "sliding_window")
-            if layer_types is not None and "sliding_attention" in layer_types[:num_hidden_layers]:
-                pass
         # A sliding layer requires a positive window at model construction time;
         # keep the configuration object constructible for inspection/round trips.
 
@@ -356,14 +357,18 @@ class Step3p5Config(PreTrainedConfig):
         if not isinstance(setting, dict):
             raise ValueError("`attention_other_setting` must be a dict or None")
         allowed = {
+            "attention_type",
             "num_attention_heads",
             "num_attention_groups",
             "num_key_value_heads",
             "head_dim",
+            "true_head_dim",
         }
         unknown = set(setting) - allowed
         if unknown:
             raise ValueError(f"Unknown `attention_other_setting` fields: {sorted(unknown)}")
+        if setting.get("attention_type", "sliding_attention") != "sliding_attention":
+            raise ValueError("`attention_other_setting.attention_type` must be 'sliding_attention'")
 
         heads = setting.get("num_attention_heads", num_attention_heads)
         groups = setting.get("num_attention_groups", _MISSING)
@@ -382,6 +387,11 @@ class Step3p5Config(PreTrainedConfig):
         heads = _positive_int(heads, "attention_other_setting.num_attention_heads")
         groups = _positive_int(groups, "attention_other_setting.num_attention_groups")
         other_head_dim = _positive_int(other_head_dim, "attention_other_setting.head_dim")
+        true_head_dim = _positive_int(
+            setting.get("true_head_dim", other_head_dim), "attention_other_setting.true_head_dim"
+        )
+        if true_head_dim != other_head_dim:
+            raise ValueError("`attention_other_setting.true_head_dim` must match its `head_dim`")
         if heads % groups != 0:
             raise ValueError(
                 "Sliding attention heads must be divisible by attention groups, got "
@@ -564,27 +574,30 @@ class Step3p5Config(PreTrainedConfig):
         )
 
         for kind in kinds:
-            kind_indices = [
-                index
-                for index, candidate in enumerate(layer_kinds_for_schedule)
-                if candidate == kind
-            ]
             if theta_values is not None:
-                kind_theta = {theta_values[index] for index in kind_indices}
+                kind_theta = {
+                    theta
+                    for candidate, theta in zip(layer_kinds_for_schedule, theta_values, strict=False)
+                    if candidate == kind
+                }
                 if len(kind_theta) > 1:
                     raise ValueError(
                         f"`rope_theta` must agree within layer type {kind!r}, got {sorted(kind_theta)}"
                     )
-                resolved_theta[kind] = next(iter(kind_theta))
+                resolved_theta[kind] = next(iter(kind_theta), None)
             else:
                 resolved_theta[kind] = None
             if factor_values is not None:
-                kind_factor = {factor_values[index] for index in kind_indices}
+                kind_factor = {
+                    factor
+                    for candidate, factor in zip(layer_kinds_for_schedule, factor_values, strict=False)
+                    if candidate == kind
+                }
                 if len(kind_factor) > 1:
                     raise ValueError(
                         f"`partial_rotary_factors` must agree within layer type {kind!r}, got {sorted(kind_factor)}"
                     )
-                resolved_factor[kind] = next(iter(kind_factor))
+                resolved_factor[kind] = next(iter(kind_factor), None)
             else:
                 resolved_factor[kind] = None
             resolved_type[kind] = "default"
@@ -697,7 +710,7 @@ class Step3p5Config(PreTrainedConfig):
                         f"missing {sorted(missing)}"
                     )
                 validated = self._validate_rope_fields(
-                    raw, rope_type, source_name, resolved_factor[kind], head_dim_by_kind[kind]
+                    raw, rope_type, source_name, resolved_factor[kind] or 1.0, head_dim_by_kind[kind]
                 )
                 existing = resolved_scaling[kind]
                 for key, value in validated.items():
@@ -935,6 +948,14 @@ class Step3p5Config(PreTrainedConfig):
     @property
     def sliding_attention_head_dim(self):
         return self.attention_other_setting["head_dim"]
+
+    @property
+    def sliding_attention(self):
+        return SlidingAttentionConfig(
+            attention_heads=self.sliding_attention_heads,
+            key_value_heads=self.sliding_attention_key_value_heads,
+            head_dim=self.sliding_attention_head_dim,
+        )
 
     @property
     def moe_layers(self):

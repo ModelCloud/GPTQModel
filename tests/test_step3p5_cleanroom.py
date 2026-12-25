@@ -107,10 +107,10 @@ def _write_checkpoint(
     return directory
 
 
-def _load(directory: Path, *, dtype=torch.float32):
+def _load(directory: Path, *, dtype=torch.float32, attn_implementation="eager"):
     loader = MODEL_MAP["step3p5"].loader
     return loader.from_pretrained(
-        directory, dtype=dtype, attn_implementation="eager"
+        directory, dtype=dtype, attn_implementation=attn_implementation
     ).eval()
 
 
@@ -221,9 +221,11 @@ def test_config_released_layout_and_rope_normalization():
         num_attention_groups=8,
         head_dim=128,
         attention_other_setting={
+            "attention_type": "sliding_attention",
             "num_attention_heads": 96,
             "num_attention_groups": 8,
             "head_dim": 128,
+            "true_head_dim": 128,
         },
         layer_types=layer_types,
         sliding_window=512,
@@ -284,6 +286,49 @@ def test_config_released_layout_and_rope_normalization():
     assert config.swiglu_limits[43] == config.swiglu_limits[44] == 7.0
     assert config.swiglu_limits_shared[44] == 16.0
     assert all(value == 0.0 for index, value in enumerate(config.swiglu_limits_shared) if index != 44)
+    with torch.device("meta"):
+        model = Step3p5ForCausalLM(config)
+    assert model.model.layers[0].self_attn.q.weight.shape == (8192, 4096)
+    assert model.model.layers[1].self_attn.q.weight.shape == (12288, 4096)
+    assert model.model.layers[1].self_attn.k.weight.shape == (1024, 4096)
+
+
+def test_config_accepts_backbone_only_rope_schedules_with_mtp():
+    config = Step3p5Config(
+        **_tiny(
+            layer_types=["full_attention", "sliding_attention", "sliding_attention"],
+            num_nextn_predict_layers=1,
+            sliding_window=4,
+            rope_theta=[50000.0, 10000.0],
+            partial_rotary_factors=[0.5, 1.0],
+        )
+    )
+    model = Step3p5ForCausalLM(config)
+    assert len(model.model.layers) == 2
+    assert model.model.rotary_emb.full_attention_inv_freq.numel() == 1
+    assert model.model.rotary_emb.sliding_attention_inv_freq.numel() == 2
+    assert config.rope_theta == [50000.0, 10000.0, 10000.0]
+
+
+def test_longrope_defaults_to_full_head_width():
+    config = Step3p5Config(
+        **_tiny(
+            use_moe=False,
+            max_position_embeddings=32,
+            rope_parameters={
+                "rope_type": "longrope",
+                "original_max_position_embeddings": 4,
+                "short_factor": [1.0, 1.0],
+                "long_factor": [2.0, 3.0],
+            },
+        )
+    )
+    model = Step3p5ForCausalLM(config).eval()
+    rotary = model.model.rotary_emb
+    torch.testing.assert_close(rotary.full_attention_inv_freq, torch.tensor([1.0, 0.01]))
+    with torch.inference_mode():
+        assert torch.isfinite(model(torch.tensor([[1, 2, 3, 4, 5]]), use_cache=False).logits).all()
+    torch.testing.assert_close(rotary.full_attention_inv_freq, torch.tensor([0.5, 0.01 / 3]))
 
 
 def test_config_roundtrip_preserves_schedules_and_rope(tmp_path):
@@ -516,6 +561,12 @@ def test_model_construction_requirements():
     assert isinstance(model.model.layers[0].self_attn, Step3p5Attention)
     assert model.get_input_embeddings() is model.model.token_embedding
     assert model.get_output_embeddings() is model.lm_head
+
+
+def test_unsupported_attention_sink_fails_before_forward():
+    config = Step3p5Config(**_tiny(sink=True))
+    with pytest.raises(NotImplementedError, match="sink"):
+        Step3p5ForCausalLM(config)
 
 
 # ---------------------------------------------------------------------------
@@ -917,6 +968,9 @@ def test_outputs_labels_logits_to_keep_and_cache_aliases(tmp_path):
     torch.testing.assert_close(
         with_labels.loss, manual_loss, atol=2e-6, rtol=2e-6
     )
+    batch_items = valid.sum() * 2
+    scaled = model(input_ids=ids, labels=labels, num_items_in_batch=batch_items, use_cache=False)
+    torch.testing.assert_close(scaled.loss, manual_loss / 2, atol=2e-6, rtol=2e-6)
     kept_labels = model(
         input_ids=ids,
         labels=labels,
@@ -989,6 +1043,59 @@ def test_generation_eos_forms_and_static_cache(tmp_path):
         pad_token_id=0,
     )
     assert torch.equal(static, expected["greedyFalse"])
+
+
+@pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])
+@torch.inference_mode()
+def test_left_padded_generation_beyond_sliding_window(tmp_path, attn_implementation):
+    model = _load(_write_checkpoint(tmp_path / "model", "hybrid"), attn_implementation=attn_implementation)
+    prompt = load_file(str(ROOT / "hybrid.inputs.safetensors"))["ids"].clone()
+    prompt[0, :2] = 0
+    mask = torch.ones_like(prompt)
+    mask[0, :2] = 0
+    assert mask.sum(dim=-1).min() > model.config.sliding_window
+    kwargs = {
+        "input_ids": prompt,
+        "attention_mask": mask,
+        "min_new_tokens": 3,
+        "max_new_tokens": 3,
+        "do_sample": False,
+        "return_dict_in_generate": True,
+        "output_logits": True,
+    }
+    dense = model.generate(**kwargs, use_cache=False)
+    for implementation in ("dynamic", "static"):
+        cached = model.generate(**kwargs, use_cache=True, cache_implementation=implementation)
+        assert torch.equal(cached.sequences, dense.sequences)
+        assert len(cached.logits) == len(dense.logits) == 3
+        torch.testing.assert_close(cached.logits, dense.logits, **LOGIT_TOL)
+
+
+@pytest.mark.parametrize("attn_implementation", [None, "sdpa", "flex_attention"])
+@torch.inference_mode()
+def test_accelerated_attention_matches_frozen_logits(tmp_path, attn_implementation):
+    payload = _payload("hybrid", attention_dropout=0.25)
+    source = _write_checkpoint(tmp_path / "model", payload=payload)
+    model = _load(source, attn_implementation=attn_implementation)
+    assert model.config._attn_implementation == (attn_implementation or "sdpa")
+    inputs = load_file(str(ROOT / "hybrid.inputs.safetensors"))
+    expected = load_file(str(ROOT / "hybrid.expected.safetensors"))
+
+    ids = inputs["ids"]
+    torch.testing.assert_close(model(ids, use_cache=False).logits, expected["full"], **LOGIT_TOL)
+    padded = model(
+        input_ids=inputs["padded"],
+        attention_mask=inputs["mask"],
+        position_ids=inputs["positions"],
+        use_cache=False,
+    )
+    valid = inputs["mask"].bool()
+    torch.testing.assert_close(padded.logits[valid], expected["padded"][valid], **LOGIT_TOL)
+
+    cache = DynamicCache(config=model.config)
+    for start, end in ((0, 3), (3, 6), (6, 7)):
+        step = model(ids[:, start:end], cache=cache, use_cache=True)
+        torch.testing.assert_close(step.logits, expected[f"step{end}.logits"], **LOGIT_TOL)
 
 
 # ---------------------------------------------------------------------------
@@ -1156,6 +1263,20 @@ def test_routing_ties_activation_bias_and_norm_flag():
         assert torch.isfinite(output).all()
 
 
+@torch.inference_mode()
+def test_fp32_router_preserves_near_ties_under_autocast():
+    router = Step3p5Router(Step3p5Config(**_tiny(need_fp32_gate=True)))
+    router.weight.zero_()
+    router.weight[:2, 0] = 1
+    router.weight[1, 1] = 1
+    hidden = torch.zeros(1, 8)
+    hidden[0, :2] = torch.tensor([1.0, 2**-10])
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        logits = router(hidden)
+    torch.testing.assert_close(logits, torch.tensor([[1.0, 1.0 + 2**-10, 0.0, 0.0]]))
+    assert logits.argmax().item() == 1
+
+
 def test_rmsnorm_swiglu_and_expert_limits():
     torch.manual_seed(0)
     x = torch.randn(2, 3, 8, dtype=torch.float16)
@@ -1274,6 +1395,53 @@ def test_defuser_preserves_numerics_and_linear_names(tmp_path):
                 assert isinstance(linear, torch.nn.Linear)
     after = model(input_ids=ids, use_cache=False).logits
     torch.testing.assert_close(after, before, atol=2e-5, rtol=2e-5)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@torch.inference_mode()
+def test_defused_experts_preserve_fractional_routing_weights(dtype):
+    model = Step3p5ForCausalLM(Step3p5Config(**_tiny())).to(dtype=dtype)
+    experts = model.model.layers[0].mlp.experts
+    for weight in (experts.gate, experts.up, experts.down):
+        weight.zero_()
+    for expert_idx in (1, 3):
+        experts.gate[expert_idx, 0, 0] = 1
+        experts.up[expert_idx, 0, 0] = 2
+    experts.down[1, 0, 0] = 1
+    experts.down[3, 0, 0] = -1
+
+    hidden = torch.ones(3, 8, dtype=dtype)
+    indices = torch.tensor([[3, 1], [1, 3], [1, 3]])
+    fraction = 2**-12
+    weights = torch.tensor([[1.0, 1.0 + fraction], [1.0, 1.0 + fraction], [0.5, 0.25]])
+    value = (torch.nn.functional.silu(torch.tensor(1.0, dtype=dtype)) * 2).float()
+    expected = torch.zeros_like(hidden)
+    expected[:, 0] = (value * torch.tensor([fraction, -fraction, 0.25])).to(dtype)
+    assert (expected[:, 0] != 0).all()
+
+    torch.testing.assert_close(experts(hidden, indices, weights), expected, atol=0, rtol=0)
+    assert defusing.convert_model(model, cleanup_original=False) is True
+    torch.testing.assert_close(experts(hidden, indices, weights), expected, atol=0, rtol=0)
+
+
+@torch.inference_mode()
+def test_packed_expert_workspace_scales_with_activations():
+    hidden_size, expert_width, tokens, top_k = 64, 32, 48, 2
+    model = Step3p5ForCausalLM(
+        Step3p5Config(**_tiny(hidden_size=hidden_size, moe_intermediate_size=expert_width))
+    )
+    experts = model.model.layers[0].mlp.experts
+    hidden = torch.ones(tokens, hidden_size)
+    indices = torch.tensor([[3, 1]]).expand(tokens, top_k)
+    weights = torch.tensor([[0.25, 0.75]]).expand_as(indices)
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU], profile_memory=True) as profile:
+        output = experts(hidden, indices, weights)
+    assert output.shape == hidden.shape
+    assert torch.isfinite(output).all()
+    # A per-token copy of even one projection dwarfs all routed activations.
+    route_weight_bytes = indices.numel() * hidden_size * expert_width * hidden.element_size()
+    peak_allocation = max(event.self_cpu_memory_usage for event in profile.events())
+    assert peak_allocation < route_weight_bytes
 
 
 def test_router_bias_is_frozen_fp32_after_half_precision_load(tmp_path):
