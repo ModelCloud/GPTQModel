@@ -126,21 +126,14 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
         pytest.skip("float8_e4m3fn is unavailable")
     from safetensors.torch import save_file
 
-    from gptqmodel.models.definitions.gigachat35 import GigaChat35QModel
     from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
     from tests.test_gigachat35_local_port import tiny_values
 
     source = tiny_model(first_k_dense_replace=1, v_head_dim=16).to(torch.float16)
-    plan = GigaChat35QModel(model=source, quantized=False, quantize_config=None).module_plan()
-    quantized = []
-    for name, module in source.named_modules():
-        if not isinstance(module, torch.nn.Linear):
-            continue
-        parts = name.split(".")
-        if len(parts) >= 4 and parts[:2] == ["model", "layers"]:
-            spec = plan.find(".".join(parts[3:]))
-            if spec is not None and spec.quantize:
-                quantized.append(name)
+    quantized = expected_quantized_modules(source.config)
+    dense_projection = "model.layers.1.self_attn.gate"
+    quantized.remove(dense_projection)
+    output_projection = "model.layers.1.self_attn.out.weight"
 
     block = (8, 8)
     fp8_dtype = torch.float8_e4m3fn
@@ -148,15 +141,16 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
     tensors = {}
     reference_state = {}
     for key, value in source.state_dict().items():
-        if value.ndim == 2 and any(key == name + ".weight" for name in quantized):
+        if key.removesuffix(".weight") in quantized and key.endswith(".weight"):
             rows, cols = value.shape
             br, bc = block
             blocks = value.float().reshape(rows // br, br, cols // bc, bc)
             scale = (blocks.abs().amax(dim=(1, 3)) / fp8_max).clamp(min=torch.finfo(torch.float32).tiny)
             expanded = scale.repeat_interleave(br, dim=0).repeat_interleave(bc, dim=1)
             codes = (value.float() / expanded).clamp(-fp8_max, fp8_max).to(fp8_dtype)
-            tensors[key] = codes
-            tensors[key + "_scale_inv"] = scale.float()
+            checkpoint_key = key if key != output_projection else "model.layers.1.self_attn.o_proj.weight"
+            tensors[checkpoint_key] = codes
+            tensors[checkpoint_key + "_scale_inv"] = scale.float()
             reference_state[key] = (codes.float() * expanded).to(torch.float16)
         else:
             tensors[key] = value
@@ -170,6 +164,7 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
         "activation_scheme": "dynamic",
         "fmt": "e4m3",
         "quant_method": "fp8",
+        "offload_to_disk": False,
         "weight_block_size": list(block),
         "ignored_layers": [
             "lm_head", "embed_tokens", "shared_head.head", "mlp.gate.weight", "eh_proj",
@@ -185,9 +180,13 @@ def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
         str(checkpoint), backend=BACKEND.TORCH, device="cuda:0", dtype=torch.float16,
         offload_dir=tmp_path / "load-fp8",
     )
-    fp8_modules = [module for module in loaded.model.modules() if isinstance(module, TorchFP8Linear)]
-    assert len(fp8_modules) == len(quantized)
-    assert all(module.weight.device.type == "cuda" for module in fp8_modules)
+    fp8_modules = {
+        name: module for name, module in loaded.model.named_modules()
+        if isinstance(module, TorchFP8Linear)
+    }
+    assert fp8_modules.keys() == quantized
+    assert isinstance(loaded.model.get_submodule(dense_projection), torch.nn.Linear)
+    assert all(module.weight.device.type == "cuda" for module in fp8_modules.values())
 
     reference = tiny_model(first_k_dense_replace=1, v_head_dim=16).to("cuda:0", torch.float16).eval()
     reference.load_state_dict(reference_state, strict=True)

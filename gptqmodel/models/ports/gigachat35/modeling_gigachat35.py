@@ -1,6 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Independent GigaChat 3.5 modeling on the GPT-QModel 5.26 ABI."""
+"""Independent GigaChat 3.5 modeling on the GPT-QModel 5.26 ABI.
+
+The architecture combines MLA full attention with Gated DeltaNet linear
+attention, a gated pre/post RMSNorm stack, and routed plus shared MoE
+feed-forward blocks.
+"""
 
 from __future__ import annotations
 
@@ -27,8 +32,10 @@ from ..runtime import (
     Cache,
     CausalLMOutputWithPast,
     DynamicCache,
+    DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
+    LinearAttentionLayer,
     TransformersKwargs,
     Unpack,
     can_return_tuple,
@@ -55,11 +62,29 @@ def eager_attention_forward(
 ):
     weights = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
-        weights = weights + attention_mask[:, :, :, : key.shape[-2]]
+        if attention_mask.dtype == torch.bool:
+            weights = weights.masked_fill(~attention_mask, float("-inf"))
+        else:
+            weights = weights + attention_mask
     weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
     weights = F.dropout(weights, p=dropout, training=module.training)
     output = torch.matmul(weights, value).transpose(1, 2).contiguous()
     return output, weights
+
+
+def _prepare_attention_mask(attention_mask, key_length):
+    """Align explicit masks with the keys and make empty rows safe for softmax."""
+    if not isinstance(attention_mask, torch.Tensor) or attention_mask.ndim != 4:
+        return attention_mask, None
+    attention_mask = attention_mask[..., :key_length]
+    if attention_mask.dtype.is_floating_point:
+        # Framework masks use either -inf or the minimum representable value.
+        allowed = attention_mask > torch.finfo(attention_mask.dtype).min / 2
+        row_valid = allowed.any(dim=-1, keepdim=True)
+        return torch.where(row_valid, attention_mask, 0.0), row_valid
+    allowed = attention_mask.bool()
+    row_valid = allowed.any(dim=-1, keepdim=True)
+    return allowed | ~row_valid, row_valid
 
 
 class GigaChat35RMSNorm(nn.Module):
@@ -71,7 +96,9 @@ class GigaChat35RMSNorm(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         dtype = hidden_states.dtype
         values = hidden_states.to(torch.float32)
-        values = values * torch.rsqrt(values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon)
+        values = values * torch.rsqrt(
+            values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon
+        )
         return self.weight * values.to(dtype)
 
 
@@ -83,77 +110,94 @@ class GigaChat35ZeroCenteredRMSNorm(nn.Module):
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         values = hidden_states.to(torch.float32)
-        normalized = values * torch.rsqrt(values.pow(2).mean(-1, keepdim=True) + self.eps)
-        return (normalized * (1.0 + self.weight.to(torch.float32))).to(hidden_states.dtype)
+        normalized = values * torch.rsqrt(
+            values.pow(2).mean(-1, keepdim=True) + self.eps
+        )
+        return (normalized * (1.0 + self.weight.to(torch.float32))).to(
+            hidden_states.dtype
+        )
 
 
 class _GatedNormProjection(nn.Linear):
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         with maybe_autocast(device_type=hidden_states.device.type, enabled=False):
-            return F.linear(hidden_states, self.weight.float())
+            return F.linear(hidden_states.to(torch.float32), self.weight.to(torch.float32))
 
 
-class _GatedNormMixin:
-    def _init_gate(self, hidden_size: int):
+class GigaChat35GatedNorm(GigaChat35RMSNorm):
+    def __init__(
+        self,
+        hidden_size: int,
+        eps: float = 1e-6,
+        layernorm_gating_weight: float = 2.0,
+    ):
+        super().__init__(hidden_size, eps=eps)
+        self.layernorm_gating_weight = layernorm_gating_weight
         self.gate_up_projection = _GatedNormProjection(hidden_size, 16, bias=False)
         self.gate_down_projection = _GatedNormProjection(16, hidden_size, bias=False)
 
-    def _gate(self, hidden_states: torch.Tensor) -> torch.Tensor:
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        dtype = hidden_states.dtype
+        scaled = super().forward(hidden_states)
+        up = self.gate_up_projection(scaled)
+        gate = self.gate_down_projection(F.silu(up))
+        gate = torch.sigmoid(gate)
+        return (
+            scaled.to(torch.float32) * self.layernorm_gating_weight * gate
+        ).to(dtype)
+
+
+class GigaChat35ZeroCenteredGatedNorm(GigaChat35ZeroCenteredRMSNorm):
+    def __init__(
+        self,
+        hidden_size: int,
+        eps: float = 1e-6,
+        layernorm_gating_weight: float = 2.0,
+    ):
+        super().__init__(hidden_size, eps=eps)
+        self.layernorm_gating_weight = layernorm_gating_weight
+        self.gate_up_projection = _GatedNormProjection(hidden_size, 16, bias=False)
+        self.gate_down_projection = _GatedNormProjection(16, hidden_size, bias=False)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        dtype = hidden_states.dtype
         values = hidden_states.to(torch.float32)
-        gate = self.gate_down_projection(F.silu(self.gate_up_projection(values)))
-        return (values * self.layernorm_gating_weight * torch.sigmoid(gate)).to(
-            hidden_states.dtype
+        normalized = values * torch.rsqrt(
+            values.pow(2).mean(-1, keepdim=True) + self.eps
         )
+        scaled = normalized * (1.0 + self.weight.to(torch.float32))
+        up = self.gate_up_projection(scaled)
+        gate = self.gate_down_projection(F.silu(up))
+        output = scaled * self.layernorm_gating_weight * torch.sigmoid(gate)
+        return output.to(dtype)
 
 
-class GigaChat35GatedNorm(GigaChat35RMSNorm, _GatedNormMixin):
-    def __init__(
-        self,
-        hidden_size: int,
-        eps: float = 1e-6,
-        layernorm_gating_weight: float = 2.0,
-    ):
-        super().__init__(hidden_size, eps=eps)
-        self.layernorm_gating_weight = layernorm_gating_weight
-        self._init_gate(hidden_size)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self._gate(super().forward(hidden_states))
-
-
-class GigaChat35ZeroCenteredGatedNorm(GigaChat35ZeroCenteredRMSNorm, _GatedNormMixin):
-    def __init__(
-        self,
-        hidden_size: int,
-        eps: float = 1e-6,
-        layernorm_gating_weight: float = 2.0,
-    ):
-        super().__init__(hidden_size, eps=eps)
-        self.layernorm_gating_weight = layernorm_gating_weight
-        self._init_gate(hidden_size)
-
-    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        return self._gate(super().forward(hidden_states))
-
-
-def _build_norm(config: GigaChat35Config, hidden_size: int) -> nn.Module:
-    if config.norm_type == "LlamaRMSNorm":
-        return GigaChat35RMSNorm(hidden_size, eps=config.rms_norm_eps)
-    if config.norm_type == "ZeroCenteredRMSNorm":
-        return GigaChat35ZeroCenteredRMSNorm(hidden_size, eps=config.rms_norm_eps)
-    if config.norm_type == "GatedNorm":
+def _build_norm(
+    config: GigaChat35Config,
+    hidden_size: int,
+    *,
+    norm_type: str | None = None,
+    eps: float | None = None,
+) -> nn.Module:
+    kind = config.norm_type if norm_type is None else norm_type
+    eps = config.rms_norm_eps if eps is None else eps
+    if kind == "LlamaRMSNorm":
+        return GigaChat35RMSNorm(hidden_size, eps=eps)
+    if kind == "ZeroCenteredRMSNorm":
+        return GigaChat35ZeroCenteredRMSNorm(hidden_size, eps=eps)
+    if kind == "GatedNorm":
         return GigaChat35GatedNorm(
             hidden_size,
-            eps=config.rms_norm_eps,
+            eps=eps,
             layernorm_gating_weight=config.layernorm_gating_weight,
         )
-    if config.norm_type == "ZeroCenteredGatedNorm":
+    if kind == "ZeroCenteredGatedNorm":
         return GigaChat35ZeroCenteredGatedNorm(
             hidden_size,
-            eps=config.rms_norm_eps,
+            eps=eps,
             layernorm_gating_weight=config.layernorm_gating_weight,
         )
-    raise ValueError(f"Unknown norm type {config.norm_type!r}")
+    raise ValueError(f"Unknown norm type {kind!r}")
 
 
 class GigaChat35GatedDeltaRMSNorm(nn.Module):
@@ -167,15 +211,21 @@ class GigaChat35GatedDeltaRMSNorm(nn.Module):
         super().__init__()
         if activation not in ("silu", "sigmoid"):
             raise ValueError(f"Unsupported activation {activation!r}")
-        self.weight = nn.Parameter(torch.ones(hidden_size))
+        self.weight = nn.Parameter(
+            torch.zeros(hidden_size) if zero_centered else torch.ones(hidden_size)
+        )
         self.variance_epsilon = eps
         self.activation = activation
         self.zero_centered = zero_centered
 
-    def forward(self, hidden_states: torch.Tensor, gate: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self, hidden_states: torch.Tensor, gate: torch.Tensor | None = None
+    ) -> torch.Tensor:
         dtype = hidden_states.dtype
         values = hidden_states.to(torch.float32)
-        values = values * torch.rsqrt(values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon)
+        values = values * torch.rsqrt(
+            values.pow(2).mean(-1, keepdim=True) + self.variance_epsilon
+        )
         weight = self.weight.to(torch.float32)
         if self.zero_centered:
             weight = 1.0 + weight
@@ -196,7 +246,7 @@ class GigaChat35RotaryEmbedding(RotaryEmbedding):
 class GigaChat35TopkRouter(nn.Module):
     def __init__(self, config: GigaChat35Config):
         super().__init__()
-        self.top_k = config.experts_per_token
+        self.top_k = config.num_experts_per_tok
         self.n_routed_experts = config.n_routed_experts
         self.routed_scaling_factor = config.routed_scaling_factor
         self.n_group = config.n_group
@@ -208,7 +258,7 @@ class GigaChat35TopkRouter(nn.Module):
     def forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
         with maybe_autocast(device_type=flat.device.type, enabled=False):
-            logits = F.linear(flat.float(), self.weight.float())
+            logits = F.linear(flat.to(torch.float32), self.weight.to(torch.float32))
         weights, indices = deepseek_v3_topk(
             logits,
             self.e_score_correction_bias.to(torch.float32),
@@ -217,17 +267,14 @@ class GigaChat35TopkRouter(nn.Module):
             self.top_k,
             self.norm_topk_prob,
             self.routed_scaling_factor,
-            stable=False,
+            stable=True,
+            inactive_score=0,
         )
         return indices, weights
 
 
 class GigaChat35MLP(nn.Module):
-    def __init__(
-        self,
-        config: GigaChat35Config,
-        intermediate_size: int | None = None,
-    ):
+    def __init__(self, config: GigaChat35Config, intermediate_size: int | None = None):
         super().__init__()
         width = config.intermediate_size if intermediate_size is None else intermediate_size
         self.gate = nn.Linear(config.hidden_size, width, bias=False)
@@ -235,7 +282,7 @@ class GigaChat35MLP(nn.Module):
         self.down = nn.Linear(width, config.hidden_size, bias=False)
         self.swiglu_limit = float(config.swiglu_limit)
 
-    def forward(self, hidden_states: torch.FloatTensor) -> torch.FloatTensor:
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         gate = self.gate(hidden_states)
         up = self.up(hidden_states)
         if self.swiglu_limit > 0:
@@ -276,7 +323,9 @@ class GigaChat35MoE(nn.Module):
             expert_output = expert(expert_input)
             expert_weights = topk_weights[token_indices, slot_indices]
             combined.index_add_(
-                0, token_indices, expert_output.to(torch.float32) * expert_weights.unsqueeze(-1)
+                0,
+                token_indices,
+                expert_output.to(torch.float32) * expert_weights.unsqueeze(-1),
             )
         routed = combined.to(residuals.dtype).view(*original_shape)
         shared = self.shared_experts(residuals)
@@ -299,11 +348,15 @@ class GigaChat35Attention(nn.Module):
         self.qk_rope_head_dim = config.qk_rope_head_dim
         self.kv_lora_rank = config.kv_lora_rank
         self.v_head_dim = config.v_head_dim
+        self.num_attention_heads = config.num_attention_heads
         self.rope_interleave = config.rope_interleave
         self.gated_attention = config.gated_attention
+        self.q_lora_rank = config.q_lora_rank
 
-        q_hidden = config.hidden_size if config.q_lora_rank is None else config.q_lora_rank
-        kv_hidden = config.hidden_size if config.kv_lora_rank is None else config.kv_lora_rank
+        q_hidden = (
+            config.hidden_size if config.q_lora_rank is None else config.q_lora_rank
+        )
+        kv_hidden = config.kv_lora_rank
         if config.use_mla_scaling_factor:
             self.alpha_q = math.sqrt(config.hidden_size / q_hidden)
             self.alpha_kv = math.sqrt(config.hidden_size / kv_hidden)
@@ -314,15 +367,19 @@ class GigaChat35Attention(nn.Module):
         if config.q_lora_rank is None:
             self.q = nn.Linear(
                 config.hidden_size,
-                config.attention_heads * self.qk_head_dim,
+                config.num_attention_heads * self.qk_head_dim,
                 bias=False,
             )
         else:
-            self.q_a_proj = nn.Linear(config.hidden_size, config.q_lora_rank, bias=config.attention_bias)
+            self.q_a_proj = nn.Linear(
+                config.hidden_size,
+                config.q_lora_rank,
+                bias=config.attention_bias,
+            )
             self.q_a_layernorm = _build_norm(config, config.q_lora_rank)
             self.q_b_proj = nn.Linear(
                 config.q_lora_rank,
-                config.attention_heads * self.qk_head_dim,
+                config.num_attention_heads * self.qk_head_dim,
                 bias=False,
             )
         self.kv_a_proj_with_mqa = nn.Linear(
@@ -333,11 +390,11 @@ class GigaChat35Attention(nn.Module):
         self.kv_a_layernorm = _build_norm(config, config.kv_lora_rank)
         self.kv_b_proj = nn.Linear(
             config.kv_lora_rank,
-            config.attention_heads * (self.qk_nope_head_dim + self.v_head_dim),
+            config.num_attention_heads * (self.qk_nope_head_dim + self.v_head_dim),
             bias=False,
         )
         self.out = nn.Linear(
-            config.attention_heads * self.v_head_dim,
+            config.num_attention_heads * self.v_head_dim,
             config.hidden_size,
             bias=config.attention_bias,
         )
@@ -347,61 +404,81 @@ class GigaChat35Attention(nn.Module):
         if self.gated_attention:
             self.gate = nn.Linear(
                 config.hidden_size,
-                config.attention_heads * self.v_head_dim,
+                config.num_attention_heads * self.v_head_dim,
                 bias=False,
             )
 
     def forward(
         self,
         hidden_states: torch.Tensor,
-        position_embeddings: tuple[torch.Tensor, torch.Tensor],
-        attention_mask: torch.Tensor | None,
+        position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
+        attention_mask: torch.Tensor | None = None,
         cache: Cache | None = None,
         **kwargs: Unpack[TransformersKwargs],
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        batch_size, seq_len = hidden_states.shape[:-1]
-        query_shape = (batch_size, seq_len, -1, self.qk_head_dim)
-        key_value_shape = (
-            batch_size,
-            seq_len,
-            -1,
-            self.qk_nope_head_dim + self.v_head_dim,
-        )
-        if self.config.q_lora_rank is None:
+        batch_size, seq_len, _ = hidden_states.shape
+        if position_embeddings is None:
+            raise ValueError("GigaChat35 attention requires position_embeddings")
+        cos, sin = position_embeddings
+
+        if self.q_lora_rank is None:
             q_states = self.alpha_q * self.q(hidden_states)
         else:
             q_latent = self.q_a_layernorm(self.q_a_proj(hidden_states))
             q_states = self.q_b_proj(self.alpha_q * q_latent)
-        q_states = q_states.view(query_shape).transpose(1, 2)
-        q_pass, q_rot = q_states.split([self.qk_nope_head_dim, self.qk_rope_head_dim], dim=-1)
+
+        q_states = q_states.view(
+            batch_size, seq_len, self.num_attention_heads, self.qk_head_dim
+        ).transpose(1, 2)
+        q_pass, q_rot = q_states.split(
+            [self.qk_nope_head_dim, self.qk_rope_head_dim], dim=-1
+        )
 
         compressed = self.kv_a_proj_with_mqa(hidden_states)
-        k_pass, k_rot = compressed.split([self.kv_lora_rank, self.qk_rope_head_dim], dim=-1)
-        k_pass = self.kv_a_layernorm(k_pass)
-        k_pass = (
-            self.kv_b_proj(self.alpha_kv * k_pass)
-            .view(key_value_shape)
-            .transpose(1, 2)
+        k_latent, k_rot = compressed.split(
+            [self.kv_lora_rank, self.qk_rope_head_dim], dim=-1
         )
-        k_pass, value_states = k_pass.split([self.qk_nope_head_dim, self.v_head_dim], dim=-1)
-        k_rot = k_rot.view(batch_size, 1, seq_len, self.qk_rope_head_dim)
+        k_latent = self.kv_a_layernorm(k_latent)
+        expanded = self.kv_b_proj(self.alpha_kv * k_latent)
+        expanded = expanded.view(
+            batch_size,
+            seq_len,
+            self.num_attention_heads,
+            self.qk_nope_head_dim + self.v_head_dim,
+        ).transpose(1, 2)
+        k_pass, value_states = expanded.split(
+            [self.qk_nope_head_dim, self.v_head_dim], dim=-1
+        )
+        k_rot = k_rot.view(
+            batch_size, seq_len, 1, self.qk_rope_head_dim
+        ).transpose(1, 2)
 
-        cos, sin = position_embeddings
-        cos = cos.unsqueeze(1)
-        sin = sin.unsqueeze(1)
-        q_rot = apply_rotary_prefix(
-            q_rot, cos, sin, input_interleaved=self.rope_interleave
-        )
-        k_rot = apply_rotary_prefix(
-            k_rot, cos, sin, input_interleaved=self.rope_interleave
-        )
-        k_rot = k_rot.expand(-1, k_pass.shape[1], -1, -1)
+        if cos.size(-1) > 0:
+            cos_heads = cos.unsqueeze(1)
+            sin_heads = sin.unsqueeze(1)
+            q_rot = apply_rotary_prefix(
+                q_rot,
+                cos_heads,
+                sin_heads,
+                input_interleaved=self.rope_interleave,
+            )
+            k_rot = apply_rotary_prefix(
+                k_rot,
+                cos_heads,
+                sin_heads,
+                input_interleaved=self.rope_interleave,
+            )
+        k_rot = k_rot.expand(-1, self.num_attention_heads, -1, -1)
 
         query_states = torch.cat((q_pass, q_rot), dim=-1)
         key_states = torch.cat((k_pass, k_rot), dim=-1)
-        if cache is not None:
-            key_states, value_states = cache.update(key_states, value_states, self.layer_idx)
 
+        if cache is not None:
+            key_states, value_states = cache.update(
+                key_states, value_states, self.layer_idx
+            )
+
+        attention_mask, row_valid = _prepare_attention_mask(attention_mask, key_states.shape[-2])
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
@@ -415,22 +492,24 @@ class GigaChat35Attention(nn.Module):
             scaling=self.scaling,
             **kwargs,
         )
-        attn_output = attn_output.reshape(batch_size, seq_len, -1).contiguous()
+        if row_valid is not None:
+            attn_output = attn_output.masked_fill(~row_valid.transpose(1, 2), 0.0)
+            if attn_weights is not None:
+                attn_weights = attn_weights.masked_fill(~row_valid, 0.0)
+        attn_output = attn_output.reshape(batch_size, seq_len, -1)
         if self.gated_attention:
             gate = self.gate(hidden_states)
             attn_output = (
-                attn_output.to(torch.float32) * torch.sigmoid(gate.to(torch.float32))
+                attn_output.to(torch.float32)
+                * torch.sigmoid(gate.to(torch.float32))
             ).to(attn_output.dtype)
         attn_output = self.out(attn_output)
         return attn_output, attn_weights
 
 
 class GigaChat35GatedDeltaNet(nn.Module):
-    """Gated delta-rule linear attention with causal conv and recurrent state."""
-
     def __init__(self, config: GigaChat35Config, layer_idx: int):
         super().__init__()
-
         self.layer_idx = layer_idx
         self.hidden_size = config.hidden_size
         self.num_k_heads = config.linear_num_key_heads
@@ -455,9 +534,13 @@ class GigaChat35GatedDeltaNet(nn.Module):
         self.in_proj_qkvz = nn.Linear(
             self.hidden_size, 2 * self.key_dim + 2 * self.value_dim, bias=False
         )
-        self.in_proj_ba = nn.Linear(self.hidden_size, 2 * self.num_v_heads, bias=False)
+        self.in_proj_ba = nn.Linear(
+            self.hidden_size, 2 * self.num_v_heads, bias=False
+        )
         self.dt_bias = nn.Parameter(torch.ones(self.num_v_heads))
-        self.A_log = nn.Parameter(torch.empty(self.num_v_heads).uniform_(0, 16).log_())
+        self.A_log = nn.Parameter(
+            torch.empty(self.num_v_heads).uniform_(0, 16).log_()
+        )
         self.out = nn.Linear(self.value_dim, self.hidden_size, bias=False)
 
         if self.gating_type == "gated_rmsnorm":
@@ -467,26 +550,21 @@ class GigaChat35GatedDeltaNet(nn.Module):
                 activation="silu",
                 zero_centered=False,
             )
-        elif self.gating_type == "gated_rmsnorm_sigmoid":
+        elif self.gating_type in (
+            "gated_rmsnorm_sigmoid",
+            "gated_rmsnorm_sigmoid_zero_centered",
+        ):
             self.norm = GigaChat35GatedDeltaRMSNorm(
                 self.head_v_dim,
                 eps=config.linear_attn_o_norm_eps,
                 activation="sigmoid",
-                zero_centered=False,
-            )
-        elif self.gating_type == "gated_rmsnorm_sigmoid_zero_centered":
-            self.norm = GigaChat35GatedDeltaRMSNorm(
-                self.head_v_dim,
-                eps=config.linear_attn_o_norm_eps,
-                activation="sigmoid",
-                zero_centered=True,
+                zero_centered=self.gating_type
+                == "gated_rmsnorm_sigmoid_zero_centered",
             )
         else:
             self.norm = None
 
-    def _split_projection(
-        self, mixed_qkvz: torch.Tensor, mixed_ba: torch.Tensor
-    ) -> tuple[torch.Tensor, ...]:
+    def _split(self, mixed_qkvz: torch.Tensor, mixed_ba: torch.Tensor):
         batch, seq = mixed_qkvz.shape[:2]
         qkvz = mixed_qkvz.view(
             batch,
@@ -560,15 +638,19 @@ class GigaChat35GatedDeltaNet(nn.Module):
         **kwargs: Unpack[TransformersKwargs],
     ) -> torch.Tensor:
         if attention_mask is not None and attention_mask.ndim == 2:
-            padding_mask = attention_mask[:, -hidden_states.shape[1] :, None].to(hidden_states)
+            padding_mask = attention_mask[
+                :, -hidden_states.shape[1] :
+            ].unsqueeze(-1).to(hidden_states)
             hidden_states = hidden_states * padding_mask
         batch, seq, _ = hidden_states.shape
         history = cache is not None and cache.has_previous_state(self.layer_idx)
-        recurrent_state = cache.get_recurrent_state(self.layer_idx) if history else None
+        recurrent_state = (
+            cache.get_recurrent_state(self.layer_idx) if history else None
+        )
 
         qkvz = self.in_proj_qkvz(hidden_states)
         ba = self.in_proj_ba(hidden_states)
-        query, key, value, z, b, a = self._split_projection(qkvz, ba)
+        query, key, value, z, b, a = self._split(qkvz, ba)
         mixed = torch.cat(
             (
                 query.reshape(batch, seq, -1),
@@ -623,6 +705,101 @@ class GigaChat35GatedDeltaNet(nn.Module):
         return self.out(output)
 
 
+class GigaChat35FullAttentionCacheLayer(DynamicLayer):
+    pass
+
+
+class GigaChat35LinearAttentionCacheLayer(LinearAttentionLayer):
+    is_croppable = False
+
+    def batch_repeat_interleave(self, repeats: int) -> None:
+        for state_idx in range(self.number_of_states):
+            if self.is_conv_states_initialized[state_idx]:
+                self.conv_states[state_idx] = self.conv_states[
+                    state_idx
+                ].repeat_interleave(repeats, dim=0)
+            if self.is_recurrent_states_initialized[state_idx]:
+                self.recurrent_states[state_idx] = self.recurrent_states[
+                    state_idx
+                ].repeat_interleave(repeats, dim=0)
+
+    def batch_select_indices(self, indices: torch.Tensor) -> None:
+        for state_idx in range(self.number_of_states):
+            if self.is_conv_states_initialized[state_idx]:
+                conv_state = self.conv_states[state_idx]
+                self.conv_states[state_idx] = conv_state[
+                    indices.to(conv_state.device)
+                ]
+            if self.is_recurrent_states_initialized[state_idx]:
+                recurrent_state = self.recurrent_states[state_idx]
+                self.recurrent_states[state_idx] = recurrent_state[
+                    indices.to(recurrent_state.device)
+                ]
+
+
+class GigaChat35DynamicCache(DynamicCache):
+    def __init__(
+        self,
+        config: GigaChat35Config,
+        offloading: bool = False,
+        offload_only_non_sliding: bool = False,
+    ):
+        self.first_full_attention_layer = next(
+            (
+                index
+                for index, kind in enumerate(config.layer_types)
+                if kind == "full_attention"
+            ),
+            0,
+        )
+        layers = [
+            GigaChat35FullAttentionCacheLayer()
+            if kind == "full_attention"
+            else GigaChat35LinearAttentionCacheLayer()
+            for kind in config.layer_types
+        ]
+        Cache.__init__(
+            self,
+            layers=layers,
+            offloading=offloading,
+            offload_only_non_sliding=offload_only_non_sliding,
+        )
+
+    def __iter__(self):
+        for layer in self.layers:
+            if isinstance(layer, DynamicLayer):
+                yield layer.keys, layer.values, None
+            else:
+                yield None, None, None
+
+    def get_seq_length(self, layer_idx: int | None = None) -> int:
+        if layer_idx is None:
+            layer_idx = self.first_full_attention_layer
+        return int(super().get_seq_length(layer_idx))
+
+    def crop(self, tokens_to_remove: int) -> None:
+        if tokens_to_remove > 0:
+            raise ValueError(
+                "GigaChat35DynamicCache.crop expects zero or a negative token count"
+            )
+        if tokens_to_remove == 0:
+            return
+        if not self.is_croppable:
+            raise ValueError(
+                "GigaChat35DynamicCache cannot roll back linear-attention state; "
+                "reset the cache and replay"
+            )
+        super().crop(tokens_to_remove)
+
+    def activate_past_recording(self, **kwargs) -> None:
+        if not self.is_croppable:
+            raise ValueError(
+                "GigaChat35DynamicCache does not record past states for linear attention; "
+                "reset the cache and replay"
+            )
+        super().activate_past_recording(**kwargs)
+
+
 class GigaChat35DecoderLayer(GradientCheckpointingLayer):
     def __init__(self, config: GigaChat35Config, layer_idx: int):
         super().__init__()
@@ -631,7 +808,7 @@ class GigaChat35DecoderLayer(GradientCheckpointingLayer):
         self.use_pre = config.layernorm_type in {"pre", "pre_post"}
         self.use_post = config.layernorm_type in {"post", "pre_post"}
 
-        if config.layer_types[layer_idx] == "full_attention":
+        if self.layer_type == "full_attention":
             self.self_attn = GigaChat35Attention(config, layer_idx)
         else:
             self.self_attn = GigaChat35GatedDeltaNet(config, layer_idx)
@@ -641,18 +818,22 @@ class GigaChat35DecoderLayer(GradientCheckpointingLayer):
         else:
             self.mlp = GigaChat35MLP(config)
 
-        self.input_layernorm = GigaChat35RMSNorm(
-            config.hidden_size, eps=config.rms_norm_eps
-        )
-        self.post_attention_layernorm = GigaChat35RMSNorm(
-            config.hidden_size, eps=config.rms_norm_eps
-        )
         if self.use_pre:
             self.input_layernorm = _build_norm(config, config.hidden_size)
-            self.post_attention_layernorm = _build_norm(config, config.hidden_size)
+            self.post_attention_layernorm = _build_norm(
+                config, config.hidden_size
+            )
+        else:
+            # Post-only checkpoints still store these two unused RMSNorm weights.
+            self.input_layernorm = GigaChat35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+            self.post_attention_layernorm = GigaChat35RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         if self.use_post:
-            self.post_self_attn_layernorm = _build_norm(config, config.hidden_size)
-            self.post_feedforward_layernorm = _build_norm(config, config.hidden_size)
+            self.post_self_attn_layernorm = _build_norm(
+                config, config.hidden_size
+            )
+            self.post_feedforward_layernorm = _build_norm(
+                config, config.hidden_size
+            )
 
     def forward(
         self,
@@ -731,13 +912,14 @@ class GigaChat35PreTrainedModel(TypedPreTrainedModel):
             init.zeros_(module.e_score_correction_bias)
         elif isinstance(module, GigaChat35ZeroCenteredRMSNorm):
             init.zeros_(module.weight)
+        elif isinstance(module, GigaChat35GatedDeltaRMSNorm):
+            if module.zero_centered:
+                init.zeros_(module.weight)
+            else:
+                init.ones_(module.weight)
         elif isinstance(
             module,
-            (
-                GigaChat35RMSNorm,
-                GigaChat35GatedNorm,
-                GigaChat35GatedDeltaRMSNorm,
-            ),
+            (GigaChat35RMSNorm, GigaChat35GatedNorm),
         ):
             init.ones_(module.weight)
         elif isinstance(module, GigaChat35RotaryEmbedding):
@@ -753,7 +935,10 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
             config.vocab, config.hidden_size, self.padding_idx
         )
         self.layers = nn.ModuleList(
-            [GigaChat35DecoderLayer(config, index) for index in range(config.layers_hidden)]
+            [
+                GigaChat35DecoderLayer(config, index)
+                for index in range(config.layers_hidden)
+            ]
         )
         self.norm = _build_norm(config, config.hidden_size)
         self.rotary_emb = GigaChat35RotaryEmbedding(config=config)
@@ -774,7 +959,7 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | dict | None = None,
         position_ids: torch.LongTensor | None = None,
         cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
@@ -787,11 +972,25 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
             inputs_embeds = self.token_embedding(input_ids)
         if use_cache is None:
             use_cache = self.config.use_cache
-        if use_cache and cache is None:
-            cache = DynamicCache(config=self.config)
+
+        active_cache = None
+        if use_cache:
+            if cache is None:
+                active_cache = GigaChat35DynamicCache(config=self.config)
+            elif isinstance(cache, Cache):
+                active_cache = cache
+            else:
+                raise TypeError(
+                    "GigaChat35 requires a Cache instance, got "
+                    f"{type(cache).__name__}"
+                )
 
         if position_ids is None:
-            past_seen = int(cache.get_seq_length()) if cache is not None else 0
+            past_seen = (
+                int(active_cache.get_seq_length())
+                if active_cache is not None
+                else 0
+            )
             position_range = torch.arange(
                 past_seen,
                 past_seen + inputs_embeds.shape[1],
@@ -804,16 +1003,21 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
         else:
             padding_mask = None
             if isinstance(attention_mask, torch.Tensor) and attention_mask.ndim == 2:
-                # A one-token prefill chunk can still be left padding.
-                padding_mask = attention_mask[:, -inputs_embeds.shape[1] :].contiguous()
-            mask_mapping = {"linear_attention": padding_mask}
-            if self.config.full_attention_layers:
+                padding_mask = attention_mask[
+                    :, -inputs_embeds.shape[1] :
+                ].contiguous()
+            mask_mapping = {}
+            if "linear_attention" in self.config.layer_types:
+                mask_mapping["linear_attention"] = padding_mask
+            if "full_attention" in self.config.layer_types:
                 mask_mapping["full_attention"] = create_causal_mask(
                     config=self.config,
                     inputs_embeds=inputs_embeds,
                     attention_mask=attention_mask,
-                    cache=cache,
+                    cache=active_cache,
                     position_ids=position_ids,
+                    layer_idx=self.config.full_attention_layers[0],
+                    allow_is_causal_skip=False,
                 )
 
         hidden_states = inputs_embeds
@@ -823,14 +1027,14 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
                 hidden_states,
                 attention_mask=mask_mapping[layer.layer_type],
                 position_ids=position_ids,
-                cache=cache,
+                cache=active_cache,
                 position_embeddings=position_embeddings,
                 **kwargs,
             )
         hidden_states = self.norm(hidden_states)
         return BaseModelOutputWithPast(
             last_hidden_state=hidden_states,
-            cache=cache,
+            cache=active_cache,
         )
 
 
@@ -869,7 +1073,7 @@ class GigaChat35ForCausalLM(GigaChat35PreTrainedModel, GenerationMixin):
     def forward(
         self,
         input_ids: torch.LongTensor | None = None,
-        attention_mask: torch.Tensor | None = None,
+        attention_mask: torch.Tensor | dict | None = None,
         position_ids: torch.LongTensor | None = None,
         cache: Cache | None = None,
         inputs_embeds: torch.FloatTensor | None = None,
@@ -890,11 +1094,16 @@ class GigaChat35ForCausalLM(GigaChat35PreTrainedModel, GenerationMixin):
             **kwargs,
         )
         hidden_states = outputs.last_hidden_state
-        logits = self.lm_head(slice_logits_to_keep(hidden_states, logits_to_keep))
+        logits = self.lm_head(
+            slice_logits_to_keep(hidden_states, logits_to_keep)
+        )
         loss = None
         if labels is not None:
             loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=self.config.vocab, **kwargs
+                logits=logits,
+                labels=labels,
+                vocab_size=self.config.vocab,
+                **kwargs,
             )
         return CausalLMOutputWithPast(
             loss=loss,
@@ -907,19 +1116,6 @@ class GigaChat35ForCausalLM(GigaChat35PreTrainedModel, GenerationMixin):
 
 __all__ = [
     "GigaChat35Config",
-    "GigaChat35Attention",
-    "GigaChat35DecoderLayer",
-    "GigaChat35ForCausalLM",
-    "GigaChat35GatedDeltaNet",
-    "GigaChat35GatedDeltaRMSNorm",
-    "GigaChat35GatedNorm",
-    "GigaChat35MLP",
-    "GigaChat35MoE",
     "GigaChat35Model",
-    "GigaChat35PreTrainedModel",
-    "GigaChat35RotaryEmbedding",
-    "GigaChat35RMSNorm",
-    "GigaChat35TopkRouter",
-    "GigaChat35ZeroCenteredGatedNorm",
-    "GigaChat35ZeroCenteredRMSNorm",
+    "GigaChat35ForCausalLM",
 ]
