@@ -392,6 +392,21 @@ def test_direct_generation_disables_gradients():
     assert grad_states and not any(grad_states)
 
 
+@pytest.mark.parametrize("as_dict", [True, False])
+def test_generation_rejects_configured_token_constraints(as_dict):
+    model = _model("eager")
+    ids = torch.tensor([[1, 3, 4]])
+    token = model.generate(ids, max_new_tokens=1)[0, -1].item()
+    for options in (
+        {"suppress_tokens": [token]},
+        {"bad_words_ids": [[token]]},
+        {"forced_eos_token_id": (token + 1) % model.config.vocab},
+    ):
+        config = options if as_dict else CloverGenerationConfig(**options)
+        with pytest.raises(NotImplementedError):
+            model.generate(ids, max_new_tokens=1, generation_config=config)
+
+
 def test_generation_rejects_invalid_and_unsupported_settings():
     model = _model("eager")
     ids = torch.tensor([[1, 3, 4]])

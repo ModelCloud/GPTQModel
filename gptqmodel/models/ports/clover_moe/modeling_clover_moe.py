@@ -1581,27 +1581,34 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
             raise NotImplementedError("Clover does not support min_new_tokens")
         if effective(max_time, source.max_time) is not None:
             raise NotImplementedError("Clover does not support max_time")
+        if source.stop_strings is not None:
+            raise NotImplementedError("Clover does not support stop strings")
         if stopping_criteria is not None or logits_processor is not None or logits_warper is not None:
             raise NotImplementedError("Clover does not support custom processor callbacks")
-        if bad_words_ids is not None or force_words_ids is not None:
+        if effective(bad_words_ids, source.bad_words_ids) is not None or effective(force_words_ids, source.force_words_ids) is not None:
             raise NotImplementedError("Clover does not support constrained token lists")
-        if suppress_tokens is not None or forced_bos_token_id is not None or forced_eos_token_id is not None:
+        if (
+            effective(suppress_tokens, source.suppress_tokens) is not None
+            or source.begin_suppress_tokens is not None
+            or effective(forced_bos_token_id, source.forced_bos_token_id) is not None
+            or effective(forced_eos_token_id, source.forced_eos_token_id) is not None
+        ):
             raise NotImplementedError("Clover does not support forced or suppressed tokens")
-        if assistant_model is not None or prompt_lookup_num_tokens is not None:
+        if assistant_model is not None or effective(prompt_lookup_num_tokens, source.prompt_lookup_num_tokens) is not None:
             raise NotImplementedError("Clover does not support assisted generation")
-        if cache_implementation is not None or cache_config is not None:
+        if effective(cache_implementation, source.cache_implementation) is not None or effective(cache_config, source.cache_config) is not None:
             raise NotImplementedError("Clover uses only its native cache")
         if synced_gpus is not None and synced_gpus:
             raise NotImplementedError("Clover does not support synced generation")
-        if constraints is not None or force_words_ids is not None:
+        if effective(constraints, source.constraints) is not None:
             raise NotImplementedError("Clover does not support constrained generation")
-        if diversity_penalty not in (None, 0, 0.0):
+        if effective(diversity_penalty, source.diversity_penalty) not in (None, 0, 0.0):
             raise NotImplementedError("Clover does not support diversity_penalty")
-        if num_beam_groups not in (None, 1):
+        if effective(num_beam_groups, source.num_beam_groups) not in (None, 1):
             raise NotImplementedError("Clover does not support beam groups")
-        if encoder_repetition_penalty not in (None, 1.0):
+        if effective(encoder_repetition_penalty, source.encoder_repetition_penalty) not in (None, 1.0):
             raise NotImplementedError("Clover does not support encoder_repetition_penalty")
-        if renorm_logits not in (None, False):
+        if effective(renorm_logits, source.renormalize_logits) not in (None, False):
             raise NotImplementedError("Clover does not support renorm_logits")
 
         do_sample_value = effective(do_sample, source.do_sample)
