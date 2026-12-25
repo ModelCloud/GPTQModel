@@ -17,10 +17,14 @@ from .modeling_mistral_large4 import (
     MistralLarge4TextModel,
     MistralLarge4VisionModel,
 )
-from .processing_mistral_large4 import (
-    MistralLarge4ImageProcessor,
-    MistralLarge4Processor,
-)
+
+
+def __getattr__(name):
+    if name in ("MistralLarge4ImageProcessor", "MistralLarge4Processor"):
+        from . import processing_mistral_large4
+
+        return getattr(processing_mistral_large4, name)
+    raise AttributeError(name)
 
 
 __all__ = [

@@ -162,6 +162,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.dory.DoryConfig": [
         "dory"
     ],
+    "gptqmodel.models.ports.dots_ocr.DotsOCRConfig": [
+        "dots_ocr"
+    ],
     "gptqmodel.models.ports.dream.configuration_dream.DreamConfig": [
         "dream"
     ],
@@ -270,6 +273,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.kimi_k3.configuration_kimi_k3.KimiConfigFactory": [
         "kimi_k3",
         "kimi_linear"
+    ],
+    "gptqmodel.models.ports.kimi_vl.configuration_kimi_vl.KimiVLConfig": [
+        "kimi_vl"
     ],
     "gptqmodel.models.ports.klear.configuration_klear.KlearConfig": [
         "klear"

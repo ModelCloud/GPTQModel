@@ -574,6 +574,10 @@
         }
       ]
     },
+    "dots_ocr": {
+      "definition": "DotsOCRQModel",
+      "reason": "Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified."
+    },
     "dots1": {
       "definition": "Dots1QModel",
       "profiles": {
@@ -2255,6 +2259,10 @@
     "kimi_k25": {
       "definition": "KimiK25QModel",
       "reason": "Native Kimi-K2.5 MLA/MoE multimodal binding; fusion executor has not been qualified."
+    },
+    "kimi_vl": {
+      "definition": "KimiVLQModel",
+      "reason": "Package-owned MLA/MoE multimodal decoder with MoonViT vision tower and projector; fusion executor has not been qualified."
     },
     "klear": {
       "definition": "KlearQModel",

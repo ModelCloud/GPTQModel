@@ -5404,7 +5404,7 @@ class BaseQModel(nn.Module):
                 if vision_dtype is not None:
                     example[key] = value.to(
                         device=getattr(first_parameter, "device", value.device),
-                        dtype=vision_dtype,
+                        dtype=vision_dtype if value.is_floating_point() else value.dtype,
                     )
         return example
 

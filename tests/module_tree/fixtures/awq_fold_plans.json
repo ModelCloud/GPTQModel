@@ -664,6 +664,15 @@
       }
     }
   },
+  "dots_ocr": {
+    "default": {
+      "layers": {
+        "model.layers": [
+        {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "dream": {
     "default": {
       "layers": {
@@ -1733,6 +1742,16 @@
       "layers": {
         "model.layers": [
         {"layers": "0-26", "raise": "NotImplementedError: Kimi K3 AWQ is unqualified: the looper cannot preserve AttnRes prefix_sum and block_residual.", "groups": []}
+        ]
+      }
+    }
+  },
+  "kimi_vl": {
+    "default": {
+      "spec": {"fixture": "fixtures/cleanroom/kimi_vl/config.json"},
+      "layers": {
+        "language_model.model.layers": [
+        {"layers": "0-1", "raise": "NotImplementedError: Kimi-VL AWQ scale search is unverified: MLA key/value compression, router ranking and vision/projector boundaries are not qualified for input-channel folding.", "groups": []}
         ]
       }
     }

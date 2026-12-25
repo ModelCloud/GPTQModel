@@ -235,6 +235,8 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "kimi_k2": {"k25_text": {"fixture": "fixtures/kimi_k25/upstream_config.json", "key": ["text_config"]}},
     # kimi_k3 builds from its checkpoint config; its planner raises by design.
     "kimi_k3": {"released": _released("kimi_k3/checkpoint_config.json")},
+    # Kimi-VL AWQ search is explicitly unqualified; build its tiny fixture geometry.
+    "kimi_vl": {"default": {"fixture": "fixtures/cleanroom/kimi_vl/config.json"}},
     "lfm2_moe": {"parity": _released("native_parity/lfm2_moe.json", "config")},
     # The eight pinned LLaDA2 audits reduce to these two layouts.
     "llada2_moe": {
