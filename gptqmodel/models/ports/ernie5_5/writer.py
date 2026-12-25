@@ -1,58 +1,36 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Write ERNIE 5.5 checkpoints while preserving untouched source tensors."""
+"""Write complete indexed ERNIE 5.5 checkpoints with canonical tensor names."""
+
+from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ....quantization.config import FORMAT, METHOD
-from ....utils.model import OffloadTensorRef, TensorSource, streaming_state_dict_to_shards
-from ....utils.offload import _read_safetensors_header
-from ...writer import _parse_max_shard_size, _torch_dtype_from_safetensors_name
-from .checkpoint import source_to_runtime
+import torch
+
+from ....quantization.config import FORMAT
+from ....utils.model import TensorSource, streaming_state_dict_to_shards
+from ...writer import _parse_max_shard_size
 
 
 def _checkpoint_sources(model):
-    replaced = model.config.gptqmodel_ernie_projections
+    # A matching shard name, shape and dtype cannot establish that values are unchanged.
     payload = {}
-    headers = {}
-    state = model.state_dict()
-    for name, shard in model.source_weight_map.items():
-        target, transform = source_to_runtime(name)
-        owner = target.rpartition(".")[0]
-        if owner in replaced or owner.rpartition(".projections.")[0] in replaced:
-            continue
-        if transform != "identity":
-            tensor = state[target]
-            payload[target] = TensorSource(target, tensor.dtype, tuple(tensor.shape), tensor)
-            continue
-        path = model.source_shards[shard]
-        if path not in headers:
-            headers[path] = _read_safetensors_header(path)
-        base, header = headers[path]
-        entry = header[name]
-        dtype = _torch_dtype_from_safetensors_name(entry["dtype"])
-        shape = tuple(entry["shape"])
-        start, end = entry["data_offsets"]
-        ref = OffloadTensorRef(path, dtype, shape, "safetensors", name, (base + start, base + end))
-        if start < 0 or end - start != ref.num_bytes:
-            raise ValueError(f"Invalid ERNIE 5.5 checkpoint extent for {name}")
-        payload[target] = TensorSource(target, dtype, shape, ref)
-    for path in replaced:
-        for leaf, tensor in model.get_submodule(path).state_dict().items():
-            name = f"{path}.{leaf}"
-            tensor = tensor.detach().contiguous()
-            payload[name] = TensorSource(name, tensor.dtype, tuple(tensor.shape), tensor)
-    return {name: payload[name] for name in sorted(payload)}
+    for name, tensor in sorted(model.state_dict().items()):
+        if isinstance(tensor, torch.Tensor):
+            payload[name] = TensorSource(name, tensor.dtype, tuple(tensor.shape), tensor.contiguous())
+    return payload
 
 
 def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, meta_quantizer):
     model = wrapper.model
     destination = Path(save_dir).resolve()
-    if destination.exists() and any(destination.iterdir()):
-        raise ValueError("ERNIE 5.5 checkpoint destination must be empty")
+    if destination.exists():
+        if not destination.is_dir() or any(destination.iterdir()):
+            raise ValueError("ERNIE 5.5 checkpoint destination must be empty")
     destination.parent.mkdir(parents=True, exist_ok=True)
     config = model.config.to_dict()
     config.pop("auto_map", None)
@@ -60,15 +38,13 @@ def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, 
     metadata.update(format="pt", quant_method="fp8")
     if model.config.gptqmodel_ernie_projections:
         config["gptqmodel_ernie_source_quantization"] = (
-            config.get("gptqmodel_ernie_source_quantization") or config["quantization_config"]
+            config.get("gptqmodel_ernie_source_quantization") or config.get("quantization_config")
         )
         quantization = wrapper.quantize_config.to_dict()
-        method = wrapper.quantize_config.method
-        checkpoint_format = FORMAT.EXL3 if method == METHOD.EXL3 else FORMAT.GPTQ_V2
-        quantization["format"] = checkpoint_format.value
-        quantization["checkpoint_format"] = checkpoint_format.value
+        quantization["format"] = FORMAT.GPTQ_V2.value
+        quantization["checkpoint_format"] = FORMAT.GPTQ_V2.value
         config["quantization_config"] = quantization
-        metadata.update(quant_method=method.value, checkpoint_format=checkpoint_format.value)
+        metadata.update(quant_method="gptq", checkpoint_format=FORMAT.GPTQ_V2.value)
     if meta_quantizer is not None:
         metadata["quantizer"] = str(meta_quantizer)
     with TemporaryDirectory(prefix=f".{destination.name}-", dir=destination.parent) as staging:
@@ -86,10 +62,19 @@ def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, 
             ("model.safetensors.index.json", {"metadata": {"total_size": total_size}, "weight_map": weight_map}),
         ):
             (root / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        wrapper.tokenizer.save_pretrained(staging)
-        if model.generation_config is not None:
-            model.generation_config.save_pretrained(staging)
+        tokenizer = getattr(wrapper, "tokenizer", None)
+        if tokenizer is not None:
+            tokenizer.save_pretrained(staging)
+            tokenizer_config = root / "tokenizer_config.json"
+            if tokenizer_config.is_file():
+                tokenizer_data = json.loads(tokenizer_config.read_text(encoding="utf-8"))
+                tokenizer_data.pop("auto_map", None)
+                tokenizer_config.write_text(
+                    json.dumps(tokenizer_data, indent=2) + "\n", encoding="utf-8"
+                )
+        generation = getattr(model, "generation_config", None)
+        if generation is not None:
+            generation.save_pretrained(staging)
+        if destination.exists():
+            destination.rmdir()
         os.replace(root, destination)
-
-
-__all__ = ["save_checkpoint"]
