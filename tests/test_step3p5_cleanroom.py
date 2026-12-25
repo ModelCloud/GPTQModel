@@ -1130,6 +1130,15 @@ def test_gradient_checkpointing_enabled_and_trains(tmp_path):
     assert not model.is_gradient_checkpointing
 
 
+def test_padding_embedding_excludes_only_configured_row_from_gradients():
+    model = Step3p5ForCausalLM(Step3p5Config(**_tiny(pad_token_id=3)))
+    embedding = model.get_input_embeddings()
+    embedding(torch.tensor([[0, 3]])).sum().backward()
+    assert embedding.weight.grad[3].count_nonzero() == 0
+    assert torch.equal(embedding.weight.grad[0], torch.ones_like(embedding.weight[0]))
+    assert embedding.weight[3].count_nonzero() == 0
+
+
 def test_disabled_components_and_initialization():
     config = Step3p5Config(
         **_TINY,

@@ -568,7 +568,7 @@ class Step3p5Model(NativePreTrainedModel):
                 "Sliding attention layers require a positive `sliding_window`"
             )
 
-        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
         self.layers = nn.ModuleList(
             [
                 Step3p5DecoderLayer(config, layer_idx)
@@ -607,7 +607,7 @@ class Step3p5Model(NativePreTrainedModel):
             if module.bias is not None:
                 init.zeros_(module.bias)
         elif isinstance(module, nn.Embedding):
-            init.normal_(module.weight, mean=0.0, std=std)
+            super()._init_weights(module)
 
     @capture_outputs
     @merge_with_config_defaults
