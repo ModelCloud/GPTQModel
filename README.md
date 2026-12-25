@@ -351,7 +351,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
 | GigaChat 3.5 432B-A28B | `gigachat3_5` |
-| [GigaChat 4 37B-A4B](docs/gigachat4.md) ([noncommercial model license](https://huggingface.co/ai-sage/GigaChat4-37B-A4B/blob/1b4ca599016ae8171b67e288811146219c93eea7/LICENSE.txt)) | `gigachat4` |
+| GigaChat 4 37B-A4B ([noncommercial model license](https://huggingface.co/ai-sage/GigaChat4-37B-A4B/blob/1b4ca599016ae8171b67e288811146219c93eea7/LICENSE.txt)) | `gigachat4` |
 | GIT | `git` |
 | GLM / GLM4 / GLM4V / GLM5 / OCR / ASR | `glm`, `glm4`, `glm4_moe`, `glm4_moe_lite`, `glm4v`, `glm4v_moe`, `glm4v_moe_text`, `glm5_next`, `glm_moe_dsa`, `glm_ocr`, `glmasr` |
 | GOT-OCR 2.0 | `got_ocr2` |
