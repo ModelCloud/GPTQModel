@@ -199,6 +199,28 @@ calls now pass `padding=True`
 (`gptqmodel/models/definitions/llava.py:121`,
 `lfm2_vl.py:125`, `smolvlm.py:95`).
 
+## Intern-S2-Mobius
+
+`InternS2MobiusQModel` inherits `BaseQwen3VLGPTQ`, including conversation
+split, padding and the shared layer-replay hooks. The model has no DeepStack
+residuals, so the outer media work happens before the decoder stack: the
+processor resizes images and videos to the target 32-pixel factor, normalizes
+with `(channel / 255 - 0.5) / 0.5`, expands image pads to the merged grid and
+emits timestamped video spans; the model substitutes pooled visual rows and
+computes three-axis positions from placeholder IDs or exact placeholder
+embeddings. `mm_token_type_ids` marks only image pads as `1`; video pads and
+text are `0`, and the model still derives video positions from its video
+placeholders. Calibration therefore replays per-layer inputs after this
+outer-loop substitution and position selection.
+
+The processor sizes are image area 65536–16777216 and video area
+4096–25165824, with patch 16, spatial merge 2 and temporal patch 2. Image and
+video pixel outputs and the image/video fixture IDs and masks are covered by
+`tests/test_interns2_mobius_local_port.py`. Real release tokenizer assets are
+not present in the public handoff payload, so exact `tokens.json` IDs are not
+replayed locally; synthetic assets cover NFC, explicit spans, detection order,
+`MOLFORMULA` protection and asset validation.
+
 ## Contracts
 
 | Situation | Behaviour |

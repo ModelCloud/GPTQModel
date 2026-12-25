@@ -376,7 +376,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Inkling 2 Mini | `inkling2_loop`, `inkling2_loop_text` |
 | Inkling 2 Small | `inkling2`, `inkling2_text` |
 | Instella | `instella` |
-| Intern S1 / S2 Preview | `interns1`, `intern_s2_preview` |
+| Intern S1 / S2 Preview / S2 Mobius | `interns1`, `intern_s2_preview`, `interns2_mobius` |
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
 | IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |

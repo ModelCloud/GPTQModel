@@ -356,6 +356,26 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "loop_settings": {"counts": [2], "end": 28, "eval_count": 2, "start": 4},
         "mhc": {"end": 28, "fixed_identity": False, "iterations": 20, "pre_scale": 1.0, "start": 4, "streams": 2},
     }}},
+    "interns2_mobius": {"default": {"overrides": {
+        "text_config": {
+            "vocab_size": 80, "hidden_size": 32, "num_hidden_layers": 5,
+            "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 32,
+            "linear_num_key_heads": 1, "linear_num_value_heads": 2,
+            "linear_key_head_dim": 8, "linear_value_head_dim": 8,
+            "linear_conv_kernel_dim": 4, "num_experts": 6,
+            "num_experts_per_tok": 2, "num_blocks": 2,
+            "moe_intermediate_size": 12, "shared_expert_intermediate_size": 16,
+            "layer_types": ["linear_attention", "linear_attention", "linear_attention",
+                            "full_attention", "linear_attention"],
+            "max_position_embeddings": 128,
+        },
+        "vision_config": {
+            "depth": 2, "hidden_size": 16, "intermediate_size": 32, "num_heads": 2,
+            "in_channels": 3, "patch_size": 2, "spatial_merge_size": 2,
+            "temporal_patch_size": 2, "out_hidden_size": 32, "num_position_embeddings": 16,
+        },
+        "image_token_id": 71, "video_token_id": 72, "vision_start_token_id": 73, "vision_end_token_id": 74,
+    }}},
 }
 
 # Model types that cannot be built from any config the repository carries.
