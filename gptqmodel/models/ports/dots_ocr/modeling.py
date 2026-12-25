@@ -313,6 +313,9 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
         return super().save_pretrained(*args, **kwargs)
 
     def _expand_inputs_for_generation(self, expand_size=1, is_encoder_decoder=False, input_ids=None, **kwargs):
+        if kwargs.get("pixel_values") is not None and input_ids is not None:
+            # Generated image tokens are text during uncached replay.
+            kwargs["image_slot_mask"] = input_ids.eq(self.config.image_token_id)
         if expand_size == 1 or kwargs.get("pixel_values") is None:
             return super()._expand_inputs_for_generation(expand_size, is_encoder_decoder, input_ids, **kwargs)
 
@@ -325,7 +328,14 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
         pixel_values, grid = self.vision_tower._validate_and_reshape(pixel_values, grid)
         patch_offsets = list(accumulate(grid.prod(dim=-1).tolist(), initial=0))
         merge_area = self.config.vision_config.spatial_merge_size**2
-        slots_per_row = input_ids.eq(self.config.image_token_id).sum(dim=-1).tolist()
+        slots = kwargs["image_slot_mask"]
+        slots_per_row = slots.sum(dim=-1).tolist()
+        feature_count = patch_offsets[-1] // merge_area
+        if sum(slots_per_row) > feature_count:
+            # Select filled slots before repeating rows so surplus placeholders
+            # cannot consume the next beam's features.
+            ranks = slots.flatten().cumsum(0).view_as(slots)
+            kwargs["image_slot_mask"] = slots & (ranks <= feature_count)
 
         # The processor packs whole images in text-row order. Repeat each row's
         # image group in the same order as the text rows are expanded.
@@ -368,6 +378,7 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
         inputs_embeds=None,
         pixel_values=None,
         image_grid_thw=None,
+        image_slot_mask=None,
     ):
         if inputs_embeds is not None:
             return inputs_embeds
@@ -383,6 +394,9 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
         features = self.vision_tower(pixel_values=pixel_values, image_grid_thw=image_grid_thw).pooler_output
         features = features.to(device=embeds.device, dtype=embeds.dtype)
         mask = input_ids.eq(self.config.image_token_id)
+        if image_slot_mask is not None:
+            # Uncached decode appends tokens beyond the original prompt.
+            mask = mask & F.pad(image_slot_mask, (0, input_ids.shape[1] - image_slot_mask.shape[1]))
         slot_count = int(mask.sum().item())
         if slot_count < features.shape[0]:
             raise ValueError(
@@ -407,6 +421,7 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
         pixel_values=None,
         image_grid_thw=None,
         logits_to_keep=0,
+        image_slot_mask=None,
         **kwargs,
     ):
         embeds = self.prepare_inputs_embeds(
@@ -414,6 +429,7 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
             inputs_embeds=inputs_embeds,
             pixel_values=pixel_values,
             image_grid_thw=image_grid_thw,
+            image_slot_mask=image_slot_mask,
         )
         output = self.model(
             inputs_embeds=embeds,

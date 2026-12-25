@@ -399,6 +399,44 @@ def test_beam_generation_preserves_each_samples_packed_images(use_cache):
             _close(actual[row * 2 : row * 2 + 2], expected, kind="logits")
 
 
+@pytest.mark.parametrize("use_cache", [True, False])
+@torch.no_grad()
+def test_beam_generation_keeps_surplus_image_slots_as_text(use_cache):
+    model = _load_fixture_model()
+    inputs = _tensors("inputs")
+    ids = torch.cat([inputs["image.input_ids"], torch.tensor([[62]])], dim=1)
+    images = {
+        "pixel_values": inputs["image.pixel_values"],
+        "image_grid_thw": inputs["image.image_grid_thw"],
+    }
+    expected = model(ids, **images, use_cache=False).logits[:, -1]
+    result = model.generate(
+        ids, **images, **_greedy_kwargs(), num_beams=2, use_cache=use_cache,
+        return_dict_in_generate=True, output_logits=True,
+    )
+    _close(result.logits[0], expected.expand(2, -1), kind="logits")
+
+
+@pytest.mark.parametrize("num_beams", [1, 2])
+@torch.no_grad()
+def test_uncached_generated_image_token_does_not_shift_next_row(num_beams):
+    model = _load_fixture_model()
+    inputs = _tensors("inputs")
+    ids = inputs["image.input_ids"]
+    images = {
+        "pixel_values": inputs["image.pixel_values"],
+        "image_grid_thw": inputs["image.image_grid_thw"],
+    }
+    expected = model(torch.cat([ids, torch.tensor([[62]])], dim=1), **images).logits[:, -1]
+    result = model.generate(
+        ids.repeat(2, 1), **{key: value.repeat(2, 1) for key, value in images.items()},
+        **_greedy_kwargs(), num_beams=num_beams, use_cache=False,
+        prefix_allowed_tokens_fn=lambda batch_id, tokens: [62],
+        return_dict_in_generate=True, output_logits=True,
+    )
+    _close(result.logits[1][::num_beams], expected.expand(2, -1), kind="logits")
+
+
 @torch.no_grad()
 def test_multimodal_embedding_rules_and_validation():
     inputs = _tensors("inputs")
