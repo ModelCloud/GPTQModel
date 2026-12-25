@@ -128,10 +128,14 @@ and link any corresponding repository issues.
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before
   proposing a fix. A bad output can originate in an earlier stage.
-- For changes to packed checkpoint validation, check which concrete loader the
-  tests instantiate, where corrupt state enters, and how much weight data a
-  valid load expands. Use the [packed checkpoint regression guidance](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation)
-  to select an independent control for each affected path.
+- For [packed checkpoint validation](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation),
+  trace incoming fields through each concrete loader and check peak decode
+  storage. Can the test distinguish two legal code streams at the same scale
+  when only one overflows? Check the first failing intermediate and its dtype.
+- For [meta construction](../gptqmodel-regression-test-design/SKILL.md#cold-kernel-discovery-and-meta-templates),
+  check which import first populates the registry and inspect the persistent
+  tensors before any device move. A successful selection can still leave
+  the restored template holding real CPU storage.
 - For [re-saves](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint),
   verify which instance produced the second export and whether a changed
   layout field reaches validation on the same-format path.
@@ -158,8 +162,9 @@ and link any corresponding repository issues.
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
   - every launch's stream and graph-capture safety
-  - [empty-input behavior](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
-    including missing gradients masked by an input that requires grad
+  - [empty outputs](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
+    from zero rows or zero output columns, including missing operand
+    gradients masked by an input that requires grad
   - `SUPPORTS_*` declarations that match the validator
   - guards on the value that is actually persisted after transforms
 
@@ -175,6 +180,9 @@ and link any corresponding repository issues.
 - For [wide arithmetic](../gptqmodel-regression-test-design/SKILL.md#arithmetic-and-tensor-geometry),
   check which intermediate first overflows or loses a bit. Verify that
   rounding that intermediate early actually fails the assertion.
+- For [effective weights](../gptqmodel-regression-test-design/SKILL.md#effective-weight-in-model-coordinates),
+  trace the axes and each fixed transform from packed storage through the
+  dense consumer. Would returning the raw rotated matrix fail the test?
 - For [linear adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
   trace which helper owns the update on each return. Check that the test
   catches both a repeated empty call and a dropped nonempty result.

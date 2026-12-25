@@ -122,28 +122,6 @@ MODEL_CONFIG = {
             )
         ],
     },
-    "mistral_large4": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": (
-                    "gptqmodel.models.ports.mistral_large4."
-                    "modeling_mistral_large4.MistralLarge4TextExperts"
-                ),
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
-    "mistral_large4_text": {
-        PATCH.EXPERTS_DEFUSE: [
-            {
-                "module_class": (
-                    "gptqmodel.models.ports.mistral_large4."
-                    "modeling_mistral_large4.MistralLarge4TextExperts"
-                ),
-                "forward_impl": "linear_loop",
-            }
-        ],
-    },
     "qwen2_moe": {
         PATCH.REPLACE_MODULE: [
             (
@@ -168,6 +146,7 @@ MODEL_CONFIG = {
             {
                 "module_class": "gptqmodel.models.ports.step3p5.modeling_step3p5.Step3p5Experts",
                 "forward_impl": "linear_loop",
+                "preserve_routing_weights_dtype": True,
             }
         ],
     },

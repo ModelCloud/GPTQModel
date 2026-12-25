@@ -656,9 +656,11 @@ flowchart LR
 | `DeepSeekV4QModel` / `deepseek_v4` | Native Transformers 5.23 and pinned BF16 checkpoint schema | BF16 checkpoint metadata gated (HTTP 401); no trained weights, GPU, FP8/FP4, MTP accuracy or packed export qualification |
 | `DeepSeekV41FlashQModel` / `deepseek_v41` | Package-owned text decoder, Engram hashing and dSpark stages from the pinned DeepSeek-V4.1-Flash reference (MIT); reference-oracle and key-inventory tests | Explicit calibration API only; vision tower not ported; FP8/FP4 kernels and activation fake-quantization not simulated; padded batches rejected; no trained weights or GPU qualification |
 | `DeepSeekVLV2QModel` / `deepseek_vl_v2` | Local vision, language and processor port; pinned source, licenses and notices | Eager text attention only; no trained-weight accuracy, GPU/FlashAttention, tensor/expert parallel or fusion qualification |
+| `DotsOCRQModel` / `dots_ocr` | Clean-room Apache-2.0 multimodal OCR port (see [port NOTICE](../gptqmodel/models/ports/dots_ocr/NOTICE)); native Qwen2 decoder primitives and package-owned vision tower | Eager CPU parity and released checkpoint metadata verified; no trained-weight quality, GPU/FlashAttention, video, fusion or AWQ fold qualification; quantization covers decoder projections only |
 | `DeciLMQModel` / `deci`, `nemotron-nas` | Heterogeneous GQA, sink cache, pinned source and Apache license | No GPU/trained evaluation or native AWQ folding; shifted-sink continuation chunks must be shorter than window minus sinks; eager/SDPA only |
 | `DreamQModel` / `dream` | Pinned Dream source and Apache license, diffusion flow | No trained 7B evaluation, GPU, FlashAttention or sliding-window qualification; uncached Hub/tokenizer loading unverified |
 | `ChatGLMQModel` / `chatglm` | GLM2/3/4 pinned sources and licenses, selection/cache coverage | No trained-checkpoint quality, GPU or long-context qualification; GLM2 rotary uses GLM3-style FP32 frequencies; static/sliding caches and tokenizer-specific chat helpers unsupported; ChatGLM1 rejected |
+| `CloverMoeQModel` / `clover_moe` | Clean-room Apache-2.0 preview/commit block diffusion, hybrid linear/full attention and MoE; the released shard index resolves right convolution taps and block-softmax scalars | Released tokenizer and tiny checkpoint replay verified; AWQ uses plain packing only; trained-checkpoint quality, performance and fusion remain unqualified |
 | `CodeGenQModel` / `codegen` | CodeGen/CodeGen2 partition and checkpoint provenance; native four partitions, package-owned eight partitions | No trained multi-GB/GPU accuracy, packed quantized reload or multi-GPU concurrency qualification; ambiguous legacy metadata requires explicit `qkv_layout` |
 | `DbrxConvertedQModel` / `dbrx_converted` | Converted DBRX sources, Databricks license and cache/mask lifecycle | Cache failure requires reset and full-prefix refill; arbitrary 4D masks unsupported for router loss; eager only, no GPU, trained 132B quality, compilation, SDPA/FlashAttention or fusion qualification |
 | `Ernie4_5_MoeQModel` / `ernie4_5_moe` | Native Transformers 5.23 selection and checkpoint ownership | Native MTP remains excluded; no GPU, trained 21B, non-dynamic cache or fusion qualification |
@@ -680,16 +682,18 @@ flowchart LR
 | `LFM3VLQModel` / `lfm3_vl` | Native model and fixed native media components | No trained weights, GPU, FlashAttention, concurrent execution or fusion qualification |
 | `LFM3OmniQModel` / `lfm3_omni` | Pinned package-owned model, processor and codec | Dynamic text/codec cache only; beams/multiple returns rejected; no trained weights, GPU, live transcription quality, concurrent execution or fusion qualification |
 | `KimiK25QModel` / `kimi_k25` | Native multimodal model, distinct TikToken/tool renderer and media adapters | Extended legacy media budgets/custom timestamps rejected; no trained weights, GPU, concurrent execution, compiler or fusion qualification |
+| `KimiVLQModel` / `kimi_vl` | Package-owned MoonViT, projector, MLA/MoE decoder, processor and Tiktoken tokenizer; pinned Moonshot provenance | No trained-weight quality, GPU kernels, training, sampling, AWQ search, fusion, video or concurrent-execution qualification; tiny CPU GPTQ round trip only |
 | `LLaDA2MoeQModel` / `llada2_moe` | Pinned packed-QKV diffusion MoE and six released decoder policies; Apache-2.0 | Ambiguous versions require explicit `llada_version`; no trained weights, GPU/FlashAttention, concurrent execution, compile, non-dynamic caches, scale folding or fusion qualification |
 | `InternVLChatQModel` / `internvl_chat` | Package-owned legacy wrapper/vision port and pinned licenses; native decoders and package-owned InternLM2 | Eager vision only; unmerged LoRA requires adapter merge; no trained weights, GPU/FlashAttention, distributed or fusion qualification |
 | `K2HorizonQModel` / `k2_horizon` | Pinned IFM dense/MoVA/sparse-MoE sources, Apache license and notice | DynamicCache only; no trained weights, GPU/FlashAttention/FlexAttention, sliding-window, distributed or fusion qualification |
-| `Step3p5QModel` / `step3p5` | Pinned StepFun Step-3.5-Flash configuration, modeling and checkpoint inventory | Hybrid full/sliding attention and packed routed experts; MTP layers 45-47 preserved as out-of-model tensors, no MTP execution; no trained weights, GPU/FlashAttention/FlexAttention or fusion qualification; AWQ uses plain quantization until shared-input folding is qualified |
+| `Step3p5QModel` / `step3p5` | Pinned StepFun Step-3.5-Flash configuration and checkpoint inventory | [Hybrid attention and routed experts](#step-35-flash-attention-and-routed-experts) with synthetic FP32, FP16, and BF16 validation. AWQ uses plain quantization. MTP layers 45–47 are preserved as out-of-model tensors. Trained-checkpoint quality, FlashAttention, and fusion remain unqualified. |
 | `InternS2PreviewQModel` / `intern_s2_preview` | Pinned hybrid model, processor and distinct scientific tokenizer, Apache-2.0 provenance | PROT/XNA semantics differ from S1; no trained weights, GPU/fused FLA/FlashAttention, concurrent execution, static/offloaded/arbitrary-beam caches or MTP qualification |
 | `InternS1QModel` / `interns1` | Pinned dense/MoE model, vision, media processor and scientific tokenizer; Apache-2.0 | IUPAC/FASTA semantics differ from S2; no trained weights, GPU/FlashAttention/FlexAttention, concurrent execution, training, RDKit chemistry or video-file decoding qualification |
 | `LlamaQModel` legacy aliases / `longllama`, `stablelm_epoch`, `yi` | Pinned source, license and native-class selection | No trained weights, GPU, concurrent execution, compiler or fusion qualification; memory eviction prevents speculative cache cropping |
 | `MimoQModel` / `mimo` | Pinned XiaomiMiMo source and original MIT/repository notices | Distinct from native MiMo-V2-Flash; no speculative MTP decoding, trained-weight, GPU, concurrent execution or fusion qualification |
 | `LlavaQwen2QModel` / `llava_qwen2` | Pinned Apple/S2 sources, licenses and acknowledgements | No video, trained weights, GPU, concurrent execution or fusion qualification; 103 port-wide static diagnostics remain documented |
 | `LocateAnythingQModel` / `locateanything` | Clean-room Apache-2.0 implementation compatible with the released checkpoint format (see the port NOTICE); native Qwen2/Qwen3 decoders | No trained weights, GPU/Magi/FlashAttention, compiler, concurrent execution or fusion qualification; decoded PIL frames only, no container/live video qualification |
+| `PaddleOCRVLQModel` / `paddleocr_vl` | Clean-room Apache-2.0 implementation of the published PaddleOCR-VL configuration, vision tower, projector, processor and conditional-generation decoder (see the port NOTICE); pinned release provenance | Single-frame images only; no video/audio, trained-weight quality, GPU/FlashAttention, compiler, concurrent execution or fusion qualification; packing table and vision head preserved but not executed; plain AWQ without scale folds |
 | `MageVLQModel` / `mage_vl` | Pinned Microsoft source, Apache/MIT licenses and notices | Neural DCVC rejected; traditional codec lifecycle fixture only; optional StreamMind gate unqualified; no trained weights, GPU, concurrent execution or fusion qualification |
 | `MiniCPMGPTQ` / `minicpm` | Original MiniCPM scaled dense/8x2B MoE port, Apache-2.0 | Uses the bundled legacy serialized-BPE normalization; no trained weights, actual 128k execution, GPU or fusion qualification |
 | `MiniCPMSALAQModel` / `minicpm_sala` | Clean-room MiniCPM4/Lightning hybrid decoder with sparse full attention, hybrid cache and released-schema checkpoint translation (see the port NOTICE) | CPU FP32/FP16 fixture replay and Torch GPTQ/plain AWQ checkpoint round trips verified; no trained-checkpoint quality, GPU/accelerator throughput, maximum-context, vision/audio, processor, fusion or foreign-cache qualification |
@@ -700,6 +704,35 @@ flowchart LR
 
 Only the definitions listed here are qualified. Rows do not qualify other
 architectures, kernels or trained checkpoints by analogy.
+
+## Step-3.5-Flash attention and routed experts
+
+The port sends Q, K, and V in batch, head, token, channel order. Full and
+sliding layers build their masks using the cache length before each update.
+The sliding path uses its own head counts and window from the checkpoint
+configuration. [Released configuration](https://huggingface.co/stepfun-ai/Step-3.5-Flash/blob/ab446a3de5e171ea341227e24bb1f090e1b771f7/config.json)
+
+| Attention interface | Contract |
+| --- | --- |
+| SDPA (default) | The mask builder handles padding, the sliding window, and cache offsets. Torch applies causal attention directly when the mask builder can omit the mask. |
+| Eager | Additive masks and FP32 softmax. Select eager to request attention probabilities. |
+| FlexAttention | Explicit selection with the runtime's block mask and PyTorch's device and head-dimension limits. Calls in evaluation use zero dropout. Training requires zero attention dropout. |
+
+| Routed expert stage | Initial rewrite | Current port |
+| --- | --- | --- |
+| Packed projections | Gathered a full gate, up, and down matrix per routing slot | Groups token rows by expert and uses views of the registered matrices |
+| Defused reduction | Cast routing weights to the activation dtype before multiplying | Applies FP32 routing weights and casts after the per-token sum |
+
+```mermaid
+flowchart TD
+    A["Step3p5MoE._route"] --> B{"Expert storage"}
+    B -->|Packed parameters| C["Step3p5Experts.forward groups token rows"]
+    C --> D["Apply gate, up, and down with one expert's weight views"]
+    D --> E["Restore original routing slot order"]
+    B -->|Per-expert linears| F["linear_loop_experts_forward writes the original slots"]
+    E --> G["Apply FP32 routing weights, sum slots, cast to activation dtype"]
+    F --> G
+```
 
 ## Falcon grouped-query attention
 

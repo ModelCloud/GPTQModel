@@ -12,6 +12,7 @@ from .baichuan import BaiChuanQModel
 from .bloom import BloomQModel
 from .brumby import BrumbyQModel
 from .chatglm import ChatGLMQModel
+from .clover_moe import CloverMoeQModel
 from .codegen import CodeGenQModel
 from .cohere2_moe import Cohere2MoeQModel
 from .cohere_compass import CohereCompassQModel
@@ -31,6 +32,7 @@ from .deepseek_vl import DeepSeekVLQModel
 from .deepseek_vl_v2 import DeepSeekVLV2QModel
 from .diffusion_gemma import DiffusionGemmaQModel
 from .dots1 import Dots1QModel
+from .dots_ocr import DotsOCRQModel
 from .dream import DreamQModel
 from .exaone import ExaOneQModel
 from .exaone4 import Exaone4QModel, Exaone4_5QModel
@@ -111,6 +113,7 @@ from .ovis import OvisQModel
 from .ovis2_5 import Ovis2_5QModel
 from .ovis2_6_moe import Ovis2_6_MoeQModel
 from .ovis2_6_moe import Ovis2_6_NextQModel
+from .paddleocr_vl import PaddleOCRVLQModel
 from .phi import PhiQModel
 from .phi3 import Phi3QModel
 from .phi3small import Phi3SmallQModel

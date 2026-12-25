@@ -166,6 +166,8 @@ CONFIG = vendored.CONFIG | _entries({
     "molmo3_adapter": "molmo3.configuration_molmo3.Molmo3AdapterConfig",
     "molmo3_text": "molmo3.configuration_molmo3.Molmo3TextConfig",
     "molmo3_vision": "molmo3.configuration_molmo3.Molmo3VisionConfig",
+    "mistral_large4": "mistral_large4.MistralLarge4Config",
+    "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
     **{key: path + "Model" for key, path in _DECODERS.items()},
@@ -193,6 +195,8 @@ MODEL = vendored.MODEL | _entries({
     "molmo3": "molmo3.modeling_molmo3.Molmo3Model",
     "molmo3_text": "molmo3.modeling_molmo3.Molmo3TextModel",
     "molmo3_vision": "molmo3.modeling_molmo3.Molmo3VisionModel",
+    "mistral_large4": "mistral_large4.MistralLarge4Model",
+    "mistral_large4_text": "mistral_large4.MistralLarge4TextModel",
 }) | {key: vendored.MODEL[family] for key, (_, family) in _VARIANTS.items()}
 CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     **{key: path + "ForCausalLM" for key, path in _DECODERS.items()},
@@ -250,6 +254,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "apertus1p5_text": "apertus.modeling_apertus1p5.Apertus1p5TextForCausalLM",
     "inkling2_loop_text": "inkling2_loop.Inkling2LoopForCausalLM",
     "inkling2_text": "inkling2.Inkling2ForCausalLM",
+    "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
     "aria": "aria.AriaForConditionalGeneration",
@@ -259,6 +264,7 @@ _CONDITIONAL = _entries({
        for key in ("granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "llava_onevision1_5", "ovis2_5", "pi05", "qwen4", "qwen4_moe")},
     "apertus1p5": "apertus.modeling_apertus1p5.Apertus1p5ForConditionalGeneration",
     "molmo3": "molmo3.modeling_molmo3.Molmo3ForConditionalGeneration",
+    "mistral_large4": "mistral_large4.MistralLarge4ForConditionalGeneration",
 })
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({"omniasr": "omniasr.OmniASRForConditionalGeneration"})
@@ -290,6 +296,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "molmo3": "molmo3.processing_molmo3.Molmo3Processor",
     "qwen4": "qwen4.processing_qwen4.Qwen4VLProcessor",
     "qwen4_moe": "qwen4.processing_qwen4.Qwen4VLProcessor",
+    "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4Processor",
 })
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
@@ -319,6 +326,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "inkling2": "inkling2_loop.image_processing.Inkling2ImageProcessor",
     "inkling2_loop": "inkling2_loop.image_processing.Inkling2ImageProcessor",
     "molmo3": "molmo3.image_processing_molmo2.Molmo2ImageProcessor",
+    "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",

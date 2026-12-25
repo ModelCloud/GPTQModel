@@ -60,7 +60,9 @@ test runnable without optional native dependencies: scope integration imports,
 fixtures and skips to the nodes that need them. For a native-path guard, use
 the backend's actual runtime/build prerequisite and assert which implementation
 served the call. Collection, a skipped node, or a passing fallback is not a
-pass for the target path.
+pass for the target path. In a mixed backend matrix, [gate each case before
+construction](../gptqmodel-device-families/SKILL.md#validation). Check the
+skip list alongside the portable cases that must still run.
 
 Calling a context-manager or decorator factory such as
 `torch._dynamo.disable()` without applying its result is a no-op. Drive the
@@ -308,6 +310,22 @@ with unequal rotary widths as the control and check each buffer has half its
 type's rotary width. See the [OLMo Hybrid parity test](../../../tests/test_native_port_parity.py)
 and [Dots3 Note layer-type fixtures](../../../tests/module_tree/test_dots3_note_fork_plan.py).
 
+### Cold kernel discovery and meta templates
+
+Run [backend selection](../../../tests/test_lazy_kernel_registry_import.py)
+in a fresh interpreter under `with torch.device("meta"):`. Import the
+selector inside the scope. Check that the codec under test enters
+`sys.modules` during discovery and assert the selected class. For example,
+selecting AWQ can import FITQ. A warm registry hides import-time reads
+such as `.item()` on a meta tensor.
+
+Check [packed templates](../../../tests/test_meta_packed_module_buffers.py)
+both by direct construction under meta and through `restore_packed_module`.
+Compare every persistent tensor's key, shape and dtype with a nonempty
+CPU control, including optional bias and transform buffers. Require every
+template tensor to be on meta before materialization. Moving a CPU fixture
+to meta after construction hides the allocation.
+
 ### Packed checkpoint validation
 
 When a base class validates checkpoints in `post_init()`, load the same valid
@@ -321,6 +339,21 @@ checkpoint, corrupt one stored factor, and load it into a fresh instance through
 the production initialization path. Passing an invalid argument to the packer
 only exercises the writer. Calling a private validator directly can also pass
 when the loader never calls it.
+
+**Finite fields can overflow together.** Keep shapes, dtypes and individual
+fields legal. Change only the selected codes at a fixed extreme scale.
+For [MACaQ](../../../tests/test_qlinear_decode_finite_validation_10630.py),
+E8M0 byte `254` represents `2**127`. Packed byte `0x77` selects magnitude
+six twice, which overflows FP32 after scaling. Require a decode error at
+load or `post_init()`. With `0x00` and the same scale, require a successful
+load and exact zero decode. A check of fields alone accepts both, while a
+worst-case bound alone can reject both.
+
+Test the [order of operations](../gptqmodel-torch-oracle-numerics/SKILL.md#loaded-weight-range)
+and the values the loader installs. For FTQ, start with a valid built-in
+table and corrupt only its incoming copy. Separately load FP32 bias
+`65536` into a fresh FP16 destination per mode. Require a bias error on
+copy and the exact FP32 value with `assign=True` where supported.
 
 **Packed index fields.** When a codec decodes integer words into table indices,
 validate every field against its table size at the public decoder entry before
@@ -366,6 +399,10 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
 
 ### Stateful execution
 
+- Activation checkpointing must recompute each layer with the state it saw on
+  the original forward. Use a reader whose shared KV or index selection differs
+  from a later layer's state. Compare the reader's projection gradients and the
+  KV owner's gradients with a forward and backward without checkpointing.
 - For recurrent prefill, include a one-token chunk with a masked row and an
   unmasked row. Compare valid logits after cache continuation with an
   unchunked forward. A one-token prefill chunk can still contain padding.
@@ -390,6 +427,10 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   decode. Generation can supply a dictionary of prebuilt masks keyed by layer
   type. Compare scores with dynamic-cache generation on a left-padded prompt
   longer than the sliding window.
+- For multimodal RoPE, compare `generate(output_logits=True)` step by step
+  with a direct forward on unequal image grids. Compare both cache and
+  full-prefix paths. Text-only positions injected during generation can
+  overwrite the image axes without changing the winning tokens.
 - For changed configuration, test [inherited options](references/configuration-and-replay.md#inherited-quantizer-options)
   globally and per layer. Give the override and default different observable
   effects and follow resolution into dispatch. For calibration replay, preserve
@@ -455,6 +496,14 @@ control and check invalid widths. For AWQ, require shape errors on
 `(2, 0)` and `(0, K + 1)`. Catch the expected exception specifically so a
 division by zero inside decode cannot pass as width validation.
 
+Make the zero-row call the **first** eager forward on a fresh, inference-eligible
+[CPU layer](../../../tests/test_cpu_torch_empty_batch_10639.py) in eval mode
+under `no_grad()`. Allow packed layout preparation while forbidding dense
+decode and GEMM. Snapshot named buffer dtypes after that call. On the same
+instance, run one real row of the same dtype and verify fused dispatch,
+the expected values and [unchanged buffer dtypes](../../../contracts/kernel/forward-dtype.md).
+A warm-up can hide setup deferred past the dtype lock.
+
 For [differentiable paths](../../../tests/test_torchlinear_empty_batch_autograd_10267.py),
 start with a frozen input and enable each supported trainable operand
 (scales, bias or adapter) in isolation. Repeat with a differentiable input,
@@ -462,6 +511,21 @@ which can keep the output connected even when a parameter drops out. Start
 with gradients set to `None`, call `out.sum().backward()`, and require a
 present, correctly shaped zero gradient for every participating leaf.
 Check that frozen leaves keep `grad is None` and `no_grad()` builds no graph.
+
+**Vary the empty axis.** Where [zero output width](../../../tests/test_zero_output_width_linear_10603.py)
+is supported, pass real data of shape `(2, 3, K)` with positive `K` and
+require `(2, 3, 0)`. A guard on `x.numel()` misses all six rows. Verify
+width and activation dtype errors still surface on fresh instances. For a
+flattened adapter, check one call with shapes `(6, K)` and `(6, 0)`. After
+backward, check the input's full-sized zero gradient. Test `K = 0` with
+positive output width separately under the backend's input-width policy.
+
+**Match each dispatch path.** Make activation quantization, tiled decode and
+fused launches fail if reached for a valid empty output. Use a positive-size
+control to prove which path runs and which leaves receive gradients. Match
+that set on the empty call. For example, [Paro](../../../tests/test_paro_empty_batch_gradients_10602.py)
+keeps bias, rotation angles and channel scales connected on both paths.
+Only the Torch path differentiates the packed layer's weight scales.
 
 ### Adapter application across linear paths
 
@@ -627,6 +691,11 @@ calibration objectives and candidate ranking, use the
   actual dispatch, retained storage, output shape and dtype. For folding or
   fusion, compare with the unfused reference before and after storage rounding
   and verify rollback on rejection.
+- For routed experts stored in weight banks, repeat a fixed routing pattern
+  at different token counts. Check growth in temporary allocations against
+  the routed activation shapes, routing indices, and backend workspace.
+  Advanced indexing into the weight bank can allocate a full projection per
+  routing slot. Use peak live allocated bytes for a peak-workspace claim.
 - Vary [ambient autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve)
   independently during first capture, later accumulation and solve. Check
   moment values and selected codes. FP32 storage can hide a rounded product.
@@ -636,6 +705,24 @@ calibration objectives and candidate ranking, use the
 - For [row-normalized codebooks](../gptqmodel-quantization-quality/SKILL.md#row-normalized-codebook-fitting),
   use a ranking reversal to test assignment and a single cluster with
   unequal member scales to isolate the centroid update.
+
+#### Effective weight in model coordinates
+
+A correct forward can bypass `effective_weight()` entirely. Call it on each
+concrete packed class used for dense reconstruction. Choose unequal input
+and output widths and check the documented axes before comparing values.
+[TWLA](../../../tests/test_twla.py) returns `[out, in]` and
+[SINQ](../../../tests/test_sinq.py) returns `[in, out]`. Check the next
+consumer's projection or weight error against the same independent matrix.
+
+Pair a nonidentity rotation or nonuniform column scale with an identity
+control. Build the [model-frame oracle](../gptqmodel-torch-oracle-numerics/SKILL.md#effective-weight)
+from stored values. Prove omitting the transform changes the expected
+result. With activation quantization and adapters disabled, compare the
+bias-free forward on the original input with the dense projection.
+When [activation precision](../../../tests/test_effective_weight_10629.py)
+is configurable, vary it on fresh modules with identical weight payloads
+and require the same effective weight.
 
 #### AWQ affine rounding
 

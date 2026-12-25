@@ -28,6 +28,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Byte Latent Transformer | `blt` |
 | CamemBERT | `camembert` |
 | ChatGLM | `chatglm` |
+| Clover MoE | `clover_moe` |
 | Code World Model | `cwm` |
 | CodeGen | `codegen` |
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
@@ -43,6 +44,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Doge | `doge` |
 | Dory | `dory` |
 | Dots1 / Dots3 Note | `dots1`, `dots3_note`, `dots3_note_text` |
+| Dots OCR | `dots_ocr` |
 | Dream | `dream` |
 | ELECTRA | `electra` |
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |
@@ -87,6 +89,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |
+| Kimi-VL A3B-Instruct | `kimi_vl` |
 | Kimi K3 / Linear | `kimi_k3`, `kimi_linear` |
 | Klear | `klear` |
 | Kolibri 1 / 1.1 | `kolibri1_1`, `kolibri1` |
@@ -134,6 +137,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | OPT | `opt` |
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
+| PaddleOCR-VL | `paddleocr_vl` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
@@ -242,6 +246,33 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 | Decision scores | `gptqmodel.models.ports.jev.JevForDecision` |
 
 These entry points load safetensors locally with `from_pretrained`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
+
+### PaddleOCR-VL
+
+The `paddleocr_vl` definition loads the released PaddleOCR-VL configuration and
+weights through a package-owned local port. The text decoder is quantized; the
+vision tower, patch projector (`modality_projector`) and output head remain dense. The
+released checkpoint format includes vision packing-position and head tensors
+that are preserved for strict load and round trip even though OCR inference
+does not execute them. Exports use canonical tensor paths. AWQ uses plain
+packing without scale folding. Projection fusion remains unqualified.
+
+`PaddleOCRVLProcessor` loads tokenizer assets through shared tokenization,
+renders the publisher's `User:`/`Assistant:` template without automatic
+BOS/EOS additions, and expands each image placeholder to the merged patch
+count. Use `apply_chat_template(..., tokenize=True, return_dict=True)` to
+return the model inputs together. Pass a PIL image, NumPy array or tensor to `PaddleOCRVLImageProcessor`:
+it applies bicubic smart resize, RGB normalization and raster patch packing.
+The model accepts `input_ids` with `pixel_values` and `image_grid_thw`; a 2D
+mask covers the full prefix and a supplied 4D boolean or additive mask is also
+accepted. Images are single-frame only; video, audio, multiple frames per
+image, and arbitrary non-default checkpoint variants are not supported.
+
+The clean-room implementation is based on the Apache-2.0
+`PaddlePaddle/PaddleOCR-VL-1.5` release at
+`c58f4eb0888f3eef2be7a5e9b093476b27f4af51`; see the port `NOTICE` for the
+covered files. This release is not a trained-weight quality, GPU, accelerator
+or fused-kernel claim.
 
 For Ergo, GPTQModel quantizes the supported linear projections and preserves the checkpoint's stacked expert weights, including MXFP4 experts. Kolibri 1.1 supports plain AWQ on the decoder, including its routed and shared experts. Lara Mini, MiniCPM5 MoE, Granite Docling and LLaVA-OneVision-1.5 also use plain AWQ. The vision-language definitions target decoder projections. JEV quantization takes processor-prepared decision rows and retains the readout head and calibration metadata.
 

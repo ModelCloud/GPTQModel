@@ -248,7 +248,6 @@ TOKENIZER_MAPPING_NAMES = {
     "ministral3": "TokenizersBackend",
     "mistral": "TokenizersBackend",
     "mistral3": "TokenizersBackend",
-    "mistral_large4": "TokenizersBackend",
     "mixtral": "TokenizersBackend",
     "mluke": "MLukeTokenizer",
     "mm-grounding-dino": "BertTokenizer",

@@ -102,6 +102,18 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     },
     # Post-layernorm residual disables the norm folds (bloom/chatglm/telechat2).
     "bloom": {"post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}}},
+    "clover_moe": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 24, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8,
+        "linear_num_key_heads": 2, "linear_num_value_heads": 4,
+        "linear_key_head_dim": 4, "linear_value_head_dim": 6,
+        "linear_conv_kernel_dim": 4, "full_attention_interval": 2,
+        "num_experts": 5, "num_experts_per_tok": 2, "moe_intermediate_size": 12,
+        "num_shared_experts": 1, "shared_expert_intermediate_size": 16,
+        "block_size": 4, "max_position_embeddings": 32,
+        "mask_token_id": 40, "pad_token_id": 0, "eos_token_id": 2,
+        "bos_token_id": 1, "attention_backend": "eager", "dtype": "float32",
+    }}},
     "chatglm": {
         "post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}},
         "chatglm2_6b": _released("chatglm/checkpoint_contracts.json", "THUDM/chatglm2-6b", "config"),
@@ -153,11 +165,10 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "v_head_dim": 8, "n_routed_experts": 4, "n_shared_experts": 1,
         "num_experts_per_tok": 2, "n_group": 1, "topk_group": 1,
         "first_k_dense_replace": 1, "full_attention_layers": [1, 3],
-        "dense_attention_layers": [], "max_position_embeddings": 128,
-        "linear_num_key_heads": 2, "linear_num_value_heads": 4,
-        "linear_key_head_dim": 4, "linear_value_head_dim": 4,
+        "index_n_heads": 2, "index_head_dim": 8, "index_topk": 4,
+        "max_position_embeddings": 128, "linear_num_key_heads": 2,
+        "linear_num_value_heads": 4, "linear_key_head_dim": 4, "linear_value_head_dim": 4,
         "linear_conv_kernel_dim": 4, "swiglu_limit": 10.0,
-        "index_n_heads": 4, "index_head_dim": 8, "index_topk": 2,
     }}},
     "k2_horizon": {
         "k2_horizon_0_9b": _released("k2_horizon/checkpoint_layouts.json", 0, "config"),
@@ -168,25 +179,6 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     # Attention-head layouts the generic planner branches on (GQA v -> o width).
     "exaone": {"gqa": {"overrides": {"num_key_value_heads": 16}}},
     "minimax": {"mha": {"overrides": {"num_key_value_heads": 32}}},
-    "mistral_large4": {"default": {"overrides": {
-        "text_config": {
-            "vocab_size": 32, "hidden_size": 32, "intermediate_size": 64,
-            "moe_intermediate_size": 16, "num_hidden_layers": 4,
-            "num_attention_heads": 4, "num_key_value_heads": 4, "head_dim": 8,
-            "qk_nope_head_dim": 8, "qk_rope_head_dim": 8, "kv_lora_rank": 8,
-            "v_head_dim": 8, "index_n_heads": 2, "index_head_dim": 16,
-            "index_topk": 10, "n_routed_experts": 4, "num_experts_per_tok": 2,
-            "n_shared_experts": 1, "first_k_dense_replace": 1,
-            "max_position_embeddings": 128, "pad_token_id": 0,
-            "bos_token_id": 1, "eos_token_id": 2,
-        },
-        "vision_config": {
-            "hidden_size": 32, "intermediate_size": 64,
-            "num_hidden_layers": 2, "num_attention_heads": 4,
-            "patch_size": 4, "hidden_act": "silu",
-        },
-        "image_token_index": 10,
-    }}},
     "hymba": {"released": _released("hymba/upstream_config.json")},
     "intern_s2_preview": {"released": _released("intern_s2_preview/upstream_config.json")},
     "lfm3_vl": {"released": _released("lfm3_vl/checkpoint_config.json")},
@@ -243,6 +235,8 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "kimi_k2": {"k25_text": {"fixture": "fixtures/kimi_k25/upstream_config.json", "key": ["text_config"]}},
     # kimi_k3 builds from its checkpoint config; its planner raises by design.
     "kimi_k3": {"released": _released("kimi_k3/checkpoint_config.json")},
+    # Kimi-VL AWQ search is explicitly unqualified; build its tiny fixture geometry.
+    "kimi_vl": {"default": {"fixture": "fixtures/cleanroom/kimi_vl/config.json"}},
     "lfm2_moe": {"parity": _released("native_parity/lfm2_moe.json", "config")},
     # The eight pinned LLaDA2 audits reduce to these two layouts.
     "llada2_moe": {
@@ -312,6 +306,7 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
             ] + [{"attention": {"n_heads_in_group": 2}, "ffn": {"ffn_mult": 2.0}}],
         }},
     },
+    "paddleocr_vl": {"default": {"fixture": "fixtures/cleanroom/paddleocr_vl/config.json"}},
     "qwen3_omni_moe": {"no_audio": {"overrides": {"enable_audio_output": False}}},
     "sdar": {"default": {"overrides": {
         "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48,
@@ -368,6 +363,7 @@ UNBUILDABLE: dict[str, str] = {
     "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
     "deepseek_v41": "DeepSeekV41FlashQModel needs a text_config checkpoint (none vendored) and rejects METHOD.AWQ",
     "ernie5_5_moe": "Ernie5_5QModel needs a tiny ERNIE 5.5 checkpoint (none vendored) and rejects METHOD.AWQ",
+    "mistral_large4": "MistralLarge4QModel rejects METHOD.AWQ; plain quantization only",
 }
 
 

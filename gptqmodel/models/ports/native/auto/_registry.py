@@ -3653,7 +3653,6 @@ TOKENIZER_HUB_CLASS_OVERRIDES = [
     "nvfp4",
     "opencua",
     "openvla",
-    "paddleocr_vl",
     "phi3",
     "phi3_v",
     "phimoe",

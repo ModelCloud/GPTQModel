@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+"""GPT-QModel definition for the GigaChat 4 hybrid sparse MLA/GDN MoE."""
 
-from gptqmodel.quantization.config import METHOD
+from __future__ import annotations
+
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 from ..base import BaseQModel
@@ -9,57 +11,22 @@ from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
-_INDEXER_PROJECTIONS = {"wq_b": "q", "wk": "k"}
-
-
-def _indexer_key_for_load(name: str) -> str:
-    parent, indexer, suffix = name.partition("indexer.")
-    if not indexer or (parent and not parent.endswith(".")):
-        return name
-    projection, dot, tail = suffix.partition(".")
-    return f"{parent}{indexer}{_INDEXER_PROJECTIONS.get(projection, projection)}{dot}{tail}"
-
-
-def _ignored_layer_patterns(model) -> tuple[str, ...]:
-    quantization = getattr(model.config, "quantization_config", None)
-    if quantization is None:
-        return ()
-    if isinstance(quantization, dict):
-        raw = quantization.get("ignored_layers") or ()
-    else:
-        raw = quantization.ignored_layers
-    patterns = []
-    for entry in raw:
-        key = str(entry).strip().rstrip(".")
-        if key.endswith(".weight"):
-            key = key[: -len(".weight")]
-        elif key.endswith(".bias"):
-            key = key[: -len(".bias")]
-        patterns.append(canonicalize_checkpoint_key(_indexer_key_for_load(key)))
-    return tuple(patterns)
-
-
-def _matches_ignored_pattern(module_name: str, pattern: str) -> bool:
-    return (
-        module_name == pattern
-        or module_name.endswith(f".{pattern}")
-        or f".{pattern}." in module_name
-    )
+def _checkpoint_key_for_load(name: str) -> str:
+    key = canonicalize_checkpoint_key(name)
+    key = key.replace("indexer.wq_b.", "indexer.q.")
+    key = key.replace("indexer.wk.", "indexer.k.")
+    key = key.replace("shared_head.head.", "shared_head.lm_head.")
+    return key
 
 
 class GigaChat4QModel(BaseQModel):
-    """GPT-QModel definition for GigaChat 4 hybrid MLA/DSA/GDN MoE."""
+    """GPT-QModel definition for GigaChat 4 sparse MLA/GDN MoE."""
 
     loader = LocalModelLoader(
         config_class="gptqmodel.models.ports.gigachat4.GigaChat4Config",
         model_class="gptqmodel.models.ports.gigachat4.GigaChat4ForCausalLM",
         tokenizer_class="gptqmodel.models.ports.native.auto.NativeTokenizer",
-        checkpoint_key_for_load=_indexer_key_for_load,
-    )
-    checkpoint_key_for_load = staticmethod(_indexer_key_for_load)
-    lazy_checkpoint_aliases = tuple(
-        (rf"\.indexer\.{runtime}\.", f".indexer.{released}.")
-        for released, runtime in _INDEXER_PROJECTIONS.items()
+        checkpoint_key_for_load=_checkpoint_key_for_load,
     )
     fusable = None
 
@@ -68,6 +35,24 @@ class GigaChat4QModel(BaseQModel):
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
+    fp8_modules_from_checkpoint = True
+
+    # Runtime-to-checkpoint aliases for the lazy checkpoint source. The direct
+    # load path uses ``checkpoint_key_for_load`` below.
+    lazy_checkpoint_aliases = (
+        (r"\.indexer\.q\.", ".indexer.wq_b."),
+        (r"\.indexer\.k\.", ".indexer.wk."),
+        (r"^indexer\.q\.", "indexer.wq_b."),
+        (r"^indexer\.k\.", "indexer.wk."),
+        (r"\.shared_head\.lm_head\.", ".shared_head.head."),
+        (r"^shared_head\.lm_head\.", "shared_head.head."),
+    )
+
+    @staticmethod
+    def checkpoint_key_for_load(name: str) -> str:
+        return _checkpoint_key_for_load(name)
+
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
 
     @property
     def out_of_model_tensors(self):
@@ -83,54 +68,11 @@ class GigaChat4QModel(BaseQModel):
         }
 
     def awq_fold_declarations(self, layer):
-        # Gated norms are input-dependent, MLA crosses normalization and output
-        # gating boundaries, GDN crosses convolution/recurrent state, and the
-        # released checkpoint stores ignored layers in a mixed FP8 layout.
-        # Keep the policy explicitly plain; every supported linear still
-        # quantizes without a norm fold.
+        # Norms and their gates are input-dependent, MLA crosses normalization
+        # and output-gating boundaries, and GDN carries convolution/recurrent
+        # state. Keep plain AWQ scaling and quantize the supported linears.
+        del layer
         return []
-
-    @classmethod
-    def simple_layer_modules(
-        cls,
-        model_config,
-        quantize_config,
-        is_awq_quantize: bool = False,
-        include_capture_only: bool = False,
-    ):
-        modules = super().simple_layer_modules(
-            model_config,
-            quantize_config,
-            is_awq_quantize=is_awq_quantize,
-            include_capture_only=include_capture_only,
-        )
-        if (
-            quantize_config is not None
-            and quantize_config.method == METHOD.FP8
-        ):
-            # The released FP8 checkpoint stores the indexer query projection as FP8,
-            # although it is deliberately outside the GPTQ/AWQ candidate plan.
-            modules = [*modules, ["self_attn.indexer.q"]]
-        return modules
-
-    @classmethod
-    def should_quantize_module(
-        cls,
-        model,
-        module_name: str,
-        module,
-        quantize_config,
-    ) -> bool:
-        if (
-            quantize_config is not None
-            and quantize_config.method == METHOD.FP8
-        ):
-            for pattern in _ignored_layer_patterns(model):
-                if _matches_ignored_pattern(module_name, pattern):
-                    return False
-        return super().should_quantize_module(
-            model, module_name, module, quantize_config
-        )
 
     module_tree = [
         "model",
@@ -164,12 +106,16 @@ class GigaChat4QModel(BaseQModel):
                 "kv_a_layernorm:!",
                 "kv_a_layernorm.gate_up_projection:!",
                 "kv_a_layernorm.gate_down_projection:!",
-                # DSA indexer weights are never GPTQ/AWQ candidates. The
-                # released FP8 load path selects only indexer.q separately.
-                "indexer.k_norm:!",
-                "indexer.weights_proj:!",
-                "indexer.k:!",
+                # Indexer projections, normalization and weights stay in source
+                # precision for GPTQ/AWQ. FP8 selects indexer.q from checkpoint
+                # headers through fp8_modules_from_checkpoint.
                 "indexer.q:!",
+                "indexer.k:!",
+                "indexer.k_norm:!",
+                "indexer.k_norm.gate_up_projection:!",
+                "indexer.k_norm.gate_down_projection:!",
+                "indexer.weights_proj:!",
+                # Main MLA and linear-attention projections.
                 "q:0",
                 "q_a_proj:0",
                 "q_b_proj:1",
@@ -197,4 +143,4 @@ class GigaChat4QModel(BaseQModel):
     ]
 
 
-__all__ = ["GigaChat4QModel"]
+__all__ = ["GigaChat4QModel", "_checkpoint_key_for_load"]
