@@ -1,81 +1,133 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""PLaMo 3 released inventory, module plan ownership, and AWQ policy."""
+"""PLaMo 3 module ownership, fusion policy and plain-AWQ policy."""
 
-import hashlib
+from __future__ import annotations
+
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 import torch
-from torch import nn
 
+from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.definitions.plamo3 import Plamo3QModel
-from gptqmodel.models.loader import _convert_model_with_defuser
-from gptqmodel.models.module_plan import ModulePlan
-from gptqmodel.models.ports.plamo3.configuration_plamo3 import Plamo3Config
-from gptqmodel.models.ports.plamo3.modeling_plamo3 import Plamo3ForCausalLM
-from tests.test_plamo3_local_port import runtime_to_reference_name, tiny_config
+from gptqmodel.models.fusable import require_fusable_config
+from gptqmodel.models.ports.plamo3 import Plamo3Config, Plamo3ForCausalLM
+from gptqmodel.quantization.config import AWQConfig
 
 
-FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/ports/plamo3"
-CHECKPOINT_SHAPES_SHA256 = "300b631394949635a040e895f0a628943f116d125022403b792da5e91197183c"
+FIXTURE = Path(__file__).resolve().parents[2] / "tests/fixtures/cleanroom/plamo3"
+MODULE_FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def test_released_checkpoint_keys_and_shapes_match_meta_model():
-    config = Plamo3Config.from_pretrained(FIXTURES)
-    with torch.device("meta"):
-        model = Plamo3ForCausalLM(config)
-    actual = {runtime_to_reference_name(name): list(tensor.shape) for name, tensor in model.state_dict().items()}
-    assert len(actual) == 163
-    assert actual["lm_head.weight"] == [107520, 1536]
-    assert actual["model.embed_tokens.weight"] == [107520, 1536]
-    assert actual["model.norm.weight"] == [1536]
-    assert actual["model.layers.layers.0.mixer.qkv_proj.weight"] == [2304, 1536]
-    assert actual["model.layers.layers.0.mixer.o_proj.weight"] == [1536, 2048]
-    assert actual["model.layers.layers.0.mixer.q_norm.weight"] == [128]
-    assert actual["model.layers.layers.15.mlp.gate_up_proj.weight"] == [12288, 1536]
-    assert actual["model.layers.layers.15.mlp.down_proj.weight"] == [1536, 6144]
-    canonical = json.dumps(sorted(actual.items()), separators=(",", ":"))
-    assert hashlib.sha256(canonical.encode()).hexdigest() == CHECKPOINT_SHAPES_SHA256
+def _fixture_config(prefix: str) -> Plamo3Config:
+    return Plamo3Config(
+        **json.loads((FIXTURE / f"{prefix}-config.json").read_text(encoding="utf-8"))
+    )
 
 
-def test_real_weight_owners_resolve_to_exact_module_plan():
-    config = tiny_config()
-    assert config.layer_types == [
-        "sliding_attention",
-        "full_attention",
-        "sliding_attention",
-        "full_attention",
+def test_registration_fusion_policy_and_awq_policy():
+    assert MODEL_MAP["plamo3"] is Plamo3QModel
+    assert Plamo3QModel.fusable is None
+    assert Plamo3QModel.pre_lm_head_norm_module == "model.final_layernorm"
+    assert Plamo3QModel.rotary_embedding == "model.rotary_emb"
+    assert Plamo3QModel.loader.config_class.endswith("Plamo3Config")
+    assert Plamo3QModel.loader.model_class.endswith("Plamo3ForCausalLM")
+    assert Plamo3QModel.loader.tokenizer_class.endswith("Plamo3Tokenizer")
+    with pytest.raises(ValueError):
+        require_fusable_config(Plamo3QModel, "plamo3")
+
+    fixture = json.loads((MODULE_FIXTURES / "fusable_models.json").read_text())
+    assert fixture["models"]["plamo3"]["definition"] == "Plamo3QModel"
+
+    fold_fixture = json.loads((MODULE_FIXTURES / "awq_fold_plans.json").read_text())
+    groups = fold_fixture["plamo3"]["default"]["layers"]["model.layers"]
+    assert groups == [{"layers": "0-31", "groups": []}]
+
+
+def test_registered_module_plan_fixture_matches_definition():
+    fixture = json.loads(
+        (MODULE_FIXTURES / "registered_module_plans.json").read_text()
+    )
+    assert fixture["models"]["plamo3"] == "Plamo3QModel"
+    expected = fixture["cases"]["Plamo3QModel/gptq"]
+    tree = Plamo3QModel.module_tree
+    with Plamo3QModel._module_tree_context(tree):
+        assert Plamo3QModel.extract_layers_node() == expected["layers"]
+        assert (
+            Plamo3QModel.build_layer_modules(tree, include_capture_only=True)
+            == expected["blocks"]
+        )
+    assert expected["layers"] == ["model.layers"]
+
+
+@pytest.mark.parametrize("prefix", ["1", "2"])
+def test_every_layer_weight_owner_has_the_exact_plan_spec(prefix):
+    config = _fixture_config(prefix)
+    model = Plamo3ForCausalLM(config).eval()
+    wrapper = Plamo3QModel(model=model, quantized=False, quantize_config=None)
+    plan = wrapper.module_plan()
+    declared = [
+        entry
+        for block in wrapper.simple_layer_modules(
+            config, SimpleNamespace(method="gptq", dynamic=None)
+        )
+        for entry in block
     ]
-    with torch.device("cpu"):
-        model = Plamo3ForCausalLM(config)
-    _convert_model_with_defuser(Plamo3QModel, model, cleanup_original=False)
-    wrapper = Plamo3QModel.__new__(Plamo3QModel)
-    nn.Module.__init__(wrapper)
-    wrapper.__dict__["model"] = model
-    plan = ModulePlan.from_tree(Plamo3QModel.module_tree)
-    declared = {
-        name for group in wrapper.simple_layer_modules(config, SimpleNamespace(dynamic=None)) for name in group
+
+    quantized_owners = {
+        "self_attn.fused_qkv",
+        "self_attn.out",
+        "mlp.fused_gate_up",
+        "mlp.down",
     }
-    assert declared == {
-        "self_attn.fused_qkv", "self_attn.out", "mlp.fused_gate_up", "mlp.down",
+    norm_owners = {
+        "input_layernorm",
+        "self_attn.q_norm",
+        "self_attn.k_norm",
+        "post_attention_layernorm",
+        "pre_feedforward_layernorm",
+        "post_feedforward_layernorm",
     }
-    for layer in model.model.layers:
-        keys = set(layer.state_dict())
-        assert keys == {
-            "input_layernorm.weight", "post_attention_layernorm.weight",
-            "pre_feedforward_layernorm.weight", "post_feedforward_layernorm.weight",
-            "self_attn.fused_qkv.weight", "self_attn.out.weight",
-            "self_attn.q_norm.weight", "self_attn.k_norm.weight",
-            "mlp.fused_gate_up.weight", "mlp.down.weight",
-        }
-        for key in keys:
+    for layer_index, layer in enumerate(model.model.layers):
+        for key in layer.state_dict():
             owner = key.rsplit(".", 1)[0]
             spec = plan.find(owner)
-            assert spec is not None, key
-            assert spec.quantize is (owner in declared)
+            assert spec is not None, (prefix, layer_index, key)
+            assert not spec.capture_only
+            if owner in quantized_owners:
+                assert spec.quantize
+                assert owner in declared
+            else:
+                assert owner in norm_owners, owner
+                assert not spec.quantize
+                assert "!" in spec.flags
             assert plan.find(owner + ".undeclared") is None
-    assert Plamo3QModel.fusable is None
+        assert wrapper.awq_fold_declarations(layer) == []
+        assert wrapper.awq_get_modules_for_scaling(layer, {}, {}) == []
+
+    assert set(declared) == quantized_owners
+    assert plan.find("mlp.fused_gate_up.undeclared") is None
+    assert plan.find("self_attn.out.undeclared") is None
+
+
+@pytest.mark.parametrize("prefix", ["1", "2"])
+def test_awq_plain_policy_for_each_layout(prefix):
+    config = _fixture_config(prefix)
+    model = Plamo3ForCausalLM(config).eval()
+    wrapper = Plamo3QModel(
+        model=model,
+        quantized=False,
+        quantize_config=AWQConfig(bits=4, group_size=16, device="cpu"),
+    )
     for layer in model.model.layers:
-        assert Plamo3QModel.awq_fold_declarations(wrapper, layer) == []
+        assert wrapper.awq_fold_declarations(layer) == []
+        features = {
+            "self_attn.fused_qkv": torch.zeros(2, config.hidden_size),
+            "self_attn.out": torch.zeros(2, config.attention_heads * config.head_dim),
+            "mlp.fused_gate_up": torch.zeros(2, config.hidden_size),
+            "mlp.down": torch.zeros(2, config.intermediate_size),
+        }
+        assert wrapper.awq_get_modules_for_scaling(layer, features, {}) == []

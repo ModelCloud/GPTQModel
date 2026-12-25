@@ -546,7 +546,8 @@ reference revisions and the provenance of the test outputs.
 pattern. A cached forward uses the visible key length from
 `cache.get_mask_sizes`. A sliding layer sees the retained window and the
 current chunk. Each layer receives its mask and rotary table through the
-same placement and replay hooks as its activations.
+same placement and replay hooks as its activations. A supplied cache is
+consumed even when the caller requests outputs without a cache.
 
 | Step | Before | After |
 | --- | --- | --- |
