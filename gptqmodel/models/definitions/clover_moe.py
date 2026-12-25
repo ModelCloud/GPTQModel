@@ -8,11 +8,27 @@ from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
 
 
+_LINEAR_ATTENTION_LEAVES = {
+    "in_proj_qkv": "fused_qkv",
+    "in_proj_z": "gate",
+    "in_proj_a": "decay",
+    "in_proj_b": "update_rate",
+    "out_proj": "out",
+    "norm": "o_norm",
+    "conv1d": "conv",
+    "A_log": "log_decay",
+    "dt_bias": "decay_bias",
+}
+
+
 def checkpoint_key_for_load(name: str) -> str:
     """Translate released keys into the canonical runtime module tree."""
 
-    if ".linear_attn." in name:
-        return name
+    prefix, separator, suffix = name.partition(".linear_attn.")
+    if separator:
+        leaf, dot, remainder = suffix.partition(".")
+        leaf = _LINEAR_ATTENTION_LEAVES.get(leaf, leaf)
+        return f"{prefix}.self_attn.{leaf}{dot}{remainder}"
     return canonicalize_checkpoint_key(name)
 
 
@@ -24,6 +40,7 @@ class CloverMoeQModel(BaseQModel):
         checkpoint_key_for_load=checkpoint_key_for_load,
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key_for_load)
+    checkpoint_key_for_lazy_load = checkpoint_key_for_load
 
     pre_lm_head_norm_module = "model.norm"
     rotary_embedding = "model.rotary_emb"
@@ -39,28 +56,25 @@ class CloverMoeQModel(BaseQModel):
         "#",
         {
             "input_layernorm": ("input_layernorm:!",),
-            "self_attn": (
+            "self_attn:!": (
                 "q_norm:!",
                 "q:0:in=x",
                 "k_norm:!",
                 "k:0:in=x",
                 "v:0:in=x",
-                "out:1",
-            ),
-            "linear_attn:!": (
-                "A_log:!",
-                "dt_bias:!",
+                "log_decay:!",
+                "decay_bias:!",
                 "conv_right_weight:!",
                 "bd_softmax_logit_scale:!",
                 "bd_softmax_history_bias:!",
                 "bd_softmax_history_c:!",
-                "norm:!",
-                "conv1d:!",
-                "in_proj_qkv:0:in=x",
-                "in_proj_z:0:in=x",
-                "in_proj_a:!:0",
-                "in_proj_b:!:0",
-                "out_proj:1",
+                "o_norm:!",
+                "conv:!",
+                "fused_qkv:0:in=x",
+                "gate:0:in=x",
+                "decay:!:0",
+                "update_rate:!:0",
+                "out:1",
             ),
             "post_attention_layernorm": ("post_attention_layernorm:!",),
             "mlp:moe:?": {

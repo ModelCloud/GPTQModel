@@ -26,30 +26,27 @@ def test_exact_plan_and_no_fusion_admission():
         CloverMoeQModel.module_tree, include_capture_only=True
     ) == [
         ["input_layernorm:!"],
+        ["self_attn:!"],
         [
             "self_attn.q_norm:!",
             "self_attn.q",
             "self_attn.k_norm:!",
             "self_attn.k",
             "self_attn.v",
+            "self_attn.log_decay:!",
+            "self_attn.decay_bias:!",
+            "self_attn.conv_right_weight:!",
+            "self_attn.bd_softmax_logit_scale:!",
+            "self_attn.bd_softmax_history_bias:!",
+            "self_attn.bd_softmax_history_c:!",
+            "self_attn.o_norm:!",
+            "self_attn.conv:!",
+            "self_attn.fused_qkv",
+            "self_attn.gate",
+            "self_attn.decay:!",
+            "self_attn.update_rate:!",
         ],
         ["self_attn.out"],
-        ["linear_attn:!"],
-        [
-            "linear_attn.A_log:!",
-            "linear_attn.dt_bias:!",
-            "linear_attn.conv_right_weight:!",
-            "linear_attn.bd_softmax_logit_scale:!",
-            "linear_attn.bd_softmax_history_bias:!",
-            "linear_attn.bd_softmax_history_c:!",
-            "linear_attn.norm:!",
-            "linear_attn.conv1d:!",
-            "linear_attn.in_proj_qkv",
-            "linear_attn.in_proj_z",
-            "linear_attn.in_proj_a:!",
-            "linear_attn.in_proj_b:!",
-        ],
-        ["linear_attn.out_proj"],
         ["post_attention_layernorm:!"],
         ["mlp:?"],
         ["mlp.router:!"],
@@ -156,11 +153,11 @@ def test_plain_awq_policy_quantizes_and_packs_every_supported_linear(
         or any(
             part in key
             for part in (
-                ".A_log",
-                ".dt_bias",
+                ".log_decay",
+                ".decay_bias",
                 ".conv_right_weight",
                 ".bd_softmax",
-                ".conv1d",
+                ".conv",
                 "shared_expert_gate",
             )
         )

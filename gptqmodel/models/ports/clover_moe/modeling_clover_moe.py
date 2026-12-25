@@ -5,12 +5,12 @@
 from __future__ import annotations
 
 import math
-from dataclasses import replace
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
+from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_prefix
 
 from ..model_entry import TypedPreTrainedModel
@@ -28,7 +28,6 @@ from ..runtime import (
 from ..runtime import (
     initialization as init,
 )
-from ..runtime.checkpoint_io import CheckpointSidecar, load_pretrained_model
 from .configuration_clover_moe import CloverMoeConfig
 from .generation_clover_moe import CloverGenerationConfig
 
@@ -120,7 +119,7 @@ class CloverCache(Cache):
 
     def get_mask_sizes(self, query_length: int, layer_idx: int = 0) -> tuple[int, int]:
         prefix = self.get_seq_length()
-        return prefix + query_length, prefix
+        return prefix + query_length, 0
 
     def snapshot(self) -> dict[str, torch.Tensor]:
         values: dict[str, torch.Tensor] = {}
@@ -156,21 +155,21 @@ class CloverLinearAttention(nn.Module):
         self.eps = config.rms_norm_eps
         self.head_repeats = self.value_heads // self.key_heads
 
-        self.in_proj_qkv = nn.Linear(self.hidden_size, self.conv_width, bias=False)
-        self.in_proj_z = nn.Linear(self.hidden_size, self.value_width, bias=False)
-        self.in_proj_a = nn.Linear(self.hidden_size, self.value_heads, bias=False)
-        self.in_proj_b = nn.Linear(self.hidden_size, self.value_heads, bias=False)
-        self.out_proj = nn.Linear(self.value_width, self.hidden_size, bias=False)
-        self.norm = CloverRMSNorm(self.value_dim, self.eps, offset=False)
-        self.conv1d = nn.Conv1d(
+        self.fused_qkv = nn.Linear(self.hidden_size, self.conv_width, bias=False)
+        self.gate = nn.Linear(self.hidden_size, self.value_width, bias=False)
+        self.decay = nn.Linear(self.hidden_size, self.value_heads, bias=False)
+        self.update_rate = nn.Linear(self.hidden_size, self.value_heads, bias=False)
+        self.out = nn.Linear(self.value_width, self.hidden_size, bias=False)
+        self.o_norm = CloverRMSNorm(self.value_dim, self.eps, offset=False)
+        self.conv = nn.Conv1d(
             self.conv_width,
             self.conv_width,
             self.kernel,
             groups=self.conv_width,
             bias=False,
         )
-        self.A_log = nn.Parameter(torch.zeros(self.value_heads))
-        self.dt_bias = nn.Parameter(torch.ones(self.value_heads))
+        self.log_decay = nn.Parameter(torch.zeros(self.value_heads))
+        self.decay_bias = nn.Parameter(torch.ones(self.value_heads))
         self.conv_right_weight = nn.Parameter(
             torch.zeros(self.conv_width, 1, max(0, self.kernel - 1))
         )
@@ -196,7 +195,7 @@ class CloverLinearAttention(nn.Module):
         sequence = torch.cat((history.transpose(1, 2), compact), dim=1)
         convolved = F.conv1d(
             sequence.transpose(1, 2),
-            self.conv1d.weight,
+            self.conv.weight,
             groups=self.conv_width,
         ).transpose(1, 2)
         gathered = convolved.gather(
@@ -226,7 +225,7 @@ class CloverLinearAttention(nn.Module):
         sequence = torch.cat((history.transpose(1, 2), masked_raw), dim=1)
         convolved = F.conv1d(
             sequence.transpose(1, 2),
-            self.conv1d.weight,
+            self.conv.weight,
             groups=self.conv_width,
         ).transpose(1, 2)
         right = self.conv_right_weight[:, 0, :]
@@ -296,7 +295,7 @@ class CloverLinearAttention(nn.Module):
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         batch, length, _ = hidden_states.shape
         dtype = hidden_states.dtype
-        raw = self.in_proj_qkv(hidden_states)
+        raw = self.fused_qkv(hidden_states)
         if cache_layer is None or cache_layer.conv is None:
             history = raw.new_zeros(batch, self.conv_width, max(0, self.kernel - 1))
         else:
@@ -335,7 +334,7 @@ class CloverLinearAttention(nn.Module):
         k = k_raw / torch.sqrt(k_raw.square().sum(-1, keepdim=True) + 1e-6)
         q = q.repeat_interleave(self.head_repeats, dim=2)
         k = k.repeat_interleave(self.head_repeats, dim=2)
-        z = self.in_proj_z(hidden_states).reshape(
+        z = self.gate(hidden_states).reshape(
             batch, length, self.value_heads, self.value_dim
         )
 
@@ -344,8 +343,8 @@ class CloverLinearAttention(nn.Module):
                 q, k, v_raw, state, attention_mask, dtype
             )
         else:
-            a = self.in_proj_a(hidden_states)
-            b = self.in_proj_b(hidden_states)
+            a = self.decay(hidden_states)
+            b = self.update_rate(hidden_states)
             values = torch.zeros(
                 batch,
                 length,
@@ -354,8 +353,8 @@ class CloverLinearAttention(nn.Module):
                 dtype=dtype,
                 device=hidden_states.device,
             )
-            decay_scale = torch.exp(self.A_log.float())
-            bias = self.dt_bias.float()
+            decay_scale = torch.exp(self.log_decay.float())
+            bias = self.decay_bias.float()
             for position in range(length):
                 valid = attention_mask[:, position]
                 decay = torch.exp(
@@ -391,9 +390,9 @@ class CloverLinearAttention(nn.Module):
         normalized = values.float() * torch.rsqrt(
             values.float().square().mean(-1, keepdim=True) + self.eps
         )
-        normalized = normalized * self.norm.weight.float()
+        normalized = normalized * self.o_norm.weight.float()
         normalized = normalized * F.silu(z.float())
-        projected = self.out_proj(
+        projected = self.out(
             normalized.to(dtype).reshape(batch, length, self.value_width)
         )
         return projected, (next_conv, next_state)
@@ -451,6 +450,9 @@ class CloverAttention(nn.Module):
                 * self.scaling
             )
             scores = scores.masked_fill(~allowed[:, None, :, :], float("-inf"))
+            # A fully masked softmax row produces NaN gradients even when its
+            # attention output is zeroed below.
+            scores = scores.masked_fill(~row_valid[:, None, :, None], 0.0)
             weights = scores.softmax(dim=-1)
             output = torch.einsum("bhtk,bhkd->bhtd", weights, value.float())
         else:
@@ -715,7 +717,7 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
         self.layer_idx = layer_idx
         self.block_type = config.layer_types[layer_idx]
         if self.block_type == "linear_attention":
-            self.linear_attn = CloverLinearAttention(config)
+            self.self_attn = CloverLinearAttention(config)
         else:
             self.self_attn = CloverAttention(config, layer_idx)
         self.mlp = CloverMoEBlock(config)
@@ -744,7 +746,7 @@ class CloverDecoderLayer(GradientCheckpointingLayer):
         residual = hidden_states
         normalized = self.input_layernorm(hidden_states)
         if self.block_type == "linear_attention":
-            attention_output, state = self.linear_attn(
+            attention_output, state = self.self_attn(
                 normalized,
                 attention_mask,
                 cache_layer=cache_layer,
@@ -792,8 +794,8 @@ class CloverMoePreTrainedModel(TypedPreTrainedModel):
             init.normal_(module.down, std=std)
             return
         if isinstance(module, CloverLinearAttention):
-            init.zeros_(module.A_log)
-            init.ones_(module.dt_bias)
+            init.zeros_(module.log_decay)
+            init.ones_(module.decay_bias)
             init.zeros_(module.conv_right_weight)
             init.constant_(module.bd_softmax_logit_scale, 10.0)
             init.constant_(module.bd_softmax_history_bias, 5.0)
@@ -888,42 +890,6 @@ def _ramp_fraction(position: int, start: int, window: int) -> float:
     return min(1.0, max(0.0, (position - start) / window))
 
 
-def _clover_checkpoint_sidecars(
-    config: CloverMoeConfig,
-) -> tuple[CheckpointSidecar, ...]:
-    conv_keys: list[tuple[str, str]] = []
-    scalar_keys: list[tuple[str, str]] = []
-    for index, kind in enumerate(config.layer_types):
-        if kind != "linear_attention":
-            continue
-        prefix = f"model.layers.{index}.linear_attn."
-        conv_keys.append(
-            (f"{prefix}conv_right_weight", f"{prefix}conv_right_weight")
-        )
-        for name in (
-            "bd_softmax_logit_scale",
-            "bd_softmax_history_bias",
-            "bd_softmax_history_c",
-        ):
-            scalar_keys.append((f"{prefix}{name}", f"{prefix}{name}"))
-    sidecars: list[CheckpointSidecar] = []
-    if conv_keys:
-        sidecars.append(
-            CheckpointSidecar(
-                "bd_gdn_conv_right_weight.safetensors",
-                tuple(conv_keys),
-            )
-        )
-    if scalar_keys:
-        sidecars.append(
-            CheckpointSidecar(
-                "bd_gdn_softmax_scalars.safetensors",
-                tuple(scalar_keys),
-            )
-        )
-    return tuple(sidecars)
-
-
 def _penalize_logits(
     logits: torch.Tensor,
     emitted: list[int],
@@ -1007,6 +973,10 @@ class CloverMoeModel(CloverMoePreTrainedModel):
         self.rotary_emb = RotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
+        describe_text_model(self)
+
+    def set_input_embeddings(self, value: nn.Module) -> None:
+        self.token_embedding = inherit_module_node(self.token_embedding, value)
 
     def _prepare_cache(
         self,
@@ -1316,30 +1286,13 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
+        describe_text_model(self)
 
-    @staticmethod
-    def _load_pretrained_model(
-        model,
-        state_dict,
-        checkpoint_files,
-        load_config,
-        expected_keys=None,
-    ):
-        if (
-            load_config.checkpoint_sidecar is None
-            and not load_config.checkpoint_sidecars
-        ):
-            load_config = replace(
-                load_config,
-                checkpoint_sidecars=_clover_checkpoint_sidecars(model.config),
-            )
-        return load_pretrained_model(
-            model,
-            state_dict,
-            checkpoint_files,
-            load_config,
-            expected_keys,
-        )
+    def set_input_embeddings(self, value: nn.Module) -> None:
+        self.model.set_input_embeddings(value)
+
+    def set_output_embeddings(self, value: nn.Module) -> None:
+        self.lm_head = inherit_module_node(self.lm_head, value)
 
     def _lm_forward(
         self,
@@ -1500,6 +1453,7 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
                 **loading,
             )
 
+    @torch.no_grad()
     def generate(
         self,
         input_ids=None,
@@ -1556,7 +1510,15 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
         num_beam_groups=None,
         encoder_repetition_penalty=None,
         renorm_logits=None,
+        *,
+        inputs=None,
+        disable_compile=None,
+        compile_config=None,
     ):
+        if inputs is not None:
+            if input_ids is not None:
+                raise TypeError("Specify only one of inputs and input_ids")
+            input_ids = inputs
         if generation_config is None:
             source = self.generation_config
         elif isinstance(generation_config, CloverGenerationConfig):
@@ -1599,6 +1561,10 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
         def effective(explicit, configured):
             return configured if explicit is None else explicit
 
+        if effective(compile_config, source.compile_config) is not None:
+            raise NotImplementedError("Clover does not support automatic compilation")
+        if effective(disable_compile, source.disable_compile) not in (None, True):
+            raise NotImplementedError("Clover does not support automatic compilation")
         if effective(num_beams, source.num_beams) not in (None, 1):
             raise NotImplementedError("Clover does not support beam search")
         if effective(num_return_sequences, source.num_return_sequences) not in (None, 1):
@@ -1848,7 +1814,7 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
                     1, block_value, dtype=torch.bool, device=device
                 )
                 resolved = torch.zeros(block_value, dtype=torch.bool, device=device)
-                block_scores: list[torch.Tensor | None] = [None] * block_value
+                block_scores = [None] * block_value if output_scores_value else None
                 for _ in range(block_value):
                     preview = self.preview(
                         input_ids=block_ids,
@@ -1892,7 +1858,7 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
                             scaled = selectable / temperature_value
                             if top_k_value is not None and top_k_value > 0:
                                 ordered = torch.sort(
-                                    scaled, descending=True
+                                    scaled, descending=True, stable=True
                                 ).values
                                 cutoff = ordered[
                                     min(top_k_value - 1, vocab_size - 1)
@@ -1928,9 +1894,8 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
                         confidence[site] = torch.softmax(
                             penalized, dim=-1
                         )[token]
-                        score = penalized.clone()
-                        score[mask_token_id] = float("-inf")
-                        score_sites.append(score)
+                        if output_scores_value:
+                            score_sites.append(selectable)
 
                     pending = ~resolved
                     qualified = pending & (confidence > threshold_value)
@@ -1955,7 +1920,8 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
                     for site in newly_resolved:
                         resolved[site] = True
                         block_ids[0, site] = int(chosen[site])
-                        block_scores[site] = score_sites[site]
+                        if block_scores is not None:
+                            block_scores[site] = score_sites[site]
                     if resolved.all():
                         break
 
@@ -1964,9 +1930,8 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
                         break
                     token = int(block_ids[0, site])
                     emitted.append(token)
-                    score = block_scores[site]
-                    if score is not None:
-                        row_scores.append(score)
+                    if block_scores is not None:
+                        row_scores.append(block_scores[site])
                     if streamer is not None:
                         streamer.put(
                             torch.tensor([[token]], dtype=torch.long).cpu()

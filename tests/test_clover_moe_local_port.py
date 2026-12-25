@@ -67,7 +67,23 @@ def _expected(mode: str):
     return _load_tensors(FIXTURES / f"{mode}.expected.safetensors")
 
 
-def _released_key(runtime_key: str) -> str:
+def _released_key(runtime_key: str, layer_types: list[str]) -> str:
+    parts = runtime_key.split(".")
+    if parts[:2] == ["model", "layers"] and parts[3] == "self_attn":
+        if layer_types[int(parts[2])] == "linear_attention":
+            parts[3] = "linear_attn"
+            parts[4] = {
+                "log_decay": "A_log",
+                "decay_bias": "dt_bias",
+                "o_norm": "norm",
+                "conv": "conv1d",
+                "fused_qkv": "in_proj_qkv",
+                "gate": "in_proj_z",
+                "decay": "in_proj_a",
+                "update_rate": "in_proj_b",
+                "out": "out_proj",
+            }.get(parts[4], parts[4])
+            return ".".join(parts)
     replacements = (
         ("model.token_embedding.", "model.embed_tokens."),
         (".self_attn.q.", ".self_attn.q_proj."),
@@ -121,6 +137,7 @@ def test_frozen_forward_cache_and_generation_replay(mode):
     cache = prefix.cache
     assert isinstance(cache, CloverCache)
     assert cache.get_seq_length() == 3
+    assert cache.get_mask_sizes(4, layer_idx=1) == (7, 0)
     _assert_close(cache.layers[0].conv, expected["prefix.0.conv"], 2e-6)
     _assert_close(cache.layers[0].ssm, expected["prefix.0.ssm"], 2e-6)
     _assert_close(cache.layers[1].key, expected["prefix.1.key"], 5e-6)
@@ -329,26 +346,50 @@ def test_initialization_missing_and_saved_slots(tmp_path):
     config = _config("eager")
     model = CloverMoeModelLM(config).eval()
     layer = model.model.layers[0]
-    initial_conv = layer.linear_attn.conv1d.weight.detach().clone()
+    initial_conv = layer.self_attn.conv.weight.detach().clone()
     assert torch.equal(layer.input_layernorm.weight, torch.zeros_like(layer.input_layernorm.weight))
-    assert torch.equal(layer.linear_attn.norm.weight, torch.ones_like(layer.linear_attn.norm.weight))
-    assert torch.equal(layer.linear_attn.A_log, torch.zeros_like(layer.linear_attn.A_log))
-    assert torch.equal(layer.linear_attn.dt_bias, torch.ones_like(layer.linear_attn.dt_bias))
-    assert torch.equal(layer.linear_attn.conv_right_weight,
-                       torch.zeros_like(layer.linear_attn.conv_right_weight))
-    assert torch.equal(layer.linear_attn.bd_softmax_logit_scale,
-                       torch.full_like(layer.linear_attn.bd_softmax_logit_scale, 10.0))
-    assert torch.equal(layer.linear_attn.bd_softmax_history_bias,
-                       torch.full_like(layer.linear_attn.bd_softmax_history_bias, 5.0))
-    assert torch.equal(layer.linear_attn.bd_softmax_history_c,
-                       torch.full_like(layer.linear_attn.bd_softmax_history_c, 1.0))
+    assert torch.equal(layer.self_attn.o_norm.weight, torch.ones_like(layer.self_attn.o_norm.weight))
+    assert torch.equal(layer.self_attn.log_decay, torch.zeros_like(layer.self_attn.log_decay))
+    assert torch.equal(layer.self_attn.decay_bias, torch.ones_like(layer.self_attn.decay_bias))
+    assert torch.equal(layer.self_attn.conv_right_weight,
+                       torch.zeros_like(layer.self_attn.conv_right_weight))
+    assert torch.equal(layer.self_attn.bd_softmax_logit_scale,
+                       torch.full_like(layer.self_attn.bd_softmax_logit_scale, 10.0))
+    assert torch.equal(layer.self_attn.bd_softmax_history_bias,
+                       torch.full_like(layer.self_attn.bd_softmax_history_bias, 5.0))
+    assert torch.equal(layer.self_attn.bd_softmax_history_c,
+                       torch.full_like(layer.self_attn.bd_softmax_history_c, 1.0))
 
     state = _load_tensors(FIXTURES / "eager.weights.safetensors")
-    translated = {CloverMoeQModel.checkpoint_key_for_load(k): v for k, v in state.items()}
-    model.load_state_dict(translated, strict=True)
-    assert not torch.equal(layer.linear_attn.conv1d.weight, initial_conv)
-    assert torch.equal(layer.linear_attn.norm.weight,
-                       torch.ones_like(layer.linear_attn.norm.weight))
+    del state["model.layers.0.linear_attn.norm.weight"]
+    decay_bias = state["model.layers.0.linear_attn.dt_bias"].fill_(0.375)
+    save_file(state, tmp_path / "model.safetensors")
+    shutil.copyfile(FIXTURES / "eager.json", tmp_path / "config.json")
+    loaded = CloverMoeQModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
+    attention = loaded.model.layers[0].self_attn
+    assert not torch.equal(attention.conv.weight, initial_conv)
+    assert torch.equal(attention.o_norm.weight, torch.ones_like(attention.o_norm.weight))
+    assert torch.equal(attention.decay_bias, decay_bias)
+
+
+def test_left_padding_keeps_eager_attention_gradients_finite():
+    model = _model("eager")
+    ids = torch.tensor([[0, 3, 4]])
+    mask = torch.tensor([[False, True, True]])
+    inputs = model.get_input_embeddings()(ids).detach().requires_grad_()
+    logits = model(inputs_embeds=inputs, attention_mask=mask, use_cache=False).logits
+    logits[:, 1:].sum().backward()
+    assert torch.isfinite(inputs.grad).all()
+
+
+def test_direct_generation_disables_gradients():
+    model = _model("eager")
+    grad_states = []
+    with model.lm_head.register_forward_hook(
+        lambda *_: grad_states.append(torch.is_grad_enabled())
+    ):
+        model.generate(torch.tensor([[1, 3, 4]]), max_new_tokens=1)
+    assert grad_states and not any(grad_states)
 
 
 def test_generation_rejects_invalid_and_unsupported_settings():
@@ -373,7 +414,7 @@ def test_generation_rejects_invalid_and_unsupported_settings():
         model.generate(ids.max(), unsupported=True)
 
 
-def test_chat_template_text_and_mask_mapping(monkeypatch):
+def test_chat_template_text_and_mask_mapping(tmp_path):
     chat = json.loads((FIXTURES / "chat.json").read_text())
     messages = chat["messages"]
     for case in chat["cases"]:
@@ -384,18 +425,21 @@ def test_chat_template_text_and_mask_mapping(monkeypatch):
         )
         assert text == case["text"]
 
-    # The pinned tokenizer asset bytes are not part of the public handoff. Verify the
-    # mask-literal boundary independently with a deterministic segment encoder.
-    class SegmentTokenizer(CloverTokenizer):
-        def __init__(self):
-            self._segments = {"<|im_start|>user\nHello é中 ": [248045, 846, 198, 9419, 3825, 95789, 220],
-                              "<|im_end|>\n<|im_start|>assistant\n<think>\n": [248046, 198, 248045, 74455, 198, 248068, 198]}
-        def _encode_plain(self, text, **kwargs):
-            return list(self._segments[text])
+    from tokenizers import AddedToken, Tokenizer
+    from tokenizers.models import BPE
 
-    tokenizer = SegmentTokenizer()
-    ids = tokenizer.encode(chat["cases"][0]["text"], add_special_tokens=False)
-    assert ids == chat["cases"][0]["input_ids"]
+    backend = Tokenizer(BPE({"a": 0, "b": 1, "<|mask|>": 2, "<|endoftext|>": 3}, []))
+    backend.add_special_tokens([AddedToken("<|mask|>", special=True, normalized=False)])
+    backend.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = CloverMoeQModel.loader.load_tokenizer(tmp_path)
+    text = "a<|mask|>b"
+    assert tokenizer(text, add_special_tokens=False).input_ids == [0, 2, 1]
+    assert tokenizer.encode(text, add_special_tokens=False) == [0, 2, 1]
+    assert tokenizer.encode(
+        text, add_special_tokens=False, truncation=True, max_length=2
+    ) == [0, 2]
+    encoded = tokenizer.encode(text, add_special_tokens=False, return_tensors="pt")
+    assert encoded.tolist() == [[0, 2, 1]]
 
 
 def test_full_release_inventory_digest_and_shape():
@@ -404,7 +448,7 @@ def test_full_release_inventory_digest_and_shape():
     with torch.device("meta"):
         model = CloverMoeModelLM(config)
     released = {
-        _released_key(name): list(value.shape)
+        _released_key(name, config.layer_types): list(value.shape)
         for name, value in model.state_dict().items()
     }
     assert len(released) == 813
@@ -482,6 +526,9 @@ def test_embedding_replacement_and_canonical_safetensors_roundtrip(tmp_path):
     model.set_input_embeddings(replacement)
     assert model.get_input_embeddings() is replacement
     assert model.model.token_embedding is replacement
+    assert replacement.node_name == old_embedding.node_name == "token_embedding"
+    assert replacement.node_path == old_embedding.node_path == ".text.token_embedding"
+    assert model.model.layers[0].self_attn.fused_qkv.node_path == ".text.layer.0.attention.fused_qkv"
     assert set(model.state_dict()) == keys_before
     calls = {"old": 0, "new": 0}
     old_handle = old_embedding.register_forward_hook(
@@ -504,7 +551,9 @@ def test_embedding_replacement_and_canonical_safetensors_roundtrip(tmp_path):
         saved_keys = set(handle.keys())
     assert "model.token_embedding.weight" in saved_keys
     assert "model.layers.1.self_attn.q.weight" in saved_keys
-    assert "model.layers.0.linear_attn.conv_right_weight" in saved_keys
+    assert "model.layers.0.self_attn.conv_right_weight" in saved_keys
+    assert "model.layers.0.self_attn.fused_qkv.weight" in saved_keys
+    assert not any(".linear_attn." in key for key in saved_keys)
     assert "model.layers.1.self_attn.q_proj.weight" not in saved_keys
     loaded = CloverMoeQModel.loader.from_pretrained(
         save_dir, attn_implementation="eager"
@@ -519,42 +568,53 @@ def test_embedding_replacement_and_canonical_safetensors_roundtrip(tmp_path):
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
 
 
-def test_sidecar_files_fill_missing_scalar_and_conv_parameters(tmp_path):
+def _write_released_layout(checkpoint):
     source = _load_tensors(FIXTURES / "eager.weights.safetensors")
-    conv_prefixes = ("conv_right_weight",)
-    scalar_prefixes = (
-        "bd_softmax_logit_scale",
-        "bd_softmax_history_bias",
-        "bd_softmax_history_c",
-    )
     main = {}
     conv = {}
     scalars = {}
     for key, value in source.items():
         leaf = key.rsplit(".", 1)[-1]
-        if leaf in conv_prefixes:
+        if leaf == "conv_right_weight":
             conv[key] = value
-        elif leaf in scalar_prefixes:
+        elif leaf.startswith("bd_softmax_"):
             scalars[key] = value
         else:
             main[key] = value
     assert conv and scalars
-    checkpoint = tmp_path / "checkpoint"
     checkpoint.mkdir()
-    save_file(main, checkpoint / "model.safetensors")
-    save_file(conv, checkpoint / "bd_gdn_conv_right_weight.safetensors")
-    save_file(scalars, checkpoint / "bd_gdn_softmax_scalars.safetensors")
-    config = json.loads((FIXTURES / "eager.json").read_text())
-    (checkpoint / "config.json").write_text(json.dumps(config))
+    shards = {
+        "model-00001-of-00001.safetensors": main,
+        "bd_gdn_conv_right_weight.safetensors": conv,
+        "bd_gdn_softmax_scalars.safetensors": scalars,
+    }
+    for filename, tensors in shards.items():
+        save_file(tensors, checkpoint / filename)
+    weight_map = {key: filename for filename, tensors in shards.items() for key in tensors}
+    (checkpoint / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    shutil.copyfile(FIXTURES / "eager.json", checkpoint / "config.json")
+    return source
 
+
+def test_indexed_sidecars_supply_preview_weights(tmp_path):
+    checkpoint = tmp_path / "checkpoint"
+    source = _write_released_layout(checkpoint)
     loaded = CloverMoeQModel.loader.from_pretrained(
         checkpoint, attn_implementation="eager"
     ).eval()
-    layer = loaded.model.layers[0].linear_attn
-    assert torch.equal(layer.conv_right_weight, source["model.layers.0.linear_attn.conv_right_weight"])
-    for name in scalar_prefixes:
-        key = f"model.layers.0.linear_attn.{name}"
-        assert torch.equal(getattr(layer, name), source[key]), name
+    for suffix in ("conv_right_weight", "bd_softmax_logit_scale",
+                   "bd_softmax_history_bias", "bd_softmax_history_c"):
+        torch.testing.assert_close(
+            loaded.get_parameter(f"model.layers.0.self_attn.{suffix}"),
+            source[f"model.layers.0.linear_attn.{suffix}"],
+            atol=0,
+            rtol=0,
+        )
+    ids, mask, block = _inputs()
+    with torch.inference_mode():
+        prefix = loaded.commit(input_ids=ids[:, :3], attention_mask=mask[:, :3])
+        preview = loaded.preview(input_ids=block, attention_mask=mask[:, 3:], cache=prefix.cache)
+    _assert_close(preview.logits, _expected("eager")["preview.logits"], 1e-5)
 
     (checkpoint / "bd_gdn_softmax_scalars.safetensors").unlink()
     with pytest.raises(OSError, match="bd_gdn_softmax_scalars.safetensors"):
@@ -735,14 +795,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     from gptqmodel.quantization.config import GPTQConfig
 
     source = tmp_path / "source"
-    source.mkdir()
-    shutil.copyfile(
-        FIXTURES / "eager.json", source / "config.json"
-    )
-    shutil.copyfile(
-        FIXTURES / "eager.weights.safetensors",
-        source / "model.safetensors",
-    )
+    released_weights = _write_released_layout(source)
     vocab = {f"t{index}": index for index in range(41)}
     vocab.update({"hello": 10, "world": 11})
     tokenizer = PreTrainedTokenizerFast(
@@ -770,6 +823,7 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
         dtype=torch.float16,
         attn_implementation="eager",
     )
+    assert wrapper.checkpoint_source is not None
     ids = torch.tensor([[0, 1, 3, 4, 5, 6, 7]])
     mask = torch.ones_like(ids, dtype=torch.bool)
     wrapper.quantize(
@@ -788,6 +842,11 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
         first = wrapper.model(
             input_ids=ids, attention_mask=mask, use_cache=False
         ).logits
+    for suffix in ("conv_right_weight", "bd_softmax_logit_scale",
+                   "bd_softmax_history_bias", "bd_softmax_history_c"):
+        actual = wrapper.model.get_parameter(f"model.layers.0.self_attn.{suffix}")
+        expected = released_weights[f"model.layers.0.linear_attn.{suffix}"].to(actual.dtype)
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
     destination = tmp_path / "packed"
     wrapper.save(str(destination))
     restored = GPTQModel.load(
@@ -805,18 +864,18 @@ def test_integrated_gptq_calibration_pack_save_reload_and_generate(tmp_path):
     torch.testing.assert_close(first, second, atol=0, rtol=0)
     assert first.shape == (1, 7, 41)
     assert torch.isfinite(first).all()
-    generated = restored.model.generate(
-        input_ids=torch.tensor([[1, 3, 4]]),
+    generated = restored.generate(
+        torch.tensor([[1, 3, 4]]),
         attention_mask=torch.ones(1, 3, dtype=torch.bool),
         max_new_tokens=4,
         eos_token_id=[],
         pad_token_id=0,
     )
     assert generated.shape == (1, 7)
-    assert torch.isfinite(
-        restored.model(
+    with torch.inference_mode():
+        logits = restored.model(
             input_ids=generated,
             attention_mask=torch.ones_like(generated, dtype=torch.bool),
             use_cache=False,
         ).logits
-    ).all()
+    assert torch.isfinite(logits).all()

@@ -7,8 +7,9 @@ from a behavioral specification (configuration fields, tensor names and shapes, 
 observable numerical behavior of the model), not from the original source code.
 
 The implementation is compatible with the Apache-2.0 Diffuspace
-Clover-35B-A3B-Preview checkpoint format: it reads the same config.json fields,
-state-dict keys, and sidecar files. Model weights are not part of this repository and
+Clover-35B-A3B-Preview checkpoint format at revision
+f306713b0bcb2da81af29cac460663fe0274273f, including config.json,
+model.safetensors.index.json, and the indexed right-tap and block-softmax shards. Model weights are not part of this repository and
 remain under the terms their publisher distributes them with.
 
 The released architecture acknowledges Clover modifications, Alibaba Cloud 2026
