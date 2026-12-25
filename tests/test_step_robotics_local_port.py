@@ -1115,3 +1115,16 @@ print("STEP_ROBOTICS_WITHOUT_TRANSFORMERS_OK")
     )
     assert result.returncode == 0, result.stderr
     assert "STEP_ROBOTICS_WITHOUT_TRANSFORMERS_OK" in result.stdout
+
+
+def test_nested_images_must_match_each_prompt():
+    processor = Step3VLProcessor(tokenizer=_synthetic_tokenizer())
+    image = _black_image(64, 64)
+    texts = ["hello", "<im_patch>"]
+    expected = processor(images=[image], text=texts, padding=True)
+    grouped = processor(images=[[], [image]], text=texts, padding=True)
+    assert grouped["input_ids"] == expected["input_ids"]
+    torch.testing.assert_close(grouped["pixel_values"], expected["pixel_values"])
+
+    with pytest.raises(ValueError, match="image group"):
+        processor(images=[[image], []], text=texts, padding=True)

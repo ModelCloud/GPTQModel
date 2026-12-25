@@ -317,7 +317,14 @@ class Step3VLProcessor(ProcessorMixin):
         else:
             raise ValueError("text must be a string or a list of strings")
 
-        flat_images = _flatten_images(images)
+        placeholder_counts = [sample.count(IM_PATCH_TOKEN) for sample in texts]
+        if isinstance(images, (list, tuple)) and any(isinstance(item, (list, tuple)) for item in images):
+            groups = [_flatten_images(item) for item in images]
+            if [len(group) for group in groups] != placeholder_counts:
+                raise ValueError("Each image group must match the placeholders in its corresponding prompt")
+            flat_images = [image for group in groups for image in group]
+        else:
+            flat_images = _flatten_images(images)
         if not flat_images:
             if any(IM_PATCH_TOKEN in sample for sample in texts):
                 raise ValueError(
@@ -339,7 +346,6 @@ class Step3VLProcessor(ProcessorMixin):
                 ]
             return BatchFeature(data, tensor_type=return_tensors)
 
-        placeholder_counts = [sample.count(IM_PATCH_TOKEN) for sample in texts]
         if sum(placeholder_counts) != len(flat_images):
             raise ValueError(
                 "Number of image placeholders does not match the number of images: "
