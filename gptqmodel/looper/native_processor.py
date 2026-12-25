@@ -16,7 +16,12 @@ from ..looper.loop_processor import (
 )
 from ..looper.named_module import NamedModule
 from ..models import BaseQModel
-from ..quantization.config import CalibrationConfig, QuantizeConfig, native_correction_requested
+from ..quantization.config import (
+    CalibrationConfig,
+    QuantizeConfig,
+    native_correction_config_for_module,
+    native_correction_requested,
+)
 from ..utils.attn_mask import align_single_head_capture
 from ..utils.logger import setup_logger
 from ..utils.torch import CPU, DEVICE_1
@@ -62,6 +67,7 @@ class NativeProcessor(LoopProcessor):
         )
 
         self.native_inp_caches = {}
+        self._native_devices = {}
         # GPTAQ and FOEM (alpha > 0) consume one native entry per *sample*:
         # GPTQProcessor preserves the batch keep-mask and calls `add_batch`
         # once per sample, while this processor captures one entry per
@@ -171,6 +177,7 @@ class NativeProcessor(LoopProcessor):
             tuple(inp.stride()),
             inp.dtype,
             inp.device,
+            target_device,
         )
         shared = cache.get(key)
         if shared is None:
@@ -199,7 +206,7 @@ class NativeProcessor(LoopProcessor):
         raise NotImplementedError("NativeProcessor's calibration_dataset cannot be modified")
 
     def preprocess(self, module: NamedModule):
-        """Allocates the per-module cache used by the forward hook.
+        """Allocates a cache only for modules whose correction task reads it.
 
         Routed experts are marked by the module plan before this runs. Their
         native inputs cannot be paired with the quantized-path inputs (the
@@ -211,9 +218,17 @@ class NativeProcessor(LoopProcessor):
         self.native_inp_caches[module.name] = (
             None if module.state.get("is_routed_expert", False) else []
         )
+        consumer, device = native_correction_config_for_module(self.qcfg, module.full_name)
+        if consumer is None:
+            self.native_inp_caches[module.name] = None
+        # Module short names repeat across layers; discard an earlier rule's device.
+        if device is None:
+            self._native_devices.pop(module.name, None)
+        else:
+            self._native_devices[module.name] = device
 
     def is_skipped(self, module: NamedModule) -> bool:
-        """Reports that native input capture currently runs for every eligible module."""
+        """Keep dense replay enabled even when this module does not store inputs."""
 
         # TODO: Add skipping certain modules
         return False
@@ -225,7 +240,7 @@ class NativeProcessor(LoopProcessor):
             """Copies the module input to the configured GPTAQ staging device."""
 
             if self.native_inp_caches.get(name) is None:
-                # Routed expert: native and quantized routing differ.
+                # No native-input consumer, or routed expert with different token routing.
                 return
 
             # gptq is mutable.
@@ -237,6 +252,7 @@ class NativeProcessor(LoopProcessor):
                 gptaq_device = self.qcfg.foem.device
             else:
                 gptaq_device = "auto"
+            gptaq_device = self._native_devices.get(name, gptaq_device)
             if gptaq_device == "auto":
                 target_device = DEVICE_1
             elif gptaq_device == "cpu":
@@ -303,6 +319,7 @@ class NativeProcessor(LoopProcessor):
         # Capture may never have run (a plan without a native step, a failure
         # before the first layer), so do not require the cache to exist.
         self.native_inp_caches = {}
+        self._native_devices = {}
         super().finalize(model=model, **kwargs)
 
     calibration_dataset_owner = "NativeProcessor"

@@ -582,6 +582,9 @@ flowchart TD
     style X fill:#f8d7da,stroke:#c82333
 ```
 
+Which projections store native inputs at all is described in
+[Selecting native input caches](native-calibration-batch-split.md#selecting-native-input-caches).
+
 ### Before / after
 
 The pre-fix flow, with `file:line` evidence from the `main` branch at the time
