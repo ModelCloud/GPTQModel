@@ -519,6 +519,7 @@ each decoder layer receives its own state dictionaries during recomputation.
 | Indexer scores | Materialize correlations for all queries at once | Tile queries while keeping stable selection order |
 | Attention values | Gather one value vector for every query, selected key and head | Pass the original key and value tensors and a selection mask to attention |
 | Layer replay | Mutate the KV and selection dictionaries passed to the layer | Copy the dictionaries before publishing layer output |
+| Cache crop | Keep the count from the discarded suffix | Crop cumulative counts alongside KV state so replay starts at the retained count |
 | Dense experts | Poll every expert for active tokens | Group the selected routes in expert order and run the occupied experts |
 
 ```mermaid

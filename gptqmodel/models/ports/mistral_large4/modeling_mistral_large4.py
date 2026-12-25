@@ -249,7 +249,7 @@ class MistralLarge4AttentionContext:
     segments: torch.Tensor
     history_length: int
     positions: torch.Tensor
-    last_count: torch.Tensor | None
+    cumulative_counts: torch.Tensor | None
     output_attentions: bool
 
 
@@ -294,8 +294,8 @@ def _prepare_context(
             history_valid = cache._valid.to(device)
             history_segments = cache._segments.to(device)
             history_positions = cache._positions.to(device)
-            history_last_count = (
-                cache._last_count.to(device) if cache._last_count is not None else None
+            history_cumulative_counts = (
+                cache._cumulative_counts.to(device) if cache._cumulative_counts is not None else None
             )
         else:
             history_valid = torch.ones(
@@ -305,12 +305,12 @@ def _prepare_context(
                 history_length, dtype=torch.long, device=device
             ).unsqueeze(0).expand(batch, -1)
             history_segments = _segments_from_positions(history_positions)
-            history_last_count = None
+            history_cumulative_counts = None
     else:
         history_valid = None
         history_segments = None
         history_positions = None
-        history_last_count = None
+        history_cumulative_counts = None
 
     if position_ids is None:
         positions = torch.arange(
@@ -363,7 +363,7 @@ def _prepare_context(
         else positions
     )
 
-    last_count = None
+    cumulative_counts = None
 
     if cu_seq_lens_q is not None:
         if has_history:
@@ -424,7 +424,7 @@ def _prepare_context(
                 valid = increments > 0
                 if length > 1:
                     boundary[:, 1:] |= increments[:, 1:] > 1
-                last_count = counts[:, -1]
+                cumulative_counts = counts
             else:
                 valid = (
                     full_mask.bool()
@@ -439,7 +439,7 @@ def _prepare_context(
             segments=segments,
             history_length=0,
             positions=positions,
-            last_count=last_count,
+            cumulative_counts=cumulative_counts,
             output_attentions=output_attentions,
         )
 
@@ -464,58 +464,32 @@ def _prepare_context(
                     full_positions[:, 1:] - full_positions[:, :-1]
                 ) != 1
             segments = torch.cumsum(boundary.long(), dim=1) - 1
-            last_count = counts[:, -1]
+            cumulative_counts = counts
         else:
             counts_new = mask.long()
-            if not has_history:
-                increments = torch.diff(
-                    torch.cat(
-                        (
-                            torch.zeros(
-                                (batch, 1), dtype=torch.long, device=device
-                            ),
-                            counts_new,
-                        ),
-                        dim=1,
-                    ),
-                    dim=1,
-                )
-                valid = increments > 0
-                boundary = increments > 1
-                boundary[:, 0] = True
-                if length > 1:
-                    boundary[:, 1:] |= (
-                        positions[:, 1:] - positions[:, :-1]
-                    ) != 1
-                segments = torch.cumsum(boundary.long(), dim=1) - 1
-                last_count = counts_new[:, -1]
-            else:
-                if history_last_count is not None:
-                    previous_count = history_last_count.unsqueeze(1)
-                else:
-                    previous_count = torch.zeros(
-                        (batch, 1), dtype=torch.long, device=device
-                    )
-                increments = torch.diff(
-                    torch.cat((previous_count, counts_new), dim=1), dim=1
-                )
-                new_valid = increments > 0
-                boundary = increments > 1
-                if length > 0:
-                    boundary[:, 0] |= (
-                        positions[:, 0] - history_positions[:, -1]
-                    ) != 1
-                if length > 1:
-                    boundary[:, 1:] |= (
-                        positions[:, 1:] - positions[:, :-1]
-                    ) != 1
-                new_segments = (
-                    history_segments[:, -1:]
-                    + torch.cumsum(boundary.long(), dim=1)
-                )
-                valid = torch.cat((history_valid, new_valid), dim=1)
-                segments = torch.cat((history_segments, new_segments), dim=1)
-                last_count = counts_new[:, -1]
+            if history_cumulative_counts is None:
+                history_cumulative_counts = history_valid.long().cumsum(dim=1)
+            previous_count = history_cumulative_counts[:, -1:]
+            increments = torch.diff(
+                torch.cat((previous_count, counts_new), dim=1), dim=1
+            )
+            new_valid = increments > 0
+            boundary = increments > 1
+            if length > 0:
+                boundary[:, 0] |= (
+                    positions[:, 0] - history_positions[:, -1]
+                ) != 1
+            if length > 1:
+                boundary[:, 1:] |= (
+                    positions[:, 1:] - positions[:, :-1]
+                ) != 1
+            new_segments = (
+                history_segments[:, -1:]
+                + torch.cumsum(boundary.long(), dim=1)
+            )
+            valid = torch.cat((history_valid, new_valid), dim=1)
+            segments = torch.cat((history_segments, new_segments), dim=1)
+            cumulative_counts = torch.cat((history_cumulative_counts, counts_new), dim=1)
     else:
         if full_mask is not None:
             full_valid = full_mask.bool()
@@ -557,7 +531,7 @@ def _prepare_context(
         segments=segments,
         history_length=history_length,
         positions=full_positions,
-        last_count=last_count,
+        cumulative_counts=cumulative_counts,
         output_attentions=output_attentions,
     )
 
@@ -596,37 +570,15 @@ def _query_validity(
         return new.bool()
     if mask.numel() == 0 or float(mask.max().item()) <= 1.0:
         return new != 0
-    counts_new = new.long()
     if full is not None:
-        counts = full.long()
-        increments = torch.diff(
-            torch.cat(
-                (
-                    counts.new_zeros((batch, 1)),
-                    counts,
-                ),
-                dim=1,
-            ),
-            dim=1,
-        )
-        return increments[:, -length:] > 0
-    if history_length > 0 and cache is not None and cache._last_count is not None:
-        previous_count = cache._last_count.to(device).unsqueeze(1)
-        increments = torch.diff(
-            torch.cat((previous_count, counts_new), dim=1), dim=1
-        )
-        return increments > 0
-    increments = torch.diff(
-        torch.cat(
-            (
-                counts_new.new_zeros((batch, 1)),
-                counts_new,
-            ),
-            dim=1,
-        ),
-        dim=1,
-    )
-    return increments > 0
+        return torch.diff(full.long(), dim=1, prepend=full.new_zeros((batch, 1)))[:, -length:] > 0
+    if cache._cumulative_counts is not None:
+        previous = cache._cumulative_counts[:, -1:].to(device)
+    elif cache._valid is None:
+        previous = new.new_full((batch, 1), history_length, dtype=torch.long)
+    else:
+        previous = cache._valid.sum(dim=1, keepdim=True).to(device)
+    return torch.diff(new.long(), dim=1, prepend=previous) > 0
 
 
 def _slice_query_valid(query_valid: torch.Tensor, logits_to_keep) -> torch.Tensor:
@@ -864,7 +816,7 @@ class MistralLarge4Cache(Cache):
         self._valid: torch.Tensor | None = None
         self._segments: torch.Tensor | None = None
         self._positions: torch.Tensor | None = None
-        self._last_count: torch.Tensor | None = None
+        self._cumulative_counts: torch.Tensor | None = None
 
     def get_seq_length(self, layer_idx: int = 0) -> int:
         for layer in self.layers:
@@ -886,7 +838,7 @@ class MistralLarge4Cache(Cache):
         self._valid = None
         self._segments = None
         self._positions = None
-        self._last_count = None
+        self._cumulative_counts = None
 
     def crop(self, tokens_to_remove: int) -> None:
         for layer in self.layers:
@@ -906,13 +858,13 @@ class MistralLarge4Cache(Cache):
             self._valid = None
             self._segments = None
             self._positions = None
-            self._last_count = None
+            self._cumulative_counts = None
         else:
             self._valid = self._valid[:, :keep]
             self._segments = self._segments[:, :keep]
             self._positions = self._positions[:, :keep]
-            if self._last_count is not None:
-                self._last_count = self._last_count.clone()
+            if self._cumulative_counts is not None:
+                self._cumulative_counts = self._cumulative_counts[:, :keep]
 
     def reorder_cache(self, beam_idx: torch.Tensor) -> None:
         for layer in self.layers:
@@ -925,9 +877,9 @@ class MistralLarge4Cache(Cache):
             self._positions = self._positions.index_select(
                 0, beam_idx.to(self._positions.device)
             )
-            if self._last_count is not None:
-                self._last_count = self._last_count.index_select(
-                    0, beam_idx.to(self._last_count.device)
+            if self._cumulative_counts is not None:
+                self._cumulative_counts = self._cumulative_counts.index_select(
+                    0, beam_idx.to(self._cumulative_counts.device)
                 )
 
     def batch_repeat_interleave(self, repeats: int) -> None:
@@ -937,8 +889,8 @@ class MistralLarge4Cache(Cache):
             self._valid = self._valid.repeat_interleave(repeats, dim=0)
             self._segments = self._segments.repeat_interleave(repeats, dim=0)
             self._positions = self._positions.repeat_interleave(repeats, dim=0)
-            if self._last_count is not None:
-                self._last_count = self._last_count.repeat_interleave(
+            if self._cumulative_counts is not None:
+                self._cumulative_counts = self._cumulative_counts.repeat_interleave(
                     repeats, dim=0
                 )
 
@@ -949,8 +901,8 @@ class MistralLarge4Cache(Cache):
             self._valid = self._valid.index_select(0, indices)
             self._segments = self._segments.index_select(0, indices)
             self._positions = self._positions.index_select(0, indices)
-            if self._last_count is not None:
-                self._last_count = self._last_count.index_select(0, indices)
+            if self._cumulative_counts is not None:
+                self._cumulative_counts = self._cumulative_counts.index_select(0, indices)
 
 
 class MistralLarge4Attention(nn.Module):
@@ -1238,7 +1190,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
             segments=segments,
             history_length=history_length,
             positions=position_ids,
-            last_count=None,
+            cumulative_counts=None,
             output_attentions=bool(output_attentions),
         )
         # Checkpoint recomputation must see the state supplied to this layer,
@@ -1483,9 +1435,9 @@ class MistralLarge4TextModel(MistralLarge4PreTrainedModel):
             active_cache._valid = context.valid.detach()
             active_cache._segments = context.segments.detach()
             active_cache._positions = context.positions.detach()
-            active_cache._last_count = (
-                context.last_count.detach()
-                if context.last_count is not None
+            active_cache._cumulative_counts = (
+                context.cumulative_counts.detach().clone()
+                if context.cumulative_counts is not None
                 else None
             )
         return MoeModelOutputWithPast(

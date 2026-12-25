@@ -1043,3 +1043,26 @@ def test_conversation_calibration(tmp_path):
         ).logits
     assert torch.isfinite(logits).all()
     assert logits.shape == (1, 6, 48)
+
+
+@pytest.mark.skipif(not HAS_FIXTURE, reason="frozen cleanroom fixture is not present")
+@pytest.mark.parametrize(
+    "device",
+    ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires a CUDA or ROCm accelerator"
+    ))],
+)
+@torch.no_grad()
+def test_cumulative_mask_after_cache_crop(device):
+    model = _fixture_model().to(device)
+    prompt = _load("inputs.safetensors")["text"].to(device)
+    counts = torch.tensor([[1, 2, 5, 6, 6, 7, 8]], device=device)
+    reference = model(input_ids=prompt, attention_mask=counts, use_cache=False)
+    # A one-token prefix is indistinguishable from a binary padding mask.
+    cache = model(input_ids=prompt[:, :1], attention_mask=counts[:, :1], use_cache=True).cache
+    chunk = model(input_ids=prompt[:, 1:], attention_mask=counts[:, 1:], cache=cache, use_cache=True)
+    _assert_close(chunk.logits, reference.logits[:, 1:], "decode after a single token")
+    # Keep the count jump at the segment boundary, then replay across padding.
+    cache.crop(-4)
+    replay = model(input_ids=prompt[:, 3:], attention_mask=counts[:, 3:], cache=cache, use_cache=True)
+    _assert_close(replay.logits, reference.logits[:, 3:], "decode after cache crop")
