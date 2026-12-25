@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from functools import wraps
+
 import torch
 from torch import nn
 
@@ -112,6 +114,7 @@ class IQuestLoopCoderAttention(nn.Module):
         replay_global_key_value=None,
         replay_local_key_value=None,
         attention_mask_explicit=False,
+        output_attentions=False,
     ):
         query = split_heads(self.q(hidden_states), self.head_dim).transpose(1, 2)
         key = split_heads(self.k(hidden_states), self.head_dim).transpose(1, 2)
@@ -184,7 +187,7 @@ class IQuestLoopCoderAttention(nn.Module):
                 query_length=query_length,
                 local_length=local_key.shape[-2],
                 window=self.config.loop_window_size,
-                dtype=query.dtype,
+                query_dtype=query.dtype,
                 device=query.device,
             )
             gate = self.query_gate(query)
@@ -203,9 +206,10 @@ class IQuestLoopCoderAttention(nn.Module):
                 training=self.training,
                 explicit_additive=attention_mask_explicit,
                 local_sdpa_mask=local_sdpa_mask,
+                output_attentions=output_attentions,
             )
         context = context.transpose(1, 2).reshape(hidden_states.shape[0], hidden_states.shape[1], -1)
-        return self.out(context), weights
+        return self.out(context), weights if output_attentions else None
 
 
 class _MLP(nn.Module):
@@ -250,6 +254,7 @@ class IQuestLoopCoderDecoderLayer(GradientCheckpointingLayer):
         replay_global_key_value=None,
         replay_local_key_value=None,
         attention_mask_explicit=False,
+        output_attentions=False,
         use_cache=None,
         **kwargs,
     ):
@@ -265,6 +270,7 @@ class IQuestLoopCoderDecoderLayer(GradientCheckpointingLayer):
             replay_global_key_value=replay_global_key_value,
             replay_local_key_value=replay_local_key_value,
             attention_mask_explicit=attention_mask_explicit,
+            output_attentions=output_attentions,
         )
         hidden_states = residual + attended
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
@@ -375,9 +381,12 @@ class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
         cache=None,
         inputs_embeds=None,
         use_cache=None,
+        output_attentions=None,
         **kwargs,
     ):
         del kwargs
+        if output_attentions is None:
+            output_attentions = self.config.output_attentions
         shape = _validate_inputs(input_ids, inputs_embeds, self.config)
         batch, length = shape
         supplied_cache = cache
@@ -436,10 +445,11 @@ class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
                             pass_index=pass_index,
                             query_offset=0,
                             attention_mask_explicit=attention_mask_explicit,
+                            output_attentions=output_attentions,
                         )
                 return loop_hidden
 
-            hidden = self._gradient_checkpointing_func(run_loop, hidden)
+            hidden = self.norm(self._gradient_checkpointing_func(run_loop, hidden))
         else:
             snapshot = cache.snapshot() if cache is not None else None
             try:
@@ -453,12 +463,13 @@ class IQuestLoopCoderModel(IQuestLoopCoderPreTrainedModel):
                             pass_index=pass_index,
                             query_offset=past,
                             attention_mask_explicit=attention_mask_explicit,
+                            output_attentions=output_attentions,
                         )
+                hidden = self.norm(hidden)
             except BaseException:
                 if cache is not None and snapshot is not None:
                     cache.restore(snapshot)
                 raise
-        hidden = self.norm(hidden)
         return BaseModelOutputWithPast(last_hidden_state=hidden, cache=return_cache)
 
 
@@ -514,6 +525,7 @@ class IQuestLoopCoderForCausalLM(IQuestLoopCoderPreTrainedModel, GenerationMixin
                 cache=cache,
                 inputs_embeds=inputs_embeds,
                 use_cache=use_cache,
+                return_dict=True,
                 **kwargs,
             )
             hidden = features.last_hidden_state
@@ -587,13 +599,15 @@ class IQuestLoopCoderForCausalLM(IQuestLoopCoderPreTrainedModel, GenerationMixin
             )
         model_kwargs["cache"] = cache
 
+    @wraps(GenerationMixin._assisted_decoding)
     def _assisted_decoding(self, *args, **kwargs):
         cache = kwargs.get("cache")
+        if not isinstance(cache, IQuestLoopCoderCache) or cache.is_recording_past():
+            return super()._assisted_decoding(*args, **kwargs)
         try:
             return super()._assisted_decoding(*args, **kwargs)
         finally:
-            if isinstance(cache, IQuestLoopCoderCache) and cache.is_recording_past():
-                cache.stop_recording()
+            cache.stop_recording()
 
 
 IQuestLoopForCausalLM = IQuestLoopCoderForCausalLM

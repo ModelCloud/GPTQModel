@@ -35,6 +35,12 @@ from gptqmodel_torch.iquestloopcoder_calibration import IQUEST_LOOP_CALIBRATION
 FIXTURES = Path(__file__).parent / "fixtures" / "cleanroom" / "iquestloopcoder"
 CASES = ("single", "dual", "triple")
 BACKENDS = ("eager", "sdpa")
+TEST_DEVICES = (
+    "cpu",
+    pytest.param("cuda:0", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires a CUDA or ROCm accelerator"
+    )),
+)
 
 
 def _write_tokenizer(path: Path):
@@ -257,6 +263,35 @@ def test_dual_retry_recording_and_crop():
     assert not cache.is_recording_past()
 
 
+@pytest.mark.parametrize("standalone", [False, True])
+def test_local_history_owns_only_the_retained_window(standalone):
+    if standalone:
+        model, inputs = _standalone("dual")
+    else:
+        model, _, inputs, _, _ = _integrated("dual")
+    ids = inputs["ids"][:1]
+
+    def assert_retained_storage(cache):
+        for layer_idx in range(2):
+            for tensor in cache.local_key_value(layer_idx, 1):
+                assert tensor.shape[-2] == 3
+                assert tensor.untyped_storage().nbytes() == tensor.numel() * tensor.element_size()
+
+    with torch.inference_mode():
+        cache = model(ids[:, :5], use_cache=True).cache
+        assert_retained_storage(cache)
+        cache.activate_past_recording()
+        model(ids[:, 5:7], cache=cache, use_cache=True)
+        cache.crop(-2)
+        assert_retained_storage(cache)
+        model(ids[:, 5:7], cache=cache, use_cache=True)
+        cache.stop_recording()
+        assert_retained_storage(cache)
+        actual = model(ids[:, 7:8], cache=cache, use_cache=True).logits
+        expected = model(ids, use_cache=False).logits[:, -1:]
+    torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-6)
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_standalone_replays_frozen_case(case):
     model, inputs = _standalone(case)
@@ -376,9 +411,11 @@ def test_cache_operations_and_rejections():
     model, _, inputs, _, _ = _integrated("dual", "eager")
     ids = inputs["ids"]
     cache = IQuestLoopCoderCache(config)
+    assert not cache.is_initialized
     with torch.inference_mode():
         model(input_ids=ids[:, :5], cache=cache, use_cache=True, attention_mask=torch.ones(2, 5, dtype=torch.long))
         model(input_ids=ids[:, 5:7], cache=cache, use_cache=False, attention_mask=torch.ones(2, 7, dtype=torch.long))
+    assert cache.is_initialized
     assert cache.get_seq_length() == 7
     assert cache.local_seq_length(0, 1) == 3
     with pytest.raises(RuntimeError):
@@ -386,6 +423,7 @@ def test_cache_operations_and_rejections():
     assert cache.get_seq_length() == 7
     cache.reset()
     assert cache.get_seq_length() == 0
+    assert not cache.is_initialized
 
     with pytest.raises((TypeError, ValueError)):
         model(input_ids=ids, cache=torch.nn.Identity(), use_cache=True)
@@ -574,7 +612,7 @@ def test_cache_reorder_repeat_select_crop_and_w1_visibility():
     assert cache.snapshot()[2][0].shape == before_invalid[2][0].shape
     cache.batch_repeat_interleave(2)
     assert cache.global_key_value(0)[0].shape[0] == 4
-    cache.batch_select_indices(torch.tensor([3, 0], dtype=torch.int64))
+    cache.batch_select_indices(torch.tensor([3, 0], dtype=torch.int16))
     assert cache.global_key_value(0)[0].shape[0] == 2
 
     with pytest.raises(ValueError):
@@ -635,9 +673,13 @@ def test_gradient_checkpointing_contract():
         model(input_ids=ids, cache=supplied, use_cache=True)
 
 
-def test_assisted_generation_restores_recording():
+@pytest.mark.parametrize("recording", [False, True])
+def test_assisted_generation_restores_recording(recording):
     model, _, inputs, _, _ = _integrated("dual", "eager")
     prompt = inputs["ids"][0:1, :5]
+    cache = IQuestLoopCoderCache(model.config)
+    if recording:
+        cache.activate_past_recording()
     with torch.inference_mode():
         greedy = model.generate(
             input_ids=prompt, max_new_tokens=4, use_cache=True, eos_token_id=-1, pad_token_id=0
@@ -650,9 +692,40 @@ def test_assisted_generation_restores_recording():
             pad_token_id=0,
             assistant_model=model,
             return_dict_in_generate=True,
+            cache=cache,
         )
     assert torch.equal(assisted.sequences, greedy)
-    assert not assisted.cache.is_recording_past()
+    assert assisted.cache is cache
+    assert cache.is_recording_past() is recording
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_forward_failure_after_decoder_restores_cache(standalone, monkeypatch):
+    if standalone:
+        model, inputs = _standalone("dual")
+        final_module = model.lm_head
+    else:
+        language_model, _, inputs, _, _ = _integrated("dual")
+        model = language_model.model
+        final_module = model.norm
+    ids = inputs["ids"][:1]
+
+    def fail(_hidden):
+        raise RuntimeError("injected failure after decoder layers")
+
+    with torch.inference_mode():
+        cache = model(ids[:, :5], use_cache=True).cache
+        old_global = cache.global_key_value(0)[0]
+        old_local = cache.local_key_value(0, 1)[0]
+        with monkeypatch.context() as patch:
+            patch.setattr(final_module, "forward", fail)
+            with pytest.raises(RuntimeError, match="injected failure"):
+                model(ids[:, 5:7], cache=cache, use_cache=True)
+        assert cache.get_seq_length() == 5
+        torch.testing.assert_close(cache.global_key_value(0)[0], old_global)
+        torch.testing.assert_close(cache.local_key_value(0, 1)[0], old_local)
+        model(ids[:, 5:7], cache=cache, use_cache=True)
+        assert cache.get_seq_length() == 7
 
 
 def test_standalone_validation_embeddings_and_dispatch():
@@ -763,29 +836,41 @@ def test_calibration_traversal_order_and_replay_context():
     assert seen["local_pair"] is not None
 
 
-def test_tiny_gptq_quantize_save_reload_generate(tmp_path):
+@pytest.mark.parametrize("method", ["gptq", "awq"])
+@pytest.mark.parametrize("device", TEST_DEVICES)
+def test_tiny_quantize_save_reload_generate(tmp_path, method, device):
     from gptqmodel import BACKEND
-    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-    from gptqmodel.quantization.config import CalibrationConfig, QuantizeConfig
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel.quantization.config import AWQConfig, CalibrationConfig, QuantizeConfig
 
-    raw, released, canonical, inputs = _fixture("dual")
+    raw, _, canonical, inputs = _fixture("dual")
     source = tmp_path / "source"
     source.mkdir()
     (source / "config.json").write_text(json.dumps(raw))
     save_file(canonical, source / "model.safetensors", metadata={"format": "pt"})
     _write_tokenizer(source)
 
-    qcfg = QuantizeConfig(
-        bits=4, group_size=16, device="cpu", desc_act=False, offload_to_disk=False
-    )
+    options = {"bits": 4, "group_size": 16, "device": device, "offload_to_disk": False}
+    if method == "awq":
+        qcfg = AWQConfig(**options, sym=False, fallback=None)
+        packed_type = AwqTorchLinear
+    else:
+        qcfg = QuantizeConfig(**options, desc_act=False)
+        packed_type = TorchLinear
     wrapper = GPTQModel.load(
         str(source),
         quantize_config=qcfg,
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
+        dtype=torch.float16,
         trust_remote_code=False,
     )
     ids = inputs["ids"]
+    prompt = ids[:1, :4].to(device)
+    wrapper.model.to(device)
+    with torch.inference_mode():
+        dense_logits = wrapper.model(prompt, use_cache=False).logits
+    assert torch.isfinite(dense_logits).all()
     samples = [
         {"input_ids": ids[row : row + 1], "attention_mask": torch.ones(1, 8, dtype=torch.long)}
         for row in range(2)
@@ -797,10 +882,14 @@ def test_tiny_gptq_quantize_save_reload_generate(tmp_path):
     packed = [
         name
         for name, module in wrapper.model.named_modules()
-        if isinstance(module, BaseQuantLinear)
+        if isinstance(module, packed_type)
     ]
     assert len(packed) == 14
     assert all(".self_attn." in name or ".mlp." in name for name in packed)
+    for layer in wrapper.model.model.layers:
+        assert isinstance(layer.self_attn.query_gate.weight, torch.nn.Parameter)
+        assert isinstance(layer.input_layernorm.weight, torch.nn.Parameter)
+        assert isinstance(layer.post_attention_layernorm.weight, torch.nn.Parameter)
 
     destination = tmp_path / "quantized"
     wrapper.save_quantized(str(destination))
@@ -808,12 +897,12 @@ def test_tiny_gptq_quantize_save_reload_generate(tmp_path):
         if (source / name).exists():
             (destination / name).write_bytes((source / name).read_bytes())
     reloaded = GPTQModel.load(
-        str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16
+        str(destination), backend=BACKEND.TORCH, device=device, dtype=torch.float16
     )
     with torch.inference_mode(), torch.no_grad():
-        logits = reloaded.model(input_ids=ids[:1, :4]).logits
+        logits = reloaded.model(input_ids=prompt).logits
         generated = reloaded.model.generate(
-            input_ids=ids[:1, :4],
+            input_ids=prompt,
             max_new_tokens=2,
             eos_token_id=-1,
             pad_token_id=0,
@@ -826,13 +915,14 @@ def test_tiny_gptq_quantize_save_reload_generate(tmp_path):
 
 
 def test_standalone_gptq_calibration_pack_and_load(tmp_path):
+    from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import quantize_checkpoint
 
-    raw, _, canonical, inputs = _fixture("dual")
+    raw, released, _, inputs = _fixture("dual")
     source = tmp_path / "source"
     source.mkdir()
     (source / "config.json").write_text(json.dumps(raw))
-    save_file(canonical, source / "model.safetensors", metadata={"format": "pt"})
+    save_file(released, source / "model.safetensors", metadata={"format": "pt"})
     destination = tmp_path / "packed"
     quantize_checkpoint(
         source,
@@ -852,15 +942,66 @@ def test_standalone_gptq_calibration_pack_and_load(tmp_path):
             "mlp.gate", "mlp.up", "mlp.down",
         ):
             assert f"model.layers.{layer}.{path}.qweight" in packed_weights
-        assert f"model.layers.{layer}.self_attn.query_gate.weight" in packed_weights
+        for leaf in ("weight", "bias"):
+            torch.testing.assert_close(
+                packed_weights[f"model.layers.{layer}.self_attn.query_gate.{leaf}"],
+                released[f"model.gate_projections.{layer}.{leaf}"],
+                atol=0,
+                rtol=0,
+            )
         assert f"model.layers.{layer}.input_layernorm.weight" in packed_weights
-    model = StandaloneIQuestLoopCoder(packed_config).eval()
-    model.load_state_dict(packed_weights, strict=True)
+    model = load_checkpoint(destination, dtype=torch.float32)
     with torch.inference_mode():
         logits = model(inputs["ids"][:1, :4]).logits
     assert logits.shape == (1, 4, 32)
     assert logits.dtype == torch.float32
     assert torch.isfinite(logits).all()
+
+
+def test_standalone_config_geometry_defaults():
+    raw, _, _, inputs = _fixture("dual")
+    for key in ("loop_num", "loop_window_size", "num_key_value_heads", "head_dim"):
+        del raw[key]
+    model = StandaloneIQuestLoopCoder(raw)
+    assert model.text_backbone.layers[0].self_attn.q.node_path == ".text.layer.0.attention.q"
+    with torch.inference_mode():
+        result = model(inputs["ids"][:1], use_cache=True)
+    assert result.cache.get_seq_length() == inputs["ids"].shape[1]
+    assert result.cache.global_key_value(0)[0].shape[1] == raw["num_attention_heads"]
+    assert result.cache.local_seq_length(0, 1) == inputs["ids"].shape[1]
+
+
+def test_causal_lm_tuple_config_keeps_decoder_output_accessible():
+    model, config, inputs, _, _ = _integrated("dual")
+    ids = inputs["ids"]
+    with torch.inference_mode():
+        expected = model(ids, use_cache=False, return_dict=True).logits
+        config.return_dict = False
+        (logits,) = model(ids, use_cache=False)
+    torch.testing.assert_close(logits, expected)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("standalone", [False, True])
+@pytest.mark.parametrize("device", TEST_DEVICES)
+def test_fp16_attention_preserves_finite_fp32_mask_bias(backend, standalone, device):
+    if standalone:
+        raw, _, weights, inputs = _fixture("dual")
+        model = StandaloneIQuestLoopCoder({**raw, "_attn_implementation": backend})
+        model.load_state_dict(weights, strict=True)
+    else:
+        model, _, inputs, _, _ = _integrated("dual", backend)
+    model.eval().to(device=device, dtype=torch.float16)
+    ids = inputs["ids"][:1].to(device)
+    length = ids.shape[-1]
+    visible = torch.ones(length, length, dtype=torch.bool).tril()
+    mask = torch.arange(length, dtype=torch.float32).expand(length, length)
+    mask = mask.masked_fill(~visible, -torch.inf)[None, None].to(device)
+    with torch.inference_mode():
+        expected = model(ids, attention_mask=mask, use_cache=False).logits
+        for shift in (-100_000, 100_000):
+            actual = model(ids, attention_mask=mask + shift, use_cache=False).logits
+            torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
 
 
 def test_standalone_runs_without_transformers():

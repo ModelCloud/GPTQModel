@@ -29,6 +29,11 @@ class IQuestLoopCoderCache(LoopCache, Cache):
             loop_geometry_from_config(config),
             expose_empty_local=expose_empty_local,
         )
+        Cache.__init__(self, layers=list(self.layers))
+
+    @property
+    def is_initialized(self):
+        return all(layer.is_initialized for layer in self.layers)
 
     def validate_config(self, config):
         self.validate_geometry(loop_geometry_from_config(config))

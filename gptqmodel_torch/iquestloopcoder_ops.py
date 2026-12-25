@@ -179,25 +179,28 @@ class IQuestLoopState:
         layer_idx = self._layer(layer_idx)
         pass_index = self._pass(pass_index)
         self._validate_kv(key, value, "local")
+        retained = self.window - 1
+        if retained == 0:
+            return key, value
         old_key = self.local_keys[layer_idx][pass_index]
         old_value = self.local_values[layer_idx][pass_index]
         self._validate_append(old_key, old_value, key, value, "local")
         full_key = key if old_key is None else torch.cat((old_key, key), dim=-2)
         full_value = value if old_value is None else torch.cat((old_value, value), dim=-2)
-        retained = max(self.window - 1, 0)
         current = key.shape[-2]
-        if self.layer_states[layer_idx].record_past and retained:
-            self.local_keys[layer_idx][pass_index] = full_key
-            self.local_values[layer_idx][pass_index] = full_value
+        stored_key, stored_value = full_key, full_value
+        if self.layer_states[layer_idx].record_past:
             visible = full_key[..., -(retained + current) :, :]
             visible_value = full_value[..., -(retained + current) :, :]
         else:
-            stored_key = full_key[..., -retained:, :] if retained else full_key[..., :0, :]
-            stored_value = full_value[..., -retained:, :] if retained else full_value[..., :0, :]
-            self.local_keys[layer_idx][pass_index] = stored_key
-            self.local_values[layer_idx][pass_index] = stored_value
+            if full_key.shape[-2] > retained:
+                # Own the suffix so the window can release the prefill allocation.
+                stored_key = full_key[..., -retained:, :].clone()
+                stored_value = full_value[..., -retained:, :].clone()
             visible, visible_value = full_key, full_value
-        self.local_lengths[layer_idx][pass_index] = self.local_keys[layer_idx][pass_index].shape[-2]
+        self.local_keys[layer_idx][pass_index] = stored_key
+        self.local_values[layer_idx][pass_index] = stored_value
+        self.local_lengths[layer_idx][pass_index] = stored_key.shape[-2]
         return visible, visible_value
 
     def global_key_value(self, layer_idx):
@@ -270,21 +273,6 @@ class IQuestLoopState:
             layer.record_past = False
             layer.is_initialized = False
 
-    def _trim_locals(self, layer_idx, pass_index=None):
-        retained = max(self.window - 1, 0)
-        passes = range(1, self.passes) if pass_index is None else (pass_index,)
-        for current in passes:
-            key, value = self.local_keys[layer_idx][current], self.local_values[layer_idx][current]
-            if key is None:
-                continue
-            if retained == 0:
-                key, value = key[..., :0, :], value[..., :0, :]
-            elif key.shape[-2] > retained:
-                key, value = key[..., -retained:, :], value[..., -retained:, :]
-            self.local_keys[layer_idx][current] = key
-            self.local_values[layer_idx][current] = value
-            self.local_lengths[layer_idx][current] = key.shape[-2]
-
     def activate_past_recording(self, recurrent_states_to_keep=0, **kwargs):
         del recurrent_states_to_keep, kwargs
         for layer in self.layer_states:
@@ -296,9 +284,25 @@ class IQuestLoopState:
         return self.layer_states[self._layer(layer_idx)].record_past
 
     def stop_recording(self):
+        retained = self.window - 1
         for layer_idx, layer in enumerate(self.layer_states):
             layer.record_past = False
-            self._trim_locals(layer_idx)
+            for pass_index in range(1, self.passes):
+                self._retain_local(layer_idx, pass_index, retained)
+
+    def _retain_local(self, layer_idx, pass_index, retained, removed=0):
+        key = self.local_keys[layer_idx][pass_index]
+        if key is None:
+            return
+        length = key.shape[-2]
+        end = max(0, length - removed)
+        start = max(0, end - retained)
+        if start == 0 and end == length:
+            return
+        value = self.local_values[layer_idx][pass_index]
+        self.local_keys[layer_idx][pass_index] = key[..., start:end, :].clone()
+        self.local_values[layer_idx][pass_index] = value[..., start:end, :].clone()
+        self.local_lengths[layer_idx][pass_index] = end - start
 
     def crop(self, tokens_to_remove):
         if type(tokens_to_remove) is not int:
@@ -328,22 +332,7 @@ class IQuestLoopState:
             self.global_lengths[layer_idx] = remaining
             needed = min(retained, remaining)
             for pass_index in range(1, self.passes):
-                key = self.local_keys[layer_idx][pass_index]
-                if key is None:
-                    continue
-                value = self.local_values[layer_idx][pass_index]
-                end = key.shape[-2] - removed
-                if end < 0:
-                    end = 0
-                key = key[..., :end, :]
-                value = value[..., :end, :]
-                if needed == 0:
-                    key, value = key[..., :0, :], value[..., :0, :]
-                elif key.shape[-2] > needed:
-                    key, value = key[..., -needed:, :], value[..., -needed:, :]
-                self.local_keys[layer_idx][pass_index] = key
-                self.local_values[layer_idx][pass_index] = value
-                self.local_lengths[layer_idx][pass_index] = key.shape[-2]
+                self._retain_local(layer_idx, pass_index, needed, removed)
 
     def reorder_cache(self, beam_idx):
         if not torch.is_tensor(beam_idx) or beam_idx.ndim != 1:
@@ -358,7 +347,7 @@ class IQuestLoopState:
         for layer_idx in range(self.layer_count):
             key, value = self.global_keys[layer_idx], self.global_values[layer_idx]
             if key is not None:
-                indices = beam_idx.to(key.device)
+                indices = beam_idx.to(device=key.device, dtype=torch.long)
                 self.global_keys[layer_idx] = key.index_select(0, indices)
                 self.global_values[layer_idx] = value.index_select(0, indices)
             for pass_index in range(1, self.passes):
@@ -366,7 +355,7 @@ class IQuestLoopState:
                 if key is None:
                     continue
                 value = self.local_values[layer_idx][pass_index]
-                indices = beam_idx.to(key.device)
+                indices = beam_idx.to(device=key.device, dtype=torch.long)
                 self.local_keys[layer_idx][pass_index] = key.index_select(0, indices)
                 self.local_values[layer_idx][pass_index] = value.index_select(0, indices)
 
@@ -399,7 +388,7 @@ class IQuestLoopState:
         for layer_idx in range(self.layer_count):
             key, value = self.global_keys[layer_idx], self.global_values[layer_idx]
             if key is not None:
-                selected = indices.to(key.device)
+                selected = indices.to(device=key.device, dtype=torch.long)
                 self.global_keys[layer_idx] = key[selected]
                 self.global_values[layer_idx] = value[selected]
             for pass_index in range(1, self.passes):
@@ -407,7 +396,7 @@ class IQuestLoopState:
                 if key is None:
                     continue
                 value = self.local_values[layer_idx][pass_index]
-                selected = indices.to(key.device)
+                selected = indices.to(device=key.device, dtype=torch.long)
                 self.local_keys[layer_idx][pass_index] = key[selected]
                 self.local_values[layer_idx][pass_index] = value[selected]
 
@@ -438,14 +427,16 @@ def rotate_qk(query, key, cos, sin):
     return apply_rotary(query, cos, sin), apply_rotary(key, cos, sin)
 
 
-def _repeat_heads(states, repeats):
-    if repeats == 1:
-        return states
-    return states.repeat_interleave(repeats, dim=1)
-
-
 def _mask_minimum(dtype):
     return torch.finfo(dtype).min if dtype.is_floating_point else -torch.inf
+
+
+def _center_attention_bias(bias, visible):
+    minimum = _mask_minimum(bias.dtype)
+    bias = bias.masked_fill(~visible, minimum)
+    # A common row offset does not affect softmax. Removing it before adding
+    # the dot products preserves their precision.
+    return (bias - bias.amax(dim=-1, keepdim=True)).masked_fill(~visible, minimum)
 
 
 def prepare_attention_mask(
@@ -515,12 +506,14 @@ def prepare_attention_mask(
     if torch.isnan(mask).any() or torch.isposinf(mask).any():
         raise ValueError("4-D attention mask contains NaN or positive infinity")
     visible = torch.isfinite(mask) & (mask > _mask_minimum(mask.dtype))
-    converted = mask.to(dtype=dtype)
-    return torch.where(
-        visible,
-        converted,
-        torch.full_like(converted, minimum),
-    )
+    # A finite additive bias can exceed the FP16 activation range.
+    bias_dtype = torch.promote_types(dtype, mask.dtype)
+    if bias_dtype == torch.float64 and dtype != torch.float64:
+        bias_dtype = torch.float32
+    bias = mask.to(dtype=bias_dtype)
+    if dtype in (torch.float16, torch.bfloat16):
+        return _center_attention_bias(bias, visible)
+    return bias.masked_fill(~visible, _mask_minimum(bias_dtype))
 
 
 def is_additive_attention_mask(attention_mask):
@@ -531,13 +524,14 @@ def is_additive_attention_mask(attention_mask):
     )
 
 
-def _mask_parts(mask, dtype, device):
-    minimum = _mask_minimum(mask.dtype)
-    visible = torch.isfinite(mask) & (mask > minimum)
-    bias = torch.where(visible, mask, torch.zeros_like(mask)).to(
-        device=device, dtype=dtype
-    )
-    return visible.to(device=device), bias
+def _mask_visibility(mask):
+    return torch.isfinite(mask) & (mask > _mask_minimum(mask.dtype))
+
+
+def _mask_parts(mask, device):
+    mask = mask.to(device=device)
+    visible = _mask_visibility(mask)
+    return visible, torch.where(visible, mask, torch.zeros_like(mask))
 
 
 def local_attention_masks(
@@ -548,30 +542,29 @@ def local_attention_masks(
     query_length,
     local_length,
     window,
-    dtype,
+    query_dtype,
     device,
 ):
     """Return eager and SDPA local masks for the absolute sequence window."""
     if local_length > mask.shape[-1]:
         raise ValueError("Local attention length exceeds the prepared global mask")
     local = mask[..., -local_length:] if local_length else mask[..., :0]
-    minimum = _mask_minimum(dtype)
-    visible, bias = _mask_parts(local, dtype, device)
+    minimum = _mask_minimum(local.dtype)
+    visible, bias = _mask_parts(local, device)
     queries = query_offset + torch.arange(query_length, device=device)
     keys = query_offset + query_length - local_length + torch.arange(local_length, device=device)
     distance = queries[:, None] - keys[None, :]
     window = (distance >= 0) & (distance < window)
     window = window[None, None, :, :]
     local_visible = visible & window
-    eager = torch.where(
-        local_visible, bias, torch.full_like(bias, minimum)
-    )
+    eager = bias.masked_fill(~local_visible, minimum)
     if explicit_additive:
+        if query_dtype in (torch.float16, torch.bfloat16):
+            eager = _center_attention_bias(bias, local_visible)
         allowed_bias = torch.where(visible, bias, torch.zeros_like(bias))
         fallback = torch.where(window, allowed_bias, torch.full_like(bias, minimum))
-        strict = torch.where(local_visible, bias, torch.full_like(bias, minimum))
         has_allowed = local_visible.any(dim=-1, keepdim=True)
-        sdpa = torch.where(has_allowed, strict, fallback)
+        sdpa = torch.where(has_allowed, eager, fallback)
     else:
         sdpa = local_visible
     return eager, sdpa
@@ -592,27 +585,25 @@ def attention_context(
 ):
     """Compute context and eager probabilities from one additive mask."""
     groups = query.shape[1] // key.shape[1]
-    key = _repeat_heads(key, groups)
-    value = _repeat_heads(value, groups)
+    key = repeat_kv(key, groups)
+    value = repeat_kv(value, groups)
     if backend == "eager":
         scores = (query @ key.transpose(-2, -1)) * scaling
         if attention_mask is not None:
-            visible, bias = _mask_parts(attention_mask, query.dtype, query.device)
-            scores = torch.where(visible, scores + bias, torch.finfo(scores.dtype).min)
+            visible, bias = _mask_parts(attention_mask, query.device)
+            scores = scores + bias
+            scores = torch.where(visible, scores, torch.finfo(scores.dtype).min)
         weights = torch.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
         weights = F.dropout(weights, p=dropout, training=training)
         return weights @ value, weights
     if backend == "sdpa":
         if attention_mask is not None and sdpa_mask is None:
-            if explicit_additive:
-                sdpa_mask = attention_mask.to(device=query.device, dtype=query.dtype)
-            else:
-                visible, _ = _mask_parts(attention_mask, query.dtype, query.device)
-                sdpa_mask = visible
-        elif sdpa_mask is not None:
+            sdpa_mask = attention_mask if explicit_additive else _mask_visibility(attention_mask)
+        if sdpa_mask is not None:
             sdpa_mask = sdpa_mask.to(device=query.device)
-            if sdpa_mask.is_floating_point():
-                sdpa_mask = sdpa_mask.to(dtype=query.dtype)
+            if sdpa_mask.is_floating_point() and sdpa_mask.dtype != query.dtype:
+                visible = _mask_visibility(sdpa_mask)
+                sdpa_mask = sdpa_mask.to(dtype=query.dtype).masked_fill(~visible, _mask_minimum(query.dtype))
         context = F.scaled_dot_product_attention(
             query,
             key,
@@ -641,6 +632,7 @@ def mix_loop_attention(
     training,
     explicit_additive=False,
     local_sdpa_mask=None,
+    output_attentions=False,
 ):
     """Combine global and local attention by the per-head query gate."""
     global_context, global_weights = attention_context(
@@ -668,7 +660,7 @@ def mix_loop_attention(
     )
     gate = gate.unsqueeze(-1)
     context = gate * global_context + (1.0 - gate) * local_context
-    if global_weights is None:
+    if not output_attentions or global_weights is None:
         return context, None
     embedded = torch.zeros_like(global_weights)
     embedded[..., -local_weights.shape[-1] :] = local_weights

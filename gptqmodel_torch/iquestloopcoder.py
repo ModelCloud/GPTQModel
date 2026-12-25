@@ -10,6 +10,8 @@ import torch
 from torch import nn
 
 from .activations import ACT2FN
+from .checkpoint import rename_checkpoint_keys
+from .checkpoint_keys import iquestloopcoder_checkpoint_key_for_load
 from .iquestloopcoder_ops import (
     IQuestLoopGeometry,
     LoopCache,
@@ -23,6 +25,7 @@ from .iquestloopcoder_ops import (
 )
 from .llama import _StandaloneDecoder, packed_linear
 from .llama_layers import LlamaRMSNorm
+from .model_nodes import describe_text_model
 from .outputs import DecoderOutput
 
 
@@ -144,7 +147,7 @@ class _IQuestAttention(nn.Module):
                 query_length=query_length,
                 local_length=local_key.shape[-2],
                 window=self.window,
-                dtype=query.dtype,
+                query_dtype=query.dtype,
                 device=query.device,
             )
             context, _ = mix_loop_attention(
@@ -229,17 +232,22 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
     dense_projections = False
 
     def __init__(self, config):
-        config = {**config, "rms_norm_eps": config.get("rms_norm_eps", 1e-5)}
+        config = {"rms_norm_eps": 1e-5, "loop_num": 2, "loop_window_size": 64, **config}
+        self.dense_projections = config.get("quantization_config") is None
+        super().__init__(config)
+        attention = self.text_backbone.layers[0].self_attn
         self.loop_geometry = IQuestLoopGeometry(
             layers=config["layers_hidden"],
             passes=config["loop_num"],
             window=config["loop_window_size"],
-            heads=config["attention_heads"],
-            kv_heads=config["key_value_heads"],
-            head_dim=config["head_dim"],
+            heads=attention.heads,
+            kv_heads=attention.kv_heads,
+            head_dim=attention.head_dim,
         )
-        self.dense_projections = config.get("quantization_config") is None
-        super().__init__(config)
+        describe_text_model(self)
+
+    def normalize_checkpoint_index(self, index):
+        return rename_checkpoint_keys(index, iquestloopcoder_checkpoint_key_for_load, "IQuest Loop Coder")
 
     @property
     def loop_num(self):
@@ -343,12 +351,12 @@ class StandaloneIQuestLoopCoder(_StandaloneDecoder):
                         query_offset=past,
                         attention_mask_explicit=attention_mask_explicit,
                     )
-            hidden = self.text_backbone.norm(hidden)
+            logits = self.project_logits(self.text_backbone.norm(hidden))
         except BaseException:
             if cache is not None and snapshot is not None:
                 cache.restore(snapshot)
             raise
-        return DecoderOutput(self.project_logits(hidden), cache if use_cache else None)
+        return DecoderOutput(logits, cache if use_cache else None)
 
 
 __all__ = ["StandaloneIQuestLoopCoder"]

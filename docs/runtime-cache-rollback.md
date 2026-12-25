@@ -118,7 +118,7 @@ flowchart TD
     V -->|"no"| REJ["TypeError or ValueError before mutation"]
     V -->|"yes"| S["snapshot global and local histories"]
     S --> RUN["run looped forward"]
-    RUN -->|"exception in layer, head, or loss"| RB["restore snapshot"]
+    RUN -->|"exception in layer, final norm, head, or loss"| RB["restore snapshot"]
     RUN -->|"success"| OK["return cache"]
     style REJ fill:#ffa39e,stroke:#a8071a
     style RB fill:#e6f7ff
@@ -127,7 +127,9 @@ flowchart TD
 
 - `activate_past_recording` keeps full local histories so beam reordering and
   assisted decoding can roll back discarded draft tokens. `stop_recording`
-  trims every local history back to the retained window.
+  trims every local history back to the retained window. Ordinary appends,
+  crops, and stopping recording give trimmed local tensors their own storage
+  so the small window releases larger allocations.
 - `crop` accepts only a nonpositive count. It validates the global length and
   every local history before writing anything and raises `RuntimeError` when
   the requested rollback needs local history that was already discarded. For
@@ -137,18 +139,25 @@ flowchart TD
   transform global and local histories together and validate batch indices
   before mutation.
 - The integrated model snapshots a supplied cache around the whole loop, and
+  includes the final normalization in its rollback boundary.
   `IQuestLoopCoderForCausalLM` extends the guard through the output head and
-  loss construction. `StandaloneIQuestLoopCoder` applies the same guard to its
-  standalone cache.
+  loss construction. `StandaloneIQuestLoopCoder` guards its loop, final norm,
+  and output head together.
 - Generation accepts only `IQuestLoopCoderCache` (or the dynamic implementation
   created by `_prepare_cache_for_generation`). Assisted decoding activates past
-  recording for the draft window and stops it in a `finally` block, restoring
-  normal retention even when draft verification fails.
+  recording for the draft window and restores the caller's prior recording
+  mode even when draft verification fails.
 
 The behavior is covered by `tests/test_iquestloopcoder_cleanroom.py`
 (recording, crop validation, failure restoration, assisted decoding) and
 `tests/test_iquestloopcoder_local_port.py` (node and cache contracts around the
 local port).
+
+| Transition | Initial replacement | Current behavior |
+| --- | --- | --- |
+| Prefill or draft crop trims the local history | The visible suffix shared the full allocation | The local window owns compact storage |
+| Final norm or standalone head raises | The failed tokens remained in the supplied cache | The cache restores its prefix and local windows |
+| Assisted decoding reuses a recording cache | Exit disabled recording | Exit preserves the caller's recording mode |
 
 ## Extension points
 
