@@ -38,6 +38,7 @@ class KimiVLQModel(BaseQModel):
     conversation_calibration = True
     accept_processor_calibration_rows = True
     multimodal_core_required = ("vision_tower", "modality_projector")
+    lm_head = "language_model.lm_head"
     pre_lm_head_norm_module = "language_model.model.norm"
     calibration_vision_module = "vision_tower"
     calibration_vision_input_keys = ("pixel_values", "image_grid_hws")

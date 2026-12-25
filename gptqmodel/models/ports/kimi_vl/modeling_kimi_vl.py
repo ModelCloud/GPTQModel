@@ -18,7 +18,8 @@ from gptqmodel_torch.vision_patches import patch_windows
 
 from ..model_entry import TypedPreTrainedModel
 from ..rotary import RotaryEmbedding, VisionRotaryEmbedding, default_rotary_frequencies
-from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin, initialization as init
+from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin
+from ..runtime import initialization as init
 from ..runtime.base import PreTrainedModel
 from .checkpoint import checkpoint_key_for_load, checkpoint_key_for_save, is_derived_rope_key
 from .configuration_kimi_vl import KimiVLConfig

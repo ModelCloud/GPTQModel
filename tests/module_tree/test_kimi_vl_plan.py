@@ -86,7 +86,11 @@ def test_kimi_vl_live_plan_owns_quantizable_linears_only():
     plan = wrapper.module_plan()
 
     assert wrapper.extract_layers_node() == ["language_model.model.layers"]
-    assert wrapper.pre_lm_head_norm_module == "language_model.model.norm"
+    norm, norm_path, head, head_path = wrapper.last_block_objective_modules()
+    assert norm is model.language_model.model.norm
+    assert norm_path == "language_model.model.norm"
+    assert head is model.get_output_embeddings()
+    assert head_path == "language_model.lm_head"
     assert wrapper.get_base_modules(model) == [
         "language_model.lm_head",
         "language_model.model.token_embedding",
