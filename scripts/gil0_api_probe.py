@@ -127,6 +127,20 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         copied = shared.to("cpu", copy=shared.is_shared()).contiguous()
         assert not copied.is_shared() and torch.equal(copied, regular)
 
+    def strided_visibility_rows() -> None:
+        tag = threading.get_native_id()
+        for ordinal in range(2):
+            with torch.cuda.device(ordinal):
+                mask = (torch.arange(2 * 13 * 17, device="cuda") + tag) % 3 != 0
+                rows = mask.reshape(2, 13, 17).transpose(0, 1).cpu().numpy()
+                for query, row in enumerate(rows):
+                    expected = bytes(
+                        (head * 13 * 17 + query * 17 + col + tag) % 3 != 0
+                        for head in range(2)
+                        for col in range(17)
+                    )
+                    assert row.tobytes() == expected
+
     def event_roundtrip() -> bool:
         stream = torch.cuda.Stream()
         with torch.cuda.stream(stream):
@@ -1833,6 +1847,7 @@ def build_probes() -> Dict[str, Callable[[], Any]]:
         "Tensor cache revision metadata": tensor_cache_revision,
         "CUDA/HIP Cholesky inverse out": cholesky_inverse_out,
         "Tensor.index_select row gather": embedding_row_gather,
+        "Tensor.numpy strided visibility rows": strided_visibility_rows,
         "ADMM-Q eigensolve and rank update": admm_eigensolve_and_rank_update,
         "Native GPU eigh": native_gpu_eigh,
         "Native CUDA/HIP LU": native_linalg_lu,
@@ -1983,6 +1998,7 @@ def _requires_two_gpus(name: str) -> bool:
                 "VPTQ deterministic segment sum",
                 "Native CUDA/HIP QR",
                 "Tensor.record_stream",
+                "Tensor.numpy strided visibility rows",
             ))
 
 
@@ -2026,6 +2042,7 @@ def run_child(name: str) -> int:
         "GPT-QModel native vector norm",
         "Native CUDA/HIP QR",
         "Tensor.record_stream",
+        "Tensor.numpy strided visibility rows",
     } and getattr(
         sys, "_is_gil_enabled", lambda: True
     )():

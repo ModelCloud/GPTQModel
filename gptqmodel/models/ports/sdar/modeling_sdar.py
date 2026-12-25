@@ -13,7 +13,6 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_rotary_pos_emb
 
-from ...dispatch import is_dispatch_cache
 from ..model_entry import TypedPreTrainedModel
 from ..rotary import RotaryEmbedding
 from ..runtime import (
@@ -21,10 +20,14 @@ from ..runtime import (
     Cache,
     CausalLMOutputWithPast,
     DynamicCache,
+    DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
+    StaticCache,
+    StaticLayer,
     can_return_tuple,
     capture_outputs,
+    is_exact_cache_class,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
@@ -55,15 +58,6 @@ class SDARRotaryEmbedding(RotaryEmbedding):
         return inv_freq, 1.0
 
 
-def _read_cache(cache: Cache | None, layer_idx: int):
-    if cache is None or layer_idx >= len(cache.layers):
-        return None
-    layer = cache.layers[layer_idx]
-    if not layer.is_initialized or layer.keys.shape[-2] == 0:
-        return None
-    return layer.keys, layer.values
-
-
 def _all_visible_attention(query, key, value):
     if query.device.type == "cuda" and query.dtype in (torch.float16, torch.bfloat16) and torch.version.hip is None:
         try:
@@ -76,14 +70,16 @@ def _all_visible_attention(query, key, value):
 
 def _grouped_attention(query, key, value, mask):
     """Run noncausal attention with one flash group for all-visible rows and SDPA for masked rows."""
-    batch, heads, query_length, head_dim = query.shape
+    batch, heads, query_length, _ = query.shape
+    output = torch.empty_like(query)
+    if query_length == 0:
+        return output
     key_heads = key.shape[1]
     if key_heads != heads:
         repeats = heads // key_heads
         key = key.repeat_interleave(repeats, dim=1)
         value = value.repeat_interleave(repeats, dim=1)
 
-    output = torch.empty_like(query)
     for batch_index in range(batch):
         query_batch = query[batch_index:batch_index + 1]
         key_batch = key[batch_index:batch_index + 1]
@@ -92,14 +88,18 @@ def _grouped_attention(query, key, value, mask):
 
         groups = {}
         if mask_batch is None:
-            groups[None] = list(range(query_length))
-        elif mask_batch.shape[2] == 1:
-            row = mask_batch[0, :, 0, :]
-            groups[tuple(row.flatten().tolist())] = list(range(query_length))
+            groups[None] = range(query_length)
         else:
-            for query_index in range(query_length):
-                row = mask_batch[0, :, query_index, :]
-                groups.setdefault(tuple(row.flatten().tolist()), []).append(query_index)
+            if mask_batch.stride(2) == 0:
+                mask_batch = mask_batch[:, :, :1, :]
+            # Read the mask once per batch and keep row keys as bytes. The
+            # singleton head axis stays compact for head-shared visibility.
+            rows = mask_batch[0].transpose(0, 1).cpu().numpy()
+            if mask_batch.shape[2] == 1:
+                groups[rows[0].tobytes()] = range(query_length)
+            else:
+                for query_index, row in enumerate(rows):
+                    groups.setdefault(row.tobytes(), []).append(query_index)
 
         for pattern, query_indices in groups.items():
             indices = torch.tensor(query_indices, device=query.device, dtype=torch.long)
@@ -145,6 +145,7 @@ class SDARSelfAttention(nn.Module):
         attention_mask: torch.Tensor | None = None,
         position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
         cache: Cache | None = None,
+        prefix_length: int = 0,
         use_cache: bool = False,
         store_kv: bool = False,
         **kwargs,
@@ -162,11 +163,10 @@ class SDARSelfAttention(nn.Module):
 
         key_for_attention = key
         value_for_attention = value
-        if use_cache and cache is not None:
-            cached = _read_cache(cache, self.layer_idx)
-            if cached is not None:
-                key_for_attention = torch.cat((cached[0], key), dim=2)
-                value_for_attention = torch.cat((cached[1], value), dim=2)
+        if use_cache and cache is not None and prefix_length:
+            layer = cache.layers[self.layer_idx]
+            key_for_attention = torch.cat((layer.keys[..., :prefix_length, :], key), dim=2)
+            value_for_attention = torch.cat((layer.values[..., :prefix_length, :], value), dim=2)
 
         attention_output = _grouped_attention(
             query, key_for_attention, value_for_attention, attention_mask
@@ -207,6 +207,7 @@ class SDARDecoderLayer(GradientCheckpointingLayer):
         attention_mask: torch.Tensor | None = None,
         position_embeddings: tuple[torch.Tensor, torch.Tensor] | None = None,
         cache: Cache | None = None,
+        prefix_length: int = 0,
         use_cache: bool | None = None,
         store_kv: bool = False,
         **kwargs,
@@ -218,6 +219,7 @@ class SDARDecoderLayer(GradientCheckpointingLayer):
             attention_mask=attention_mask,
             position_embeddings=position_embeddings,
             cache=cache,
+            prefix_length=prefix_length,
             use_cache=use_cache,
             store_kv=store_kv,
             **kwargs,
@@ -230,6 +232,7 @@ class SDARDecoderLayer(GradientCheckpointingLayer):
 
 
 def _normalize_visibility_mask(mask, *, batch, heads, queries, keys, device):
+    """Normalize explicit boolean visibility while preserving broadcast axes."""
     if mask is None:
         raise ValueError("SDAR requires an explicit attention_mask with block visibility")
     if not torch.is_tensor(mask):
@@ -237,25 +240,21 @@ def _normalize_visibility_mask(mask, *, batch, heads, queries, keys, device):
     if mask.device != device:
         mask = mask.to(device)
     if mask.dtype != torch.bool:
+        if not bool(((mask == 0) | (mask == 1)).all()):
+            raise ValueError("SDAR attention_mask must contain boolean or 0/1 visibility values")
         mask = mask != 0
     if mask.ndim == 4:
         shaped = mask
     elif mask.ndim == 3:
         if mask.shape[0] in (1, batch):
             shaped = mask.unsqueeze(1)
-        elif mask.shape[0] == heads:
+        else:
             shaped = mask.unsqueeze(0)
-        elif mask.shape[0] == queries:
-            shaped = mask.unsqueeze(0).unsqueeze(0)
-        else:
-            raise ValueError("SDAR attention_mask shape cannot be broadcast to [B, A, T, K]")
     elif mask.ndim == 2:
-        if mask.shape[0] == batch and mask.shape[1] == keys:
+        if mask.shape[0] in (1, batch):
             shaped = mask.unsqueeze(1).unsqueeze(1)
-        elif mask.shape[0] == queries and mask.shape[1] == keys:
-            shaped = mask.unsqueeze(0).unsqueeze(0)
         else:
-            raise ValueError("SDAR attention_mask shape cannot be broadcast to [B, A, T, K]")
+            shaped = mask.unsqueeze(0).unsqueeze(0)
     elif mask.ndim == 1:
         if mask.shape[0] != keys:
             raise ValueError("SDAR attention_mask key length must equal the committed plus current length")
@@ -270,7 +269,9 @@ def _normalize_visibility_mask(mask, *, batch, heads, queries, keys, device):
         raise ValueError("SDAR attention_mask query length does not match the current input")
     if shaped.shape[0] not in (1, batch) or shaped.shape[1] not in (1, heads):
         raise ValueError("SDAR attention_mask batch or head dimension is incompatible")
-    return shaped.expand(batch, heads, queries, keys)
+    if shaped.stride(1) == 0:
+        shaped = shaped[:, :1, :, :]
+    return shaped.expand(batch, -1, -1, -1)
 
 
 class SDARPreTrainedModel(TypedPreTrainedModel):
@@ -331,8 +332,8 @@ class SDARModel(SDARPreTrainedModel):
     ) -> BaseModelOutputWithPast:
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
-        if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
-            raise TypeError("SDAR cache must be a package or framework Cache instance")
+        if cache is not None and not isinstance(cache, (DynamicCache, StaticCache)):
+            raise TypeError("SDAR cache must be a dense DynamicCache or StaticCache")
         if use_cache is None:
             use_cache = bool(self.config.use_cache)
 
@@ -346,13 +347,27 @@ class SDARModel(SDARPreTrainedModel):
 
         prefix_length = 0
         if working_cache is not None:
+            if working_cache.offloading:
+                raise ValueError("SDAR requires a resident KV cache")
+            if (
+                store_kv
+                and working_cache.layer_class_to_replicate is None
+                and len(working_cache.layers) < len(self.layers)
+            ):
+                raise ValueError("SDAR cache must have storage for every decoder layer")
             lengths = []
             for layer_idx in range(len(self.layers)):
-                if layer_idx < len(working_cache.layers):
-                    layer = working_cache.layers[layer_idx]
-                    lengths.append(layer.get_seq_length() if layer.is_initialized else 0)
-                else:
+                if layer_idx >= len(working_cache.layers):
                     lengths.append(0)
+                    continue
+                cache_layer = working_cache.layers[layer_idx]
+                is_static = is_exact_cache_class(cache_layer, StaticLayer)
+                if not is_static and not is_exact_cache_class(cache_layer, DynamicLayer):
+                    raise ValueError("SDAR requires full-length dense KV cache layers")
+                length = int(cache_layer.get_seq_length())
+                if is_static and store_kv and length + sequence_length > cache_layer.max_cache_len:
+                    raise ValueError("SDAR committed tokens exceed the static KV cache capacity")
+                lengths.append(length)
             if len(set(lengths)) > 1:
                 raise ValueError("SDAR cache must hold one uniform committed prefix across all layers")
             prefix_length = lengths[0] if lengths else 0
@@ -386,6 +401,7 @@ class SDARModel(SDARPreTrainedModel):
                 attention_mask=attention_mask,
                 position_embeddings=position_embeddings,
                 cache=working_cache,
+                prefix_length=prefix_length,
                 use_cache=use_cache,
                 store_kv=store_kv,
                 **kwargs,
@@ -531,6 +547,7 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
             inputs_embeds=inputs_embeds,
             use_cache=use_cache,
             store_kv=store_kv,
+            return_dict=True,
             **kwargs,
         )
         hidden_states = slice_logits_to_keep(outputs.last_hidden_state, logits_to_keep)
@@ -546,13 +563,15 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
             loss=loss,
             logits=logits,
             cache=outputs.cache,
+            hidden_states=outputs.hidden_states,
         )
 
     @torch.no_grad()
     def generate(
         self,
-        input_ids: torch.LongTensor | None = None,
+        inputs: torch.LongTensor | None = None,
         *,
+        input_ids: torch.LongTensor | None = None,
         attention_mask: torch.Tensor | None = None,
         max_new_tokens: int = 128,
         block_size: int = 8,
@@ -565,8 +584,18 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
         confidence_threshold: float = 0.85,
         stop_token_ids: int | list[int] | tuple[int, ...] | None = None,
         use_cache: bool = True,
+        pad_token_id: int | None = None,
+        disable_compile: bool | None = None,
     ) -> torch.Tensor:
-        """Block-diffusion generation matching the released SDAR sampler."""
+        """Run the eager SDAR sampler on a single unpadded prompt.
+
+        The wrapper can provide padding and compile options for the common
+        generation interface. SDAR samples complete diffusion blocks eagerly.
+        """
+        if inputs is not None:
+            if input_ids is not None:
+                raise ValueError("Specify exactly one of inputs and input_ids")
+            input_ids = inputs
         if not torch.is_tensor(input_ids) or input_ids.ndim != 2:
             raise ValueError("SDAR generation requires rank-two integer input_ids")
         if input_ids.shape[0] != 1 or input_ids.shape[1] < 1:
@@ -644,7 +673,7 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
                 if use_cache:
                     prefix_now = cache.get_seq_length()
                     visibility = torch.ones(
-                        (1, 1, block_size, prefix_now + block_size),
+                        (1, 1, 1, prefix_now + block_size),
                         dtype=torch.bool,
                         device=output.device,
                     )
@@ -657,6 +686,7 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
                         cache=cache,
                         use_cache=True,
                         store_kv=False,
+                        return_dict=True,
                     ).logits
                 else:
                     full_visibility = _block_visibility(total_length, block_size, output.device)
@@ -665,6 +695,7 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
                         attention_mask=full_visibility,
                         position_ids=torch.arange(total_length, device=output.device).unsqueeze(0),
                         use_cache=False,
+                        return_dict=True,
                     ).logits[:, block_start:block_end, :]
                 samples, confidence = _sample_block(logits, temperature, top_k, top_p)
                 quota = block_size // rounds + (1 if round_index < block_size % rounds else 0)
@@ -701,7 +732,7 @@ class SDARForCausalLM(SDARPreTrainedModel, GenerationMixin):
                 self.model(
                     input_ids=output[:, block_start:block_end],
                     attention_mask=torch.ones(
-                        (1, 1, block_size, prefix_now + block_size),
+                        (1, 1, 1, prefix_now + block_size),
                         dtype=torch.bool,
                         device=output.device,
                     ),

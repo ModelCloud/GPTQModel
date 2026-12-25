@@ -17,14 +17,21 @@ from torch import nn
 
 from gptqmodel.models.definitions.sdar import SDARQModel
 from gptqmodel.models.ports.qwen.tokenization_qwen2 import Qwen2Tokenizer
-from gptqmodel.models.ports.runtime import DynamicCache
+from gptqmodel.models.ports.runtime import DynamicCache, StaticCache
 from gptqmodel.models.ports.sdar import SDARConfig, SDARForCausalLM, filter_scores
+from gptqmodel.models.ports.sdar.modeling_sdar import _grouped_attention
 from gptqmodel.weight_loader import safe_open
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/cleanroom/sdar"
 RELEASE = Path(__file__).resolve().parent / "fixtures/ports/sdar/release"
 CHECKPOINT_SHAPES_SHA256 = "d92ffd3717c69f43dc0093099f9381cc401da8d029aeea1ca875e40f09a847d5"
+ATTENTION_DEVICES = (
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires an accelerator"
+    )),
+)
 
 
 def tiny_config(**kwargs):
@@ -395,6 +402,80 @@ def test_visibility_mask_broadcasts_across_batch():
         ).logits
         assert torch.equal(broadcast_all, expected_all)
 
+        key_mask = torch.tensor([[True, False, True, True]])
+        expected_keys = model(
+            ids, attention_mask=key_mask[:, None, None, :], use_cache=False
+        ).logits
+        assert torch.equal(model(ids, attention_mask=key_mask, use_cache=False).logits, expected_keys)
+        with pytest.raises(ValueError, match="0/1 visibility"):
+            model(ids, attention_mask=torch.tensor([0.0, float("-inf"), 0.0, 0.0]), use_cache=False)
+
+
+@pytest.mark.parametrize("device", ATTENTION_DEVICES)
+@torch.inference_mode()
+def test_head_specific_visibility_matches_dense_attention(device):
+    generator = torch.Generator(device=device).manual_seed(31)
+    query = torch.randn(2, 4, 5, 8, device=device, generator=generator)
+    key = torch.randn(2, 2, 7, 8, device=device, generator=generator)
+    value = torch.randn(2, 2, 7, 8, device=device, generator=generator)
+    visible = torch.ones(2, 5, 4, 7, dtype=torch.bool, device=device).transpose(1, 2)
+    visible[0, 1, ::2, 1] = False
+    visible[1, 2, 1::2, 0] = False
+    visible[1, 3, 2, :] = False
+
+    keys = key.double().repeat_interleave(2, dim=1)
+    values = value.double().repeat_interleave(2, dim=1)
+    scores = query.double() @ keys.transpose(-2, -1) / (8 ** 0.5)
+    weights = scores.masked_fill(~visible, float("-inf")).softmax(dim=-1).nan_to_num()
+    expected = (weights @ values).to(query.dtype)
+
+    torch.testing.assert_close(_grouped_attention(query, key, value, visible), expected)
+
+
+@pytest.mark.parametrize("device", ATTENTION_DEVICES)
+@torch.inference_mode()
+def test_dense_cache_reads_only_committed_positions(device):
+    model = tiny_model().to(device)
+    cache = StaticCache(config=model.config, max_cache_len=12)
+    ids = torch.tensor([[3, 4, 5, 6, 7, 8, 9, 10]], device=device)
+    visible = block_mask(8, 4).to(device)
+    dense = model(ids, attention_mask=visible, use_cache=False).logits[:, 4:]
+
+    model(ids[:, :4], attention_mask=visible[..., :4, :4], cache=cache, store_kv=True)
+    assert cache.get_seq_length() == 4
+    before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
+    kwargs = {"attention_mask": visible[..., 4:, :], "cache": cache}
+    trial = model(ids[:, 4:], **kwargs).logits
+    torch.testing.assert_close(trial, dense)
+    assert cache.get_seq_length() == 4
+    for layer, (keys, values) in zip(cache.layers, before, strict=True):
+        assert torch.equal(layer.keys, keys)
+        assert torch.equal(layer.values, values)
+
+    committed = model(ids[:, 4:], store_kv=True, **kwargs).logits
+    torch.testing.assert_close(committed, dense)
+    assert cache.get_seq_length() == 8
+    for layer, (keys, values) in zip(cache.layers, before, strict=True):
+        assert torch.equal(layer.keys[..., :4, :], keys[..., :4, :])
+        assert torch.equal(layer.values[..., :4, :], values[..., :4, :])
+
+    with pytest.raises(ValueError, match="static KV cache capacity"):
+        model(ids, attention_mask=torch.ones(16, dtype=torch.bool, device=device), cache=cache, store_kv=True)
+    assert all(layer.get_seq_length() == 8 for layer in cache.layers)
+
+
+@torch.inference_mode()
+def test_lm_forward_returns_requested_hidden_states():
+    model = tiny_model()
+    ids = torch.tensor([[1, 4, 7, 9]])
+    kwargs = {"attention_mask": block_mask(4, 2), "use_cache": False}
+    decoder = model.model(ids, output_hidden_states=True, **kwargs)
+    output = model(ids, output_hidden_states=True, **kwargs)
+    assert len(output.hidden_states) == len(model.model.layers) + 1
+    for actual, expected in zip(output.hidden_states, decoder.hidden_states, strict=True):
+        assert torch.equal(actual, expected)
+    assert model(ids, **kwargs).hidden_states is None
+
 
 def test_block_visibility_is_bidirectional_within_a_block_and_forward_across_blocks():
     model = tiny_model()
@@ -544,6 +625,53 @@ def test_generation_validation_and_partial_blocks():
     assert stopped.shape == (1, 24)
     assert torch.equal(stopped[:, :16], baseline)
     assert torch.equal(stopped[:, 16:], torch.full((1, 8), mask_id))
+
+
+def test_gptqmodel_generate_accepts_tensor_and_tokenized_prompt(tmp_path):
+    from gptqmodel import BACKEND, GPTQModel
+
+    tiny_model().save_pretrained(tmp_path)
+    write_tiny_tokenizer(tmp_path)
+    wrapper = GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu")
+    text = "hello world"
+    prompt = wrapper.tokenizer(text, return_tensors="pt")
+    options = {"max_new_tokens": 2, "block_size": 2, "mask_token_id": 31, "top_k": 1}
+    torch.manual_seed(31)
+    expected = wrapper.model.generate(prompt["input_ids"], **options)
+    for inputs in (prompt["input_ids"], prompt, text):
+        torch.manual_seed(31)
+        assert torch.equal(wrapper.generate(inputs, **options), expected)
+    wrapper.model.config.return_dict = False
+    torch.manual_seed(31)
+    actual = wrapper.generate(input_ids=prompt["input_ids"], disable_compile=True, **options)
+    assert torch.equal(actual, expected)
+
+
+def test_gptqmodel_continuous_dispatch_rejects_sdar():
+    wrapper = SDARQModel(model=tiny_model(), quantized=False, quantize_config=None)
+    with pytest.raises(ValueError, match="has no supported generative decoding head"):
+        wrapper.continuous_dispatch()
+
+
+@torch.inference_mode()
+def test_calibration_keeps_block_boundaries_for_left_padding():
+    from gptqmodel.utils.attn_mask import normalize_seq_mask
+
+    model = tiny_model()
+    wrapper = SDARQModel(model=model, quantized=False, quantize_config=None)
+    ids = torch.arange(3, 12).unsqueeze(0)
+    mask = torch.ones_like(ids)
+    example = {"input_ids": ids, "attention_mask": mask}
+    padded_ids = torch.cat((torch.zeros(1, 2, dtype=ids.dtype), ids), dim=-1)
+    padded_mask = (padded_ids != 0).long()
+    padded = {"input_ids": padded_ids, "attention_mask": padded_mask}
+    expected = wrapper.run_input_capture(example, use_cache=False, data_device=torch.device("cpu")).logits
+    actual = wrapper.run_input_capture(padded, use_cache=False, data_device=torch.device("cpu")).logits
+    torch.testing.assert_close(actual[:, 2:], expected)
+    padding_only = torch.zeros_like(mask)
+    for keep in (padded_mask, padding_only):
+        visibility = wrapper._block_visibility(keep)
+        assert torch.equal(normalize_seq_mask(visibility), keep.bool())
 
 
 def test_loss_logits_to_keep_and_generation_strategies():
@@ -812,7 +940,7 @@ def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
     assert not marker.exists()
 
     torch.manual_seed(5)
-    generated = restored.model.generate(
+    generated = restored.generate(
         torch.tensor([[3, 4, 5, 6]]),
         max_new_tokens=4,
         block_size=4,
@@ -834,12 +962,6 @@ def assert_exact(actual, expected, name):
     if not torch.equal(actual, expected):
         difference = (actual.float() - expected.float()).abs().max().item()
         pytest.fail(f"{name} differs from frozen reference by {difference}")
-
-
-@pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.version.hip is not None,
-    reason="SDAR frozen numerical replay requires CUDA BF16",
-)
 
 
 @pytest.mark.skipif(

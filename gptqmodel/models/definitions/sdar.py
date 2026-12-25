@@ -61,36 +61,21 @@ class SDARQModel(BaseQModel):
     @staticmethod
     def _block_visibility(attention_mask: torch.Tensor, block_size: int = 8) -> torch.Tensor:
         keep = attention_mask != 0
-        length = keep.shape[-1]
-        positions = torch.arange(length, device=keep.device)
-        blocks = positions // block_size
-        visible = blocks[:, None] >= blocks[None, :]
-        visibility = visible[None, None, :, :] & keep[:, None, None, :]
-        no_key = ~visibility.any(dim=-1, keepdim=True)
-        if bool(no_key.any()):
-            diagonal = torch.eye(length, dtype=torch.bool, device=keep.device)[None, None]
-            visibility = torch.where(no_key, visibility | diagonal, visibility)
-        return visibility
+        blocks = (keep.long().cumsum(dim=-1) - 1) // block_size
+        visible = blocks[:, :, None] >= blocks[:, None, :]
+        return (visible & keep[:, None, :]).unsqueeze(1)
 
     def run_input_capture(self, example, use_cache: bool, data_device):
         example = dict(example)
         mask = example.get("attention_mask")
-        if torch.is_tensor(mask) and mask.ndim == 2:
-            if "position_ids" not in example:
-                example["position_ids"] = position_ids_from_mask(mask)
-            example["attention_mask"] = self._block_visibility(mask)
-        elif mask is None:
+        if mask is None:
             input_ids = example.get("input_ids")
             if torch.is_tensor(input_ids):
-                if input_ids.ndim == 1:
-                    input_ids = input_ids.unsqueeze(0)
-                batch, length = input_ids.shape
-                positions = torch.arange(length, device=input_ids.device)
-                blocks = positions // 8
-                visibility = blocks[:, None] >= blocks[None, :]
-                example["attention_mask"] = visibility.expand(batch, 1, length, length).clone()
-                if "position_ids" not in example:
-                    example["position_ids"] = torch.arange(
-                        length, device=input_ids.device
-                    ).unsqueeze(0).expand(batch, -1)
+                mask = torch.ones_like(input_ids, dtype=torch.bool)
+                if mask.ndim == 1:
+                    mask = mask.unsqueeze(0)
+        if torch.is_tensor(mask) and mask.ndim == 2:
+            if "position_ids" not in example:
+                example["position_ids"] = position_ids_from_mask(mask != 0)
+            example["attention_mask"] = self._block_visibility(mask)
         return super().run_input_capture(example, use_cache, data_device)
