@@ -52,6 +52,7 @@ flowchart TD
 
 | Input | Before | After |
 | --- | --- | --- |
+| Batched forward | A batch-wide count allowed one image to span two prompts. | `_prompt_image_groups` checks each prompt boundary before scattering features. |
 | Multiple images with beam search | The generic expansion repeated individual image rows. | `_expand_inputs_for_generation` repeats each prompt's complete image and crop groups in beam order. |
 | Explicit cache implementation | The model created a dynamic cache whenever no cache object was supplied. | The shared generation method selects the requested cache implementation. |
 

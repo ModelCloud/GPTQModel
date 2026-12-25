@@ -911,8 +911,24 @@ class Step3p7Model(TypedPreTrainedModel):
             raise ValueError("num_local_patches is required to associate local crops with images")
         return local_pixels, counts
 
+    @staticmethod
+    def _prompt_image_groups(slots, counts, global_tokens, local_tokens):
+        image_boundaries = {
+            offset: end for end, offset in enumerate(
+                accumulate((global_tokens + count * local_tokens for count in counts), initial=0)
+            )
+        }
+        prompt_offsets = list(accumulate(slots.sum(dim=-1).tolist()))
+        if (prompt_offsets[-1] if prompt_offsets else 0) != max(image_boundaries) or any(
+            offset not in image_boundaries for offset in prompt_offsets
+        ):
+            raise ValueError("Each prompt must contain complete image token groups")
+        image_ends = [0, *(image_boundaries[offset] for offset in prompt_offsets)]
+        return list(zip(image_ends[:-1], image_ends[1:]))
+
     def _image_features(
         self,
+        slots,
         pixel_values: torch.Tensor | None,
         pixel_values_local: torch.Tensor | None,
         patch_pixel_values: torch.Tensor | None,
@@ -925,6 +941,12 @@ class Step3p7Model(TypedPreTrainedModel):
         global_features = self._project_vision(pixel_values) if pixel_values is not None and len(pixel_values) else None
         local_features = self._project_vision(local_pixels) if local_pixels is not None and len(local_pixels) else None
 
+        self._prompt_image_groups(
+            slots,
+            counts,
+            global_features.shape[1] if global_features is not None else 0,
+            local_features.shape[1] if local_features is not None else 0,
+        )
         chunks = []
         local_offset = 0
         hidden = self.config.text_config.hidden_size
@@ -971,20 +993,14 @@ class Step3p7Model(TypedPreTrainedModel):
         ):
             slots = self._image_slots(input_ids, inputs_embeds)
             features = self._image_features(
+                slots,
                 pixel_values,
                 pixel_values_local,
                 patch_pixel_values,
                 num_local_patches,
                 embeddings.dtype,
             )
-            slot_count = int(slots.sum().item())
-            feature_count = 0 if features is None else int(features.shape[0])
-            if slot_count != feature_count:
-                raise ValueError(
-                    "image token count does not match projected image features: "
-                    f"{slot_count} != {feature_count}"
-                )
-            if features is not None and feature_count:
+            if features is not None:
                 embeddings = embeddings.masked_scatter(
                     slots.unsqueeze(-1),
                     features.to(device=embeddings.device),
@@ -1067,18 +1083,7 @@ class Step3p7ForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         slots = self.model._image_slots(input_ids, model_kwargs.get("inputs_embeds"))
         global_tokens = self._image_token_count(pixels)
         local_tokens = self._image_token_count(local_pixels)
-        image_boundaries = {
-            offset: end for end, offset in enumerate(
-                accumulate((global_tokens + count * local_tokens for count in counts), initial=0)
-            )
-        }
-        prompt_offsets = list(accumulate(slots.sum(dim=-1).tolist()))
-        if (prompt_offsets[-1] if prompt_offsets else 0) != max(image_boundaries) or any(
-            offset not in image_boundaries for offset in prompt_offsets
-        ):
-            raise ValueError("Each prompt must contain complete image token groups")
-        image_ends = [0, *(image_boundaries[offset] for offset in prompt_offsets)]
-        groups = list(zip(image_ends[:-1], image_ends[1:]))
+        groups = self.model._prompt_image_groups(slots, counts, global_tokens, local_tokens)
         repeated = [(start, end) for start, end in groups for _ in range(expand_size)]
         crop_offsets = list(accumulate(counts, initial=0))
 

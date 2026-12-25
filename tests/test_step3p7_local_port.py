@@ -975,6 +975,21 @@ def test_multimodal_generation_and_unequal_local_counts(tmp_path):
         )
 
 
+def test_batch_cannot_split_image_features_across_prompts(tmp_path):
+    model = tiny_model(tmp_path)
+    pixels = torch.cat((CASES["pixels"], -CASES["pixels"]))
+    # Both batches have eight slots, but each global image owns four.
+    ids = torch.tensor([[3, 63, 63, 63, 63, 4], [3, 63, 63, 63, 63, 4]])
+    with torch.inference_mode():
+        logits = model(ids, pixel_values=pixels, use_cache=False).logits
+        for row in range(2):
+            single = model(ids[row:row + 1], pixel_values=pixels[row:row + 1], use_cache=False)
+            _assert_finite_close(logits[row], single.logits[0])
+        ids[0, 4], ids[1, 5] = 4, 63
+        with pytest.raises(ValueError, match="complete image token groups"):
+            model(ids, pixel_values=pixels, use_cache=False)
+
+
 @pytest.mark.parametrize("use_cache", [False, True])
 def test_beams_keep_complete_image_groups_in_prompt_order(tmp_path, use_cache):
     model = tiny_model(tmp_path)
