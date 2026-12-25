@@ -309,3 +309,17 @@ def test_processor_allows_only_the_recovered_hessian(monkeypatch, replace):
     else:
         with pytest.raises(ReachedSolve):
             GPTQProcessor.process(processor, named)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_successful_retry_keeps_hessian_on_cuda(monkeypatch):
+    task, expected = _captured_task()
+    with monkeypatch.context() as patch:
+        _refuse_cuda_allocation(patch, torch.OutOfMemoryError())
+        assert task.finalize_hessian(CUDA).device == CPU
+    recovered = task.finalize_hessian(CUDA)
+    assert recovered.device == CUDA
+    assert not task.hessian_on_cpu_after_oom
+    # Shared followers materialize the leader again without an explicit target.
+    assert task.finalize_hessian() is recovered
+    torch.testing.assert_close(recovered.cpu().double(), expected, rtol=1e-5, atol=1e-6)

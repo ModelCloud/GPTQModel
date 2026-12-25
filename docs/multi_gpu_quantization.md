@@ -699,7 +699,7 @@ flowchart TD
     D -->|CPU failure| G
     D --> E["GPTQProcessor.process allows this CPU result"]
     E --> F{"finalize_hessian retries the move"}
-    F -->|success| C
+    F -->|success| I["Remember the recovered device for later followers"] --> C
     F -->|out of memory| H["Solve on CPU and return weights to the module"]
     F -->|other error| G
     style G fill:#fff1f0,stroke:#d4380d

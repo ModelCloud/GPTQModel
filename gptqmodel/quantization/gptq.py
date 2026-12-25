@@ -2680,6 +2680,7 @@ class GPTQ:
                 self._wait_hessian_ready(device)
                 if self.H.device != device:
                     source_hessian = self.H
+                    retrying = self.hessian_on_cpu_after_oom
                     try:
                         self.H = safe_move_to(self.H, device)
                     except RuntimeError as exc:
@@ -2687,6 +2688,9 @@ class GPTQ:
                             return
                         raise
                     self._record_hessian_ready(device)
+                    if retrying:
+                        # A later follower resolves its leader without a target.
+                        self._final_hessian_device_hint = self.H.device
                     self._defer_hessian_sources([source_hessian], self._hessian_ready_event)
                 return
 
