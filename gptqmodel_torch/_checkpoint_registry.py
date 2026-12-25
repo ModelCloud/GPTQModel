@@ -577,6 +577,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6.Ovis2_6_Next_Config": [
         "ovis2_6_next"
     ],
+    "gptqmodel.models.ports.paddleocr_vl.configuration_paddleocr_vl.PaddleOCRVLConfig": [
+        "paddleocr_vl"
+    ],
     "gptqmodel.models.ports.pangu_alpha.GPTPanguConfig": [
         "gpt_pangu"
     ],
@@ -680,6 +683,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.step5.Step5TextConfig": [
         "step5"
     ],
+    "gptqmodel.models.ports.step_robotics.configuration_step_robotics.StepRoboticsConfig": [
+        "step_robotics"
+    ],
     "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config": [
         "telechat"
     ],
@@ -728,5 +734,14 @@ LEGACY_ARCHITECTURES = {
     ],
     "MiniCPMForCausalLM": [
         "minicpm"
+    ],
+    "Step3VL10BForCausalLM": [
+        "step_robotics"
+    ],
+    "StepRoboticsConfig": [
+        "step_robotics"
+    ],
+    "StepVLForConditionalGeneration": [
+        "step_robotics"
     ]
 }

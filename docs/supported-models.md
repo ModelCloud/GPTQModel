@@ -167,6 +167,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | StarCoder2 | `starcoder2` |
 | Step-3.5-Flash | `step3p5` |
 | Step-5 Preview / VL | `step5`, `step5_vl` |
+| Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
 | TrOCR | `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
@@ -278,6 +279,26 @@ For Ergo, GPTQModel quantizes the supported linear projections and preserves the
 Kimi K3 / Linear AttnRes checkpoints are not quantizable: the ordinary
 `GPTQModel.quantize()` looper cannot preserve AttnRes prefix/residual state and
 rejects them.
+
+### Step3-VL-10B
+
+`step_robotics` loads the released Step3-VL-10B checkpoint through a package-owned
+`LocalModelLoader`; checkpoint `auto_map` values are ignored. The model accepts
+text-only prompts, `inputs_embeds`, and single- or multi-image multimodal
+prompts through `Step3VLProcessor`. The processor preserves the checkpoint
+tokenizer and chat template, accepts PIL images (including sequences) and
+prepares the global 728-pixel image plus optional 504-pixel crops. Image
+placeholders are replaced in order, and an image-token/feature count mismatch
+raises `ValueError`.
+
+GPTQ targets the dense Qwen3 decoder attention and MLP projections declared by
+the module tree. The vision tower, modality projector, token embeddings, norms
+and untied output head remain dense by default. AWQ has no qualified fold or
+replay policy for this layout, so it uses plain quantization until that
+qualification exists. The vision tower and processor follow the published
+behavior; image-embedding precompute, video, batched multimodal generation,
+training, production BF16 accuracy and trained-checkpoint quality are not
+qualified.
 
 Qwen2.5-Omni supports quantizing its text output head with `lm_head=True`.
 The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.
