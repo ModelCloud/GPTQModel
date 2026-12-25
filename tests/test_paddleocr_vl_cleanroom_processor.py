@@ -332,3 +332,32 @@ def test_processor_save_and_load(tmp_path):
     assert torch.equal(sample["input_ids"], transferred["input_ids"])
     with pytest.raises(NotImplementedError):
         processor.save_pretrained(tmp_path, push_to_hub=True)
+
+
+def test_saved_resample_and_call_override(tmp_path, inputs):
+    image = _rgb_image(inputs)
+    nearest = Image.Resampling.NEAREST
+    PaddleOCRVLImageProcessor(resample=nearest).save_pretrained(tmp_path)
+    loaded = PaddleOCRVLImageProcessor.from_pretrained(tmp_path)
+    expected = PaddleOCRVLImageProcessor()(image, resample=nearest, return_tensors="pt")["pixel_values"]
+    actual = loaded(image, return_tensors="pt")["pixel_values"]
+    override = loaded(image, resample=Image.Resampling.BICUBIC, return_tensors="pt")["pixel_values"]
+    assert not torch.equal(expected, override)
+    assert torch.equal(actual, expected)
+
+
+def test_chat_image_url_field(tmp_path, inputs):
+    processor = PaddleOCRVLProcessor(PaddleOCRVLImageProcessor(), _FixtureTokenizer())
+    image = _rgb_image(inputs)
+    path = tmp_path / "sample.png"
+    image.save(path)
+    messages = [{"role": "user", "content": [{"type": "image", "url": path.as_uri()}]}]
+    encoded = processor.apply_chat_template(messages, return_dict=True, return_tensors="pt")
+    expected = processor.image_processor(image, return_tensors="pt")
+    assert torch.equal(encoded["pixel_values"], expected["pixel_values"])
+
+
+def test_chat_rejects_audio():
+    processor = PaddleOCRVLProcessor(PaddleOCRVLImageProcessor(), _FixtureTokenizer())
+    with pytest.raises(ValueError, match="audio"):
+        processor.apply_chat_template([{"role": "user", "content": [{"type": "audio", "audio": "x"}]}])

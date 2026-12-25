@@ -197,7 +197,7 @@ class PaddleOCRVLImageProcessor(BaseImageProcessor):
         rescale_factor = float(kwargs.get("rescale_factor", self.rescale_factor))
         image_mean = [float(value) for value in kwargs.get("image_mean", self.image_mean)]
         image_std = [float(value) for value in kwargs.get("image_std", self.image_std)]
-        resample = kwargs.get("resample", Image.Resampling.BICUBIC)
+        resample = kwargs.get("resample", self.resample)
         if isinstance(resample, int) and not isinstance(resample, Image.Resampling):
             try:
                 resample = Image.Resampling(resample)

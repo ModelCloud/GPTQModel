@@ -43,7 +43,9 @@ def _content_parts(content):
             if kind in ("image", "image_url") or "image" in item or "image_url" in item:
                 images += 1
                 continue
-            if kind == "video" or "video" in item or "video_url" in item:
+            if kind in ("audio", "audio_url") or "audio" in item or "audio_url" in item:
+                raise ValueError("PaddleOCR-VL does not support audio inputs")
+            if kind in ("video", "video_url") or "video" in item or "video_url" in item:
                 raise ValueError("PaddleOCR-VL does not support video inputs")
             if "text" in item:
                 texts.append(str(item["text"]))
@@ -212,7 +214,7 @@ class PaddleOCRVLProcessor(ProcessorMixin):
                         continue
                     if not ("image" in item or "image_url" in item or item.get("type") in ("image", "image_url")):
                         continue
-                    value = item.get("image", item.get("image_url"))
+                    value = item.get("image", item.get("image_url", item.get("url")))
                     if isinstance(value, dict):
                         value = value.get("url", value.get("image", value))
                     if isinstance(value, Image.Image):
