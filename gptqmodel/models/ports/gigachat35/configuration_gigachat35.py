@@ -191,10 +191,11 @@ class GigaChat35Config(ModelingConfig):
             raise ValueError(
                 f"Unsupported linear_attention_type {self.linear_attention_type!r}"
             )
+        rotary_factor = rope_parameters.get("partial_rotary_factor", self.partial_rotary_factor)
         if (
-            isinstance(self.partial_rotary_factor, bool)
-            or not isinstance(self.partial_rotary_factor, (int, float))
-            or not 0.0 <= self.partial_rotary_factor <= 1.0
+            isinstance(rotary_factor, bool)
+            or not isinstance(rotary_factor, (int, float))
+            or not 0.0 <= rotary_factor <= 1.0
         ):
             raise ValueError("partial_rotary_factor must be between 0 and 1")
 
@@ -253,15 +254,20 @@ class GigaChat35Config(ModelingConfig):
                 or self.q_lora_rank < 1
             ):
                 raise ValueError("q_lora_rank must be positive when supplied")
-            pairs = math.ceil(
-                self.qk_rope_head_dim * self.partial_rotary_factor / 2.0
-            )
-            rotary_width = pairs * 2
+            pairs = self.qk_rope_head_dim * rotary_factor / 2
+            # An exported factor is width / head_dim. Ignore a one-ULP
+            # overshoot when reloading that exact pair boundary.
+            rotary_width = 2 * math.ceil(math.nextafter(pairs, -math.inf))
             if rotary_width > self.qk_rope_head_dim:
                 raise ValueError(
                     "rounded rotary width exceeds qk_rope_head_dim "
                     f"({rotary_width} > {self.qk_rope_head_dim})"
                 )
+            effective_factor = rotary_width / self.qk_rope_head_dim
+            # Shared RoPE initializers truncate the product to an integer.
+            if int(self.qk_rope_head_dim * effective_factor) < rotary_width:
+                effective_factor = math.nextafter(effective_factor, math.inf)
+            rope_parameters["partial_rotary_factor"] = effective_factor
 
         if has_linear:
             positive("linear_num_key_heads", self.linear_num_key_heads)
@@ -299,13 +305,6 @@ class GigaChat35Config(ModelingConfig):
             self.linear_attn_o_norm_eps = self.rms_norm_eps
 
         super().__post_init__(**kwargs)
-
-        if has_full and self.qk_rope_head_dim:
-            pairs = math.ceil(
-                self.qk_rope_head_dim * self.partial_rotary_factor / 2.0
-            )
-            effective = (pairs * 2) / self.qk_rope_head_dim
-            self.rope_parameters["partial_rotary_factor"] = effective
 
 
 __all__ = ["GigaChat35Config"]

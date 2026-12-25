@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import pytest
 import torch
 
@@ -119,6 +121,80 @@ def test_gpu_multi_device_placement_and_disk_offload(tmp_path):
         configure_p2p(P2PConfig(mode="auto"))
 
 
+def test_gpu_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
+    if not hasattr(torch, "float8_e4m3fn"):
+        pytest.skip("float8_e4m3fn is unavailable")
+    from safetensors.torch import save_file
+
+    from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
+    from tests.test_gigachat35_local_port import tiny_values
+
+    source = tiny_model(first_k_dense_replace=1, v_head_dim=16).to(torch.float16)
+    quantized = expected_quantized_modules(source.config)
+    dense_projection = "model.layers.1.self_attn.gate"
+    quantized.remove(dense_projection)
+    output_projection = "model.layers.1.self_attn.out.weight"
+
+    block = (8, 8)
+    fp8_dtype = torch.float8_e4m3fn
+    fp8_max = torch.finfo(fp8_dtype).max
+    tensors = {}
+    reference_state = {}
+    for key, value in source.state_dict().items():
+        if key.removesuffix(".weight") in quantized and key.endswith(".weight"):
+            rows, cols = value.shape
+            br, bc = block
+            blocks = value.float().reshape(rows // br, br, cols // bc, bc)
+            scale = (blocks.abs().amax(dim=(1, 3)) / fp8_max).clamp(min=torch.finfo(torch.float32).tiny)
+            expanded = scale.repeat_interleave(br, dim=0).repeat_interleave(bc, dim=1)
+            codes = (value.float() / expanded).clamp(-fp8_max, fp8_max).to(fp8_dtype)
+            checkpoint_key = key if key != output_projection else "model.layers.1.self_attn.o_proj.weight"
+            tensors[checkpoint_key] = codes
+            tensors[checkpoint_key + "_scale_inv"] = scale.float()
+            reference_state[key] = (codes.float() * expanded).to(torch.float16)
+        else:
+            tensors[key] = value
+            reference_state[key] = value
+
+    checkpoint = tmp_path / "fp8"
+    checkpoint.mkdir()
+    save_file(tensors, str(checkpoint / "model.safetensors"))
+    values = tiny_values(first_k_dense_replace=1, v_head_dim=16)
+    values["quantization_config"] = {
+        "activation_scheme": "dynamic",
+        "fmt": "e4m3",
+        "quant_method": "fp8",
+        "offload_to_disk": False,
+        "weight_block_size": list(block),
+        "ignored_layers": [
+            "lm_head", "embed_tokens", "shared_head.head", "mlp.gate.weight", "eh_proj",
+            "self_attn.A_log", "self_attn.conv1d", "self_attn.dt_bias",
+            "self_attn.in_proj_ba", "self_attn.norm.weight",
+            "gate_up_projection", "gate_down_projection",
+        ],
+    }
+    (checkpoint / "config.json").write_text(json.dumps(values))
+    write_tokenizer(checkpoint)
+
+    loaded = GPTQModel.load(
+        str(checkpoint), backend=BACKEND.TORCH, device="cuda:0", dtype=torch.float16,
+        offload_dir=tmp_path / "load-fp8",
+    )
+    fp8_modules = {
+        name: module for name, module in loaded.model.named_modules()
+        if isinstance(module, TorchFP8Linear)
+    }
+    assert fp8_modules.keys() == quantized
+    assert isinstance(loaded.model.get_submodule(dense_projection), torch.nn.Linear)
+    assert all(module.weight.device.type == "cuda" for module in fp8_modules.values())
+
+    reference = tiny_model(first_k_dense_replace=1, v_head_dim=16).to("cuda:0", torch.float16).eval()
+    reference.load_state_dict(reference_state, strict=True)
+    ids = _ids().to("cuda:0")
+    with torch.no_grad():
+        actual = loaded.model(ids, use_cache=False).logits.float()
+        expected = reference(ids, use_cache=False).logits.float()
+    torch.testing.assert_close(actual, expected, atol=3e-3, rtol=3e-3)
 
 
 @pytest.mark.slow

@@ -24,7 +24,7 @@ from gptqmodel_torch.qwen_delta import (
 )
 
 from ..model_entry import TypedPreTrainedModel
-from ..rope_parameters import ROPE_INIT_FUNCTIONS, yarn_apply_mscale
+from ..rope_parameters import yarn_apply_mscale
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -50,10 +50,6 @@ from ..runtime import initialization as init
 from .configuration_gigachat35 import GigaChat35Config
 
 
-def _attention_backend_name(implementation: str | None) -> str | None:
-    return implementation.removeprefix("paged|") if implementation is not None else None
-
-
 def eager_attention_forward(
     module: nn.Module,
     query: torch.Tensor,
@@ -66,40 +62,29 @@ def eager_attention_forward(
 ):
     weights = torch.matmul(query, key.transpose(2, 3)) * scaling
     if attention_mask is not None:
-        weights = weights + attention_mask
+        if attention_mask.dtype == torch.bool:
+            weights = weights.masked_fill(~attention_mask, float("-inf"))
+        else:
+            weights = weights + attention_mask
     weights = F.softmax(weights, dim=-1, dtype=torch.float32).to(query.dtype)
     weights = F.dropout(weights, p=dropout, training=module.training)
     output = torch.matmul(weights, value).transpose(1, 2).contiguous()
     return output, weights
 
 
-def _prepare_attention_mask(attention_mask):
-    """Return (mask, row_valid) for tensor masks, leaving block/2D masks intact."""
-    if not isinstance(attention_mask, torch.Tensor):
+def _prepare_attention_mask(attention_mask, key_length):
+    """Align explicit masks with the keys and make empty rows safe for softmax."""
+    if not isinstance(attention_mask, torch.Tensor) or attention_mask.ndim != 4:
         return attention_mask, None
-    if attention_mask.ndim != 4:
-        return attention_mask, None
-    if attention_mask.dtype == torch.bool:
-        allowed = attention_mask
-        row_valid = allowed.any(dim=-1, keepdim=True)
-        if not row_valid.all():
-            # Let the backend compute finite values, then discard invalid rows.
-            allowed = allowed | ~row_valid
-        return allowed, row_valid
+    attention_mask = attention_mask[..., :key_length]
     if attention_mask.dtype.is_floating_point:
-        min_value = torch.finfo(attention_mask.dtype).min
-        allowed = attention_mask > (min_value / 2)
+        # Framework masks use either -inf or the minimum representable value.
+        allowed = attention_mask > torch.finfo(attention_mask.dtype).min / 2
         row_valid = allowed.any(dim=-1, keepdim=True)
-        if not row_valid.all():
-            attention_mask = torch.where(
-                row_valid, attention_mask, torch.zeros_like(attention_mask)
-            )
-        return attention_mask, row_valid
-    allowed = attention_mask != 0
+        return torch.where(row_valid, attention_mask, 0.0), row_valid
+    allowed = attention_mask.bool()
     row_valid = allowed.any(dim=-1, keepdim=True)
-    if not row_valid.all():
-        attention_mask = attention_mask.masked_fill(~row_valid, 0)
-    return attention_mask, row_valid
+    return allowed | ~row_valid, row_valid
 
 
 class GigaChat35RMSNorm(nn.Module):
@@ -254,35 +239,8 @@ class GigaChat35GatedDeltaRMSNorm(nn.Module):
         return values.to(dtype)
 
 
-class _RotaryWidthView:
-    """Expose an exact rounded rotary width to the shared frequency initializers."""
-
-    def __init__(self, config: GigaChat35Config, width: int):
-        self._config = config
-        self.head_dim = width
-        self.rope_parameters = {
-            **config.rope_parameters,
-            "head_dim": width,
-            "partial_rotary_factor": 1.0,
-        }
-
-    def __getattr__(self, name):
-        return getattr(self._config, name)
-
-    def standardize_rope_params(self) -> None:
-        return None
-
-
 class GigaChat35RotaryEmbedding(RotaryEmbedding):
-    def compute_frequencies(self, device=None):
-        pairs = math.ceil(
-            self.config.head_dim * self.config.partial_rotary_factor / 2.0
-        )
-        width = pairs * 2
-        initialize = ROPE_INIT_FUNCTIONS.get(
-            self.rope_type, self.compute_default_rope_parameters
-        )
-        return initialize(_RotaryWidthView(self.config, width), device=device)
+    pass
 
 
 class GigaChat35TopkRouter(nn.Module):
@@ -520,7 +478,7 @@ class GigaChat35Attention(nn.Module):
                 key_states, value_states, self.layer_idx
             )
 
-        attention_mask, row_valid = _prepare_attention_mask(attention_mask)
+        attention_mask, row_valid = _prepare_attention_mask(attention_mask, key_states.shape[-2])
         attention_interface = ALL_ATTENTION_FUNCTIONS.get_interface(
             self.config._attn_implementation, eager_attention_forward
         )
@@ -535,9 +493,9 @@ class GigaChat35Attention(nn.Module):
             **kwargs,
         )
         if row_valid is not None:
-            attn_output = attn_output.masked_fill(
-                ~row_valid.transpose(1, 2), 0.0
-            )
+            attn_output = attn_output.masked_fill(~row_valid.transpose(1, 2), 0.0)
+            if attn_weights is not None:
+                attn_weights = attn_weights.masked_fill(~row_valid, 0.0)
         attn_output = attn_output.reshape(batch_size, seq_len, -1)
         if self.gated_attention:
             gate = self.gate(hidden_states)

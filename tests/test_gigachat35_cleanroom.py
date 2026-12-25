@@ -177,6 +177,24 @@ def test_partial_rotary_rounds_to_complete_pairs(rope_width, factor, pairs):
         assert torch.isfinite(model(torch.tensor([[1, 5, 7]]), use_cache=False).logits).all()
 
 
+@pytest.mark.parametrize("factor", [0.0, 0.5])
+def test_saved_rope_parameters_override_top_level_default(factor):
+    values = _tiny_values()
+    values.update(qk_rope_head_dim=8, partial_rotary_factor=1.0)
+    values["rope_parameters"] = {
+        "rope_type": "default",
+        "rope_theta": 100.0,
+        "partial_rotary_factor": factor,
+    }
+    saved = GigaChat35Config(**values).to_dict()
+    config = GigaChat35Config.from_dict(saved)
+    model = GigaChat35ForCausalLM(config).eval()
+    expected = torch.tensor([] if factor == 0.0 else [1.0, 0.1])
+    torch.testing.assert_close(model.model.rotary_emb.inv_freq, expected)
+    with torch.inference_mode():
+        assert torch.isfinite(model(torch.tensor([[1, 5, 7]]), use_cache=False).logits).all()
+
+
 @pytest.mark.parametrize("case", ["direct", "hybrid"])
 def test_frozen_fixture_replay(case):
     torch.set_num_threads(1)
@@ -344,7 +362,8 @@ def test_forward_input_contract_and_logits_to_keep():
             model(input_ids=ids, inputs_embeds=embeds, use_cache=False)
 
 
-def test_layer_type_mask_mapping_and_attention_outputs():
+@pytest.mark.parametrize("mask_format", ["additive", "boolean", "extra_key_columns"])
+def test_layer_type_mask_mapping_and_attention_outputs(mask_format):
     torch.set_num_threads(1)
     values = _case_values("direct")
     values["attn_implementation"] = "eager"
@@ -363,6 +382,10 @@ def test_layer_type_mask_mapping_and_attention_outputs():
         torch.zeros(2, 1, length, length),
         torch.full((2, 1, length, length), float("-inf")),
     )
+    if mask_format == "boolean":
+        causal = allowed[:, None, :, :]
+    elif mask_format == "extra_key_columns":
+        causal = torch.nn.functional.pad(causal, (0, 2), value=float("-inf"))
     with torch.inference_mode():
         base = model(ids, attention_mask=padding, use_cache=False).logits
         mapped = model(
@@ -372,20 +395,13 @@ def test_layer_type_mask_mapping_and_attention_outputs():
                 "full_attention": causal,
             },
             use_cache=False,
-        ).logits
-        _assert_close(mapped, base, atol=1e-5, rtol=1e-4)
-
-        output = model(
-            ids,
-            attention_mask=padding,
-            use_cache=False,
             output_attentions=True,
         )
-        assert len(output.attentions) == 2
-        assert all(
-            weights.shape == (2, 4, length, length)
-            for weights in output.attentions
-        )
+        _assert_close(mapped.logits, base, atol=1e-5, rtol=1e-4)
+        assert len(mapped.attentions) == 2
+        for weights in mapped.attentions:
+            assert weights.shape == (2, 4, length, length)
+            assert torch.count_nonzero(weights.masked_select(~allowed[:, None])) == 0
 
 
 @pytest.mark.parametrize(

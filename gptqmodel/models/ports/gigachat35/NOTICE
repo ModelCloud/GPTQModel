@@ -14,3 +14,7 @@ terms their publisher distributes them with.
 The publisher's model card declares MIT (see LICENSE-MIT). The Apache-2.0 SGLang
 GigaChat 3.5 implementation and the pinned GPT-QModel port served as behavioral
 references.
+
+Behavioral references
+- ai-sage release: https://huggingface.co/ai-sage/GigaChat3.5-432B-A28B/tree/d10dcaeccb04ca3186fdfa3bb3874b4474e6b41b
+- SGLang GigaChat 3.5: https://github.com/sgl-project/sglang/blob/215710f142d1b4e64bd996da585a7fbb824469e9/python/sglang/srt/models/gigachat35.py

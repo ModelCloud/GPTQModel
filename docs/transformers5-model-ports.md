@@ -32,6 +32,33 @@ only runtime Transformers imports; no `transformers.models.*` imports remain in
 no-op guard seams, package-owned model load/forward, and RTN quantize/save/reload
 with Transformers blocked.
 
+## GigaChat 3.5 cache and FP8 checkpoint loading
+
+`GigaChat35Model.forward` builds one causal mask for the full-attention
+layers and passes the current token padding mask to the linear-attention
+layers. Its default cache derives positions from the first full-attention
+layer, or the first linear-attention layer for a linear-only model.
+The two cache layer types hold different state.
+
+```mermaid
+flowchart TD
+    A["GigaChat35Model.forward"] --> B{"use_cache?"}
+    B -- no --> N["Run with no cache"]
+    B -- yes --> C["Use caller cache or build GigaChat35DynamicCache"]
+    C --> D["Resolve positions from the active cache"]
+    D --> E["DynamicLayer grows full-attention key and value history"]
+    D --> F["GigaChat35LinearAttentionCacheLayer updates convolution and recurrent state"]
+    F --> G["Rollback requires a reset and replay"]
+    classDef failure fill:#ffe3db,stroke:#a23e24,color:#241913
+    class G failure
+```
+
+| Operation | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Allocate the model's default cache | Generic `DynamicCache` inferred layer types from the config. | `GigaChat35DynamicCache` builds the layer types explicitly. Linear state participates in batch selection and repetition. |
+| Forward with `use_cache=False` | A supplied cache could still be read and updated. | The forward runs without cache state and returns no cache. |
+| Select FP8 projections in `GPTQModel.load` | The quantization plan selected the expected packed slots. | The loader uses FP8 weight headers and translates released paths to runtime paths. Dense projections stay dense even when the plan allows quantizing them. |
+
 ## SigLIP2 positional interpolation scratch
 
 The positional resize previously formed the two-axis interpolation matrix
