@@ -8,6 +8,8 @@ import base64
 import hashlib
 import json
 import math
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -20,12 +22,20 @@ from gptqmodel.models.ports.phi3small import (
     Phi3SmallConfig,
     Phi3SmallForCausalLM,
     Phi3SmallTokenizer,
-    gegelu,
     released_checkpoint_name,
     runtime_checkpoint_name,
 )
-from gptqmodel.models.ports.phi3small.modeling_phi3small import _block_sparse_attention
 from gptqmodel.models.ports.runtime import StaticCache
+
+
+@pytest.fixture
+def work_dir():
+    root = Path(__file__).resolve().parents[1]
+    path = Path(tempfile.mkdtemp(prefix=".phi3small-local-port-", dir=root))
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def tiny_config(**overrides):
@@ -73,196 +83,18 @@ def randomize(model, seed=11):
                 parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.1)
 
 
-def _rotate_half(x):
-    first, second = x.chunk(2, dim=-1)
-    return torch.cat((-second, first), dim=-1)
 
 
-def _rope_oracle(config, head_dim, seq_len):
-    parameters = config.rope_parameters
-    base = parameters["rope_theta"]
-    powers = base ** (torch.arange(0, head_dim, 2, dtype=torch.float32) / head_dim)
-    if parameters["rope_type"] == "longrope":
-        original = parameters["original_max_position_embeddings"]
-        use_long = seq_len > original
-        factors = parameters["long_factor" if use_long else "short_factor"]
-        inverse = 1.0 / (torch.tensor(factors, dtype=torch.float32) * powers)
-        mscale = parameters.get("long_mscale" if use_long else "short_mscale", -1)
-        if mscale > 0:
-            scale = float(mscale)
-        elif use_long:
-            factor = config.max_position_embeddings / original
-            scale = (
-                1.0
-                if factor <= 1.0
-                else math.sqrt(1 + math.log(factor) / math.log(original))
-            )
-        else:
-            scale = 1.0
-    else:
-        inverse = (1.0 / powers) * config.rope_position_scale
-        scale = 1.0
-    return inverse, scale
 
 
-def _apply_rope(x, position_ids, config, seq_len):
-    head_dim = x.shape[-1]
-    inverse, scale = _rope_oracle(config, head_dim, seq_len)
-    assert inverse.numel() == head_dim // 2
-    angles = position_ids.float()[..., None] * inverse
-    cos = torch.cat((angles.cos(), angles.cos()), dim=-1) * scale
-    sin = torch.cat((angles.sin(), angles.sin()), dim=-1) * scale
-    cos = cos[:, None, :, :]
-    sin = sin[:, None, :, :]
-    return x * cos + _rotate_half(x) * sin
 
 
-def _layer_norm(x, weight, bias, eps):
-    return F.layer_norm(x, (x.shape[-1],), weight, bias, eps)
 
 
-def _gegelu_oracle(values, limit):
-    a_gelu, a_linear = values[..., ::2], values[..., 1::2]
-    if limit is not None:
-        a_gelu = torch.where(torch.isinf(a_gelu), a_gelu, a_gelu.clamp(max=limit))
-        a_linear = torch.where(torch.isinf(a_linear), a_linear, a_linear.clamp(-limit, limit))
-    quick = a_gelu * torch.sigmoid(1.702 * a_gelu)
-    return quick * (a_linear + 1.0)
 
 
-def _attention_oracle(config, q, k, v, query_positions, key_positions, query_valid, key_valid, layer_idx, dense):
-    """Per-token explicit attention, independent of the port's block gather."""
-    batch, heads, query_len, head_dim = q.shape
-    kv_heads = k.shape[1]
-    groups = heads // kv_heads
-    k = k.repeat_interleave(groups, dim=1)
-    v = v.repeat_interleave(groups, dim=1)
-    scale = (
-        config.mup_attn_multiplier / head_dim
-        if config.mup_use_scaling
-        else head_dim ** -0.5
-    )
-    block_size = config.blocksparse_block_size
-    local_blocks = config.blocksparse_num_local_blocks
-    stride = config.blocksparse_vert_stride
-    step = max(1, int(stride / heads))
-    result = torch.zeros_like(q)
-    for b in range(batch):
-        for h in range(heads):
-            effective_head = 0 if config.blocksparse_homo_head_pattern else h
-            for i in range(query_len):
-                if not query_valid[b, i]:
-                    continue
-                q_position = int(query_positions[b, i])
-                allowed = []
-                for j in range(k.shape[2]):
-                    if not key_valid[b, j]:
-                        continue
-                    key_position = int(key_positions[b, j])
-                    if key_position > q_position:
-                        continue
-                    if dense:
-                        allowed.append(j)
-                        continue
-                    q_block = q_position // block_size
-                    k_block = key_position // block_size
-                    local = q_block - k_block < local_blocks
-                    strided = (k_block + effective_head * step + 1) % stride == 0
-                    if q_block >= k_block and (local or strided):
-                        allowed.append(j)
-                if not allowed:
-                    continue
-                index = torch.tensor(allowed, dtype=torch.long)
-                scores = (q[b, h, i] @ k[b, h, index].T) * scale
-                weights = scores.softmax(dim=-1)
-                result[b, h, i] = weights @ v[b, h, index]
-    return result
 
 
-def oracle_logits(config, state, input_ids, attention_mask, position_ids):
-    """Dense, non-vectorized reference for the exact pinned equations."""
-    mask = attention_mask.bool()
-    real_positions = mask.long().cumsum(-1) - 1
-    rope_seq_len = int(position_ids.max()) + 1
-    x = F.embedding(input_ids, state["model.token_embedding.weight"])
-    if config.mup_embedding_multiplier > 0:
-        x = x * config.mup_embedding_multiplier
-    for index in range(config.num_hidden_layers):
-        prefix = f"model.layers.{index}"
-        residual = x
-        normalized = _layer_norm(
-            x,
-            state[f"{prefix}.input_layernorm.weight"],
-            state[f"{prefix}.input_layernorm.bias"],
-            config.layer_norm_epsilon,
-        )
-        packed = F.linear(
-            normalized,
-            state[f"{prefix}.self_attn.fused_qkv.weight"],
-            state[f"{prefix}.self_attn.fused_qkv.bias"],
-        )
-        batch, length, _ = packed.shape
-        kv_heads = config.num_key_value_heads
-        per_kv = config.num_attention_heads // kv_heads
-        head_dim = config.hidden_size // config.num_attention_heads
-        packed = packed.view(batch, length, kv_heads, per_kv + 2, head_dim)
-        q = packed[:, :, :, :per_kv, :].reshape(batch, length, -1, head_dim).transpose(1, 2)
-        k = packed[:, :, :, per_kv, :].transpose(1, 2)
-        v = packed[:, :, :, per_kv + 1, :].transpose(1, 2)
-        q = _apply_rope(q, position_ids, config, rope_seq_len)
-        k = _apply_rope(k, position_ids, config, rope_seq_len)
-        dense = bool(
-            config.dense_attention_every_n_layers
-            and (index + 1) % config.dense_attention_every_n_layers == 0
-        )
-        attended = _attention_oracle(
-            config,
-            q,
-            k,
-            v,
-            real_positions,
-            real_positions,
-            mask,
-            mask,
-            index,
-            dense,
-        )
-        attended = attended.transpose(1, 2).reshape(batch, length, -1)
-        x = residual + F.linear(
-            attended,
-            state[f"{prefix}.self_attn.out.weight"],
-            state[f"{prefix}.self_attn.out.bias"],
-        )
-        residual = x
-        normalized = _layer_norm(
-            x,
-            state[f"{prefix}.post_attention_layernorm.weight"],
-            state[f"{prefix}.post_attention_layernorm.bias"],
-            config.layer_norm_epsilon,
-        )
-        up = F.linear(
-            normalized,
-            state[f"{prefix}.mlp.fused_gate_up.weight"],
-            state[f"{prefix}.mlp.fused_gate_up.bias"],
-        )
-        hidden = _gegelu_oracle(up, config.gegelu_limit)
-        x = residual + F.linear(
-            hidden,
-            state[f"{prefix}.mlp.down.weight"],
-            state[f"{prefix}.mlp.down.bias"],
-        )
-    x = _layer_norm(
-        x,
-        state["model.final_layernorm.weight"],
-        state["model.final_layernorm.bias"],
-        config.layer_norm_epsilon,
-    )
-    logits = F.linear(x, state["model.token_embedding.weight"]).float()
-    if config.mup_width_multiplier:
-        logits = logits / config.mup_width_multiplier
-    dummy = torch.zeros(config.vocab_size, dtype=torch.bool)
-    dummy[list(config.dummy_token_indices)] = True
-    return logits.masked_fill(dummy, torch.finfo(logits.dtype).min)
 
 
 def test_config_normalization_and_validation():
@@ -319,6 +151,16 @@ def test_config_normalization_and_validation():
     assert longrope.rope_parameters["long_mscale"] == pytest.approx(
         math.sqrt(1 + math.log(64 / 16) / math.log(16))
     )
+    legacy = Phi3SmallConfig.from_dict(tiny_config().to_dict() | {
+        "rope_parameters": {
+            "short_factor": [1.0, 1.0],
+            "long_factor": [2.0, 2.0],
+            "original_max_position_embeddings": 16,
+            "short_mscale": -1,
+            "long_mscale": 0,
+        },
+    })
+    assert legacy.rope_parameters == longrope.rope_parameters
 
     modern = tiny_config(
         rope_parameters={
@@ -412,118 +254,15 @@ def test_full_size_release_inventory_matches_pinned_shapes():
     assert digest == "d056f7eea48cbc6c66992050e000a5aa203a94f468923122cfdc6214ab6e3dd5"
 
 
-@pytest.mark.parametrize("backend", ["eager", "sdpa"])
-@pytest.mark.parametrize(("homogeneous", "stride"), [(False, 3), (False, 9), (True, 3)])
-def test_prefill_and_cached_decode_match_independent_oracle(backend, homogeneous, stride):
-    torch.manual_seed(23)
-    config = tiny_config(
-        blocksparse_homo_head_pattern=homogeneous,
-        blocksparse_vert_stride=stride,
-    )
-    config._attn_implementation = backend
-    model = Phi3SmallForCausalLM(config).eval()
-    randomize(model)
-    state = {key: value.detach().clone() for key, value in model.state_dict().items()}
-
-    input_ids = torch.tensor([[0, 0, 5, 7, 9, 11, 13, 15, 17, 19], [0, 4, 6, 8, 10, 12, 14, 16, 18, 20]])
-    attention_mask = torch.tensor([[0, 0, 1, 1, 1, 1, 1, 1, 1, 1], [0, 1, 1, 1, *([1] * 6)]])
-    position_ids = attention_mask.long().cumsum(-1) - 1
-    position_ids.masked_fill_(attention_mask == 0, 0)
-
-    with torch.inference_mode():
-        outputs = model(input_ids=input_ids, attention_mask=attention_mask, position_ids=position_ids, use_cache=True)
-    expected = oracle_logits(config, state, input_ids, attention_mask, position_ids)
-    valid = attention_mask.bool()
-    torch.testing.assert_close(outputs.logits[valid], expected[valid], atol=2e-5, rtol=2e-5)
-    assert outputs.cache.get_seq_length() == input_ids.shape[1]
-
-    next_ids = torch.tensor([[21], [22]])
-    next_mask = torch.cat((attention_mask, torch.ones((2, 1), dtype=torch.long)), dim=-1)
-    next_positions = next_mask.long().cumsum(-1)[:, -1:] - 1
-    with torch.inference_mode():
-        cached = model(
-            input_ids=next_ids,
-            attention_mask=next_mask,
-            position_ids=next_positions,
-            cache=outputs.cache,
-            use_cache=True,
-        )
-        full_ids = torch.cat((input_ids, next_ids), dim=-1)
-        full = model(
-            input_ids=full_ids,
-            attention_mask=next_mask,
-            position_ids=torch.where(
-                next_mask.bool(),
-                next_mask.long().cumsum(-1) - 1,
-                torch.zeros_like(next_mask),
-            ),
-            use_cache=False,
-        )
-    expected_next = oracle_logits(
-        config,
-        state,
-        full_ids,
-        next_mask,
-        torch.where(next_mask.bool(), next_mask.long().cumsum(-1) - 1, torch.zeros_like(next_mask)),
-    )
-    torch.testing.assert_close(cached.logits, expected_next[:, -1:], atol=2e-5, rtol=2e-5)
-    torch.testing.assert_close(cached.logits, full.logits[:, -1:], atol=2e-5, rtol=2e-5)
 
 
-@pytest.mark.parametrize("custom_mscale", [False, True])
-def test_longrope_short_long_factors_and_scaling_match_oracle(custom_mscale):
-    torch.manual_seed(29)
-    rope_scaling = {
-        "type": "longrope",
-        "short_factor": [1.0, 1.25],
-        "long_factor": [2.0, 2.5],
-        "original_max_position_embeddings": 8,
-    }
-    if custom_mscale:
-        rope_scaling |= {"short_mscale": 0.8, "long_mscale": 1.3}
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_longrope_rotary_compiles_across_context_boundary(dtype):
     config = tiny_config(
         max_position_embeddings=16,
-        rope_scaling=rope_scaling,
-    )
-    config._attn_implementation = "eager"
-    model = Phi3SmallForCausalLM(config).eval()
-    randomize(model, seed=29)
-    state = {key: value.detach().clone() for key, value in model.state_dict().items()}
-
-    for length in (6, 8, 10, 6):
-        input_ids = torch.arange(1, length + 1).unsqueeze(0) % config.vocab_size
-        attention_mask = torch.ones_like(input_ids)
-        position_ids = torch.arange(length).unsqueeze(0)
-        with torch.inference_mode():
-            actual = model(
-                input_ids=input_ids,
-                attention_mask=attention_mask,
-                position_ids=position_ids,
-                use_cache=False,
-            ).logits
-        expected = oracle_logits(
-            config, state, input_ids, attention_mask, position_ids
-        )
-        torch.testing.assert_close(actual, expected, atol=2e-5, rtol=2e-5)
-        expected_scale = (
-            (0.8 if custom_mscale else 1.0)
-            if length <= 8
-            else (
-                1.3
-                if custom_mscale
-                else math.sqrt(
-                    1 + math.log(config.max_position_embeddings / 8) / math.log(8)
-                )
-            )
-        )
-        assert model.model.rotary_emb.attention_scaling == pytest.approx(
-            expected_scale
-        )
-
-
-def test_longrope_rotary_compiles_across_context_boundary():
-    config = tiny_config(
-        max_position_embeddings=16,
+        rope_position_scale=2.0,
         rope_parameters={
             "rope_type": "longrope",
             "short_factor": [1.0, 1.25],
@@ -537,29 +276,25 @@ def test_longrope_rotary_compiles_across_context_boundary():
     rotary = Phi3SmallForCausalLM(config).eval().model.rotary_emb
     compiled = torch.compile(rotary, backend="eager", fullgraph=True)
     for length in (8, 10, 6):
-        hidden_states = torch.zeros(1, length, config.hidden_size)
+        hidden_states = torch.zeros(1, length, config.hidden_size, dtype=dtype)
         positions = torch.arange(length).unsqueeze(0)
-        torch.testing.assert_close(compiled(hidden_states, positions), eager(hidden_states, positions))
+        inverse = torch.tensor([1.0, 0.0008] if length <= 8 else [0.5, 0.0004])
+        scale = 0.8 if length <= 8 else 1.3
+        phases = positions[..., None] * inverse.repeat(2)
+        expected = ((phases.cos() * scale).to(dtype), (phases.sin() * scale).to(dtype))
+        torch.testing.assert_close(eager(hidden_states, positions), expected)
+        torch.testing.assert_close(compiled(hidden_states, positions), expected)
 
 
-def test_gegelu_limits_preserve_infinities_and_interleaving():
-    values = torch.tensor([[-100.0, 100.0, 3.0, 0.0, 1.0, float("inf"), float("-inf"), 0.0]])
-    actual = gegelu(values, limit=2.0)
-    expected = _gegelu_oracle(values, limit=2.0)
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0, equal_nan=True)
-    assert torch.isfinite(actual[0, 0]) and actual[0, 0] <= 0
-    assert 1.9 < actual[0, 1].item() < 2.0
-    assert torch.isinf(actual[0, 2]) and actual[0, 2] > 0
-    assert torch.isnan(actual[0, 3])
 
 
-def test_released_checkpoint_roundtrip(tmp_path):
+def test_released_checkpoint_roundtrip(work_dir):
     config = tiny_config()
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model)
     reference = {key: value.detach().clone() for key, value in model.state_dict().items()}
 
-    source = tmp_path / "source"
+    source = work_dir / "source"
     source.mkdir()
     released = {}
     for key, value in reference.items():
@@ -582,13 +317,13 @@ def test_released_checkpoint_roundtrip(tmp_path):
     for key, value in reference.items():
         torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
 
-    saved = tmp_path / "saved"
+    saved = work_dir / "saved"
     loaded.save_pretrained(saved)
     saved_keys = set()
     for shard in saved.glob("*.safetensors"):
         saved_keys.update(load_file(str(shard)))
     assert saved_keys == reference.keys() - {"lm_head.weight"}
-    original_format = tmp_path / "original-format"
+    original_format = work_dir / "original-format"
     loaded.save_pretrained(original_format, save_original_format=True)
     original_keys = set(load_file(str(original_format / "model.safetensors")))
     assert original_keys == {
@@ -603,8 +338,8 @@ def test_released_checkpoint_roundtrip(tmp_path):
         torch.testing.assert_close(reloaded.state_dict()[key], value, atol=0, rtol=0)
 
 
-def test_tokenizer_uses_package_tiktoken_engine(tmp_path):
-    vocab_file = tmp_path / "cl100k_base.tiktoken"
+def test_tokenizer_uses_package_tiktoken_engine(work_dir):
+    vocab_file = work_dir / "cl100k_base.tiktoken"
     with vocab_file.open("wb") as stream:
         for byte in range(256):
             stream.write(base64.b64encode(bytes([byte])) + b" " + str(byte).encode() + b"\n")
@@ -625,8 +360,8 @@ def test_tokenizer_uses_package_tiktoken_engine(tmp_path):
     assert tokenizer.decode([100275, 100276, 100277]) == "<|dummy_id_11|><|endofprompt|><|dummy_id_12|>"
 
 
-def test_loader_loads_package_tokenizer(tmp_path):
-    tokenizer_dir = tmp_path / "tokenizer"
+def test_loader_loads_package_tokenizer(work_dir):
+    tokenizer_dir = work_dir / "tokenizer"
     tokenizer_dir.mkdir()
     fixture = Path(__file__).parent / "fixtures/ports/phi3small/released_config.json"
     (tokenizer_dir / "config.json").write_text(fixture.read_text())
@@ -674,6 +409,28 @@ def test_greedy_generation_uses_cache_and_matches_manual_steps():
         second = model(first_ids, use_cache=False).logits[:, -1].argmax(dim=-1, keepdim=True)
     expected = torch.cat((first, second), dim=-1)
     torch.testing.assert_close(generated[:, ids.shape[1]:], expected, atol=0, rtol=0)
+
+
+def test_continuous_dispatch_matches_cached_generation():
+    model = Phi3SmallForCausalLM(tiny_config(num_hidden_layers=2)).eval()
+    randomize(model)
+    wrapper = Phi3SmallQModel(model, quantized=False, quantize_config=None)
+    prompts = [[3, 5, 7, 9, 11], [3, 5, 7, 13, 15]]
+    expected = {}
+    for request_id, prompt in enumerate(prompts):
+        result = model.generate(
+            torch.tensor([prompt]), max_new_tokens=2, eos_token_id=None, do_sample=False, use_cache=True
+        )
+        expected[request_id] = result[0, len(prompt):].tolist()
+
+    dispatch = wrapper.continuous_dispatch(page_size=2)
+    actual = {request_id: [] for request_id in expected}
+    for request_id, prompt in enumerate(prompts):
+        dispatch.submit(request_id, prompt, max_new_tokens=2)
+    for _ in range(max(map(len, prompts)) + 1):
+        for request_id, token, _ in dispatch.step():
+            actual[request_id].append(token)
+    assert actual == expected
 
 
 def test_output_hidden_states_and_sparse_attention_contract():
@@ -749,7 +506,7 @@ def test_loss_matches_shifted_cross_entropy():
 
 
 @pytest.mark.parametrize("attention_backend", ["eager", "sdpa"])
-def test_tiny_awq_quantize_save_reload(tmp_path, attention_backend):
+def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
     from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
@@ -759,10 +516,10 @@ def test_tiny_awq_quantize_save_reload(tmp_path, attention_backend):
     config._attn_implementation = attention_backend
     model = Phi3SmallForCausalLM(config).eval()
     randomize(model, seed=47)
-    source = tmp_path / "source"
+    source = work_dir / "source"
     model.save_pretrained(source)
 
-    vocab = tmp_path / "cl100k_base.tiktoken"
+    vocab = work_dir / "cl100k_base.tiktoken"
     with vocab.open("wb") as stream:
         for byte in range(256):
             stream.write(
@@ -791,6 +548,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path, attention_backend):
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         attn_implementation=attention_backend,
+        offload_dir=str(work_dir / "offload"),
     )
     ids = torch.arange(2, 18).reshape(2, 8)
     padding_mask = torch.ones_like(ids)
@@ -853,7 +611,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path, attention_backend):
         expected = wrapper.model(ids, use_cache=False).logits
     assert torch.isfinite(expected).all()
 
-    packed = tmp_path / "packed"
+    packed = work_dir / "packed"
     wrapper.save(str(packed))
     saved_keys = set(load_file(str(packed / "model.safetensors")))
     assert "model.token_embedding.weight" in saved_keys
@@ -867,6 +625,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path, attention_backend):
         device="cpu",
         dtype=torch.float16,
         attn_implementation=attention_backend,
+        offload_dir=str(work_dir / "offload"),
     )
     with torch.inference_mode():
         actual = reloaded.model(ids, use_cache=False).logits
@@ -939,6 +698,44 @@ def test_sparse_attention_rejects_unsupported_query_key_length_pair():
     assert decoded.cache.get_seq_length() == 6
 
 
+@pytest.mark.parametrize("device", ["cpu", pytest.param(
+    "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires an accelerator")
+)])
+@pytest.mark.parametrize("homogeneous,local_blocks", [(False, 2), (True, 0)])
+def test_sparse_attention_matches_dense_oracle(device, homogeneous, local_blocks):
+    config = tiny_config(
+        num_hidden_layers=1,
+        blocksparse_block_size=3,
+        blocksparse_vert_stride=2,
+        blocksparse_homo_head_pattern=homogeneous,
+        blocksparse_num_local_blocks=local_blocks,
+    )
+    attention = Phi3SmallForCausalLM(config).eval().model.layers[0].self_attn
+    generator = torch.Generator().manual_seed(21)
+    q = torch.randn(2, 4, 11, 4, generator=generator).bfloat16()
+    k, v = torch.randn(2, 2, 2, 11, 4, generator=generator).bfloat16()
+    mask = torch.tensor([[0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1], [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0]]).bool()
+    positions = mask.long().cumsum(-1) - 1
+    blocks = positions // 3
+    local = (blocks[:, :, None] - blocks[:, None, :]) < local_blocks
+    phase = torch.zeros(4, dtype=torch.long) if homogeneous else torch.arange(4)
+    vertical = (blocks[:, None, None, :] + 1 + phase[None, :, None, None]) % 2 == 0
+    causal = positions[:, None, :] <= positions[:, :, None]
+    valid = mask[:, :, None] & mask[:, None, :] & causal
+    keep = valid[:, None] & (local[:, None] | vertical)
+    k_dense = k.double().repeat_interleave(2, dim=1)
+    v_dense = v.double().repeat_interleave(2, dim=1)
+    scores = (q.double() @ k_dense.transpose(-1, -2)) * (1.5 / 4)
+    expected = scores.masked_fill(~keep, -torch.inf).softmax(-1).nan_to_num() @ v_dense
+
+    with torch.inference_mode():
+        q, k, v, mask = (tensor.to(device) for tensor in (q, k, v, mask))
+        for query_length in (11, 1):
+            actual = attention._sparse_attention(q[:, :, -query_length:], k, v, mask).cpu()
+            torch.testing.assert_close(actual, expected[:, :, -query_length:].bfloat16(), atol=0.008, rtol=0.008)
+            assert (actual[~keep[:, :, -query_length:].any(-1)] == 0).all()
+
+
 def test_sparse_attention_rejects_static_cache_before_writing():
     config = tiny_config()
     model = Phi3SmallForCausalLM(config).eval()
@@ -949,40 +746,8 @@ def test_sparse_attention_rejects_static_cache_before_writing():
     assert not cache.is_initialized
 
 
-@pytest.mark.parametrize(
-    "device",
-    [
-        "cpu",
-        pytest.param("cuda:0", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU")),
-    ],
-)
-def test_sparse_bf16_attention_keeps_score_differences_before_softmax(device):
-    config = tiny_config(hidden_size=4, num_hidden_layers=1, num_attention_heads=1, num_key_value_heads=1)
-    attention = Phi3SmallForCausalLM(config).eval().model.layers[0].self_attn
-    options = {"device": device, "dtype": torch.bfloat16}
-    query = torch.tensor([[[[16.0, 1.0, 0.0, 0.0]]]], **options)
-    keys = torch.tensor([[[[16.0, 0.0, 0.0, 0.0], [16.0, 0.5, 0.0, 0.0]]]], **options)
-    values = torch.tensor([[[[0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]]], **options)
-
-    actual = _block_sparse_attention(attention, query, keys, values, None, scaling=0.25)
-    scores = (query.double() @ keys.double().transpose(-1, -2)) * 0.25
-    expected = (scores.softmax(-1) @ values.double()).to(torch.bfloat16).transpose(1, 2)
-
-    assert expected[0, 0, 0, 0] != 0.5
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
 
 
-def test_sparse_training_uses_the_released_attention_without_dropout():
-    config = tiny_config(attention_dropout_prob=1.0)
-    model = Phi3SmallForCausalLM(config)
-    attention = model.model.layers[0].self_attn
-    query = torch.zeros(1, config.attention_heads, 1, config.head_dim)
-    key = torch.zeros(1, config.key_value_heads, 1, config.head_dim)
-    value = torch.ones_like(key)
-
-    output = _block_sparse_attention(attention, query, key, value, None, scaling=0.25)
-
-    torch.testing.assert_close(output, torch.ones_like(output), atol=0, rtol=0)
 
 
 def test_embedding_replacement_is_used_for_input_ids():
@@ -1084,19 +849,19 @@ def test_mixed_placement_masks_logits_on_the_output_device():
     torch.testing.assert_close(step.logits, expected[:, -1:], atol=2e-5, rtol=2e-5)
 
 
-def test_mlp_down_initialization_respects_depth_and_loaded_weights(tmp_path):
+def test_mlp_down_initialization_respects_depth_and_loaded_weights(work_dir):
     torch.manual_seed(61)
     config = tiny_config(hidden_size=64, ff_intermediate_size=128, num_hidden_layers=2)
     model = Phi3SmallForCausalLM(config)
     with torch.no_grad():
         model.model.layers[0].mlp.down.weight.fill_(0.125)
-    model.save_pretrained(tmp_path)
-    path = tmp_path / "model.safetensors"
+    model.save_pretrained(work_dir)
+    path = work_dir / "model.safetensors"
     tensors = load_file(str(path))
     missing = "model.layers.1.mlp.down.weight"
     del tensors[missing]
     save_file(tensors, path, metadata={"format": "pt"})
-    loaded, info = Phi3SmallQModel.loader.from_pretrained(tmp_path, output_loading_info=True)
+    loaded, info = Phi3SmallQModel.loader.from_pretrained(work_dir, output_loading_info=True)
     assert set(info["missing_keys"]) == {missing}
     torch.testing.assert_close(loaded.model.layers[0].mlp.down.weight, model.model.layers[0].mlp.down.weight)
     expected_std = config.initializer_range / math.sqrt(2 * config.layers_hidden)

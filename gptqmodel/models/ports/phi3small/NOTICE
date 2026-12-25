@@ -1,21 +1,19 @@
-GPT-QModel Phi-3-small port
-Copyright 2026 ModelCloud.ai
-SPDX-License-Identifier: Apache-2.0
+Phi-3-small port for GPT-QModel
+===============================
 
-Microsoft Corporation, microsoft/Phi-3-small-8k-instruct
-https://huggingface.co/microsoft/Phi-3-small-8k-instruct/tree/188b876e997ee4055df01afe46274c14c400fe40
+The Python modules in this directory are an independent implementation by
+ModelCloud.ai. See each source file for its copyright and license notices.
 
-The test fixture tests/fixtures/ports/phi3small/released_config.json is the
-unmodified config.json from this release. The special-token names and IDs
-follow tokenization_phi3_small.py. Microsoft's copyright and permission
-notice is reproduced verbatim in LICENSE-MIT.
+The implementation is compatible with the format of the published
+microsoft/Phi-3-small-8k-instruct checkpoint at revision
+188b876e997ee4055df01afe46274c14c400fe40: it reads the same config.json fields and
+state-dict keys. Model weights are not part of this repository and remain under the
+MIT license of their publisher, Microsoft Corporation; see LICENSE-MIT.
+The behavioral references are configuration_phi3_small.py, modeling_phi3_small.py,
+positional_embedding.py, tokenization_phi3_small.py, and the block-sparse mask in
+triton_flash_blocksparse_attn.py at the revision above.
 
-The independent implementation uses configuration_phi3_small.py,
-modeling_phi3_small.py, positional_embedding.py and the block-sparse mask
-in triton_flash_blocksparse_attn.py as behavioral references. The model
-registration was checked against SGLang at revision
-8c280cee550980edb842ff692e2cacee75b2641f.
-
-The cl100k pattern and byte-pair encoding follow OpenAI's tiktoken.
-See gptqmodel_torch/tokenization/LICENSE-tiktoken for its MIT notice.
-This port ships neither trained weights nor the cl100k vocabulary.
+The tokenizer uses GPT-QModel's cl100k BPE engine and expects a user-supplied
+cl100k_base.tiktoken file. Its vocabulary format and BPE segmentation follow OpenAI
+tiktoken (MIT, Copyright (c) 2022 OpenAI, L.L.C.). See
+gptqmodel_torch/tokenization/LICENSE-tiktoken for its license notice.

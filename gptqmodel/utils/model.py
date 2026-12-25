@@ -5142,7 +5142,9 @@ _LOADER_SCRATCH_DIRNAME = "gptqmodel-loader"
 def _loader_scratch_root() -> Optional[str]:
     """Return the writable process-wide loader scratch root, or None."""
 
-    root = os.path.join(tempfile.gettempdir(), _LOADER_SCRATCH_DIRNAME)
+    from .cache import gptqmodel_cache_dir
+
+    root = os.path.join(os.fspath(gptqmodel_cache_dir()), _LOADER_SCRATCH_DIRNAME)
     try:
         os.makedirs(root, exist_ok=True)
     except OSError:
