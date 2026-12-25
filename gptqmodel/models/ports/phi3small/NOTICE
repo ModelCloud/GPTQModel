@@ -1,27 +1,17 @@
-Phi-3-small 8K independent port notice
-=======================================
+Phi-3-small port for GPT-QModel
+===============================
 
-Source model: microsoft/Phi-3-small-8k-instruct
-Model publisher: Microsoft Corporation
-Model license: MIT
-Reference model revision: 188b876e997ee4055df01afe46274c14c400fe40
-GPT-QModel compatibility baseline: ba2d8c384ae8381aaa4b5e92c275582935612ef9
+The Python modules in this directory are an independent implementation written by
+ModelCloud.ai under the Apache License 2.0. They were written in a clean-room process
+from a behavioral specification (configuration fields, tensor names and shapes, and the
+observable numerical behavior of the model), not from the original source code.
 
-This package contains an independent implementation of the Phi-3-small text
-causal language model behavior described by the project's clean-room
-specification. It does not contain, copy, or mechanically adapt external
-modeling source code. The local MIT license text is retained in LICENSE-MIT.
+The implementation is compatible with the format of the published
+microsoft/Phi-3-small-8k-instruct checkpoint at revision
+188b876e997ee4055df01afe46274c14c400fe40: it reads the same config.json fields and
+state-dict keys. Model weights are not part of this repository and remain under the
+MIT license of their publisher, Microsoft Corporation; see LICENSE-MIT.
 
-The tokenizer uses the package cl100k BPE engine and expects a user-supplied
-cl100k_base.tiktoken vocabulary file. No cl100k mergeable-rank table, trained
-model weights, or checkpoint files are included in this distribution. The
-cl100k vocabulary format and BPE segmentation behavior derive from OpenAI
-tiktoken (Copyright (c) 2022 OpenAI, L.L.C.), distributed under the MIT
-license; see its upstream license for the full terms.
-
-Scope: text-only causal language modeling, tokenization, generation metadata,
-and GPT-QModel quantization integration. Checkpoint storage may be BF16; the
-caller selects the compute dtype. This distribution does not implement a
-classification head, multimodal processor, or claim validation at 128K
-context. Compatibility observations recorded for this port were synthetic CPU
-checks, not real-checkpoint quality measurements.
+The tokenizer uses GPT-QModel's cl100k BPE engine and expects a user-supplied
+cl100k_base.tiktoken file. Its vocabulary format and BPE segmentation follow OpenAI
+tiktoken (MIT, Copyright (c) 2022 OpenAI, L.L.C.); no vocabulary or weights are shipped.
