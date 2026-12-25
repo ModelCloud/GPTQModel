@@ -108,6 +108,7 @@ from .definitions.bloom import BloomQModel  # noqa: E402
 from .definitions.brumby import BrumbyQModel  # noqa: E402
 from .definitions.chatglm import ChatGLMQModel  # noqa: E402
 from .definitions.codegen import CodeGenQModel  # noqa: E402
+from .definitions.clover_moe import CloverMoeQModel  # noqa: E402
 from .definitions.cohere2_moe import Cohere2MoeQModel  # noqa: E402
 from .definitions.cohere_compass import CohereCompassQModel  # noqa: E402
 from .definitions.dbrx import DbrxQModel  # noqa: E402
@@ -566,6 +567,7 @@ MODEL_MAP = {
     "glm5_next": Glm5NextQModel,
     "gpt_bigcode": GptBigCodeQModel,
     "codegen": CodeGenQModel,
+    "clover_moe": CloverMoeQModel,
     "cohere": LlamaQModel, # 100% llama clone
     "cohere2": LlamaQModel, # 100% llama clone
     "cohere2_moe": Cohere2MoeQModel,

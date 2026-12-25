@@ -84,6 +84,7 @@ class LoadStateDictConfig:
     weight_mapping: list | None = None
     disable_mmap: bool | None = None
     checkpoint_sidecar: CheckpointSidecar | None = None
+    checkpoint_sidecars: tuple[CheckpointSidecar, ...] = ()
 
     @property
     def is_quantized(self) -> bool:
@@ -770,8 +771,11 @@ def _read_checkpoint_state_dict(files, weights_only: bool) -> dict:
 
 
 def _fill_checkpoint_sidecar(model, state_dict, load_config) -> None:
-    sidecar = load_config.checkpoint_sidecar
-    if sidecar is None:
+    sidecars = []
+    if load_config.checkpoint_sidecar is not None:
+        sidecars.append(load_config.checkpoint_sidecar)
+    sidecars.extend(load_config.checkpoint_sidecars)
+    if not sidecars:
         return
     # Key mappings and base-model prefixes can give a primary tensor a different
     # runtime name. Probe a copy so stateful transforms still see a fresh load.
@@ -780,22 +784,23 @@ def _fill_checkpoint_sidecar(model, state_dict, load_config) -> None:
     converters = [entry for entry in mapping if is_weight_converter(entry)]
     entries = _checkpoint_load_entries(state_dict, renamings, converters, model.base_model_prefix, model.state_dict(), ())
     primary_keys = {target for _, target, _, _ in entries}
-    missing = [(source, target) for source, target in sidecar.tensor_keys if target not in primary_keys]
-    if not missing:
-        return
 
     from ....weight_loader import safe_open
 
     path = load_config.pretrained_model_name_or_path
-    resolved = _cached_file(path, sidecar.filename, load_config.download_kwargs)
-    if resolved is None:
-        raise OSError(f"{path} is missing the required decision head file {sidecar.filename}.")
-    with safe_open(resolved, framework="pt", device="cpu") as handle:
-        keys = set(handle.keys())
-        for source, target in missing:
-            if source not in keys:
-                raise ValueError(f"{sidecar.filename} is missing the required tensor {source!r}.")
-            state_dict[target] = handle.get_slice(source)
+    for sidecar in sidecars:
+        missing = [(source, target) for source, target in sidecar.tensor_keys if target not in primary_keys]
+        if not missing:
+            continue
+        resolved = _cached_file(path, sidecar.filename, load_config.download_kwargs)
+        if resolved is None:
+            raise OSError(f"{path} is missing the required checkpoint file {sidecar.filename}.")
+        with safe_open(resolved, framework="pt", device="cpu") as handle:
+            keys = set(handle.keys())
+            for source, target in missing:
+                if source not in keys:
+                    raise ValueError(f"{sidecar.filename} is missing the required tensor {source!r}.")
+                state_dict[target] = handle.get_slice(source)
 
 
 def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
@@ -1015,6 +1020,7 @@ def from_pretrained(
     fusion_config=None,
     disable_mmap=None,
     _checkpoint_sidecar: CheckpointSidecar | None = None,
+    _checkpoint_sidecars: tuple[CheckpointSidecar, ...] | None = None,
     **kwargs,
 ):
     """Instantiate ``cls`` and load a local or hub checkpoint into it."""
@@ -1171,6 +1177,7 @@ def from_pretrained(
         use_safetensors=use_safetensors,
         disable_mmap=disable_mmap,
         checkpoint_sidecar=_checkpoint_sidecar,
+        checkpoint_sidecars=tuple(_checkpoint_sidecars or ()),
     )
     loading_info, _disk_offload_index = cls._load_pretrained_model(
         model, state_dict, checkpoint_files, load_config

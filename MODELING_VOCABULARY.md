@@ -671,6 +671,17 @@ buffer, scaling, or phase plumbing.
 | `loop`, `dspark` | Inkling's physical repeated-layer interval and DeepSeek V4.1's draft settings. |
 | `logits_to_keep` | Number of final token logits requested by the framework. Use it directly in the output-head path. |
 
+## Block diffusion
+
+| Identifier | Meaning |
+| --- | --- |
+| `block_size`, `mask_token_id`, `denoising_config` | Canvas width in tokens, the visible mask token ID, and the threshold policy for resolving masked sites. |
+| `preview`, `commit` | Read a candidate masked block without mutating prefix state, or apply a resolved block to the recurrent and KV caches. |
+| `conv_right_weight` | Right-side convolution taps used only while previewing a block, distinct from the committed causal convolution history. |
+| `bd_softmax_logit_scale`, `bd_softmax_history_bias`, `bd_softmax_history_c` | Per-value-head linear-attention block-softmax scales, history bias, and history count coefficient. |
+| `moe_block_coreset_enabled`, `moe_block_coreset_top_p` | Preview-only router restriction over the cumulative top-p probability mass. |
+| `dllm_length_penalty`, `dllm_think_end_bias` | Sampling ramps applied to stop tokens and the thinking-end token during block diffusion generation. |
+
 ## Vision, audio, and nested towers
 
 | Identifier | Meaning |

@@ -28,6 +28,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Byte Latent Transformer | `blt` |
 | CamemBERT | `camembert` |
 | ChatGLM | `chatglm` |
+| Clover MoE | `clover_moe` |
 | Code World Model | `cwm` |
 | CodeGen | `codegen` |
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |

@@ -1,0 +1,14 @@
+# Clover reference replay
+
+Diffuspace/Clover-35B-A3B-Preview f306713b0bcb2da81af29cac460663fe0274273f, standalone publisher inference. Python 3.14.7, Torch 2.15.0+cu132 on CPU, Transformers 5.26.0 (repository ABI, publisher example uses 5.19), safetensors 0.8.0. One intra/inter-op thread, deterministic algorithms, evaluation, gradients off, FP32. Each layout starts with seed 763 and synthetic model initialization, then independent normal right taps with standard deviation 0.15. Load provided weights strictly. Fresh process reload reproduced every payload byte. SHA256SUMS covers other files.
+
+Use each named config with its own weights and expected tensors. SDPA includes shared experts and restricted preview routing. Eager omits both. Only release.json and generation.json describe production defaults. Use fresh model generation defaults for tiny cases.
+
+* dense uses all ids and mask from inputs, caching off. hidden uses the same mask and embedding lookup as backbone inputs_embeds without caching.
+* prefix commits columns 0–2. preview uses block with the last four mask columns against prefix. commit consumes the last four ids with the entire mask against that same prefix. Compare logits at all sites. Compare mask and layer 0 conv/ssm and layer 1 key/value at each cached step. Preview must return the identical cache object and leave every tensor unchanged. Commit logits must also agree with dense suffix.
+* offset previews the first two block columns without prefix or mask, positions [[4,7],[5,9]]. No resulting cache.
+* Generation uses prompt [[1,3,4]], six new tokens, cache on, greedy unless specified. greedy, sample and batch use empty EOS list and pad 0. greedy returns structured scores concatenated by emitted position, presence 0.4, frequency 0.2, repetition 1.1. sample resets Torch seed to 111 immediately before sampling, temperature 0.8, top_k 7 and top_p 0.85. batch uses prefix ids and mask instead of this prompt, threshold 0 and block size 2. Neither inherits greedy penalties.
+* stop uses the first generated ID from greedy as sole additional stop ID. ramps sets EOS and pad to 2, length strength/start/window 9/4/1 and thinking bias/start/window/ID 8/0/1/19. Both otherwise use model defaults. With use_cache false and two requested tokens expect NotImplementedError.
+* chat.json records TokenizersBackend with pinned assets, generation prompt on and no extra special tokens. Compare text, ids and mask exactly.
+
+Require exact shapes, dtypes, integer sequences, masks and infinity signs/locations. Reject NaNs. For finite entries use absolute plus relative tolerance against expected. Both tolerances are 2e-6 for convolution and recurrent state, 5e-6 for keys, values and hidden, 1e-5 for logits and scores. These allow FP32 reduction order through normalization, routing and projection (observed dense/split max below 4.2e-7). No tolerance for routing-induced token differences. Sampling is pinned to the stated CPU RNG.

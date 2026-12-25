@@ -100,6 +100,7 @@
     "brumby": "BrumbyQModel",
     "chatglm": "ChatGLMQModel",
     "codegen": "CodeGenQModel",
+    "clover_moe": "CloverMoeQModel",
     "cohere": "LlamaQModel",
     "cohere2": "LlamaQModel",
     "cohere2_moe": "Cohere2MoeQModel",
@@ -2259,6 +2260,23 @@
         ["self_attn.out"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "CloverMoeQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["linear_attn:!"],
+        ["linear_attn.A_log:!", "linear_attn.dt_bias:!", "linear_attn.conv_right_weight:!", "linear_attn.bd_softmax_logit_scale:!", "linear_attn.bd_softmax_history_bias:!", "linear_attn.bd_softmax_history_c:!", "linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv", "linear_attn.in_proj_z", "linear_attn.in_proj_a:!", "linear_attn.in_proj_b:!"],
+        ["linear_attn.out_proj"],
+        ["post_attention_layernorm:!"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.shared_expert_gate:!"],
+        ["mlp.shared_expert.gate", "mlp.shared_expert.up", "mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.shared_expert.down", "mlp.experts.{expert_index}.down"]
       ]
     },
     "Cohere2MoeQModel/gptq": {

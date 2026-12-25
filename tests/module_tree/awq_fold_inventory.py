@@ -102,6 +102,18 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     },
     # Post-layernorm residual disables the norm folds (bloom/chatglm/telechat2).
     "bloom": {"post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}}},
+    "clover_moe": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 24, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8,
+        "linear_num_key_heads": 2, "linear_num_value_heads": 4,
+        "linear_key_head_dim": 4, "linear_value_head_dim": 6,
+        "linear_conv_kernel_dim": 4, "full_attention_interval": 2,
+        "num_experts": 5, "num_experts_per_tok": 2, "moe_intermediate_size": 12,
+        "num_shared_experts": 1, "shared_expert_intermediate_size": 16,
+        "block_size": 4, "max_position_embeddings": 32,
+        "mask_token_id": 40, "pad_token_id": 0, "eos_token_id": 2,
+        "bos_token_id": 1, "attention_backend": "eager", "dtype": "float32",
+    }}},
     "chatglm": {
         "post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}},
         "chatglm2_6b": _released("chatglm/checkpoint_contracts.json", "THUDM/chatglm2-6b", "config"),
