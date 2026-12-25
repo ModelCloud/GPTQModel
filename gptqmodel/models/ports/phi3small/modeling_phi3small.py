@@ -170,7 +170,9 @@ class Phi3SmallAttention(nn.Module):
             else:
                 if mask.shape[-2] != scores.shape[-2]:
                     mask = mask[..., -scores.shape[-2] :, :]
-                scores = scores + mask.to(dtype=scores.dtype, device=scores.device)
+                mask = mask.to(dtype=scores.dtype, device=scores.device)
+                # Match the uniform softmax of a fully masked boolean row.
+                scores = (scores + mask).masked_fill(torch.isneginf(mask.amax(dim=-1, keepdim=True)), 0.0)
         weights = torch.softmax(scores, dim=-1, dtype=torch.float32).to(query.dtype)
         weights = F.dropout(
             weights,
@@ -199,10 +201,7 @@ class Phi3SmallAttention(nn.Module):
             elif mask.is_floating_point():
                 mask = mask.to(dtype=query.dtype, device=query.device)
                 threshold = torch.finfo(mask.dtype).min / 2
-                finite = torch.isfinite(mask).all(dim=-1, keepdim=True)
-                fully_masked = (
-                    mask.amax(dim=-1, keepdim=True) <= threshold
-                ) & finite
+                fully_masked = mask.amax(dim=-1, keepdim=True) <= threshold
             else:
                 keep = mask != 0
                 fully_masked = ~keep.any(dim=-1, keepdim=True)
@@ -686,6 +685,10 @@ class Phi3SmallModel(Phi3SmallPreTrainedModel):
             elif attention_mask.ndim == 4:
                 if attention_mask.shape[0] not in (1, batch):
                     raise ValueError("Phi3Small attention grid batch does not match input batch")
+                if attention_mask.shape[1] not in (1, self.config.attention_heads):
+                    raise ValueError("Phi3Small attention grid head count is invalid")
+                if attention_mask.shape[-2] != 1 and attention_mask.shape[-2] < length:
+                    raise ValueError("Phi3Small attention grid is shorter than the query sequence")
                 if attention_mask.shape[-1] < total_length:
                     raise ValueError("Phi3Small attention grid is shorter than the key sequence")
             else:

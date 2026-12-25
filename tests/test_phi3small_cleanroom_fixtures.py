@@ -1060,3 +1060,34 @@ print('standalone-ok')
     )
     assert completed.returncode == 0, completed.stderr
     assert "standalone-ok" in completed.stdout
+
+
+@pytest.mark.parametrize("heads, rows", [(3, 4), (1, 2)])
+@torch.no_grad()
+def test_dense_invalid_grid_preserves_cache(work_dir, cleanroom, heads, rows):
+    model, _ = _load_released(work_dir, cleanroom, "dense")
+    model.eval()
+    ids = cleanroom["inputs"]["input_ids"][:, 3:9]
+    cache = DynamicCache()
+    model(input_ids=ids[:, :2], cache=cache, use_cache=True)
+    grid = torch.ones(1, heads, rows, 6, dtype=torch.bool)
+    with pytest.raises(ValueError, match="attention grid"):
+        model(input_ids=ids[:, 2:], attention_mask=grid, cache=cache, use_cache=True)
+    assert all(layer.keys.shape[-2] == layer.values.shape[-2] == 2 for layer in cache.layers)
+    retry = model(input_ids=ids[:, 2:], cache=cache, use_cache=True)
+    torch.testing.assert_close(retry.logits, model(input_ids=ids).logits[:, 2:])
+
+
+@pytest.mark.parametrize("implementation", ["eager", "sdpa"])
+@torch.no_grad()
+def test_dense_fully_masked_additive_row(work_dir, cleanroom, implementation):
+    model, _ = _load_released(work_dir, cleanroom, "dense")
+    model.eval()
+    model.config._attn_implementation = implementation
+    ids = cleanroom["inputs"]["input_ids"][:, 3:9]
+    keep = torch.ones(1, 1, 6, 6, dtype=torch.bool).tril()
+    keep[..., 0] = False
+    additive = torch.zeros_like(keep, dtype=torch.float32).masked_fill(~keep, -torch.inf)
+    expected = model(input_ids=ids, attention_mask=keep).logits
+    actual = model(input_ids=ids, attention_mask=additive).logits
+    torch.testing.assert_close(actual, expected)
