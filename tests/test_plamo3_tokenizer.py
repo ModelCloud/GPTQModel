@@ -284,3 +284,22 @@ def test_hub_tokenizer_uses_the_requested_snapshot(work_dir, monkeypatch):
     assert "assets/tokenizer.jsonl" in requested["allow_patterns"]
     assert all(pattern.startswith("assets/") for pattern in requested["allow_patterns"])
     assert loaded("hello")["input_ids"] == [273]
+
+
+def test_bundle_added_token_survives_public_loading_and_reload(work_dir):
+    payload, _ = _load_fixture()
+    index = len(payload["vocab"])
+    payload["added_tokens_decoder"] = {str(index): {"content": "<custom>", "normalized": False}}
+    bundle = work_dir / "tokenizer.json"
+    bundle.write_text(json.dumps(payload), encoding="utf-8")
+    for tokenizer in (
+        Plamo3Tokenizer(vocab_file=bundle),
+        Plamo3Tokenizer.from_pretrained(work_dir),
+        Plamo3Tokenizer.from_pretrained(bundle),
+        Plamo3Tokenizer.from_pretrained(work_dir, vocab_file=bundle),
+    ):
+        assert tokenizer.encode("<custom>", add_special_tokens=False) == [index]
+        assert tokenizer.decode([index]) == "<custom>"
+    tokenizer.save_pretrained(work_dir / "saved")
+    restored = Plamo3Tokenizer.from_pretrained(work_dir / "saved")
+    assert restored.encode("<custom>", add_special_tokens=False) == [index]

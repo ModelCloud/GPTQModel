@@ -590,112 +590,35 @@ class Plamo3Tokenizer(PythonBackend):
             ))
         if subfolder:
             path = path / subfolder
-        bundle_settings: dict[str, Any] = {}
-        bundle_special: dict[str, Any] = {}
-        rows: list[Any] | None = None
-        config_file: Path | None = None
-        special_file: Path | None = None
-        added_file: Path | None = None
-
         explicit_vocab = kwargs.pop("vocab_file", None)
         if explicit_vocab is not None:
             vocab_path = Path(explicit_vocab)
-            if vocab_path.suffix == ".jsonl":
-                rows = _read_jsonl_vocab(vocab_path)
-            else:
-                payload = _read_json_file(vocab_path)
-                if isinstance(payload, dict) and "vocab" in payload:
-                    rows = payload["vocab"]
-                    bundle_settings.update(payload.get("settings") or {})
-                    bundle_special.update(payload.get("special") or {})
-                else:
-                    raise ValueError(
-                        f"{vocab_path} is not a PLaMo 3 tokenizer vocabulary"
-                    )
         elif path.is_file():
-            if path.name.endswith(".jsonl"):
-                rows = _read_jsonl_vocab(path)
-            else:
-                payload = _read_json_file(path)
-                if not isinstance(payload, dict) or "vocab" not in payload:
-                    raise ValueError(
-                        f"{path} is not a PLaMo 3 tokenizer bundle"
-                    )
-                rows = payload["vocab"]
-                bundle_settings.update(payload.get("settings") or {})
-                bundle_special.update(payload.get("special") or {})
-            tokenizer_dir = path.parent
-            config_path = tokenizer_dir / "tokenizer_config.json"
-            if config_path.is_file():
-                config_file = config_path
-            special_path = tokenizer_dir / "special_tokens_map.json"
-            if special_path.is_file():
-                special_file = special_path
-            added_path = tokenizer_dir / "added_tokens.json"
-            if added_path.is_file():
-                added_file = added_path
+            vocab_path = path
         else:
             if not path.is_dir():
-                raise FileNotFoundError(
-                    f"PLaMo 3 tokenizer path not found: {path}"
-                )
-            vocab_jsonl = path / "tokenizer.jsonl"
-            vocab_bundle = path / "tokenizer.json"
-            if vocab_jsonl.is_file():
-                rows = _read_jsonl_vocab(vocab_jsonl)
-            elif vocab_bundle.is_file():
-                payload = _read_json_file(vocab_bundle)
-                if not isinstance(payload, dict) or "vocab" not in payload:
-                    raise ValueError(
-                        f"{vocab_bundle} is not a PLaMo 3 tokenizer bundle"
-                    )
-                rows = payload["vocab"]
-                bundle_settings.update(payload.get("settings") or {})
-                bundle_special.update(payload.get("special") or {})
-            else:
+                raise FileNotFoundError(f"PLaMo 3 tokenizer path not found: {path}")
+            vocab_path = path / "tokenizer.jsonl"
+            if not vocab_path.is_file():
+                vocab_path = path / "tokenizer.json"
+            if not vocab_path.is_file():
                 raise FileNotFoundError(
                     f"No tokenizer.jsonl or PLaMo 3 tokenizer.json in {path}"
                 )
-            config_path = path / "tokenizer_config.json"
-            if config_path.is_file():
-                config_file = config_path
-            special_path = path / "special_tokens_map.json"
-            if special_path.is_file():
-                special_file = special_path
-            added_path = path / "added_tokens.json"
-            if added_path.is_file():
-                added_file = added_path
-        if explicit_vocab is not None:
-            tokenizer_dir = Path(explicit_vocab).parent
-            if config_file is None:
-                config_path = tokenizer_dir / "tokenizer_config.json"
-                if config_path.is_file():
-                    config_file = config_path
-            if special_file is None:
-                special_path = tokenizer_dir / "special_tokens_map.json"
-                if special_path.is_file():
-                    special_file = special_path
-            if added_file is None:
-                added_path = tokenizer_dir / "added_tokens.json"
-                if added_path.is_file():
-                    added_file = added_path
 
-        if rows is None:
-            raise ValueError("PLaMo 3 tokenizer vocabulary could not be resolved")
-
-        init_kwargs: dict[str, Any] = {
-            "vocab": rows,
-            "settings": bundle_settings,
-            "special": bundle_special,
-        }
-        if config_file is not None:
+        # Let the constructor read all bundle metadata, including added token IDs.
+        directory = vocab_path.parent
+        config_file = directory / "tokenizer_config.json"
+        special_file = directory / "special_tokens_map.json"
+        added_file = directory / "added_tokens.json"
+        init_kwargs: dict[str, Any] = {"vocab_file": str(vocab_path)}
+        if config_file.is_file():
             init_kwargs["tokenizer_config_file"] = str(config_file)
-        if special_file is not None:
+        if special_file.is_file():
             init_kwargs["special_tokens_map_file"] = str(special_file)
-        directory = path if path.is_dir() else path.parent
         if "chat_template" not in kwargs:
             chat_template = None
-            if config_file is not None:
+            if config_file.is_file():
                 config_payload = _read_json_file(config_file)
                 if isinstance(config_payload, dict):
                     chat_template = config_payload.get("chat_template")
@@ -715,11 +638,11 @@ class Plamo3Tokenizer(PythonBackend):
                 chat_template = templates
             if chat_template is not None:
                 init_kwargs["chat_template"] = chat_template
-        if added_file is not None and "added_tokens_decoder" not in kwargs:
+        if added_file.is_file() and "added_tokens_decoder" not in kwargs:
             added_map = _read_json_file(added_file)
             if isinstance(added_map, dict):
                 existing_tokens = set()
-                if config_file is not None:
+                if config_file.is_file():
                     config_payload = _read_json_file(config_file)
                     if isinstance(config_payload, dict):
                         existing = config_payload.get("added_tokens_decoder") or {}
