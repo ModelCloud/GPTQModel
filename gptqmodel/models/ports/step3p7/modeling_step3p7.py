@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import math
+from itertools import accumulate
+from operator import index
 
 import torch
 import torch.nn.functional as F
@@ -13,6 +15,7 @@ from torch import nn
 
 from gptqmodel.utils.deterministic_order import deterministic_topk
 from gptqmodel_torch.attention import eager_gqa_forward
+from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
 
 from ..model_entry import TypedPreTrainedModel
@@ -478,12 +481,13 @@ class Step3p7TextModel(Step3p7TextPreTrainedModel):
         self.rotary_emb = Step3p7RotaryEmbedding(config)
         self.gradient_checkpointing = False
         self.post_init()
+        describe_text_model(self)
 
     def get_input_embeddings(self):
         return self.token_embedding
 
     def set_input_embeddings(self, value):
-        self.token_embedding = value
+        self.token_embedding = inherit_module_node(self.token_embedding, value)
 
     @merge_with_config_defaults
     @capture_outputs
@@ -846,7 +850,7 @@ class Step3p7Model(TypedPreTrainedModel):
         return self.language_model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.language_model.token_embedding = value
+        self.language_model.set_input_embeddings(value)
 
     def _project_vision(self, pixel_values: torch.Tensor) -> torch.Tensor:
         vision_dtype = self.vision_model.patch_embedding.weight.dtype
@@ -858,19 +862,12 @@ class Step3p7Model(TypedPreTrainedModel):
     def _image_slots(self, input_ids, inputs_embeds):
         if inputs_embeds is None:
             return input_ids.eq(self.config.image_token_id)
-        image_vector = self.language_model.token_embedding.weight[
-            self.config.image_token_id
-        ]
+        image_id = torch.tensor(self.config.image_token_id, device=inputs_embeds.device)
+        image_vector = self.language_model.token_embedding(image_id)
         return inputs_embeds.eq(image_vector).all(dim=-1)
 
-    def _image_features(
-        self,
-        pixel_values: torch.Tensor | None,
-        pixel_values_local: torch.Tensor | None,
-        patch_pixel_values: torch.Tensor | None,
-        num_local_patches,
-        hidden_dtype: torch.dtype,
-    ) -> torch.Tensor | None:
+    @staticmethod
+    def _image_inputs(pixel_values, pixel_values_local, patch_pixel_values, num_local_patches):
         if pixel_values_local is not None and patch_pixel_values is not None:
             raise ValueError(
                 "Supply only one of pixel_values_local and patch_pixel_values"
@@ -881,86 +878,63 @@ class Step3p7Model(TypedPreTrainedModel):
             else patch_pixel_values
         )
 
-        global_features = None
-        if pixel_values is not None:
-            if pixel_values.ndim != 4:
-                raise ValueError(
-                    "pixel_values must have shape [images, channels, height, width]"
-                )
-            global_features = self._project_vision(pixel_values)
-            if global_features.ndim != 3:
-                raise ValueError("vision projection must return [images, tokens, hidden]")
-
-        local_features = None
+        if pixel_values is not None and pixel_values.ndim != 4:
+            raise ValueError("pixel_values must have shape [images, channels, height, width]")
         if local_pixels is not None:
             if local_pixels.ndim == 5:
                 local_pixels = local_pixels.flatten(0, 1)
             if local_pixels.ndim != 4:
-                raise ValueError(
-                    "pixel_values_local must have shape [crops, channels, height, width]"
-                )
-            if local_pixels.shape[0]:
-                local_features = self._project_vision(local_pixels)
-                if local_features.ndim != 3:
-                    raise ValueError(
-                        "vision projection must return [crops, tokens, hidden]"
-                    )
+                raise ValueError("pixel_values_local must have shape [crops, channels, height, width]")
 
-        global_count = (
-            int(global_features.shape[0]) if global_features is not None else None
-        )
-        local_count = int(local_features.shape[0]) if local_features is not None else 0
-
+        global_count = len(pixel_values) if pixel_values is not None else None
+        local_count = len(local_pixels) if local_pixels is not None else 0
         if num_local_patches is not None:
             if isinstance(num_local_patches, torch.Tensor):
-                counts = [int(value) for value in num_local_patches.flatten().tolist()]
-            else:
-                counts = [int(value) for value in num_local_patches]
-            if global_count is not None:
-                if len(counts) != global_count:
-                    raise ValueError(
-                        "num_local_patches must match the number of global images"
-                    )
-            elif len(counts) == 0 and local_count:
-                raise ValueError("num_local_patches must describe local crops")
-            if sum(counts) != local_count:
+                num_local_patches = num_local_patches.flatten().tolist()
+            try:
+                counts = [index(value) for value in num_local_patches]
+            except TypeError as exc:
+                raise ValueError("num_local_patches must contain integer counts") from exc
+            if global_count is not None and len(counts) != global_count:
                 raise ValueError(
-                    "num_local_patches does not match pixel_values_local feature count"
+                    "num_local_patches must match the number of global images"
                 )
-            image_count = len(counts)
-        elif global_count is not None:
-            image_count = global_count
-            if local_count == 0:
-                counts = [0] * global_count
-            elif global_count == 1:
-                counts = [local_count]
-            else:
+            if any(count < 0 for count in counts) or sum(counts) != local_count:
                 raise ValueError(
-                    "num_local_patches is required to associate local crops with images"
+                    "num_local_patches does not match the number of local crops"
                 )
-        elif local_count:
-            image_count = 1
+        elif not local_count:
+            counts = [0] * (global_count or 0)
+        elif global_count is None or global_count == 1:
             counts = [local_count]
         else:
-            return None
+            raise ValueError("num_local_patches is required to associate local crops with images")
+        return local_pixels, counts
 
-        if global_features is not None and global_count != image_count:
-            raise ValueError("Global image feature count mismatch")
+    def _image_features(
+        self,
+        pixel_values: torch.Tensor | None,
+        pixel_values_local: torch.Tensor | None,
+        patch_pixel_values: torch.Tensor | None,
+        num_local_patches,
+        hidden_dtype: torch.dtype,
+    ) -> torch.Tensor | None:
+        local_pixels, counts = self._image_inputs(
+            pixel_values, pixel_values_local, patch_pixel_values, num_local_patches
+        )
+        global_features = self._project_vision(pixel_values) if pixel_values is not None and len(pixel_values) else None
+        local_features = self._project_vision(local_pixels) if local_pixels is not None and len(local_pixels) else None
 
         chunks = []
         local_offset = 0
         hidden = self.config.text_config.hidden_size
-        for image_index in range(image_count):
-            crop_count = counts[image_index]
-            if local_features is not None:
-                for _ in range(crop_count):
-                    crop = local_features[local_offset]
-                    chunks.append(crop.reshape(-1, hidden))
-                    local_offset += 1
+        for image_index, crop_count in enumerate(counts):
+            if crop_count:
+                end = local_offset + crop_count
+                chunks.append(local_features[local_offset:end].reshape(-1, hidden))
+                local_offset = end
             if global_features is not None:
                 chunks.append(global_features[image_index].reshape(-1, hidden))
-        if local_features is not None and local_offset != local_count:
-            raise ValueError("num_local_patches leaves local crops unused")
         if not chunks:
             return None
         features = torch.cat(chunks, dim=0)
@@ -1051,45 +1025,78 @@ class Step3p7ForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
             bias=False,
         )
         self.post_init()
+        describe_multimodal_model(
+            self, tower_paths={"model.language_model": "text", "model.vision_model": "vision"}
+        )
+
+    def save_pretrained(self, *args, save_original_format=False, **kwargs):
+        return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
 
     def get_input_embeddings(self):
         return self.model.language_model.token_embedding
 
     def set_input_embeddings(self, value):
-        self.model.language_model.token_embedding = value
+        self.model.set_input_embeddings(value)
 
     def get_output_embeddings(self):
         return self.lm_head
 
     def set_output_embeddings(self, value):
-        self.lm_head = value
+        self.lm_head = inherit_module_node(self.lm_head, value)
 
-    def _prepare_cache_for_generation(
-        self,
-        generation_config,
-        model_kwargs,
-        generation_mode,
-        batch_size,
-        max_cache_length,
+    def _image_token_count(self, pixels):
+        if pixels is None or not len(pixels):
+            return 0
+        patch_size = self.config.vision_config.patch_size
+        height, width = pixels.shape[-2:]
+        # The vision tower applies two stride-2, padding-1 convolutions to the patch grid.
+        return ((height // patch_size + 3) // 4) * ((width // patch_size + 3) // 4)
+
+    def _expand_inputs_for_generation(
+        self, expand_size=1, is_encoder_decoder=False, input_ids=None, **model_kwargs
     ):
-        if generation_config.use_cache and model_kwargs.get("cache") is None:
-            model_kwargs["cache"] = DynamicCache(config=self.config)
-            return
-        super()._prepare_cache_for_generation(
-            generation_config,
-            model_kwargs,
-            generation_mode,
-            batch_size,
-            max_cache_length,
-        )
+        pixel_keys = ("pixel_values", "pixel_values_local", "patch_pixel_values")
+        if expand_size == 1 or all(model_kwargs.get(key) is None for key in pixel_keys):
+            return super()._expand_inputs_for_generation(expand_size, is_encoder_decoder, input_ids, **model_kwargs)
 
-    def _image_slots(self, input_ids, inputs_embeds):
-        if inputs_embeds is None:
-            return input_ids.eq(self.config.image_token_id)
-        image_vector = self.model.language_model.token_embedding.weight[
-            self.config.image_token_id
-        ]
-        return inputs_embeds.eq(image_vector).all(dim=-1)
+        pixels, local_pixels, patch_pixels = (model_kwargs.pop(key, None) for key in pixel_keys)
+        local_pixels, counts = self.model._image_inputs(
+            pixels, local_pixels, patch_pixels, model_kwargs.pop("num_local_patches", None)
+        )
+        newline_masks = model_kwargs.pop("patch_newline_masks", None)
+        slots = self.model._image_slots(input_ids, model_kwargs.get("inputs_embeds"))
+        global_tokens = self._image_token_count(pixels)
+        local_tokens = self._image_token_count(local_pixels)
+        image_boundaries = {
+            offset: end for end, offset in enumerate(
+                accumulate((global_tokens + count * local_tokens for count in counts), initial=0)
+            )
+        }
+        prompt_offsets = list(accumulate(slots.sum(dim=-1).tolist()))
+        if (prompt_offsets[-1] if prompt_offsets else 0) != max(image_boundaries) or any(
+            offset not in image_boundaries for offset in prompt_offsets
+        ):
+            raise ValueError("Each prompt must contain complete image token groups")
+        image_ends = [0, *(image_boundaries[offset] for offset in prompt_offsets)]
+        groups = list(zip(image_ends[:-1], image_ends[1:]))
+        repeated = [(start, end) for start, end in groups for _ in range(expand_size)]
+        crop_offsets = list(accumulate(counts, initial=0))
+
+        input_ids, model_kwargs = super()._expand_inputs_for_generation(
+            expand_size, is_encoder_decoder, input_ids, **model_kwargs
+        )
+        if pixels is not None:
+            model_kwargs["pixel_values"] = torch.cat([pixels[start:end] for start, end in repeated])
+        if local_pixels is not None:
+            model_kwargs["pixel_values_local"] = torch.cat(
+                [local_pixels[crop_offsets[start]:crop_offsets[end]] for start, end in repeated]
+            )
+        if newline_masks is not None:
+            model_kwargs["patch_newline_masks"] = torch.cat(
+                [newline_masks[start:end] for start, end in repeated]
+            )
+        model_kwargs["num_local_patches"] = [count for start, end in repeated for count in counts[start:end]]
+        return input_ids, model_kwargs
 
     def prepare_inputs_for_generation(
         self,

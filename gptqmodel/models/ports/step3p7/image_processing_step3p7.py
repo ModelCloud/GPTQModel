@@ -12,6 +12,7 @@ import torch
 from PIL import Image
 
 from ..runtime import BaseImageProcessor, BatchFeature
+from ..runtime.image_utils import load_image
 
 
 _CLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
@@ -217,13 +218,15 @@ class Step3p7ImageProcessor(BaseImageProcessor):
     def _as_images(images) -> list[Image.Image]:
         if isinstance(images, Image.Image):
             return [images]
+        if isinstance(images, str):
+            return [load_image(images)]
         if isinstance(images, (list, tuple)):
             result = []
             for image in images:
                 result.extend(Step3p7ImageProcessor._as_images(image))
             return result
         raise TypeError(
-            "Step3p7ImageProcessor expects a PIL image or a list of PIL images"
+            "Step3p7ImageProcessor expects PIL images or image sources"
         )
 
     @staticmethod

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from PIL import Image
 from safetensors.torch import load_file, save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -24,7 +25,7 @@ from gptqmodel import BACKEND, GPTQModel
 from gptqmodel.models.definitions.step3p7 import Step3p7QModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.native.auto import NativeTokenizer
-from gptqmodel.models.ports.runtime import TokenizersBackend
+from gptqmodel.models.ports.runtime import StaticCache, TokenizersBackend
 from gptqmodel.models.ports.step3p7.configuration_step3p7 import (
     Step3p7Config,
 )
@@ -425,6 +426,40 @@ def test_fixture_weight_values_are_loaded_exactly(tmp_path):
     )
 
 
+def test_released_packed_vision_qkv_loads_in_checkpoint_order(tmp_path):
+    source = _checkpoint_dir(tmp_path)
+    path = source / "model.safetensors"
+    state = load_file(str(path))
+    slot = "model.vision_model.layers.0.self_attn"
+    released_slot = "vision_model.transformer.resblocks.0.attn"
+    expected = {}
+    for suffix in ("weight", "bias"):
+        projections = [state.pop(f"{slot}.{projection}_proj.{suffix}") for projection in ("q", "k", "v")]
+        state[f"{released_slot}.in_proj_{suffix}"] = torch.cat(projections)
+        expected.update({
+            f"{slot}.{projection}.{suffix}": value
+            for projection, value in zip(("q", "k", "v"), projections, strict=True)
+        })
+    save_file(state, path, metadata={"format": "pt"})
+    model, info = Step3p7QModel.loader.from_pretrained(
+        source, dtype=torch.float32, attn_implementation="eager", output_loading_info=True
+    )
+    assert not info["missing_keys"]
+    assert not info["unexpected_keys"]
+    state = model.state_dict()
+    for key, value in expected.items():
+        torch.testing.assert_close(state[key], value, atol=0, rtol=0)
+    with torch.inference_mode():
+        logits = model(CASES["image_ids"], pixel_values=CASES["pixels"], use_cache=False).logits
+    _assert_finite_close(logits, CASES["mm"])
+
+    duplicate = load_file(str(path))
+    duplicate[f"{slot}.v.weight"] = torch.zeros_like(expected[f"{slot}.v.weight"])
+    save_file(duplicate, path, metadata={"format": "pt"})
+    with pytest.raises(ValueError, match=r"Conflicting checkpoint keys.*self_attn\.v\.weight"):
+        Step3p7QModel.loader.from_pretrained(source, dtype=torch.float32)
+
+
 def test_dense_logits_and_structured_output(tmp_path):
     model = tiny_model(tmp_path)
     ids = CASES["ids"]
@@ -648,8 +683,16 @@ def test_gptq_tiny_quantize_save_reload_generate(tmp_path):
     saved = tmp_path / "saved_gptq"
     wrapper.save(str(saved))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.bfloat16)
+    assert (saved / "processor_config.json").is_file()
+    assert reloaded.processor.image_token_len == 4
+    image_inputs = reloaded.processor(
+        text="<im_patch> w3",
+        images=Image.new("RGB", (64, 64), color="red"),
+        return_tensors="pt",
+    )
     assert set(_quantized_modules(reloaded.model)) == expected
     with torch.inference_mode():
+        assert torch.isfinite(reloaded.model(**image_inputs, use_cache=False).logits).all()
         torch.testing.assert_close(
             reloaded.model(ids, use_cache=False).logits,
             logits,
@@ -718,6 +761,29 @@ def test_tokenizer_backend_selection_and_hostile_auto_map_ignored(tmp_path):
     assert type(load_model_config(str(source), trust_remote_code=True)) is Step3p7Config
 
 
+def test_public_load_processes_image_chat_without_processor_sidecar(tmp_path):
+    source = _checkpoint_dir(tmp_path, tokenizer=True)
+    (source / "chat_template.jinja").write_text(
+        "{% for item in messages[0]['content'] %}"
+        "{% if item['type'] == 'image' %}<im_patch>"
+        "{% else %}{{ item['text'] }}{% endif %}{% endfor %}"
+    )
+    image = tmp_path / "image.png"
+    Image.new("RGB", (64, 64), color="red").save(image)
+    wrapper = GPTQModel.load(str(source), device="cpu", dtype=torch.float32, backend=BACKEND.TORCH)
+    batch = wrapper.processor.apply_chat_template(
+        [{"role": "user", "content": [{"type": "image", "path": str(image)}, {"type": "text", "text": "w3"}]}],
+        tokenize=True,
+        return_dict=True,
+        return_tensors="pt",
+        processor_kwargs={"image_size": 56},
+    )
+    assert batch["input_ids"].tolist() == [[3, 63, 63, 63, 63, 4, 8]]
+    assert batch["pixel_values"].shape == (1, 3, 56, 56)
+    with torch.inference_mode():
+        assert torch.isfinite(wrapper.model(**batch, use_cache=False).logits).all()
+
+
 def test_awq_declares_no_folds_and_keeps_plain_quantization_path(tmp_path):
     model = tiny_model(tmp_path)
     assert _convert_model_with_defuser(Step3p7QModel, model, cleanup_original=False)
@@ -743,16 +809,17 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     model.save_pretrained(saved, safe_serialization=True)
     saved_state = load_file(str(saved / "model.safetensors"))
     for key in (
-        "model.language_model.embed_tokens.weight",
-        "model.language_model.layers.0.self_attn.q_proj.weight",
+        "model.language_model.token_embedding.weight",
+        "model.language_model.layers.0.self_attn.q.weight",
         "model.language_model.layers.0.self_attn.q_norm.weight",
-        "model.language_model.layers.1.mlp.gate.weight",
-        "model.language_model.layers.1.mlp.gate.e_score_correction_bias",
-        "model.language_model.layers.1.mlp.experts.gate_up_proj",
-        "model.language_model.layers.1.mlp.experts.down_proj",
-        "model.vision_model.embeddings.patch_embedding.weight",
-        "model.vision_model.layers.0.self_attn.q_proj.weight",
-        "model.multi_modal_projector.weight",
+        "model.language_model.layers.1.mlp.router.weight",
+        "model.language_model.layers.1.mlp.router_bias",
+        "model.language_model.layers.1.mlp.experts.gate",
+        "model.language_model.layers.1.mlp.experts.up",
+        "model.language_model.layers.1.mlp.experts.down",
+        "model.vision_model.patch_embedding.weight",
+        "model.vision_model.layers.0.self_attn.q.weight",
+        "model.modality_projector.weight",
         "lm_head.weight",
     ):
         assert key in saved_state, key
@@ -762,7 +829,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     assert not any(
         marker in key
         for key in saved_state
-        for marker in ("token_embedding", "patch_layernorm", "modality_projector")
+        for marker in ("embed_tokens", "q_proj", "multi_modal_projector")
     )
 
     reloaded, info = Step3p7QModel.loader.from_pretrained(
@@ -906,6 +973,61 @@ def test_multimodal_generation_and_unequal_local_counts(tmp_path):
             num_local_patches=[0, 0],
             use_cache=False,
         )
+
+
+@pytest.mark.parametrize("use_cache", [False, True])
+def test_beams_keep_complete_image_groups_in_prompt_order(tmp_path, use_cache):
+    model = tiny_model(tmp_path)
+    ids = torch.tensor([[3, *([63] * 9), 4], [*([0] * 4), 3, *([63] * 5), 4]])
+    mask = ids.ne(0)
+    pixels = torch.cat((CASES["pixels"], -CASES["pixels"], CASES["pixels"] * 0.5))
+    crops = torch.cat((CASES["local"], -CASES["local"]))
+    media = {
+        "pixel_values": pixels,
+        "pixel_values_local": crops,
+        "num_local_patches": torch.tensor([1, 0, 1]) if use_cache else [1, 0, 1],
+    }
+    with torch.inference_mode():
+        positions = (mask.long().cumsum(dim=-1) - 1).masked_fill(~mask, 0)
+        baseline = model(ids, attention_mask=mask, position_ids=positions, use_cache=False, **media).logits[:, -1]
+        result = model.generate(
+            ids,
+            attention_mask=mask,
+            num_beams=2,
+            do_sample=False,
+            max_new_tokens=2,
+            use_cache=use_cache,
+            eos_token_id=None,
+            suppress_tokens=[63],
+            return_dict_in_generate=True,
+            output_logits=True,
+            **media,
+        )
+    _assert_finite_close(result.logits[0], baseline.repeat_interleave(2, dim=0))
+
+
+def test_generation_honors_static_cache_selection(tmp_path):
+    model = tiny_model(tmp_path)
+    ids = CASES["ids"]
+    with torch.inference_mode():
+        outputs = [
+            model.generate(
+                ids,
+                max_new_tokens=2,
+                do_sample=False,
+                eos_token_id=None,
+                disable_compile=True,
+                cache_implementation=implementation,
+                return_dict_in_generate=True,
+                output_logits=True,
+            )
+            for implementation in ("dynamic", "static")
+        ]
+    dynamic, static = outputs
+    assert isinstance(static.cache, StaticCache)
+    assert torch.equal(static.sequences, dynamic.sequences)
+    for actual, expected in zip(static.logits, dynamic.logits):
+        _assert_finite_close(actual, expected)
 
 
 def test_router_ties_bias_expert_banks_and_swiglu_limits(tmp_path):

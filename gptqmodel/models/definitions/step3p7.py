@@ -29,6 +29,13 @@ class Step3p7LocalModelLoader(LocalModelLoader):
     def _native_key_mapping(self, model_id_or_path, config, *, subfolder=None):
         import torch
 
+        from gptqmodel_torch.runtime.checkpoint_engine import (
+            is_weight_converter,
+            is_weight_renaming,
+            rename_source_key,
+        )
+        from gptqmodel_torch.runtime.conversion_mapping import get_checkpoint_conversion_mapping
+
         from ..local import _checkpoint_keys, _local_class
 
         try:
@@ -40,31 +47,38 @@ class Step3p7LocalModelLoader(LocalModelLoader):
         try:
             with torch.device("meta"):
                 model = _local_class(self.model_class)._from_config(config)
-            runtime = set(model.state_dict())
+            runtime = model.state_dict()
         except Exception:
             return None
 
+        transforms = get_checkpoint_conversion_mapping("step3p7")
+        renamings = [transform for transform in transforms if is_weight_renaming(transform)]
+        converters = [transform for transform in transforms if is_weight_converter(transform)]
+        converters_by_source = {
+            source: converter for converter in converters for source in converter.source_patterns
+        }
         destinations = {}
         for key in keys:
-            candidate = key
-            seen = set()
-            while candidate not in runtime and self.checkpoint_key_for_load is not None:
-                if candidate in seen:
-                    break
-                seen.add(candidate)
-                renamed = self.checkpoint_key_for_load(candidate)
-                if renamed == candidate:
-                    break
-                candidate = renamed
-            if candidate not in runtime:
-                continue
-            previous = destinations.get(candidate)
-            if previous is not None and previous != key:
-                raise ValueError(
-                    f"Conflicting checkpoint keys {previous!r} and {key!r} "
-                    f"both map to {candidate!r}"
-                )
-            destinations[candidate] = key
+            renamed, source = rename_source_key(
+                key, renamings, converters, model.base_model_prefix, runtime
+            )
+            if renamed not in runtime and key in runtime:
+                renamed, source = key, None
+            targets = (renamed,)
+            if source is not None:
+                converter_targets = converters_by_source[source].target_patterns
+                prefix, _, suffix = renamed.partition(converter_targets[0])
+                targets = (prefix + target + suffix for target in converter_targets)
+            for target in targets:
+                if target not in runtime:
+                    continue
+                previous = destinations.get(target)
+                if previous is not None and previous != key:
+                    raise ValueError(
+                        f"Conflicting checkpoint keys {previous!r} and {key!r} "
+                        f"both map to {target!r}"
+                    )
+                destinations[target] = key
         return None
 
 
@@ -115,7 +129,7 @@ class Step3p7QModel(BaseQModel):
     )
 
     require_trust_remote_code = False
-    require_load_processor = False
+    require_load_processor = True
     modality = [MODALITY.TEXT, MODALITY.IMAGE_TO_TEXT]
 
     layer_modules_strict = False
@@ -128,6 +142,11 @@ class Step3p7QModel(BaseQModel):
     module_tree = _MODULE_TREE
 
     checkpoint_key_for_load = staticmethod(step3p7_key_for_load)
+
+    def _resolve_processor(self, model_local_path):
+        if model_local_path is None:
+            return None
+        return super()._resolve_processor(model_local_path)
 
     def _declared_layer_types(self):
         config = self._layer_type_replay_config()
