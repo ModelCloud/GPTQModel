@@ -2252,6 +2252,10 @@
       "definition": "KimiK25QModel",
       "reason": "Native Kimi-K2.5 MLA/MoE multimodal binding; fusion executor has not been qualified."
     },
+    "kimi_vl": {
+      "definition": "KimiVLQModel",
+      "reason": "Package-owned MLA/MoE multimodal decoder with MoonViT vision tower and projector; fusion executor has not been qualified."
+    },
     "klear": {
       "definition": "KlearQModel",
       "reason": "Package-owned Klear MoE with per-head Q/K norms and learned routed/shared expert mixing; fusion executor has not been qualified."

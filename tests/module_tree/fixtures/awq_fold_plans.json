@@ -1727,6 +1727,16 @@
       }
     }
   },
+  "kimi_vl": {
+    "default": {
+      "spec": {"fixture": "fixtures/cleanroom/kimi_vl/config.json"},
+      "layers": {
+        "language_model.model.layers": [
+        {"layers": "0-1", "raise": "NotImplementedError: Kimi-VL AWQ scale search is unverified: MLA key/value compression, router ranking and vision/projector boundaries are not qualified for input-channel folding.", "groups": []}
+        ]
+      }
+    }
+  },
   "klear": {
     "default": {
       "layers": {
