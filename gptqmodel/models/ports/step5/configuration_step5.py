@@ -509,14 +509,16 @@ class Step5TextConfig(PreTrainedConfig):
                 num_provider_groups=num_attention_groups,
                 sparse_indexer_num_heads=default_heads,
             )
-            sparse_explicit = False
         else:
             self.sparse_config = Step5SparseConfig.from_dict(sparse_config)
-            sparse_explicit = True
-            if self.sparse_config.enabled or sparse_explicit:
-                if self.sparse_config.num_provider_groups != num_attention_groups:
+        if self.sparse_config.enabled:
+            for kind in dict.fromkeys(layer_types[:num_hidden_layers]):
+                if kind not in self.sparse_config.apply_to_layer_types:
+                    continue
+                groups = self._geometry_for_kind(kind)["num_attention_groups"]
+                if self.sparse_config.num_provider_groups != groups:
                     raise ValueError(
-                        "`sparse_config.num_provider_groups` must equal `num_attention_groups`"
+                        f"`sparse_config.num_provider_groups` must match the KV groups for {kind}"
                     )
 
         swiglu_limits = self._normalize_limits(

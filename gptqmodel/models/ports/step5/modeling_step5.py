@@ -24,7 +24,7 @@ from ..runtime import (
     GradientCheckpointingLayer,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
-    MultimodalCausalLMOutputWithPast,
+    MultimodalMoeCausalLMOutputWithPast,
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
@@ -388,22 +388,17 @@ class Step5Experts(nn.Module):
         routed = torch.zeros(
             (flat.shape[0], self.hidden_dim), dtype=torch.float32, device=flat.device
         )
-        top_k = top_k_index.shape[-1]
         for expert_idx in range(self.num_experts):
-            mask = top_k_index == expert_idx
-            if not mask.any():
+            tokens, slots = torch.where(top_k_index == expert_idx)
+            if tokens.numel() == 0:
                 continue
-            gate = F.linear(flat, self.gate[expert_idx]).float()
-            up = F.linear(flat, self.up[expert_idx]).float()
+            selected = flat[tokens]
+            gate = F.linear(selected, self.gate[expert_idx])
+            up = F.linear(selected, self.up[expert_idx])
             activated = _swiglu(gate, up, self.limit, hidden_states.dtype)
             down = F.linear(activated, self.down[expert_idx]).float()
-            for slot in range(top_k):
-                slot_mask = mask[:, slot]
-                if slot_mask.any():
-                    routed[slot_mask] += (
-                        down[slot_mask]
-                        * top_k_weights[slot_mask, slot].unsqueeze(-1).float()
-                    )
+            # Each token can visit an expert at most once.
+            routed[tokens] += down * top_k_weights[tokens, slots, None].float()
         return routed.to(hidden_states.dtype).reshape(original_shape)
 
 
@@ -448,138 +443,97 @@ class Step5MoEBlock(nn.Module):
         return output.reshape(original_shape), router_logits
 
 
-def _region_summaries(indexer_keys, indexer_z, positions, valid, region_size):
-    """Return E4M3-rounded summaries keyed by absolute region id per row."""
-    batch = indexer_keys.shape[0]
-    dtype = indexer_keys.dtype
-    summaries = []
-    for row in range(batch):
-        valid_indices = torch.nonzero(valid[row], as_tuple=False).flatten()
-        if valid_indices.numel() == 0:
-            summaries.append({})
-            continue
-        keys = indexer_keys[row, valid_indices]
-        logits = indexer_z[row, valid_indices]
-        row_positions = positions[row, valid_indices]
-        order = torch.argsort(row_positions, stable=True)
-        keys = keys[order]
-        logits = logits[order]
-        row_positions = row_positions[order]
-        region_ids = torch.div(row_positions, region_size, rounding_mode="floor")
-        row_summaries = {}
-        for region_id in torch.unique(region_ids).tolist():
-            indices = torch.nonzero(
-                region_ids == int(region_id), as_tuple=False
-            ).flatten()
-            if indices.numel() != region_size:
-                continue
-            region_keys = keys[indices]
-            region_logits = logits[indices]
-            weights = torch.softmax(region_logits.float(), dim=0)
-            averaged = (weights * region_keys.float()).sum(dim=0)
-            averaged = averaged.to(dtype).float().clamp(-448.0, 448.0)
-            averaged = averaged.to(torch.float8_e4m3fn).to(dtype)
-            row_summaries[int(region_id)] = averaged
-        summaries.append(row_summaries)
-    return summaries
+def _attention_weights(scores, allowed):
+    weights = torch.softmax(scores.masked_fill(~allowed, -1.0e30), dim=-1)
+    return weights.masked_fill(~allowed, 0.0)
 
 
-def _sparse_allowed(
-    indexer_q,
-    indexer_w,
-    indexer_k,
-    indexer_z,
-    query_positions,
-    query_valid,
-    key_positions,
-    key_valid,
-    sparse_config,
-    num_attention_groups: int,
+def _indexer_regions(indexer_keys, indexer_z, positions, valid, block_size):
+    """Build a compact token table and summaries for complete regions."""
+
+    tokens = valid.nonzero(as_tuple=True)[0]
+    tokens = tokens[positions[tokens].argsort(stable=True)]
+    region_ids, counts = torch.unique_consecutive(
+        positions[tokens] // block_size, return_counts=True
+    )
+    starts = counts.cumsum(0) - counts
+    offsets = torch.arange(max(block_size, int(counts.max())), device=tokens.device)
+    indices = (starts[:, None] + offsets).clamp_max(tokens.numel() - 1)
+    region_tokens = tokens[indices].masked_fill(offsets >= counts[:, None], -1)
+    complete = (counts == block_size).nonzero(as_tuple=True)[0]
+    complete_tokens = region_tokens[complete, :block_size]
+    weights = indexer_z[complete_tokens].float().softmax(dim=1)
+    means = (weights * indexer_keys[complete_tokens].float()).sum(dim=1)
+    limit = torch.finfo(torch.float8_e4m3fn).max
+    means = means.to(indexer_keys.dtype).float().clamp(-limit, limit)
+    summaries = means.to(torch.float8_e4m3fn).float()
+    return region_ids, region_tokens, complete, summaries
+
+
+def _sparse_attention_row(
+    q, k, v, indexer_q, indexer_w, indexer_k, indexer_z,
+    query_positions, query_valid, key_positions, key_valid, sparse, scaling,
+    output_attentions,
 ):
-    batch, seq_len, num_heads, proxy_dim = indexer_q.shape
-    key_count = indexer_k.shape[1]
-    region_size = sparse_config.region_block_size
-    topk = sparse_config.topk
-    groups = sparse_config.num_provider_groups
-    heads_per_group = num_heads // groups
-    allowed = torch.zeros(
-        (batch, num_attention_groups, seq_len, key_count),
-        dtype=torch.bool,
-        device=indexer_q.device,
+    """Gather the selected history and causal current region for each query group."""
+
+    groups, heads_per_group, query_length, _ = q.shape
+    key_length = k.shape[1]
+    if not key_valid.any():
+        weights = q.new_zeros((groups, heads_per_group, query_length, key_length)) if output_attentions else None
+        return torch.zeros_like(q), weights
+
+    block_size = sparse.region_block_size
+    region_ids, region_tokens, complete, summaries = _indexer_regions(
+        indexer_k, indexer_z, key_positions, key_valid, block_size
     )
-    summaries = _region_summaries(
-        indexer_k, indexer_z, key_positions, key_valid, region_size
-    )
-    for row in range(batch):
-        row_summaries = summaries[row]
-        row_query_valid = query_valid[row]
-        row_key_valid = key_valid[row]
-        row_key_positions = key_positions[row]
-        for query in range(seq_len):
-            if not bool(row_query_valid[query]):
-                continue
-            query_position = int(query_positions[row, query])
-            current_region = query_position // region_size
-            candidate_ids = sorted(
-                region_id
-                for region_id in row_summaries
-                if region_id < current_region
-            )
-            candidate_count = len(candidate_ids)
-            if candidate_count > 0:
-                candidate_summaries = torch.stack(
-                    [row_summaries[region_id] for region_id in candidate_ids]
-                )
-                candidate_scores = torch.empty(
-                    (num_attention_groups, candidate_count),
-                    dtype=torch.float32,
-                    device=indexer_q.device,
-                )
-                for group in range(groups):
-                    head_start = group * heads_per_group
-                    head_end = head_start + heads_per_group
-                    head_scores = torch.zeros(
-                        (candidate_count,), dtype=torch.float32, device=indexer_q.device
-                    )
-                    for head in range(head_start, head_end):
-                        query_vec = indexer_q[row, query, head].float()
-                        dots = torch.relu(
-                            candidate_summaries.float() @ query_vec
-                        )
-                        head_scores = head_scores + dots * (
-                            indexer_w[row, query, head].float()
-                            / math.sqrt(heads_per_group)
-                        )
-                    candidate_scores[group] = head_scores
-                key_regions = torch.div(
-                    row_key_positions, region_size, rounding_mode="floor"
-                )
-                for group in range(groups):
-                    order = torch.argsort(
-                        candidate_scores[group], descending=True, stable=True
-                    )
-                    selected = order[:topk]
-                    selected_ids = sorted(
-                        candidate_ids[int(index)]
-                        for index in selected.tolist()
-                    )
-                    selected_keys = torch.zeros_like(row_key_valid)
-                    for region_id in selected_ids:
-                        selected_keys |= (
-                            row_key_valid & (key_regions == region_id)
-                        )
-                    allowed[row, group, query] |= selected_keys
-            current_mask = (
-                row_key_valid
-                & (row_key_positions <= query_position)
-                & (
-                    torch.div(row_key_positions, region_size, rounding_mode="floor")
-                    == current_region
-                )
-            )
-            for group in range(num_attention_groups):
-                allowed[row, group, query] |= current_mask
-    return allowed
+    indexer_heads = indexer_q.shape[1] // groups
+    indexer_q = indexer_q.reshape(query_length, groups, indexer_heads, -1)
+    indexer_w = indexer_w.reshape(query_length, groups, indexer_heads)
+    group_index = torch.arange(groups, device=q.device)[:, None, None]
+    contexts = []
+    attention_weights = []
+    # Limit the size of the gathered KV tiles and the query-by-region ranking.
+    for start in range(0, query_length, 8):
+        chunk = slice(start, start + 8)
+        positions = query_positions[chunk]
+        query_regions = positions // block_size
+        eligible = region_ids[complete] < query_regions[:, None]
+        proxy_scores = torch.matmul(indexer_q[chunk].float(), summaries.T).relu()
+        scores = (
+            proxy_scores * (indexer_w[chunk].float() / math.sqrt(indexer_heads))[..., None]
+        ).sum(dim=-2).transpose(0, 1)
+        ranked = scores.masked_fill(~eligible, -torch.inf).argsort(dim=-1, descending=True, stable=True)
+        ranked = ranked[..., :sparse.topk].sort(dim=-1, stable=True).values
+        history = region_tokens[complete[ranked], :block_size]
+        history = history.masked_fill(~eligible.expand_as(scores).gather(-1, ranked)[..., None], -1)
+        history = history.flatten(-2)
+
+        current_region = torch.searchsorted(region_ids, query_regions).clamp_max(region_ids.numel() - 1)
+        current = region_tokens[current_region]
+        current = current.masked_fill(
+            (region_ids[current_region, None] != query_regions[:, None])
+            | (key_positions[current.clamp_min(0)] > positions[:, None]),
+            -1,
+        )
+        token_ids = torch.cat((history, current.expand(groups, -1, -1)), dim=-1)
+        allowed = (token_ids >= 0) & query_valid[chunk, None]
+        token_ids = token_ids.clamp_min(0)
+        keys = k[group_index, token_ids].float()
+        values = v[group_index, token_ids].float()
+        query = q[:, :, chunk].transpose(1, 2)
+        weights = _attention_weights(
+            torch.matmul(query, keys.transpose(-2, -1)) * scaling,
+            allowed.unsqueeze(-2),
+        )
+        contexts.append(torch.matmul(weights, values).transpose(1, 2))
+        if output_attentions:
+            indices = token_ids.unsqueeze(-2).expand_as(weights)
+            dense = weights.new_zeros((*weights.shape[:-1], key_length))
+            attention_weights.append(dense.scatter_add_(-1, indices, weights).transpose(1, 2))
+
+    context = torch.cat(contexts, dim=-2)
+    return context, torch.cat(attention_weights, dim=-2) if output_attentions else None
 
 
 def _rope_inv_freq(width: int, params: dict, device):
@@ -698,29 +652,43 @@ class Step5Attention(nn.Module):
                 torch.zeros(self.num_heads), requires_grad=False
             )
 
-    def _sparse_allowed(
-        self,
-        indexer_q,
-        indexer_w,
-        indexer_k,
-        indexer_z,
-        query_positions,
-        query_valid,
-        key_positions,
-        key_valid,
+    def _dense_attention(
+        self, q, k, v, query_positions, query_valid, key_positions, key_valid, output_attentions,
     ):
-        return _sparse_allowed(
-            indexer_q,
-            indexer_w,
-            indexer_k,
-            indexer_z,
-            query_positions,
-            query_valid,
-            key_positions,
-            key_valid,
-            self.config.sparse_config,
-            self.num_key_value_heads,
-        )
+        contexts = []
+        attention_weights = []
+        window = self.config.sliding_window if self.layer_type == "sliding_attention" else None
+        key_length = k.shape[-2]
+        for start in range(0, q.shape[-2], 128):
+            chunk = slice(start, start + 128)
+            positions = query_positions[:, chunk, None]
+            allowed = (
+                query_valid[:, chunk, None] & key_valid[:, None, :]
+                & (key_positions[:, None, :] <= positions)
+            )
+            keys, values = k, v
+            if window is not None:
+                allowed = allowed & (key_positions[:, None, :] > positions - window)
+                # A sliding layer only needs keys in the union of the query windows.
+                indices = allowed.any(dim=(0, 1)).nonzero(as_tuple=True)[0]
+                keys = k.index_select(-2, indices)
+                values = v.index_select(-2, indices)
+                allowed = allowed.index_select(-1, indices)
+            query = q[..., chunk, :]
+            key_width = keys.shape[-2]
+            weights = _attention_weights(
+                torch.matmul(query.flatten(-3, -2), keys.float().transpose(-2, -1))
+                .reshape(*query.shape[:-1], key_width) * self.scaling,
+                allowed[:, None, None],
+            )
+            context = torch.matmul(weights.flatten(-3, -2), values.float()).reshape_as(query)
+            contexts.append(context)
+            if output_attentions:
+                if window is not None:
+                    dense = weights.new_zeros((*weights.shape[:-1], key_length))
+                    weights = dense.index_copy_(-1, indices, weights)
+                attention_weights.append(weights)
+        return torch.cat(contexts, dim=-2), torch.cat(attention_weights, dim=-2) if output_attentions else None
 
     def forward(
         self,
@@ -749,9 +717,6 @@ class Step5Attention(nn.Module):
             cos, sin = position_embeddings
             q = _apply_rotary_fp32(q, cos.unsqueeze(2), sin.unsqueeze(2))
             k = _apply_rotary_fp32(k, cos.unsqueeze(2), sin.unsqueeze(2))
-        else:
-            q = q
-            k = k
         if self.indexer is not None:
             indexer_q, indexer_k, indexer_z, indexer_w = self.indexer(
                 hidden_states, position_ids
@@ -783,52 +748,38 @@ class Step5Attention(nn.Module):
             key_valid = valid
             indexer_k_all, indexer_z_all = indexer_k, indexer_z
 
-        qf = q.transpose(1, 2).float()
-        kf = k_all.transpose(1, 2).float()
-        vf = v_all.transpose(1, 2).float()
-        kf = kf.repeat_interleave(self.num_key_value_groups, dim=1)
-        vf = vf.repeat_interleave(self.num_key_value_groups, dim=1)
-        scores = torch.matmul(qf, kf.transpose(-2, -1)) * self.scaling
-
-        if self.sparse_enabled:
-            allowed_groups = self._sparse_allowed(
-                indexer_q,
-                indexer_w,
-                indexer_k_all,
-                indexer_z_all,
-                position_ids,
-                valid,
-                key_positions,
-                key_valid,
-            )
-            head_groups = (
-                torch.arange(self.num_heads, device=q.device)
-                // self.num_key_value_groups
-            )
-            allowed = allowed_groups[:, head_groups]
-        else:
-            allowed = (
-                valid[:, None, :, None]
-                & key_valid[:, None, None, :]
-                & (key_positions[:, None, None, :] <= position_ids[:, None, :, None])
-            )
-            if self.layer_type == "sliding_attention":
-                window = self.config.sliding_window
-                allowed = allowed & (
-                    key_positions[:, None, None, :]
-                    >= position_ids[:, None, :, None] - window + 1
+        q = q.transpose(1, 2).float().reshape(
+            batch, self.num_key_value_heads, self.num_key_value_groups, seq_len, self.head_dim
+        )
+        k_all = k_all.transpose(1, 2)
+        v_all = v_all.transpose(1, 2)
+        if self.sparse_enabled and batch and seq_len:
+            rows = [
+                _sparse_attention_row(
+                    q[row], k_all[row], v_all[row], indexer_q[row], indexer_w[row],
+                    indexer_k_all[row], indexer_z_all[row], position_ids[row],
+                    valid[row], key_positions[row], key_valid[row], self.config.sparse_config,
+                    self.scaling, output_attentions,
                 )
-        masked_scores = scores.masked_fill(~allowed, -1.0e30)
-        weights = torch.softmax(masked_scores, dim=-1, dtype=torch.float32)
-        has_any = allowed.any(dim=-1, keepdim=True)
-        weights = torch.where(has_any, weights, torch.zeros_like(weights))
-        context = torch.matmul(weights, vf)
+                for row in range(batch)
+            ]
+            context = torch.stack([row[0] for row in rows])
+            weights = torch.stack([row[1] for row in rows]) if output_attentions else None
+        elif batch and seq_len:
+            context, weights = self._dense_attention(
+                q, k_all, v_all, position_ids, valid, key_positions, key_valid, output_attentions,
+            )
+        else:
+            context = q
+            weights = q.new_zeros((*q.shape[:-1], k_all.shape[-2])) if output_attentions else None
+        context = context.flatten(1, 2)
+        if weights is not None:
+            weights = weights.flatten(1, 2)
         if self.gate is not None:
             gate = torch.sigmoid(self.gate(hidden_states)).float()
             context = context * gate.transpose(1, 2).unsqueeze(-1)
-        context = context.to(dtype).transpose(1, 2).reshape(batch, seq_len, -1)
-        output = self.out(context)
-        return output, (weights if output_attentions else None)
+        context = context.to(dtype).transpose(1, 2).reshape(batch, seq_len, self.num_heads * self.head_dim)
+        return self.out(context), weights
 
 
 class Step5DecoderLayer(GradientCheckpointingLayer):
@@ -859,9 +810,9 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
         *,
         activation_dtype: torch.dtype,
         position_ids: torch.Tensor,
-        valid: torch.Tensor,
+        attention_mask: torch.Tensor,
+        position_embeddings_by_type,
         cache=None,
-        position_embeddings=None,
         output_attentions: bool = False,
         **kwargs,
     ):
@@ -872,9 +823,9 @@ class Step5DecoderLayer(GradientCheckpointingLayer):
         attn_output, attn_weights = self.self_attn(
             normed,
             position_ids=position_ids,
-            valid=valid,
+            valid=attention_mask,
             cache=cache,
-            position_embeddings=position_embeddings,
+            position_embeddings=position_embeddings_by_type[self.layer_type],
             output_attentions=output_attentions,
         )
         if self.config.fp32_residual_connection:
@@ -997,7 +948,7 @@ class Step5Model(NativePreTrainedModel):
         if past_length > 0:
             first = cache.layers[0]
             if first.is_initialized and first.valid is not None:
-                prefix_valid = first.valid.bool()
+                prefix_valid = first.valid.to(device=device, dtype=torch.bool)
         new_valid = None
         if attention_mask is not None:
             if not isinstance(attention_mask, torch.Tensor) or attention_mask.ndim != 2:
@@ -1006,9 +957,9 @@ class Step5Model(NativePreTrainedModel):
                 raise ValueError("`attention_mask` batch size does not match input")
             width = attention_mask.shape[1]
             if width == past_length + seq_len:
-                new_valid = attention_mask[:, past_length:].bool()
+                new_valid = attention_mask[:, past_length:].to(device=device, dtype=torch.bool)
             elif width == seq_len:
-                new_valid = attention_mask.bool()
+                new_valid = attention_mask.to(device=device, dtype=torch.bool)
             else:
                 raise ValueError(
                     f"`attention_mask` length must be {seq_len} or {past_length + seq_len}, got {width}"
@@ -1016,8 +967,10 @@ class Step5Model(NativePreTrainedModel):
         if new_valid is None:
             new_valid = torch.ones((batch, seq_len), dtype=torch.bool, device=device)
         if position_ids is not None:
+            if isinstance(position_ids, torch.Tensor) and position_ids.ndim == 1:
+                position_ids = position_ids.unsqueeze(0)
             if not isinstance(position_ids, torch.Tensor) or position_ids.ndim != 2:
-                raise ValueError("`position_ids` must be a 2D tensor")
+                raise ValueError("`position_ids` must be a 1D or 2D tensor")
             if position_ids.shape[0] not in (1, batch) or position_ids.shape[1] != seq_len:
                 raise ValueError(
                     f"`position_ids` must have shape [1, {seq_len}] or [{batch}, {seq_len}]"
@@ -1043,7 +996,7 @@ class Step5Model(NativePreTrainedModel):
                 ).unsqueeze(0)
         if prefix_valid is not None and prefix_valid.shape[0] != batch:
             raise ValueError("Cache batch size does not match the current input batch")
-        return past_length, positions, new_valid
+        return positions, new_valid
 
     @capture_outputs
     @merge_with_config_defaults
@@ -1073,7 +1026,6 @@ class Step5Model(NativePreTrainedModel):
             if input_ids.is_floating_point() or input_ids.dtype == torch.bool:
                 raise ValueError("`input_ids` must be an integer tensor")
             batch, seq_len = input_ids.shape
-            device = input_ids.device
             hidden_states = self.token_embedding(input_ids)
         else:
             if not isinstance(inputs_embeds, torch.Tensor) or inputs_embeds.ndim != 3:
@@ -1081,8 +1033,8 @@ class Step5Model(NativePreTrainedModel):
             if inputs_embeds.shape[-1] != self.config.hidden_size:
                 raise ValueError("`inputs_embeds` hidden dimension does not match the model")
             batch, seq_len, _ = inputs_embeds.shape
-            device = inputs_embeds.device
             hidden_states = inputs_embeds
+        device = hidden_states.device
         activation_dtype = hidden_states.dtype
 
         if use_cache is None:
@@ -1092,30 +1044,27 @@ class Step5Model(NativePreTrainedModel):
         if cache is not None and not isinstance(cache, Step5Cache):
             raise ValueError("Step-5 requires a `Step5Cache` instance")
 
-        past_length, positions, new_valid = self._prepare_positions(
+        positions, new_valid = self._prepare_positions(
             batch, seq_len, device, position_ids, attention_mask, cache
         )
-        del past_length
         residual = (
             hidden_states.float()
             if self.config.fp32_residual_connection
             else hidden_states
         )
         layer_types = self.config.layer_types[: self.config.layers_hidden]
-        position_cache = {}
+        position_embeddings_by_type = {
+            kind: self.rotary_emb(hidden_states, positions, kind)
+            for kind in dict.fromkeys(layer_types)
+        }
         for layer in self.layers:
-            kind = layer_types[layer.layer_idx]
-            if kind not in position_cache:
-                position_cache[kind] = self.rotary_emb(
-                    hidden_states, positions, kind
-                )
             residual, _, _ = layer(
                 residual,
                 activation_dtype=activation_dtype,
                 position_ids=positions,
-                valid=new_valid,
+                attention_mask=new_valid,
                 cache=cache,
-                position_embeddings=position_cache[kind],
+                position_embeddings_by_type=position_embeddings_by_type,
                 output_attentions=bool(output_attentions) if output_attentions is not None else False,
             )
         final_hidden = residual.to(activation_dtype) if self.config.fp32_residual_connection else residual
@@ -1124,6 +1073,22 @@ class Step5Model(NativePreTrainedModel):
             last_hidden_state=last_hidden_state,
             cache=cache if use_cache else None,
         )
+
+
+def _select_logits_positions(tensor: torch.Tensor, logits_to_keep):
+    if logits_to_keep is None:
+        return tensor
+    if isinstance(logits_to_keep, bool):
+        raise ValueError("`logits_to_keep` must be an integer, tensor, or zero")
+    if isinstance(logits_to_keep, int):
+        if logits_to_keep == 0:
+            return tensor
+        if logits_to_keep < 0:
+            raise ValueError("`logits_to_keep` must be nonnegative")
+        return tensor[:, -logits_to_keep:, :]
+    if isinstance(logits_to_keep, torch.Tensor):
+        return slice_logits_to_keep(tensor, logits_to_keep)
+    raise ValueError("`logits_to_keep` must be zero, an integer, or a tensor")
 
 
 class Step5ForCausalLM(NativePreTrainedModel, GenerationMixin):
@@ -1158,22 +1123,6 @@ class Step5ForCausalLM(NativePreTrainedModel, GenerationMixin):
 
     def set_output_embeddings(self, new_embeddings):
         self.lm_head = inherit_module_node(self.lm_head, new_embeddings)
-
-    @staticmethod
-    def _select_positions(tensor: torch.Tensor, logits_to_keep):
-        if logits_to_keep is None:
-            return tensor
-        if isinstance(logits_to_keep, bool):
-            raise ValueError("`logits_to_keep` must be an integer, tensor, or zero")
-        if isinstance(logits_to_keep, int):
-            if logits_to_keep == 0:
-                return tensor
-            if logits_to_keep < 0:
-                raise ValueError("`logits_to_keep` must be nonnegative")
-            return tensor[:, -logits_to_keep:, :]
-        if isinstance(logits_to_keep, torch.Tensor):
-            return slice_logits_to_keep(tensor, logits_to_keep)
-        raise ValueError("`logits_to_keep` must be zero, an integer, or a tensor")
 
     @classmethod
     def _supports_default_dynamic_cache(cls) -> bool:
@@ -1230,16 +1179,17 @@ class Step5ForCausalLM(NativePreTrainedModel, GenerationMixin):
             **kwargs,
         )
         hidden_states = model_output.last_hidden_state
-        logits = self.lm_head(hidden_states).float()
         loss = None
-        if labels is not None:
-            loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=config.vocab
-            )
-        selected_logits = self._select_positions(logits, logits_to_keep)
+        if labels is None:
+            selected = _select_logits_positions(hidden_states, logits_to_keep)
+            logits = self.lm_head(selected).float()
+        else:
+            full_logits = self.lm_head(hidden_states).float()
+            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=config.vocab)
+            logits = _select_logits_positions(full_logits, logits_to_keep)
         return MoeCausalLMOutputWithPast(
             loss=loss,
-            logits=selected_logits,
+            logits=logits,
             cache=model_output.cache,
             hidden_states=model_output.hidden_states,
             attentions=model_output.attentions,
@@ -1686,6 +1636,18 @@ class Step5ForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
             raise ValueError("Image inputs do not match placeholder counts per prompt")
         return partition
 
+    def _image_slots(self, input_ids, inputs_embeds):
+        image_token_id = self.config.image_token_id
+        if inputs_embeds is None:
+            if input_ids is None:
+                raise ValueError("Image inputs require `input_ids` or `inputs_embeds`")
+            return input_ids == image_token_id
+        if image_token_id >= self.config.text_config.vocab:
+            raise ValueError("Image placeholders outside the vocabulary require `input_ids`")
+        marker_id = torch.tensor([image_token_id], device=inputs_embeds.device)
+        marker = self.get_input_embeddings()(marker_id)[0].to(inputs_embeds)
+        return (inputs_embeds == marker).all(dim=-1)
+
     def _expand_inputs_for_generation(
         self,
         expand_size: int = 1,
@@ -1696,6 +1658,7 @@ class Step5ForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
         if expand_size == 1:
             return input_ids, model_kwargs
         original_ids = input_ids
+        original_embeds = model_kwargs.get("inputs_embeds")
         media_keys = (
             "pixel_values",
             "patch_pixel_values",
@@ -1713,13 +1676,9 @@ class Step5ForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
             input_ids=input_ids,
             **model_kwargs,
         )
-        if not media:
+        if not any(value is not None for value in media.values()):
             return input_ids, model_kwargs
-        if original_ids is None:
-            raise ValueError("Image inputs require `input_ids` for beam expansion")
-        placeholder_counts = (
-            (original_ids == self.config.image_token_id).sum(dim=1).tolist()
-        )
+        placeholder_counts = self._image_slots(original_ids, original_embeds).sum(dim=1).tolist()
         pixel_values = media.get("pixel_values")
         patch_values = media.get("patch_pixel_values")
         num_patches = media.get("num_patches")
@@ -1897,14 +1856,13 @@ class Step5ForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
                 image_embeds,
             )
         )
-        image_token_id = self.config.image_token_id
+        prefilling = cache is None or cache.get_seq_length() == 0
         if has_media:
-            if inputs_embeds is not None:
-                raise ValueError("Image inputs cannot be combined with `inputs_embeds`")
-            if cache is not None and cache.get_seq_length() > 0:
+            if not prefilling:
                 raise ValueError("Image inputs are only accepted on the prefill step")
-            if input_ids is None:
-                raise ValueError("Image inputs require `input_ids`")
+            if (input_ids is None) == (inputs_embeds is None):
+                raise ValueError("Provide exactly one of `input_ids` or `inputs_embeds`")
+            slots = self._image_slots(input_ids, inputs_embeds)
             features = self.get_multimodal_embeddings(
                 pixel_values=pixel_values,
                 patch_pixel_values=patch_pixel_values,
@@ -1913,23 +1871,14 @@ class Step5ForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
             )
             if features is None:
                 raise ValueError("Image inputs did not produce multimodal features")
-            positions = torch.nonzero(input_ids == image_token_id, as_tuple=False)
-            if positions.shape[0] != features.shape[0]:
-                raise ValueError(
-                    "Image feature count does not match placeholder count"
-                )
-            masked_ids = torch.where(
-                input_ids == image_token_id,
-                torch.zeros_like(input_ids),
-                input_ids,
-            )
-            hidden = self.model.token_embedding(masked_ids).clone()
-            rows = positions[:, 0]
-            cols = positions[:, 1]
-            hidden[rows, cols] = features.to(hidden.dtype)
-            inputs_embeds = hidden
+            if int(slots.sum()) != features.shape[0]:
+                raise ValueError("Image feature count does not match placeholder count")
+            if input_ids is not None:
+                inputs_embeds = self.model.token_embedding(input_ids.masked_fill(slots, 0))
+            slots = slots.unsqueeze(-1).to(inputs_embeds.device)
+            inputs_embeds = inputs_embeds.masked_scatter(slots, features.to(inputs_embeds))
             input_ids = None
-        elif input_ids is not None and (input_ids == image_token_id).any():
+        elif prefilling and input_ids is not None and (input_ids == self.config.image_token_id).any():
             raise ValueError("Image placeholders require image inputs")
         model_output = self.model(
             input_ids=input_ids,
@@ -1943,33 +1892,20 @@ class Step5ForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
             output_router_logits=output_router_logits,
             **kwargs,
         )
-        logits = self.lm_head(model_output.last_hidden_state).float()
+        hidden_states = model_output.last_hidden_state
         loss = None
-        if labels is not None:
-            loss = self.loss_function(
-                logits=logits, labels=labels, vocab_size=text_config.vocab
-            )
-        selected_logits = self._select_positions(logits, logits_to_keep)
-        return MultimodalCausalLMOutputWithPast(
+        if labels is None:
+            selected = _select_logits_positions(hidden_states, logits_to_keep)
+            logits = self.lm_head(selected).float()
+        else:
+            full_logits = self.lm_head(hidden_states).float()
+            loss = self.loss_function(logits=full_logits, labels=labels, vocab_size=text_config.vocab)
+            logits = _select_logits_positions(full_logits, logits_to_keep)
+        return MultimodalMoeCausalLMOutputWithPast(
             loss=loss,
-            logits=selected_logits,
+            logits=logits,
             cache=model_output.cache,
             hidden_states=model_output.hidden_states,
             attentions=model_output.attentions,
+            router_logits=model_output.router_logits,
         )
-
-    @staticmethod
-    def _select_positions(tensor: torch.Tensor, logits_to_keep):
-        if logits_to_keep is None:
-            return tensor
-        if isinstance(logits_to_keep, bool):
-            raise ValueError("`logits_to_keep` must be an integer, tensor, or zero")
-        if isinstance(logits_to_keep, int):
-            if logits_to_keep == 0:
-                return tensor
-            if logits_to_keep < 0:
-                raise ValueError("`logits_to_keep` must be nonnegative")
-            return tensor[:, -logits_to_keep:, :]
-        if isinstance(logits_to_keep, torch.Tensor):
-            return slice_logits_to_keep(tensor, logits_to_keep)
-        raise ValueError("`logits_to_keep` must be zero, an integer, or a tensor")

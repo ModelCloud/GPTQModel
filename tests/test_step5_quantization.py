@@ -28,6 +28,7 @@ from gptqmodel.models.ports.step5 import (
     Step5VisionConfig,
 )
 from gptqmodel.models.ports.step5.checkpoint import step5_checkpoint_key_for_save
+from gptqmodel.models.ports.step5.modeling_step5 import Step5Attention
 from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
@@ -100,7 +101,7 @@ def _text_payload():
         "moe_layer_list": [1],
         "moe_layers_enum": "1",
         "rope_theta": 10000.0,
-        "partial_rotary_factors": 1.0,
+        "partial_rotary_factors": [1.0, 0.5, 0.5],
         "swiglu_limits": 7.0,
         "swiglu_limits_shared": 7.0,
         "sparse_config": {
@@ -270,6 +271,7 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
     quantize_config,
     backend,
     module_type,
+    monkeypatch,
 ):
     source = artifact_dir / "source"
     source_state = _write_source(source, multimodal=False)
@@ -294,14 +296,25 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
     ):
         assert name in excluded, name
 
-    result = wrapper.quantize(
-        CalibrationConfig(
-            dataset=_calibration(),
-            batch_size=1,
-            min_length=1,
-        ),
-        backend=backend,
-    )
+    replay_widths = set()
+    attention_forward = Step5Attention.forward
+
+    def record_replay(self, hidden_states, **kwargs):
+        cos, _ = kwargs["position_embeddings"]
+        replay_widths.add((self.layer_idx, cos.shape[-1]))
+        return attention_forward(self, hidden_states, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Step5Attention, "forward", record_replay)
+        result = wrapper.quantize(
+            CalibrationConfig(
+                dataset=_calibration(),
+                batch_size=1,
+                min_length=1,
+            ),
+            backend=backend,
+        )
+    assert replay_widths == {(0, 8), (1, 4)}
     assert set(result) == {method}
     assert len(result[method]) == len(expected)
 
@@ -329,6 +342,9 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
     assert saved[prediction_key].shape == (32, 32)
     assert saved[prediction_key].dtype == source_state[prediction_key].dtype
     assert torch.equal(saved[prediction_key], source_state[prediction_key])
+    if method == "gptq":
+        config = json.loads((destination / "config.json").read_text())
+        assert config["quantization_config"]["modules_in_block_to_quantize"] == [sorted(expected)]
 
     reloaded = GPTQModel.load(
         str(destination),
@@ -363,6 +379,34 @@ def test_step5_text_quantization_round_trip_preserves_exclusions_and_mtp(
         )
     assert cached.shape == uncached.shape == (1, IDS.shape[1] + 3)
     assert torch.equal(cached, uncached)
+
+    if method == "gptq":
+        # The preceding port exported packed dense and shared linears with
+        # released projection names, including every packed auxiliary tensor.
+        aliases = {
+            "model.layers.0.self_attn.q": "model.layers.0.self_attn.q_proj",
+            "model.layers.0.mlp.gate": "model.layers.0.mlp.gate_proj",
+            "model.layers.1.mlp.shared_experts.up": "model.layers.1.share_expert.up_proj",
+        }
+        legacy = artifact_dir / "legacy"
+        shutil.copytree(destination, legacy)
+        shard, = legacy.glob("*.safetensors")
+        renamed = {}
+        for key, tensor in saved.items():
+            owner, _, leaf = key.rpartition(".")
+            renamed[f"{aliases.get(owner, owner)}.{leaf}"] = tensor
+        save_file(renamed, str(shard), metadata={"format": "pt"})
+        config["quantization_config"]["modules_in_block_to_quantize"] = [
+            sorted(aliases.get(name, name) for name in expected)
+        ]
+        (legacy / "config.json").write_text(json.dumps(config))
+        legacy_model = GPTQModel.load(
+            str(legacy), backend=backend, device="cpu", dtype=torch.float16
+        )
+        assert set(_packed_modules(legacy_model.model)) == expected
+        with torch.inference_mode():
+            legacy_logits = legacy_model.model(input_ids=IDS[:1], use_cache=False).logits
+        torch.testing.assert_close(legacy_logits, logits, rtol=0, atol=0)
 
 
 def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
@@ -416,22 +460,22 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
     wrapper.save(str(destination))
     assert not list(destination.rglob("*.py"))
     saved = _saved_tensors(destination)
-    for released_key in (
-        "vision_model.conv1.weight",
-        "vision_model.ln_pre.weight",
-        "vision_model.positional_embedding",
-        "vision_model.transformer.resblocks.0.attn.in_proj_weight",
-        "vision_model.transformer.resblocks.0.attn.out_proj.weight",
-        "vision_model.transformer.resblocks.0.mlp.c_fc.weight",
-        "vision_model.vit_downsampler1.weight",
-        "vision_model.vit_downsampler2.weight",
-        "vit_large_projector.weight",
-        "model.embed_tokens.weight",
-        "model.norm.weight",
+    for key in (
+        "vision_model.patch_embedding.weight",
+        "vision_model.patch_layernorm.weight",
+        "vision_model.position_embedding",
+        "vision_model.layers.0.self_attn.fused_qkv.weight",
+        "vision_model.layers.0.self_attn.out.weight",
+        "vision_model.layers.0.mlp.up.weight",
+        "vision_model.downsample.0.weight",
+        "vision_model.downsample.1.weight",
+        "modality_projector.weight",
+        "model.token_embedding.weight",
+        "model.final_layernorm.weight",
         "lm_head.weight",
         "model.layers.2.self_attn.q_proj.weight",
     ):
-        assert released_key in saved, released_key
+        assert key in saved, key
     assert saved["model.layers.2.self_attn.q_proj.weight"].shape == (32, 32)
     assert saved["model.layers.2.self_attn.q_proj.weight"].dtype == torch.bfloat16
 
@@ -445,8 +489,12 @@ def test_step5_multimodal_quantization_preserves_vision_projector_and_mtp(
     _assert_excluded(reloaded.model, excluded)
 
     with torch.inference_mode():
-        logits = reloaded.model(input_ids=IDS[:1], use_cache=False).logits
-        assert torch.isfinite(logits).all()
+        output = reloaded.model(
+            input_ids=IDS[:1], use_cache=False, output_router_logits=True
+        )
+        assert torch.isfinite(output.logits).all()
+        assert len(output.router_logits) == 1
+        assert output.router_logits[0].shape == (IDS.shape[1], 4)
         cached = reloaded.model.generate(
             input_ids=IDS[:1],
             max_new_tokens=2,

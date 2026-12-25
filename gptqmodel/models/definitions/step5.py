@@ -5,10 +5,7 @@ from ...utils.model import MODALITY
 from ..base import BaseQModel
 from ..local import LocalModelLoader
 from ..moe_lifecycle import GateUpDownMoELifecycleHooks
-from ..ports.step5.checkpoint import (
-    step5_checkpoint_key_for_load,
-    step5_checkpoint_key_for_save,
-)
+from ..ports.step5.checkpoint import step5_checkpoint_key_for_load
 
 
 class Step5TextQModel(BaseQModel):
@@ -20,7 +17,6 @@ class Step5TextQModel(BaseQModel):
     )
 
     checkpoint_key_for_load = staticmethod(step5_checkpoint_key_for_load)
-    checkpoint_key_for_save = staticmethod(step5_checkpoint_key_for_save)
 
     require_trust_remote_code = False
     require_load_processor = False
@@ -44,6 +40,11 @@ class Step5TextQModel(BaseQModel):
 
     def awq_fold_declarations(self, layer):
         return []
+
+    def _declared_layer_types(self):
+        # Layer-local masks use the captured padding mask. The model sends
+        # every rotary pattern through the first-layer capture.
+        return None
 
     module_tree = [
         "model",

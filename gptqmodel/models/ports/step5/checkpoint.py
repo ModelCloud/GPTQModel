@@ -51,11 +51,11 @@ def _load_suffix(suffix: str) -> str:
         ("moe.down_proj.weight", _MLP + "experts.down"),
     ]
     pairs += [
-        (f"share_expert.{name}_proj.weight", _MLP + f"shared_experts.{name}.weight")
+        (f"share_expert.{name}_proj.", _MLP + f"shared_experts.{name}.")
         for name in ("gate", "up", "down")
     ]
     pairs += [
-        (_MLP + f"{name}_proj.weight", _MLP + f"{name}.weight")
+        (_MLP + f"{name}_proj.", _MLP + f"{name}.")
         for name in ("gate", "up", "down")
     ]
     return _replace(suffix, pairs)
@@ -164,8 +164,8 @@ def _save_vision(name: str) -> str:
 
 
 def step5_checkpoint_key_for_load(name: str) -> str:
-    if name == "model.embed_tokens.weight":
-        return "model.token_embedding.weight"
+    if name.startswith("model.embed_tokens."):
+        return "model.token_embedding." + name.removeprefix("model.embed_tokens.")
     if name == "model.norm.weight":
         return "model.final_layernorm.weight"
     layer = _layer(name)

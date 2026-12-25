@@ -225,6 +225,23 @@ def test_config_validation_aliases_booleans_and_schedules():
             Step5TextConfig(**kwargs)
 
 
+def test_sparse_provider_groups_match_the_active_attention_geometry():
+    settings = {
+        "num_hidden_layers": 1,
+        "num_nextn_predict_layers": 0,
+        "layer_types": ["full_attention"],
+        "num_attention_groups": 4,
+        "num_attention_groups_full_attention": 2,
+    }
+    with pytest.raises(ValueError, match="num_provider_groups.*full_attention"):
+        Step5TextConfig(**settings, sparse_config={"enabled": True, "num_provider_groups": 4})
+    config = Step5TextConfig(
+        **settings, sparse_config={"enabled": True, "num_provider_groups": 2}
+    )
+    assert config.attention_geometry(0)["num_attention_groups"] == 2
+    assert Step5TextConfig(**config.to_dict()).sparse_config.num_provider_groups == 2
+
+
 def test_config_rope_parameters_per_layer_type_and_legacy_normalization():
     config = Step5TextConfig(
         num_hidden_layers=2,
@@ -539,6 +556,36 @@ def test_fixture_replay_sparse(artifact_dir):
         _close_fixture(replay, cached_logits[:, -2:], "sparse crop replay")
 
 
+def test_sparse_attention_only_reads_selected_history(artifact_dir, monkeypatch):
+    model = _load_case("sparse", artifact_dir / "sparse")
+    attention = model.model.layers[0].self_attn
+    sparse = model.config.sparse_config
+    block_size = sparse.region_block_size
+    length = 8 * block_size + 1
+    ids = torch.ones((1, length), dtype=torch.long)
+    key_widths = []
+    matmul = torch.matmul
+
+    def record_matmul(left, right, *args, **kwargs):
+        if left.ndim >= 4 and left.shape[-1] == attention.head_dim:
+            key_widths.append(right.shape[-1])
+        return matmul(left, right, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "matmul", record_matmul)
+    with torch.inference_mode():
+        attention.indexer.w.weight.zero_()
+        output = model(input_ids=ids, output_attentions=True, use_cache=False)
+
+    # Tied scores select the oldest two complete blocks and the current token.
+    visible = output.attentions[0][0, :, -1] > 0
+    expected = torch.zeros_like(visible)
+    expected[:, :2 * block_size] = True
+    expected[:, -1] = True
+    assert torch.equal(visible, expected)
+    assert key_widths
+    assert max(key_widths) <= (sparse.topk + 1) * block_size
+
+
 def test_fixture_replay_vision_and_rect(artifact_dir):
     model = _load_case("vision", artifact_dir / "vision")
     inputs = _inputs("vision")
@@ -821,6 +868,28 @@ def test_beam_expansion_repeats_image_groups_per_prompt(artifact_dir):
     )
     assert kwargs["num_patches"].tolist() == [2, 2, 1, 1]
 
+    with torch.inference_mode():
+        inputs_embeds = model.get_input_embeddings()(ids)
+        media = {
+            "pixel_values": pixel,
+            "patch_pixel_values": patch,
+            "num_patches": num_patches,
+        }
+        from_ids = model(input_ids=ids, use_cache=False, **media).logits
+        from_embeds = model(inputs_embeds=inputs_embeds, use_cache=False, **media).logits
+        torch.testing.assert_close(from_embeds, from_ids, rtol=0, atol=0)
+
+        generation = {
+            "attention_mask": attention_mask,
+            "num_beams": 2,
+            "max_new_tokens": 2,
+            "eos_token_id": 9999,
+            "pad_token_id": 0,
+        }
+        generated_from_ids = model.generate(input_ids=ids, **generation, **media)
+        generated_from_embeds = model.generate(inputs_embeds=inputs_embeds, **generation, **media)
+        assert torch.equal(generated_from_embeds, generated_from_ids[:, ids.shape[1]:])
+
     _, batched_kwargs = model._expand_inputs_for_generation(
         expand_size=2,
         input_ids=ids,
@@ -882,6 +951,9 @@ def test_forward_options_loss_logits_attention_and_hidden_states(artifact_dir):
     ids = _inputs("window")["input_ids"]
     with torch.inference_mode():
         full = model(input_ids=ids, use_cache=False).logits
+        shared_positions = torch.arange(ids.shape[1])
+        positioned = model(input_ids=ids, position_ids=shared_positions, use_cache=False).logits
+        torch.testing.assert_close(positioned, full, rtol=0, atol=0)
         outputs = model(
             input_ids=ids,
             labels=ids,
@@ -910,6 +982,14 @@ def test_forward_options_loss_logits_attention_and_hidden_states(artifact_dir):
             assert hidden.shape == (2, 9, 16)
             assert torch.isfinite(hidden).all()
 
-        only_last = model(input_ids=ids, logits_to_keep=1, use_cache=False).logits
+        projected_lengths = []
+        handle = model.lm_head.register_forward_pre_hook(
+            lambda _, args: projected_lengths.append(args[0].shape[1])
+        )
+        try:
+            only_last = model(input_ids=ids, logits_to_keep=1, use_cache=False).logits
+        finally:
+            handle.remove()
+        assert projected_lengths == [1]
         assert only_last.shape == (2, 1, 32)
         assert torch.equal(only_last[:, 0], full[:, -1])

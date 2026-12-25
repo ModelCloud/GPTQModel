@@ -419,7 +419,7 @@ def _build_checkpoint_conversion_mapping():
         ("g_proj", "gate"),
     ):
         step5.append(
-            step5_renaming(rf"self_attn\.{source}\.weight", f"self_attn.{target}.weight")
+            step5_renaming(rf"self_attn\.{source}\.", f"self_attn.{target}.")
         )
     for name in ("q_norm", "k_norm", "q", "k", "z", "w"):
         step5.append(
@@ -440,12 +440,12 @@ def _build_checkpoint_conversion_mapping():
     for source, target in (("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")):
         step5.append(
             step5_renaming(
-                rf"share_expert\.{source}\.weight",
-                f"mlp.shared_experts.{target}.weight",
+                rf"share_expert\.{source}\.",
+                f"mlp.shared_experts.{target}.",
             )
         )
         step5.append(
-            step5_renaming(rf"mlp\.{source}\.weight", f"mlp.{target}.weight")
+            step5_renaming(rf"mlp\.{source}\.", f"mlp.{target}.")
         )
     for layer_kind in ("weight", "bias"):
         step5.append(
