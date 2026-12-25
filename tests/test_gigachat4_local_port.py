@@ -1,15 +1,17 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+from __future__ import annotations
+
+import contextlib
 import copy
-import hashlib
 import json
-import math
+import shutil
+from pathlib import Path
 
 import pytest
 import torch
 import torch.nn.functional as F
-from safetensors.torch import save_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
@@ -17,16 +19,13 @@ from transformers import PreTrainedTokenizerFast
 from gptqmodel.models.definitions.gigachat4 import GigaChat4QModel
 from gptqmodel.models.ports.gigachat4 import (
     GigaChat4Config,
+    GigaChat4DynamicCache,
     GigaChat4ForCausalLM,
     GigaChat4MTPLayer,
 )
-from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import (
-    GigaChat4DSAIndexer,
-    GigaChat4GatedDeltaNet,
-    GigaChat4GatedNorm,
-    GigaChat4TopkRouter,
-)
-from gptqmodel.utils.hf import build_shell_model, load_model_config
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "cleanroom" / "gigachat4"
 
 
 def tiny_values(**kwargs):
@@ -36,7 +35,7 @@ def tiny_values(**kwargs):
         "hidden_size": 32,
         "intermediate_size": 48,
         "moe_intermediate_size": 16,
-        "num_hidden_layers": 4,
+        "num_hidden_layers": 2,
         "num_attention_heads": 4,
         "num_key_value_heads": 4,
         "q_lora_rank": 16,
@@ -44,37 +43,26 @@ def tiny_values(**kwargs):
         "qk_nope_head_dim": 8,
         "qk_rope_head_dim": 8,
         "v_head_dim": 8,
-        "n_routed_experts": 4,
+        "n_routed_experts": 2,
         "n_shared_experts": 1,
-        "num_experts_per_tok": 2,
+        "num_experts_per_tok": 1,
         "n_group": 1,
         "topk_group": 1,
         "first_k_dense_replace": 1,
-        "full_attention_layers": [1, 3],
-        "dense_attention_layers": [],
+        "full_attention_layers": [1],
+        "index_n_heads": 2,
+        "index_head_dim": 8,
+        "index_topk": 4,
         "max_position_embeddings": 128,
         "linear_num_key_heads": 2,
         "linear_num_value_heads": 4,
         "linear_key_head_dim": 4,
         "linear_value_head_dim": 4,
         "linear_conv_kernel_dim": 4,
-        "index_n_heads": 4,
-        "index_head_dim": 8,
-        "index_topk": 2,
-        "rope_scaling": {
-            "type": "yarn",
-            "factor": 2.0,
-            "original_max_position_embeddings": 64,
-            "beta_fast": 32,
-            "beta_slow": 1,
-            "mscale": 1.0,
-            "mscale_all_dim": 1.0,
-        },
         "pad_token_id": 0,
         "bos_token_id": 1,
         "eos_token_id": 2,
         "swiglu_limit": 10.0,
-        "final_logit_softcapping": 30.0,
     }
     values.update(kwargs)
     return values
@@ -85,54 +73,17 @@ def tiny_model(**kwargs):
     return GigaChat4ForCausalLM(GigaChat4Config(**tiny_values(**kwargs))).eval()
 
 
-def expected_tiny_quantized_paths() -> set[str]:
-    expected = set()
-    for index, layer_type in enumerate(
-        ("linear_attention", "full_attention", "linear_attention", "full_attention")
-    ):
-        prefix = f"model.layers.{index}"
-        if layer_type == "linear_attention":
-            expected.update(
-                {
-                    f"{prefix}.self_attn.in_proj_qkvz",
-                    f"{prefix}.self_attn.out",
-                }
-            )
-        else:
-            expected.update(
-                {
-                    f"{prefix}.self_attn.q_a_proj",
-                    f"{prefix}.self_attn.q_b_proj",
-                    f"{prefix}.self_attn.kv_a_proj_with_mqa",
-                    f"{prefix}.self_attn.kv_b_proj",
-                    f"{prefix}.self_attn.out",
-                }
-            )
-        if index == 0:
-            expected.update(
-                {
-                    f"{prefix}.mlp.gate",
-                    f"{prefix}.mlp.up",
-                    f"{prefix}.mlp.down",
-                }
-            )
-        else:
-            for expert in range(4):
-                expected.update(
-                    {
-                        f"{prefix}.mlp.experts.{expert}.gate",
-                        f"{prefix}.mlp.experts.{expert}.up",
-                        f"{prefix}.mlp.experts.{expert}.down",
-                    }
-                )
-            expected.update(
-                {
-                    f"{prefix}.mlp.shared_experts.gate",
-                    f"{prefix}.mlp.shared_experts.up",
-                    f"{prefix}.mlp.shared_experts.down",
-                }
-            )
-    return expected
+@contextlib.contextmanager
+def deterministic_cpu():
+    threads = torch.get_num_threads()
+    deterministic = torch.are_deterministic_algorithms_enabled()
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    try:
+        yield
+    finally:
+        torch.set_num_threads(threads)
+        torch.use_deterministic_algorithms(deterministic)
 
 
 def write_tokenizer(path):
@@ -157,361 +108,809 @@ def write_tokenizer(path):
     ).save_pretrained(path)
 
 
-def linear(x, module):
-    return F.linear(
-        x.double(),
-        module.weight.double(),
-        None if module.bias is None else module.bias.double(),
+def disable_checkpoint_offload(source, target):
+    shutil.copytree(source, target)
+    quantize_config = target / "quantize_config.json"
+    if quantize_config.is_file():
+        payload = json.loads(quantize_config.read_text())
+        payload["offload_to_disk"] = False
+        quantize_config.write_text(json.dumps(payload))
+    config_path = target / "config.json"
+    if config_path.is_file():
+        payload = json.loads(config_path.read_text())
+        quantization_config = payload.get("quantization_config")
+        if isinstance(quantization_config, dict):
+            quantization_config["offload_to_disk"] = False
+            config_path.write_text(json.dumps(payload))
+
+
+def _fixture_config(layout, **overrides):
+    raw = json.loads((FIXTURES / layout / "config.json").read_text())
+    raw.update(overrides)
+    config = GigaChat4Config.from_dict(raw)
+    config._attn_implementation = "eager"
+    return config
+
+
+def _fixture_weights(layout):
+    from safetensors.torch import load_file
+
+    loaded = load_file(FIXTURES / layout / "weights.safetensors")
+    return {
+        GigaChat4QModel.checkpoint_key_for_load(key): value
+        for key, value in loaded.items()
+    }
+
+
+def _fixture_model(layout, **overrides):
+    config = _fixture_config(layout, **overrides)
+    model = GigaChat4ForCausalLM(config)
+    model.load_state_dict(_fixture_weights(layout), strict=True)
+    return model.eval()
+
+
+def _assert_tensor(name, actual, expected, atol, rtol):
+    assert actual.shape == expected.shape, f"{name}: {actual.shape} != {expected.shape}"
+    assert torch.isfinite(actual).all(), f"{name}: non-finite actual"
+    assert torch.isfinite(expected).all(), f"{name}: non-finite expected"
+    assert torch.allclose(actual, expected, atol=atol, rtol=rtol), (
+        f"{name}: max abs diff {(actual - expected).abs().max().item()}"
     )
 
 
-def rms(x, eps):
-    values = x.double()
-    return values * torch.rsqrt(
-        values.pow(2).mean(-1, keepdim=True) + eps
-    )
-
-
-def norm_oracle(x, module, norm_type, eps, gating_weight):
-    if norm_type in {"ZeroCenteredRMSNorm", "ZeroCenteredGatedNorm"}:
-        y = rms(x, eps) * (1.0 + module.weight.double())
-    else:
-        y = rms(x, eps) * module.weight.double()
-    if "Gated" in norm_type:
-        gate = linear(F.silu(linear(y, module.gate_up_projection)), module.gate_down_projection)
-        y = y * gating_weight * torch.sigmoid(gate)
-    return y
-
-
-def mlp_oracle(x, module, limit):
-    gate = linear(x, module.gate)
-    up = linear(x, module.up)
-    if limit > 0:
-        gate = gate.clamp(max=limit)
-        up = up.clamp(-limit, limit)
-    return linear(F.silu(gate) * up, module.down)
-
-
-def router_oracle(x, module, config):
-    shape = x.shape
-    flat = x.reshape(-1, shape[-1])
-    scores = torch.sigmoid(
-        F.linear(flat.double(), module.weight.double())
-    )
-    choice = scores + module.e_score_correction_bias.double()
-    grouped = choice.reshape(
-        -1, config.n_group, config.n_routed_experts // config.n_group
-    )
-    group_scores = grouped.topk(2, dim=-1).values.sum(-1)
-    selected_groups = group_scores.topk(
-        config.topk_group, dim=-1, sorted=False
-    ).indices
-    group_mask = torch.zeros_like(group_scores).scatter_(1, selected_groups, 1.0)
-    score_mask = (
-        group_mask.unsqueeze(-1)
-        .expand(-1, config.n_group, config.n_routed_experts // config.n_group)
-        .reshape(-1, config.n_routed_experts)
-    )
-    choice = choice.masked_fill(score_mask == 0, -torch.inf)
-    indices = choice.topk(config.experts_per_token, dim=-1, sorted=False).indices
-    weights = scores.gather(1, indices)
-    if config.norm_topk_prob:
-        weights = weights / (weights.sum(-1, keepdim=True) + 1e-20)
-    return indices, weights * config.routed_scaling_factor
-
-
-def moe_oracle(x, module, config):
-    shape = x.shape
-    flat = x.reshape(-1, shape[-1])
-    indices, weights = router_oracle(flat, module.router, config)
-    out = torch.zeros_like(flat)
-    for token in range(flat.shape[0]):
-        for slot in range(indices.shape[1]):
-            out[token] += (
-                mlp_oracle(
-                    flat[token],
-                    module.experts[int(indices[token, slot])],
-                    config.swiglu_limit,
+def expected_quantized_modules(config):
+    modules = set()
+    for index, layer_type in enumerate(config.layer_types):
+        prefix = f"model.layers.{index}"
+        if layer_type == "full_attention":
+            names = ["q"] if config.q_lora_rank is None else ["q_a_proj", "q_b_proj"]
+            names += ["kv_a_proj_with_mqa", "kv_b_proj", "out"]
+        else:
+            names = ["in_proj_qkvz", "out"]
+        modules.update(f"{prefix}.self_attn.{name}" for name in names)
+        if index >= config.first_k_dense_replace:
+            for expert in range(config.n_routed_experts):
+                modules.update(
+                    f"{prefix}.mlp.experts.{expert}.{name}"
+                    for name in ("gate", "up", "down")
                 )
-                * weights[token, slot]
-            )
-    out = out.reshape(shape)
-    shared = mlp_oracle(x, module.shared_experts, config.swiglu_limit)
-    if config.use_shared_expert_sigmoid:
-        gate = linear(x, module.shared_expert_sigmoid)
-        shared = shared * torch.sigmoid(gate)
-    return out + shared
-
-
-def yarn_inv_freq(config):
-    params = config.rope_parameters
-    width = config.qk_rope_head_dim
-    base = params["rope_theta"]
-    factor = params["factor"]
-    original = params["original_max_position_embeddings"]
-    beta_fast = params.get("beta_fast", 32)
-    beta_slow = params.get("beta_slow", 1)
-
-    def corr(rot):
-        return width * math.log(original / (rot * 2 * math.pi)) / (
-            2 * math.log(base)
-        )
-
-    low = max(math.floor(corr(beta_fast)), 0)
-    high = min(math.ceil(corr(beta_slow)), width - 1)
-    pos = base ** (torch.arange(0, width, 2, dtype=torch.float64) / width)
-    inv = 1.0 / pos
-    interp = 1.0 / (factor * pos)
-    ramp = torch.clamp(
-        (torch.arange(width // 2, dtype=torch.float64) - low)
-        / (high - low or 0.001),
-        0,
-        1,
-    )
-    return interp * ramp + inv * (1 - ramp)
-
-
-def rope_oracle(q, k, positions, config):
-    inv = yarn_inv_freq(config)
-    phase = positions.double().unsqueeze(-1) * inv
-    emb = torch.cat((phase, phase), dim=-1)
-    cos, sin = emb.cos().unsqueeze(1), emb.sin().unsqueeze(1)
-
-    def rotate(tensor):
-        if config.rope_interleave:
-            tensor = (
-                tensor.view(*tensor.shape[:-1], -1, 2)
-                .transpose(-1, -2)
-                .reshape_as(tensor)
-            )
-        first, second = tensor.chunk(2, dim=-1)
-        return tensor * cos + torch.cat((-second, first), dim=-1) * sin
-
-    return rotate(q), rotate(k)
-
-
-def full_attention_oracle(x, module, config, positions, padding):
-    batch, seq, _ = x.shape
-    heads = config.attention_heads
-    rope_dim = config.qk_rope_head_dim
-    nope_dim = config.qk_nope_head_dim
-    q_head_dim = nope_dim + rope_dim
-    if config.q_lora_rank is None:
-        alpha_q = (
-            math.sqrt(config.hidden_size / config.hidden_size)
-            if config.use_mla_scaling_factor
-            else 1.0
-        )
-        q = linear(x, module.q) * alpha_q
-    else:
-        alpha_q = (
-            math.sqrt(config.hidden_size / config.q_lora_rank)
-            if config.use_mla_scaling_factor
-            else 1.0
-        )
-        q_latent = norm_oracle(
-            linear(x, module.q_a_proj),
-            module.q_a_layernorm,
-            config.norm_type,
-            config.rms_norm_eps,
-            config.layernorm_gating_weight,
-        )
-        q = linear(q_latent * alpha_q, module.q_b_proj)
-    q = q.view(batch, seq, heads, q_head_dim).transpose(1, 2)
-    q_pass, q_rot = q.split([nope_dim, rope_dim], dim=-1)
-
-    alpha_kv = (
-        math.sqrt(config.hidden_size / config.kv_lora_rank)
-        if config.use_mla_scaling_factor
-        else 1.0
-    )
-    compressed = linear(x, module.kv_a_proj_with_mqa)
-    k_pass, k_rot = compressed.split([config.kv_lora_rank, rope_dim], dim=-1)
-    k_pass = norm_oracle(
-        k_pass,
-        module.kv_a_layernorm,
-        config.norm_type,
-        config.rms_norm_eps,
-        config.layernorm_gating_weight,
-    )
-    kv = linear(k_pass * alpha_kv, module.kv_b_proj)
-    kv = kv.view(batch, seq, heads, nope_dim + config.v_head_dim).transpose(1, 2)
-    k_pass, value = kv.split([nope_dim, config.v_head_dim], dim=-1)
-    k_rot = k_rot.view(batch, seq, 1, rope_dim).transpose(1, 2)
-    q_rot, k_rot = rope_oracle(q_rot, k_rot, positions, config)
-    k_rot = k_rot.expand(-1, heads, -1, -1)
-    query = torch.cat((q_pass, q_rot), dim=-1)
-    key = torch.cat((k_pass, k_rot), dim=-1)
-
-    scale = q_head_dim**-0.5
-    rope_params = config.rope_parameters
-    if rope_params.get("mscale_all_dim", 0):
-        mscale = 1.0 + 0.1 * rope_params["mscale_all_dim"] * math.log(
-            rope_params["factor"]
-        )
-        scale *= mscale * mscale
-    scores = torch.matmul(query, key.transpose(-1, -2)) * scale
-    allowed = torch.ones(seq, seq, dtype=torch.bool).tril()
-    allowed = allowed[None, None, :, :] & padding[:, None, None, :].bool()
-    scores = scores.masked_fill(~allowed, -torch.inf)
-    probs = scores.softmax(-1)
-    out = (
-        torch.matmul(probs, value)
-        .transpose(1, 2)
-        .contiguous()
-        .reshape(batch, seq, -1)
-    )
-    if config.gated_attention:
-        out = out * torch.sigmoid(linear(x, module.gate))
-    return linear(out, module.out)
-
-
-def linear_attention_oracle(x, module, config, padding):
-    x = x * padding[..., None].double()
-    batch, seq, _ = x.shape
-    qkvz = linear(x, module.in_proj_qkvz)
-    ba = linear(x, module.in_proj_ba)
-    k_heads = config.linear_num_key_heads
-    v_heads = config.linear_num_value_heads
-    ratio = v_heads // k_heads
-    kd = config.linear_key_head_dim
-    vd = config.linear_value_head_dim
-    qkvz = qkvz.view(batch, seq, k_heads, 2 * kd + 2 * vd * ratio)
-    query, key, value, z = qkvz.split([kd, kd, vd * ratio, vd * ratio], dim=-1)
-    ba = ba.view(batch, seq, k_heads, 2 * ratio)
-    b, a = ba.split([ratio, ratio], dim=-1)
-    value = value.reshape(batch, seq, v_heads, vd)
-    z = z.reshape(batch, seq, v_heads, vd)
-    b = b.reshape(batch, seq, v_heads)
-    a = a.reshape(batch, seq, v_heads)
-    mixed = torch.cat(
-        (query.flatten(-2), key.flatten(-2), value.flatten(-2)), dim=-1
-    )
-
-    kernel = config.linear_conv_kernel_dim
-    conv_weight = module.conv1d.weight.double()
-    convolved = torch.zeros_like(mixed)
-    for lag in range(kernel):
-        if lag == 0:
-            convolved += mixed * conv_weight[:, 0, kernel - 1 - lag]
-        else:
-            convolved[:, lag:] += mixed[:, :-lag] * conv_weight[
-                :, 0, kernel - 1 - lag
-            ]
-    convolved = F.silu(convolved)
-    key_dim = kd * k_heads
-    value_dim = vd * v_heads
-    q, k, v = convolved.split([key_dim, key_dim, value_dim], dim=-1)
-    q = q.reshape(batch, seq, k_heads, kd).repeat_interleave(ratio, dim=2)
-    k = k.reshape(batch, seq, k_heads, kd).repeat_interleave(ratio, dim=2)
-    v = v.reshape(batch, seq, v_heads, vd)
-    beta = b.sigmoid()
-    decay = -module.A_log.double().exp() * F.softplus(
-        a + module.dt_bias.double()
-    )
-    q = q / (q.square().sum(-1, keepdim=True) + 1e-6).sqrt()
-    k = k / (k.square().sum(-1, keepdim=True) + 1e-6).sqrt()
-    q = q * (kd**-0.5)
-    state = torch.zeros(batch, v_heads, kd, vd, dtype=torch.float64)
-    outputs = []
-    for t in range(seq):
-        state = state * decay[:, t, :, None, None].exp()
-        recalled = (state * k[:, t, :, :, None]).sum(-2)
-        update = (v[:, t] - recalled) * beta[:, t, :, None]
-        state = state + k[:, t, :, :, None] * update.unsqueeze(-2)
-        outputs.append((state * q[:, t, :, :, None]).sum(-2))
-    result = torch.stack(outputs, dim=1)
-    gating = config.linear_gating_type
-    if gating == "gated_rmsnorm_sigmoid_zero_centered":
-        result = rms(result, config.linear_attn_o_norm_eps) * (
-            1.0 + module.norm.weight.double()
-        )
-        result = result * torch.sigmoid(z) * config.linear_sigmoid_gate_scale
-    elif gating == "gated_rmsnorm_sigmoid":
-        result = rms(result, config.linear_attn_o_norm_eps) * module.norm.weight.double()
-        result = result * torch.sigmoid(z) * config.linear_sigmoid_gate_scale
-    elif gating == "gated_rmsnorm":
-        result = rms(result, config.linear_attn_o_norm_eps) * module.norm.weight.double()
-        result = result * F.silu(z)
-    else:
-        result = result * torch.sigmoid(z * config.linear_sigmoid_gate_scale)
-    return linear(result.reshape(batch, seq, value_dim), module.out)
-
-
-def full_model_oracle(model, ids, attention_mask):
-    config = model.config
-    batch, seq = ids.shape
-    positions = torch.arange(seq).unsqueeze(0).expand(batch, -1)
-    hidden = model.model.token_embedding(ids).double()
-    pre = config.layernorm_type in {"pre", "pre_post"}
-    post = config.layernorm_type in {"post", "pre_post"}
-    for layer in model.model.layers:
-        residual = hidden
-        if pre:
-            hidden = norm_oracle(
-                hidden,
-                layer.input_layernorm,
-                config.norm_type,
-                config.rms_norm_eps,
-                config.layernorm_gating_weight,
-            )
-        if layer.layer_type == "linear_attention":
-            hidden = linear_attention_oracle(
-                hidden, layer.self_attn, config, attention_mask
+            modules.update(
+                f"{prefix}.mlp.shared_experts.{name}"
+                for name in ("gate", "up", "down")
             )
         else:
-            hidden = full_attention_oracle(
-                hidden, layer.self_attn, config, positions, attention_mask
+            modules.update(
+                f"{prefix}.mlp.{name}" for name in ("gate", "up", "down")
             )
-        if post:
-            hidden = norm_oracle(
-                hidden,
-                layer.post_self_attn_layernorm,
-                config.norm_type,
-                config.rms_norm_eps,
-                config.layernorm_gating_weight,
+    return modules
+
+
+@pytest.mark.parametrize("layout", ["hybrid", "dense"])
+def test_frozen_fixture_replay(layout):
+    from safetensors.torch import load_file
+
+    with deterministic_cpu(), torch.inference_mode():
+        config = _fixture_config(layout)
+        model = _fixture_model(layout)
+        inputs = load_file(FIXTURES / layout / "inputs.safetensors")
+        expected = load_file(FIXTURES / layout / "expected.safetensors")
+        ids = inputs["ids"]
+        mask = inputs["mask"]
+        padded = inputs["padded"]
+        positions = inputs["positions"]
+
+        output = model(ids, use_cache=False, output_hidden_states=True)
+        _assert_tensor("hidden", output.hidden_states[-1], expected["hidden"], 2e-5, 2e-5)
+        _assert_tensor("full", output.logits, expected["full"], 2e-5, 2e-5)
+        embeddings = model.model.token_embedding(ids)
+        embedded_output = model(inputs_embeds=embeddings, use_cache=False)
+        _assert_tensor("embeds", embedded_output.logits, expected["embeds"], 2e-5, 2e-5)
+        loss = model(ids, labels=ids, use_cache=False).loss
+        _assert_tensor("loss", loss, expected["loss"], 5e-6, 5e-6)
+        offset = model(ids, position_ids=positions, logits_to_keep=2, use_cache=False).logits
+        _assert_tensor("offset", offset, expected["offset"], 2e-5, 2e-5)
+        padded_logits = model(padded, attention_mask=mask, use_cache=False).logits
+        _assert_tensor(
+            "padded",
+            padded_logits[mask.bool()],
+            expected["padded"],
+            2e-5,
+            2e-5,
+        )
+
+        cache = GigaChat4DynamicCache(config=config)
+        for start, end in ((0, 4), (4, 5), (5, 7)):
+            cumulative_mask = torch.ones((ids.shape[0], end), dtype=torch.long)
+            cached = model(
+                ids[:, start:end],
+                attention_mask=cumulative_mask,
+                cache=cache,
+                use_cache=True,
             )
-        hidden = residual + hidden
-        residual = hidden
-        if pre:
-            hidden = norm_oracle(
-                hidden,
-                layer.post_attention_layernorm,
-                config.norm_type,
-                config.rms_norm_eps,
-                config.layernorm_gating_weight,
+            _assert_tensor(f"logits{end}", cached.logits, expected[f"logits{end}"], 2e-5, 2e-5)
+            assert cache.get_seq_length() == end
+            linear = cache.layers[0]
+            full = cache.layers[1]
+            _assert_tensor(
+                f"conv_states0_{end}",
+                linear.conv_states[0],
+                expected[f"conv_states0_{end}"],
+                1e-5,
+                1e-5,
             )
-        if isinstance(layer.mlp, type(model.model.layers[0].mlp)):
-            hidden = mlp_oracle(hidden, layer.mlp, config.swiglu_limit)
-        else:
-            hidden = moe_oracle(hidden, layer.mlp, config)
-        if post:
-            hidden = norm_oracle(
-                hidden,
-                layer.post_feedforward_layernorm,
-                config.norm_type,
-                config.rms_norm_eps,
-                config.layernorm_gating_weight,
+            _assert_tensor(
+                f"recurrent_states0_{end}",
+                linear.recurrent_states[0],
+                expected[f"recurrent_states0_{end}"],
+                2e-5,
+                2e-5,
             )
-        hidden = residual + hidden
-    hidden = norm_oracle(
-        hidden,
-        model.model.norm,
-        config.norm_type,
-        config.rms_norm_eps,
-        config.layernorm_gating_weight,
+            _assert_tensor(
+                f"key_cache1_{end}",
+                full.keys,
+                expected[f"key_cache1_{end}"],
+                1e-5,
+                1e-5,
+            )
+            _assert_tensor(
+                f"value_cache1_{end}",
+                full.values,
+                expected[f"value_cache1_{end}"],
+                1e-5,
+                1e-5,
+            )
+            if layout == "hybrid":
+                _assert_tensor(
+                    f"index_key_cache1_{end}",
+                    full.index_keys,
+                    expected[f"index_key_cache1_{end}"],
+                    1e-5,
+                    1e-5,
+                )
+
+        prompt = ids[:, :4]
+        prompt_mask = torch.ones((ids.shape[0], 4), dtype=torch.long)
+        for name, use_cache, do_sample in (
+            ("gen00", False, False),
+            ("gen01", False, True),
+            ("gen10", True, False),
+            ("gen11", True, True),
+        ):
+            torch.manual_seed(992)
+            kwargs = {
+                "max_new_tokens": 4,
+                "num_beams": 1,
+                "use_cache": use_cache,
+                "do_sample": do_sample,
+                "pad_token_id": config.pad_token_id,
+                "eos_token_id": config.eos_token_id,
+            }
+            if do_sample:
+                kwargs.update(temperature=0.7, top_k=5)
+            generated = model.generate(prompt, attention_mask=prompt_mask, **kwargs)
+            assert torch.equal(generated, expected[name]), name
+
+
+@pytest.mark.parametrize("layout", ["hybrid", "dense"])
+def test_fully_masked_rows_have_finite_zero_attention_contribution(layout):
+    with deterministic_cpu(), torch.inference_mode():
+        model = _fixture_model(layout)
+        ids = torch.tensor([[1, 5, 7, 9], [2, 6, 8, 10]])
+        mask = torch.tensor([[1, 1, 1, 1], [0, 0, 0, 0]])
+        captured = []
+
+        def record(module, args, output):
+            del module, args
+            captured.append(output[0] if isinstance(output, tuple) else output)
+
+        hooks = [
+            layer.self_attn.register_forward_hook(record)
+            for layer in model.model.layers
+        ]
+        try:
+            output = model(ids, attention_mask=mask, use_cache=False)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        assert torch.isfinite(output.logits).all()
+        assert captured
+        for tensor in captured:
+            assert torch.count_nonzero(tensor[1]) == 0
+
+        half_model = model.to(torch.float16)
+        half_output = half_model(ids, attention_mask=mask, use_cache=False)
+        assert torch.isfinite(half_output.logits).all()
+
+
+@pytest.mark.parametrize("layout", ["hybrid", "dense"])
+def test_sdpa_fully_masked_rows_have_finite_zero_attention_contribution(layout):
+    with deterministic_cpu(), torch.inference_mode():
+        config = _fixture_config(layout)
+        config._attn_implementation = "sdpa"
+        model = GigaChat4ForCausalLM(config)
+        model.load_state_dict(_fixture_weights(layout), strict=True)
+        model.eval()
+        ids = torch.tensor([[1, 5, 7, 9], [2, 6, 8, 10]])
+        mask = torch.tensor([[1, 1, 1, 1], [0, 0, 0, 0]])
+        captured = []
+
+        def record(module, args, output):
+            del module, args
+            captured.append(output[0] if isinstance(output, tuple) else output)
+
+        hooks = [
+            layer.self_attn.register_forward_hook(record)
+            for layer in model.model.layers
+        ]
+        try:
+            output = model(ids, attention_mask=mask, use_cache=False)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        assert torch.isfinite(output.logits).all()
+        assert captured
+        for tensor in captured:
+            assert torch.count_nonzero(tensor[1]) == 0
+
+
+def test_block_fp8_layout_oracle():
+    from safetensors.torch import load_file
+
+    inputs = load_file(FIXTURES / "block.safetensors")
+    expected = load_file(FIXTURES / "block_expected.safetensors")["output"]
+    weight = inputs["model.layers.3.self_attn.kv_a_proj_with_mqa.weight"]
+    scale = inputs["model.layers.3.self_attn.kv_a_proj_with_mqa.weight_scale_inv"]
+    rows, cols = weight.shape
+    assert scale.shape == ((rows + 127) // 128, (cols + 127) // 128)
+    expanded = scale.repeat_interleave(128, 0).repeat_interleave(128, 1)
+    decoded = weight.to(torch.float32) * expanded[:rows, :cols]
+    output = inputs["input"] @ decoded.T
+    assert torch.equal(output, expected)
+
+
+@pytest.mark.parametrize("layout", ["hybrid", "dense"])
+def test_sdpa_matches_frozen_fixture(layout):
+    from safetensors.torch import load_file
+
+    with deterministic_cpu(), torch.inference_mode():
+        config = _fixture_config(layout)
+        config._attn_implementation = "sdpa"
+        model = GigaChat4ForCausalLM(config)
+        model.load_state_dict(_fixture_weights(layout), strict=True)
+        model.eval()
+        inputs = load_file(FIXTURES / layout / "inputs.safetensors")
+        expected = load_file(FIXTURES / layout / "expected.safetensors")
+        full = model(inputs["ids"], use_cache=False).logits
+        _assert_tensor("sdpa_full", full, expected["full"], 2e-5, 2e-5)
+        padded = model(
+            inputs["padded"],
+            attention_mask=inputs["mask"],
+            use_cache=False,
+        ).logits
+        _assert_tensor(
+            "sdpa_padded",
+            padded[inputs["mask"].bool()],
+            expected["padded"],
+            2e-5,
+            2e-5,
+        )
+
+
+def test_dsa_rejects_incompatible_backend():
+    with deterministic_cpu(), torch.inference_mode():
+        model = _fixture_model("hybrid")
+        model.config._attn_implementation = "flex_attention"
+        with pytest.raises(ValueError, match="eager or sdpa"):
+            model(torch.tensor([[1, 5, 7]]), use_cache=False)
+
+        config = _fixture_config("hybrid")
+        config._attn_implementation = "flash_attention_2"
+        with pytest.raises(ValueError, match="Flash Attention"):
+            GigaChat4ForCausalLM(config)
+
+
+def test_config_defaults_release_and_validation():
+    defaults = GigaChat4Config()
+    assert defaults.model_type == "gigachat4"
+    assert (defaults.vocab_size, defaults.hidden_size, defaults.num_hidden_layers) == (
+        128256,
+        7168,
+        64,
     )
-    logits = linear(hidden, model.lm_head)
-    if config.final_logit_softcapping is not None:
-        cap = config.final_logit_softcapping
-        logits = torch.tanh(logits / cap) * cap
-    return logits
+    assert (
+        defaults.intermediate_size,
+        defaults.moe_intermediate_size,
+        defaults.first_k_dense_replace,
+    ) == (18432, 2048, 3)
+    assert (
+        defaults.n_routed_experts,
+        defaults.n_shared_experts,
+        defaults.num_experts_per_tok,
+    ) == (256, 1, 8)
+    assert defaults.full_attention_layers == []
+    assert defaults.layer_types == ["linear_attention"] * 64
+    assert defaults.attention_type == "LlamaLatentAttention"
+    assert defaults.dense_attention_layers == []
+    assert defaults.indexer_rotate_activation_enabled is None
+    assert defaults.initializer_range == 0.02
+    assert defaults.final_logit_softcapping is None
+    assert defaults.swiglu_limit == 0
+    assert defaults.architectures == ["GigaChat4ForCausalLM"]
+
+    release = GigaChat4Config(
+        hidden_size=2560,
+        num_hidden_layers=32,
+        intermediate_size=8192,
+        moe_intermediate_size=768,
+        first_k_dense_replace=1,
+        n_routed_experts=192,
+        num_attention_heads=32,
+        num_key_value_heads=32,
+        linear_num_key_heads=16,
+        linear_num_value_heads=32,
+        full_attention_layers=[3 + 4 * j for j in range(8)],
+        index_n_heads=64,
+        index_head_dim=128,
+        index_topk=2048,
+        swiglu_limit=10,
+        final_logit_softcapping=30,
+        initializer_range=0.006,
+        num_nextn_predict_layers=1,
+    )
+    assert release.layer_types.count("full_attention") == 8
+    assert release.attention_type == "LlamaLatentSparseAttention"
+    assert release.is_dsa_attention_layer(3)
+    assert not release.is_dsa_attention_layer(4)
+
+    values = tiny_values(
+        rope_scaling={
+            "type": "yarn",
+            "factor": 4.0,
+            "original_max_position_embeddings": 32,
+            "beta_fast": 32,
+            "beta_slow": 1,
+            "mscale": 1.0,
+            "mscale_all_dim": 1.0,
+        }
+    )
+    copied = copy.deepcopy(values)
+    config = GigaChat4Config(**copied)
+    assert copied == values
+    assert "rope_scaling" not in config.to_dict()
+    assert config.rope_parameters["rope_type"] == "yarn"
+    exported = config.to_dict()
+    exported["rope_scaling"] = {**values["rope_scaling"], "factor": 8.0}
+    assert GigaChat4Config.from_dict(exported).rope_parameters == config.rope_parameters
+
+    dense_exception = GigaChat4Config(
+        **tiny_values(
+            full_attention_layers=[0, 1],
+            dense_attention_layers=[1],
+            qk_rope_head_dim=8,
+            partial_rotary_factor=0.5,
+            index_head_dim=4,
+        )
+    )
+    assert not dense_exception.is_dsa_attention_layer(1)
+    assert dense_exception.attention_type == "LlamaLatentSparseAttention"
+    assert GigaChat4Config(**tiny_values(qk_nope_head_dim=0)).qk_head_dim == 8
+
+    preserved = GigaChat4Config.from_dict(
+        {"model_type": "gigachat4", "architectures": ["CustomGigaChat4"]}
+    )
+    assert preserved.model_type == "gigachat4"
+    assert preserved.architectures == ["CustomGigaChat4"]
+
+
+@pytest.mark.parametrize(
+    "overrides,match",
+    [
+        ({"layernorm_type": "middle"}, "layernorm_type"),
+        ({"norm_type": "Unknown"}, "norm_type"),
+        ({"indexer_norm_type": "Unknown"}, "indexer_norm_type"),
+        ({"linear_gating_type": "unknown"}, "linear_gating_type"),
+        ({"hidden_act": "gelu"}, "hidden_act"),
+        ({"linear_attention_type": "Other"}, "linear_attention_type"),
+        ({"linear_use_short_conv": False}, "linear_use_short_conv"),
+        ({"nextn_is_sparse": True}, "draft"),
+        ({"nextn_is_linear": True}, "draft"),
+        ({"num_hidden_layers": 0}, "num_hidden_layers"),
+        ({"hidden_size": 0}, "hidden_size"),
+        ({"vocab_size": 0}, "vocab_size"),
+        ({"first_k_dense_replace": -1}, "first_k_dense_replace"),
+        ({"first_k_dense_replace": 3}, "first_k_dense_replace"),
+        ({"rms_norm_eps": 0.0}, "rms_norm_eps"),
+        ({"indexer_norm_eps": 0.0}, "indexer_norm_eps"),
+        ({"linear_attn_o_norm_eps": -1.0}, "linear_attn_o_norm_eps"),
+        ({"full_attention_layers": [1, 1]}, "duplicate"),
+        ({"full_attention_layers": [2]}, "out-of-range"),
+        ({"full_attention_layers": [True]}, "integers"),
+        ({"dense_attention_layers": [0]}, "subset"),
+        ({"layer_types": ["linear_attention", "linear_attention"]}, "layer_types"),
+        ({"num_key_value_heads": 2}, "num_key_value_heads"),
+        ({"qk_rope_head_dim": 0}, "qk_rope_head_dim"),
+        ({"qk_rope_head_dim": 3}, "Rotary widths"),
+        ({"partial_rotary_factor": 1.5}, "partial_rotary_factor"),
+        ({"qk_nope_head_dim": -1}, "qk_nope_head_dim"),
+        ({"qk_nope_head_dim": True}, "qk_nope_head_dim"),
+        ({"v_head_dim": 0}, "v_head_dim"),
+        ({"kv_lora_rank": None}, "kv_lora_rank"),
+        ({"q_lora_rank": 0}, "q_lora_rank"),
+        ({"num_krope_heads": 2}, "num_krope_heads"),
+        ({"qk_head_dim": 99}, "qk_head_dim"),
+        ({"head_dim": 99}, "head_dim"),
+        ({"linear_num_value_heads": 3}, "linear_num_value_heads"),
+        ({"linear_key_head_dim": 0}, "linear_key_head_dim"),
+        ({"linear_value_head_dim": 0}, "linear_value_head_dim"),
+        ({"linear_conv_kernel_dim": 0}, "linear_conv_kernel_dim"),
+        ({"index_n_heads": 0}, "index_n_heads"),
+        ({"index_head_dim": 0}, "index_head_dim"),
+        ({"index_topk": 0}, "index_topk"),
+        ({"index_head_dim": 4}, "index_head_dim"),
+        ({"swiglu_limit": -1.0}, "swiglu_limit"),
+        ({"final_logit_softcapping": 0.0}, "final_logit_softcapping"),
+        ({"n_group": 0}, "n_group"),
+        ({"n_group": 3}, "n_group"),
+        ({"n_routed_experts": 4, "n_group": 4}, "Each expert group"),
+        ({"topk_group": 0}, "topk_group"),
+        ({"topk_group": 2}, "topk_group"),
+        ({"num_experts_per_tok": 0}, "num_experts_per_tok"),
+        ({"num_experts_per_tok": 5}, "num_experts_per_tok"),
+        ({"n_shared_experts": 0}, "n_shared_experts"),
+        ({"moe_intermediate_size": 0}, "moe_intermediate_size"),
+        ({"intermediate_size": 0}, "intermediate_size"),
+        (
+            {
+                "full_attention_layers": [1],
+                "dense_attention_layers": [1],
+                "index_n_heads": None,
+                "index_head_dim": None,
+                "index_topk": None,
+            },
+            "index_n_heads",
+        ),
+    ],
+)
+def test_invalid_configuration_rejected(overrides, match):
+    with pytest.raises(ValueError, match=match):
+        GigaChat4Config(**tiny_values(**overrides))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"linear_attention_type": None, "linear_value_head_dim": 0},
+        {"full_attention_layers": [], "v_head_dim": 0},
+        {"qk_nope_head_dim": 0, "partial_rotary_factor": 0.5},
+        {"qk_rope_head_dim": 5, "partial_rotary_factor": 0.8},
+        {"swiglu_limit": 0},
+        {
+            "full_attention_layers": [0, 1],
+            "dense_attention_layers": [1],
+            "index_n_heads": 2,
+            "index_head_dim": 4,
+            "index_topk": 4,
+            "partial_rotary_factor": 0.5,
+        },
+    ],
+)
+def test_valid_edge_configurations(overrides):
+    config = GigaChat4Config(**tiny_values(**overrides))
+    assert config.layer_types
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_norm_rounding_and_zero_centered_fp32_gating(dtype):
+    from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import (
+        GigaChat4GatedNorm,
+        GigaChat4RMSNorm,
+        GigaChat4ZeroCenteredGatedNorm,
+        GigaChat4ZeroCenteredRMSNorm,
+    )
+
+    torch.manual_seed(1234)
+    x = torch.randn(4, 64, dtype=dtype)
+    x32 = x.float()
+    normalized = x32 * torch.rsqrt(x32.pow(2).mean(-1, keepdim=True) + 1e-6)
+    rms = GigaChat4RMSNorm(64, eps=1e-6).to(dtype)
+    rms.weight.data.copy_(torch.randn(64, dtype=dtype))
+    expected_rms = rms.weight * normalized.to(dtype)
+    assert torch.equal(rms(x), expected_rms)
+
+    centered_rms = GigaChat4ZeroCenteredRMSNorm(64, eps=1e-6).to(dtype)
+    centered_rms.weight.data.copy_(torch.randn(64, dtype=dtype))
+    expected_centered_rms = (
+        normalized * (1.0 + centered_rms.weight.float())
+    ).to(dtype)
+    assert torch.equal(centered_rms(x), expected_centered_rms)
+
+    gated = GigaChat4GatedNorm(64, eps=1e-6, layernorm_gating_weight=2.0).to(dtype)
+    gated.weight.data.copy_(torch.randn(64, dtype=dtype))
+    gated.gate_up_projection.weight.data.copy_(
+        torch.randn(16, 64, dtype=dtype)
+    )
+    gated.gate_down_projection.weight.data.copy_(
+        torch.randn(64, 16, dtype=dtype)
+    )
+    scaled = gated.weight * normalized.to(dtype)
+    up = F.linear(scaled.float(), gated.gate_up_projection.weight.float()).to(dtype)
+    up = F.silu(up.float()).to(dtype)
+    gate = F.linear(up.float(), gated.gate_down_projection.weight.float()).to(dtype)
+    gate = torch.sigmoid(gate.float()).to(dtype)
+    expected_gated = (scaled.float() * 2.0 * gate.float()).to(dtype)
+    assert torch.equal(gated(x), expected_gated)
+
+    centered = GigaChat4ZeroCenteredGatedNorm(64, eps=1e-6, layernorm_gating_weight=2.0).to(dtype)
+    centered.weight.data.copy_(torch.randn(64, dtype=dtype))
+    centered.gate_up_projection.weight.data.copy_(
+        torch.randn(16, 64, dtype=dtype)
+    )
+    centered.gate_down_projection.weight.data.copy_(
+        torch.randn(64, 16, dtype=dtype)
+    )
+    scaled_centered = normalized * (1.0 + centered.weight.float())
+    gate_centered = centered.gate_down_projection(
+        F.silu(centered.gate_up_projection(scaled_centered))
+    )
+    expected_centered = (
+        scaled_centered * 2.0 * torch.sigmoid(gate_centered)
+    ).to(dtype)
+    assert torch.equal(centered(x), expected_centered)
+
+
+def test_cache_continuation_chunked_generation_and_identity():
+    with deterministic_cpu(), torch.inference_mode():
+        model = tiny_model(attn_implementation="eager")
+        ids = torch.tensor(
+            [[1, 5, 7, 8, 9, 10, 11, 12], [1, 6, 4, 3, 10, 11, 12, 13]]
+        )
+        expected = model(ids, use_cache=False).logits
+        first = model(ids[:, :3], use_cache=True)
+        cache = first.cache
+        assert isinstance(cache, GigaChat4DynamicCache)
+        assert cache.get_seq_length() == 3
+        second = model(ids[:, 3:5], cache=cache, use_cache=True)
+        assert second.cache is cache
+        assert cache.get_seq_length() == 5
+        third = model(ids[:, 5:], cache=cache, use_cache=True)
+        assert third.cache is cache
+        assert cache.get_seq_length() == ids.shape[1]
+        for start, end, logits in (
+            (0, 3, first.logits),
+            (3, 5, second.logits),
+            (5, 8, third.logits),
+        ):
+            _assert_tensor(
+                f"cached_{start}_{end}",
+                logits,
+                expected[:, start:end],
+                1e-4,
+                1e-4,
+            )
+
+        changed = ids.clone()
+        changed[:, -1] = 17
+        torch.testing.assert_close(
+            model(changed, use_cache=False).logits[:, :-1],
+            expected[:, :-1],
+            atol=1e-6,
+            rtol=1e-5,
+        )
+
+        greedy = model.generate(
+            ids[:, :3], max_new_tokens=3, do_sample=False, eos_token_id=None
+        )
+        replay = ids[:, :3].clone()
+        for _ in range(3):
+            next_token = model(replay, use_cache=False).logits[:, -1].argmax(
+                -1, keepdim=True
+            )
+            replay = torch.cat((replay, next_token), -1)
+        assert torch.equal(greedy, replay)
+
+        cached_beams = model.generate(
+            ids[:, :3],
+            max_new_tokens=3,
+            num_beams=3,
+            do_sample=False,
+            eos_token_id=None,
+        )
+        uncached_beams = model.generate(
+            ids[:, :3],
+            max_new_tokens=3,
+            num_beams=3,
+            do_sample=False,
+            eos_token_id=None,
+            use_cache=False,
+        )
+        assert torch.equal(cached_beams, uncached_beams)
+
+        with pytest.raises(TypeError, match="GigaChat4DynamicCache"):
+            model(ids[:, :1], cache=object(), use_cache=True)
+
+        cache.reset()
+        assert cache.get_seq_length() == 0
+        restarted = model(ids, cache=cache, use_cache=True)
+        torch.testing.assert_close(restarted.logits, expected, atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("use_cache", [True, False])
+def test_generation_eos_terminates_and_pads_only_finished_row(use_cache):
+    with deterministic_cpu(), torch.inference_mode():
+        model = tiny_model(attn_implementation="eager")
+        pad = model.config.pad_token_id
+        first_row = torch.tensor([1, 5, 7, 8])
+        selected = None
+        for candidate in range(4, model.config.vocab):
+            ids = torch.stack((first_row, torch.tensor([2, 6, 9, candidate])))
+            first_tokens = model(ids, use_cache=False).logits[:, -1].argmax(-1)
+            if (
+                int(first_tokens[0]) != int(first_tokens[1])
+                and int(first_tokens[0]) != pad
+                and int(first_tokens[1]) != pad
+            ):
+                selected = (ids, first_tokens)
+                break
+        assert selected is not None, "no distinct non-padding first-token pair"
+        ids, first_tokens = selected
+        eos = int(first_tokens[0])
+        generated = model.generate(
+            ids,
+            max_new_tokens=3,
+            do_sample=False,
+            use_cache=use_cache,
+            eos_token_id=eos,
+            pad_token_id=pad,
+        )
+        assert generated.shape == (2, ids.shape[1] + 3)
+        assert int(generated[0, ids.shape[1]]) == eos
+        assert (generated[0, ids.shape[1] + 1 :] == pad).all()
+        assert int(generated[1, ids.shape[1]]) == int(first_tokens[1])
+
+
+def test_disabled_cache_does_not_mutate_supplied_state():
+    with deterministic_cpu(), torch.inference_mode():
+        model = tiny_model(attn_implementation="eager")
+        ids = torch.tensor([[1, 5, 7, 9], [2, 6, 8, 10]])
+        cache = model(ids[:, :2], use_cache=True).cache
+        before_length = cache.get_seq_length()
+        linear = cache.layers[0]
+        full = cache.layers[1]
+        before = {
+            "conv": linear.conv_states[0].clone(),
+            "recurrent": linear.recurrent_states[0].clone(),
+            "keys": full.keys.clone(),
+            "values": full.values.clone(),
+            "index": full.index_keys.clone(),
+        }
+        model(ids[:, 2:], cache=cache, use_cache=False)
+        assert cache.get_seq_length() == before_length
+        assert torch.equal(linear.conv_states[0], before["conv"])
+        assert torch.equal(linear.recurrent_states[0], before["recurrent"])
+        assert torch.equal(full.keys, before["keys"])
+        assert torch.equal(full.values, before["values"])
+        assert torch.equal(full.index_keys, before["index"])
+
+
+def test_four_dimensional_boolean_and_additive_masks():
+    with deterministic_cpu(), torch.inference_mode():
+        model = tiny_model(attn_implementation="eager")
+        ids = torch.tensor([[1, 5, 7, 9], [2, 6, 8, 10]])
+        expected = model(ids, use_cache=False).logits
+        length = ids.shape[1]
+        causal = torch.tril(torch.ones(length, length, dtype=torch.bool))[
+            None, None
+        ].expand(ids.shape[0], 1, length, length)
+        boolean_mask = causal.clone()
+        actual = model(ids, attention_mask=boolean_mask, use_cache=False).logits
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
+        additive = torch.zeros((ids.shape[0], 1, length, length))
+        additive.masked_fill_(~causal, torch.finfo(torch.float32).min)
+        actual = model(ids, attention_mask=additive, use_cache=False).logits
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
+
+
+def test_cache_reorder_repeat_select_crop_and_reset():
+    with deterministic_cpu(), torch.inference_mode():
+        model = tiny_model(attn_implementation="eager")
+        ids = torch.tensor([[1, 5, 7, 9], [2, 6, 8, 10], [3, 4, 11, 12]])
+        cache = model(ids, use_cache=True).cache
+        linear = cache.layers[0]
+        full = cache.layers[1]
+        assert linear.conv_states[0].shape[0] == 3
+        assert linear.recurrent_states[0].shape[0] == 3
+        assert full.keys.shape[0] == 3
+        assert full.values.shape[0] == 3
+        assert full.index_keys.shape[0] == 3
+
+        cache.batch_repeat_interleave(2)
+        assert linear.conv_states[0].shape[0] == 6
+        assert linear.recurrent_states[0].shape[0] == 6
+        assert full.keys.shape[0] == 6
+        assert full.values.shape[0] == 6
+        assert full.index_keys.shape[0] == 6
+        assert torch.equal(
+            full.index_keys[0::2], full.index_keys[1::2]
+        )
+        assert torch.equal(
+            linear.recurrent_states[0][0::2], linear.recurrent_states[0][1::2]
+        )
+
+        order = torch.tensor([5, 2, 4, 0, 3, 1])
+        expected_index = full.index_keys[order].clone()
+        expected_conv = linear.conv_states[0][order].clone()
+        expected_recurrent = linear.recurrent_states[0][order].clone()
+        cache.batch_select_indices(order)
+        assert torch.equal(full.index_keys, expected_index)
+        assert torch.equal(linear.conv_states[0], expected_conv)
+        assert torch.equal(linear.recurrent_states[0], expected_recurrent)
+
+        beam = torch.tensor([2, 0, 4, 1, 5, 3])
+        expected_index = full.index_keys[beam].clone()
+        expected_keys = full.keys[beam].clone()
+        cache.reorder_cache(beam)
+        assert torch.equal(full.index_keys, expected_index)
+        assert torch.equal(full.keys, expected_keys)
+
+        cache.reset()
+        assert cache.get_seq_length() == 0
+        assert full.keys is None and full.values is None and full.index_keys is None
+        assert torch.count_nonzero(linear.conv_states[0]) == 0
+        assert torch.count_nonzero(linear.recurrent_states[0]) == 0
+
+        attention_only = tiny_model(
+            linear_attention_type=None,
+            full_attention_layers=None,
+            q_lora_rank=16,
+            attn_implementation="eager",
+        )
+        ids2 = torch.tensor([[1, 5, 7, 9, 11, 12], [2, 6, 8, 10, 13, 14]])
+        full_cache = attention_only(ids2, use_cache=True).cache
+        assert full_cache.get_seq_length() == 6
+        full_cache.crop(0)
+        assert full_cache.get_seq_length() == 6
+        full_cache.crop(-2)
+        assert full_cache.get_seq_length() == 4
+        for layer in full_cache.layers:
+            assert layer.keys.shape[-2] == 4
+            assert layer.values.shape[-2] == 4
+            assert layer.index_keys.shape[1] == 4
+        with pytest.raises(ValueError, match="does not record past states"):
+            full_cache.activate_past_recording()
+
+        hybrid_cache = model(ids, use_cache=True).cache
+        with pytest.raises(ValueError, match="cannot roll back linear-attention"):
+            hybrid_cache.crop(-1)
+        with pytest.raises(ValueError, match="does not record past states"):
+            hybrid_cache.activate_past_recording()
+
+
+def test_draft_fixture_replay_and_state_keys():
+    from safetensors.torch import load_file
+
+    with deterministic_cpu(), torch.inference_mode():
+        config = GigaChat4Config.from_dict(
+            json.loads((FIXTURES / "hybrid" / "config.json").read_text())
+        )
+        draft = GigaChat4MTPLayer(config).eval()
+        weights = load_file(FIXTURES / "hybrid" / "draft_weights.safetensors")
+        assert len(weights) == 43
+        assert len(draft.state_dict()) == 43
+        draft.load_state_dict(weights, strict=True)
+        inputs = load_file(FIXTURES / "hybrid" / "draft_inputs.safetensors")
+        expected = load_file(FIXTURES / "hybrid" / "draft_expected.safetensors")
+        hidden = draft(inputs["ids"], inputs["previous_hidden"])
+        _assert_tensor("draft_hidden", hidden, expected["hidden"], 2e-5, 2e-5)
+        logits = draft.project_logits(hidden)
+        _assert_tensor("draft_logits", logits, expected["logits"], 2e-5, 2e-5)
 
 
 @pytest.mark.parametrize("trust,bypass", [(False, None), (True, "1")])
 def test_package_selection_ignores_checkpoint_python(
     tmp_path, monkeypatch, trust, bypass
 ):
+    from gptqmodel.utils.hf import build_shell_model, load_model_config
+
     if bypass is None:
         monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     else:
@@ -533,948 +932,363 @@ def test_package_selection_ignores_checkpoint_python(
         trust_remote_code=trust,
         _fast_init=True,
     )
-    model = GigaChat4QModel.loader.from_config(
-        config, trust_remote_code=trust
-    )
-    assert type(config).__module__.startswith(
-        "gptqmodel.models.ports.gigachat4."
-    )
-    assert type(model).__module__.startswith(
-        "gptqmodel.models.ports.gigachat4."
-    )
+    model = GigaChat4QModel.loader.from_config(config, trust_remote_code=trust)
+    assert type(config).__module__.startswith("gptqmodel.models.ports.gigachat4.")
+    assert type(model).__module__.startswith("gptqmodel.models.ports.gigachat4.")
     assert type(shell) is type(model)
     with torch.inference_mode():
-        assert model(torch.tensor([[1, 7, 9]]), use_cache=False).logits.shape == (
-            1,
-            3,
-            64,
+        assert model(torch.tensor([[1, 7, 9]]), use_cache=False).logits.shape == (1, 3, 64)
+
+
+def test_native_tokenizer_preserves_raw_text_and_special_tokens(tmp_path):
+    text = "  héllo \n world  "
+    tokenizer = Tokenizer(
+        WordLevel(
+            {
+                "<pad>": 0,
+                "<s>": 1,
+                "</s>": 2,
+                "<unk>": 3,
+                text: 4,
+                "hi": 5,
+            },
+            unk_token="<unk>",
         )
-
-
-def test_config_normalization_and_validation():
-    config = GigaChat4Config(**tiny_values())
-    assert config.layer_types == [
-        "linear_attention",
-        "full_attention",
-        "linear_attention",
-        "full_attention",
-    ]
-    assert config.full_attention_layers == [1, 3]
-    assert config.head_dim == 8
-    assert config.qk_head_dim == 16
-    assert config.rope_parameters["rope_type"] == "yarn"
-    assert config.rope_parameters["rope_theta"] == 100000.0
-    assert config.num_nextn_predict_layers == 0
-    assert config.experts_per_token == 2
-    assert config.is_dsa_attention_layer(1)
-    with pytest.raises(ValueError, match="layernorm_type"):
-        GigaChat4Config(**tiny_values(layernorm_type="middle"))
-    with pytest.raises(ValueError, match="linear_gating_type"):
-        GigaChat4Config(**tiny_values(linear_gating_type="unknown"))
-    with pytest.raises(ValueError, match="linear_num_value_heads"):
-        GigaChat4Config(**tiny_values(linear_num_value_heads=3))
-    with pytest.raises(ValueError, match="n_group"):
-        GigaChat4Config(**tiny_values(n_group=3))
-    with pytest.raises(ValueError, match="full_attention_layers"):
-        GigaChat4Config(**tiny_values(full_attention_layers=[4]))
-    with pytest.raises(ValueError, match="num_key_value_heads"):
-        GigaChat4Config(**tiny_values(num_key_value_heads=2))
-    with pytest.raises(ValueError, match="dense_attention_layers"):
-        GigaChat4Config(
-            **tiny_values(dense_attention_layers=[1], attention_type="LlamaLatentAttention")
-        )
-    with pytest.raises(
-        ValueError, match="nextn_is_sparse and nextn_is_linear must be false"
-    ):
-        GigaChat4Config(
-            **tiny_values(num_nextn_predict_layers=1, nextn_is_sparse=True)
-        )
-    with pytest.raises(
-        ValueError, match="index_n_heads must be positive when index_topk is set"
-    ):
-        GigaChat4Config(**tiny_args(**{"index_n_heads": None}))
-
-
-def test_fp8_module_selection_does_not_require_source_quantization_config():
-    from gptqmodel.quantization.config import FP8Config
-
-    model = tiny_model()
-    qcfg = FP8Config()
-    wrapper = GigaChat4QModel(
-        model=model,
-        quantized=False,
-        quantize_config=qcfg,
     )
-    modules = wrapper.simple_layer_modules(model.config, qcfg)
-    assert ["self_attn.indexer.q"] in modules
-    assert wrapper.should_quantize_module(
-        model,
-        "model.layers.1.self_attn.indexer.q",
-        model.model.layers[1].self_attn.indexer.q,
-        qcfg,
+    fast = PreTrainedTokenizerFast(
+        tokenizer_object=tokenizer,
+        pad_token="<pad>",
+        bos_token="<s>",
+        eos_token="</s>",
+        unk_token="<unk>",
     )
+    fast.chat_template = "{% for m in messages %}{{ m['content'] }}{% endfor %}"
+    fast.save_pretrained(tmp_path)
+    loaded = GigaChat4QModel.loader.load_tokenizer(str(tmp_path))
+    assert loaded.encode(text, add_special_tokens=False) == [4]
+    assert loaded.decode([4]) == text
+    assert loaded.encode(text) == [4]
+    assert (loaded.bos_token_id, loaded.eos_token_id, loaded.pad_token_id) == (1, 2, 0)
+    assert loaded.chat_template == fast.chat_template
+    messages = [{"role": "user", "content": "hi"}]
+    assert loaded.apply_chat_template(messages, tokenize=False) == "hi"
+    assert loaded.apply_chat_template(messages, tokenize=True)["input_ids"] == [5]
 
 
-def tiny_args(**overrides):
-    values = tiny_values()
-    values.update(overrides)
-    return values
+def test_embedding_access_and_replacement_identity():
+    with deterministic_cpu(), torch.inference_mode():
+        model = tiny_model(attn_implementation="eager")
+        original = model.get_input_embeddings()
+        assert model.model.get_input_embeddings() is original
+        assert model.get_output_embeddings() is model.lm_head
+        assert original.node_name == "token_embedding"
+        assert original.node_path == ".text.token_embedding"
 
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("qk_rope_head_dim", 0),
-        ("qk_rope_head_dim", 3),
-        ("partial_rotary_factor", 1.5),
-        ("qk_nope_head_dim", -1),
-        ("v_head_dim", 0),
-        ("linear_key_head_dim", 0),
-        ("linear_value_head_dim", 0),
-    ],
-)
-def test_invalid_attention_widths_fail_at_config_load(field, value):
-    with pytest.raises(
-        ValueError, match=field if field != "partial_rotary_factor" else "Rotary|partial_rotary_factor"
-    ):
-        GigaChat4Config.from_dict(tiny_values(**{field: value}))
-
-
-def test_input_config_is_not_mutated_and_legacy_rope_is_converted():
-    values = tiny_values()
-    config = GigaChat4Config(**values)
-    assert "rope_scaling" not in config.to_dict()
-    assert config.rope_parameters["rope_type"] == "yarn"
-    assert config.rope_parameters["partial_rotary_factor"] == 1.0
-    copied = copy.deepcopy(values)
-    GigaChat4Config(**copied)
-    assert copied == values
-    exported = config.to_dict()
-    exported["rope_scaling"] = {**values["rope_scaling"], "factor": 8.0}
-    assert (
-        GigaChat4Config.from_dict(exported).rope_parameters
-        == config.rope_parameters
-    )
-
-
-def test_gated_norm_precision_rounds_before_projection():
-    torch.manual_seed(1234)
-    dtype = torch.bfloat16
-    norm = GigaChat4GatedNorm(64, eps=1e-6, layernorm_gating_weight=2.0).to(dtype)
-    with torch.no_grad():
-        norm.weight.copy_(torch.randn(64, dtype=dtype))
-        norm.gate_up_projection.weight.copy_(
-            torch.randn(16, 64, dtype=dtype) * 0.2
+        replacement = torch.nn.Embedding.from_pretrained(
+            torch.ones_like(original.weight)
         )
-        norm.gate_down_projection.weight.copy_(
-            torch.randn(64, 16, dtype=dtype) * 0.2
-        )
-    x = torch.randn(4, 64, dtype=dtype)
-    expected_normalized = (
-        x.float()
-        * torch.rsqrt(x.float().pow(2).mean(-1, keepdim=True) + 1e-6)
-        * norm.weight.float()
-    ).to(dtype)
-    gate = F.linear(expected_normalized, norm.gate_up_projection.weight)
-    gate = F.silu(gate.float()).to(dtype)
-    gate = F.linear(gate, norm.gate_down_projection.weight)
-    gate = torch.sigmoid(gate.float()).to(dtype)
-    expected = expected_normalized * 2.0 * gate
-    assert torch.equal(norm(x), expected)
-
-
-@pytest.mark.parametrize(
-    "lengths",
-    [(1,), (3,), (4,), (5,), (63, 2), (64, 1), (65,)],
-)
-def test_gated_delta_cache_matches_full_for_boundary_lengths(lengths):
-    config = GigaChat4Config(**tiny_args())
-    torch.manual_seed(17)
-    module = GigaChat4GatedDeltaNet(config, 0).eval()
-    total = sum(lengths)
-    x = torch.randn(2, total, config.hidden_size)
-    with torch.inference_mode():
-        full = module(x)
-        from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import (
-            GigaChat4DynamicCache,
-        )
-        cache = GigaChat4DynamicCache(config)
-        offset = 0
-        chunks = []
-        for length in lengths:
-            chunks.append(
-                module(x[:, offset : offset + length], cache=cache)
+        model.set_input_embeddings(replacement)
+        assert model.get_input_embeddings() is replacement
+        assert model.model.get_input_embeddings() is replacement
+        calls = []
+        hooks = [
+            table.register_forward_hook(
+                lambda module, args, output: calls.append(module)
             )
-            offset += length
-        torch.testing.assert_close(
-            torch.cat(chunks, dim=1),
-            full,
-            atol=2e-4,
-            rtol=2e-4,
-        )
-
-
-@pytest.mark.parametrize("length", [1, 3, 4, 5, 63, 64, 65])
-def test_gated_delta_single_length_matches_chunked(length):
-    config = GigaChat4Config(**tiny_args())
-    torch.manual_seed(19)
-    module = GigaChat4GatedDeltaNet(config, 0).eval()
-    x = torch.randn(1, length, config.hidden_size)
-    with torch.inference_mode():
-        expected = module(x)
-        from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import (
-            GigaChat4DynamicCache,
-        )
-        cache = GigaChat4DynamicCache(config)
-        outputs = []
-        step = max(1, length // 3)
-        for start in range(0, length, step):
-            outputs.append(module(x[:, start : start + step], cache=cache))
-        actual = torch.cat(outputs, dim=1)
-    torch.testing.assert_close(actual, expected, atol=2e-4, rtol=2e-4)
-
-
-@pytest.mark.parametrize("softcap", [None, 0.5, 30.0])
-def test_independent_float64_full_decoder(softcap):
-    model = tiny_model(index_topk=None, final_logit_softcapping=softcap).double()
-    generator = torch.Generator().manual_seed(114)
-    with torch.no_grad():
-        for name, parameter in model.named_parameters():
-            if "norm" not in name and "A_log" not in name and "dt_bias" not in name:
-                parameter.copy_(
-                    torch.randn(parameter.shape, generator=generator).double()
-                    * 0.21
-                )
-    ids = torch.tensor([[1, 5, 7, 8, 9], [1, 6, 4, 3, 10]])
-    padding = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 1, 0]])
-    expected = full_model_oracle(model, ids, padding)
-    actual = model(ids, attention_mask=padding, use_cache=False).logits.double()
-    torch.testing.assert_close(actual, expected, atol=2e-4, rtol=2e-4)
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"norm_type": "ZeroCenteredGatedNorm", "layernorm_type": "pre_post"},
-        {
-            "norm_type": "LlamaRMSNorm",
-            "layernorm_type": "post",
-            "q_lora_rank": None,
-        },
-        {
-            "norm_type": "GatedNorm",
-            "layernorm_type": "pre",
-            "linear_gating_type": "gated_rmsnorm",
-            "use_shared_expert_sigmoid": True,
-        },
-        {
-            "norm_type": "ZeroCenteredRMSNorm",
-            "linear_gating_type": "sigmoid_gate",
-            "gated_attention": False,
-            "use_mla_scaling_factor": False,
-        },
-    ],
-)
-def test_independent_float64_structural_variants(overrides):
-    model = tiny_model(index_topk=None, **overrides).double()
-    generator = torch.Generator().manual_seed(113)
-    with torch.no_grad():
-        for name, parameter in model.named_parameters():
-            if "norm" not in name and "A_log" not in name and "dt_bias" not in name:
-                parameter.copy_(
-                    torch.randn(parameter.shape, generator=generator).double()
-                    * 0.19
-                )
-    ids = torch.tensor([[1, 5, 7, 8, 9], [1, 6, 4, 3, 10]])
-    padding = torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 1, 0]])
-    expected = full_model_oracle(model, ids, padding)
-    actual = model(ids, attention_mask=padding, use_cache=False).logits.double()
-    torch.testing.assert_close(actual, expected, atol=3e-4, rtol=3e-4)
-
-
-def test_swiglu_clamp_limits_gate_and_up():
-    from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import GigaChat4MLP
-
-    config = GigaChat4Config(**tiny_args(swiglu_limit=0.5))
-    torch.manual_seed(21)
-    mlp = GigaChat4MLP(config).double()
-    with torch.no_grad():
-        for parameter in mlp.parameters():
-            parameter.copy_(torch.randn_like(parameter) * 3.0)
-    x = torch.randn(3, 2, config.hidden_size, dtype=torch.float64) * 5.0
-    actual = mlp(x)
-    expected = mlp_oracle(x, mlp, 0.5)
-    torch.testing.assert_close(actual, expected, atol=1e-9, rtol=1e-9)
-    gate = linear(x, mlp.gate)
-    up = linear(x, mlp.up)
-    assert gate.max() > 0.5 and up.abs().max() > 0.5
-
-
-@torch.inference_mode()
-def test_dsa_partial_rotary_preserves_unrotated_channels_and_cached_logits():
-    model = tiny_model(partial_rotary_factor=0.5, index_head_dim=12)
-    ids = torch.tensor([[1, 7, 9, 5]])
-    hidden = model.model.token_embedding(ids)
-    tables = model.model.rotary_emb(hidden, torch.arange(ids.shape[1]).unsqueeze(0))
-    cos, sin = tables
-    assert cos.shape[-1] == 4
-    indexer = model.model.layers[1].self_attn.indexer
-    latent = torch.randn(1, ids.shape[1], model.config.q_lora_rank)
-    q, k, _ = indexer(hidden, latent, tables)
-    for actual, raw in (
-        (q, indexer.q(latent).view_as(q)),
-        (k.unsqueeze(2), indexer.k_norm(indexer.k(hidden)).unsqueeze(2)),
-    ):
-        left, right = raw[..., :2], raw[..., 2:4]
-        rotated = torch.cat((-right, left), dim=-1)
-        expected = raw[..., :4] * cos.unsqueeze(2) + rotated * sin.unsqueeze(2)
-        torch.testing.assert_close(actual[..., :4], expected)
-        assert torch.equal(actual[..., 4:], raw[..., 4:])
-
-    expected = model(ids, use_cache=False).logits
-    cache = model(ids[:, :3], use_cache=True).cache
-    decoded = model(ids[:, 3:], cache=cache, use_cache=True).logits
-    torch.testing.assert_close(decoded, expected[:, 3:], atol=1e-4, rtol=1e-4)
-
-
-def test_dsa_indexer_scores_and_deterministic_mask():
-    config = GigaChat4Config(
-        **tiny_args(index_topk=2, index_n_heads=2, index_head_dim=8)
-    )
-    torch.manual_seed(9)
-    indexer = GigaChat4DSAIndexer(config).eval()
-    q = torch.randn(1, 2, 2, 8)
-    k = torch.randn(1, 5, 8)
-    weights = torch.randn(1, 2, 2)
-    eligible = torch.tensor([[[True, True, True, False, False], [True, True, True, True, True]]])
-    scores = indexer.compute_scores(q, k, weights, eligible)
-    mask = indexer.build_index_mask(scores, q.dtype)
-    assert mask.shape == (1, 1, 2, 5)
-    for query in range(2):
-        eligible_scores = scores[0, query].clone()
-        eligible_scores[~eligible[0, query]] = -torch.inf
-        top = torch.topk(eligible_scores, 2).indices
-        allowed = (mask[0, 0, query] == 0)
-        assert torch.equal(allowed, torch.zeros(5, dtype=torch.bool).scatter_(0, top, True))
-
-
-@torch.inference_mode()
-def test_grouped_router_excludes_unselected_experts_with_negative_corrected_scores():
-    config = GigaChat4Config(**tiny_values(n_group=2, topk_group=1))
-    router = GigaChat4TopkRouter(config)
-    router.weight.zero_()
-    router.e_score_correction_bias.copy_(torch.tensor([-2.0, -2.0, -0.6, -0.7]))
-    indices, weights = router(torch.ones(1, config.hidden_size))
-    assert indices.tolist() == [[2, 3]]
-    torch.testing.assert_close(weights, torch.full_like(weights, config.routed_scaling_factor / 2))
-
-
-def test_router_and_indexer_ties_choose_lower_indices():
-    config = GigaChat4Config(**tiny_args())
-    router = GigaChat4TopkRouter(config)
-    with torch.no_grad():
-        router.weight.zero_()
-        router.e_score_correction_bias.zero_()
-    indices, weights = router(torch.ones(2, config.hidden_size))
-    assert torch.equal(indices, torch.tensor([[0, 1], [0, 1]]))
-    assert torch.equal(weights, torch.full_like(weights, 1.25))
-
-    indexer = GigaChat4DSAIndexer(
-        GigaChat4Config(
-            **tiny_args(index_topk=2, index_n_heads=2, index_head_dim=8)
-        )
-    )
-    scores = torch.zeros(1, 1, 5)
-    mask = indexer.build_index_mask(scores, torch.float32)
-    assert mask[0, 0, 0, :2].eq(0).all()
-    assert (mask[0, 0, 0, 2:] < 0).all()
-
-
-def test_cache_continuation_chunked_generation_and_causality():
-    model = tiny_model(first_k_dense_replace=1)
-    ids = torch.tensor(
-        [[1, 5, 7, 8, 9, 10], [1, 6, 4, 3, 10, 11]]
-    )
-    with torch.inference_mode():
-        expected = model(ids, use_cache=False).logits
-        part = model(ids[:, :1], use_cache=True)
-        assert part.cache.get_seq_length() == 1
-        part = model(ids[:, 1:5], cache=part.cache, use_cache=True)
-        assert part.cache.get_seq_length() == 5
-        part = model(ids[:, 5:], cache=part.cache, use_cache=True)
-        assert part.cache.get_seq_length() == ids.shape[1]
-        torch.testing.assert_close(
-            part.logits, expected[:, -1:], atol=1e-4, rtol=1e-4
-        )
-        part.cache.reset()
-        assert part.cache.get_seq_length() == 0
-        restarted = model(ids, cache=part.cache, use_cache=True).logits
-        torch.testing.assert_close(restarted, expected, atol=1e-4, rtol=1e-4)
-
-
-def test_dense_baseline_forward_and_generate():
-    model = tiny_model(first_k_dense_replace=1)
-    ids = torch.tensor(
-        [[1, 5, 7, 8, 9, 10, 11], [1, 6, 4, 3, 10, 11, 12]]
-    )
-    mask = torch.tensor(
-        [[0, 0, 1, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1, 1]]
-    )
-    with torch.inference_mode():
-        logits = model(ids, attention_mask=mask, use_cache=False).logits
-        assert torch.isfinite(logits).all()
-        generated = model.generate(
-            ids,
-            attention_mask=mask,
-            max_new_tokens=3,
-            do_sample=False,
-            eos_token_id=None,
-            use_cache=False,
-        )
-        cached = model.generate(
-            ids,
-            attention_mask=mask,
-            max_new_tokens=3,
-            do_sample=False,
-            eos_token_id=None,
-            use_cache=True,
-        )
-        manual = ids.clone()
-        for _ in range(3):
-            growing_mask = torch.cat(
-                [
-                    mask,
-                    torch.ones(
-                        mask.shape[0],
-                        manual.shape[1] - ids.shape[1],
-                        dtype=mask.dtype,
-                    ),
-                ],
-                dim=1,
-            )
-            prediction = model(
-                manual, attention_mask=growing_mask, use_cache=False
-            ).logits[:, -1].argmax(-1)
-            manual = torch.cat((manual, prediction[:, None]), dim=1)
-    assert generated.shape == (2, ids.shape[1] + 3)
-    assert torch.equal(generated, manual)
-    assert torch.equal(cached, manual)
-
-
-def test_return_dict_false_config_keeps_causal_lm_output():
-    model = tiny_model(return_dict=False)
-    ids = torch.tensor([[1, 5, 7, 8]])
-    with torch.inference_mode():
-        as_tuple = model(ids, use_cache=False)
-        as_dict = model(ids, use_cache=False, return_dict=True)
-    assert isinstance(as_tuple, tuple)
-    assert not isinstance(as_dict, tuple)
-    assert as_dict.logits.shape == (1, ids.shape[1], model.config.vocab)
-    torch.testing.assert_close(as_tuple[0], as_dict.logits, rtol=0, atol=0)
-
-
-@pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])
-@pytest.mark.parametrize("padded", [False, True])
-@pytest.mark.parametrize("explicit_positions", [False, True])
-def test_calibration_capture_and_replay_match_native_layers(
-    attn_implementation, padded, explicit_positions
-):
-    model = tiny_model(
-        first_k_dense_replace=1,
-        attn_implementation=attn_implementation,
-    )
-    ids = torch.tensor(
-        [[1, 5, 7, 8, 9, 10, 11], [1, 6, 4, 3, 10, 11, 12]]
-    )
-    mask = torch.ones_like(ids)
-    if padded:
-        mask[0, :2] = 0
-    positions = mask.cumsum(-1).sub(1).clamp_min(0) if explicit_positions else None
-    example = {"input_ids": ids, "attention_mask": mask}
-    if positions is not None:
-        example["position_ids"] = positions
-
-    wrapper = GigaChat4QModel(
-        model=model, quantized=False, quantize_config=None
-    )
-    device = torch.device("cpu")
-    native_calls = []
-    captured = {}
-    handles = []
-
-    def first_layer_hook(module, args, kwargs):
-        nonlocal captured
-        one_kwargs = {
-            key: value
-            for key, value in kwargs.items()
-            if key not in ("hidden_states", "attention_mask", "position_ids")
-        }
-        one_kwargs = wrapper.capture_first_layer_input_kwargs(
-            args, kwargs, device, one_kwargs
-        )
-        captured = wrapper.capture_layer_type_replay_kwargs(
-            args, kwargs, device, one_kwargs
-        )
-
-    def record_native(module, args, kwargs):
-        native_calls.append((module, args[0].clone(), dict(kwargs)))
-
-    handles.append(
-        model.model.layers[0].register_forward_pre_hook(
-            first_layer_hook, with_kwargs=True
-        )
-    )
-    for layer in model.model.layers:
-        handles.append(
-            layer.register_forward_pre_hook(record_native, with_kwargs=True)
-        )
-
-    try:
-        wrapper.begin_input_capture_example(example, device)
-        with torch.inference_mode():
-            model(
-                input_ids=ids,
-                attention_mask=mask,
-                position_ids=positions,
-                use_cache=False,
-            )
-    finally:
-        wrapper.end_input_capture_example()
-        for handle in handles:
-            handle.remove()
-
-    assert len(native_calls) == 4
-    assert captured
-    first_native = native_calls[0][2]
-    for layer, hidden_states, native_kwargs in native_calls:
-        replay_inputs = {
-            key: value
-            for key, value in captured.items()
-            if key not in ("cache", "past_key_values", "past_key_value")
-        }
-        replay_inputs["attention_mask"] = first_native["attention_mask"]
-        replay_inputs["position_ids"] = first_native["position_ids"]
-        replay_inputs["use_cache"] = False
-        prepared = wrapper.prepare_layer_replay_kwargs(
-            layer, [hidden_states], replay_inputs, device
-        )
-
-        native_mask = native_kwargs["attention_mask"]
-        replay_mask = prepared.get("attention_mask")
-        if layer.layer_type == "linear_attention":
-            assert replay_mask is not None
-            assert replay_mask.ndim == 2
-            torch.testing.assert_close(
-                replay_mask, native_mask, rtol=0, atol=0
-            )
-        else:
-            assert native_mask.ndim == 4
-            if replay_mask is None:
-                assert attn_implementation == "sdpa"
-                assert not padded
-            else:
-                assert replay_mask.ndim == 4
-                torch.testing.assert_close(
-                    replay_mask, native_mask, rtol=0, atol=0
-                )
-
-        native_rotary = native_kwargs["position_embeddings"]
-        replay_rotary = prepared["position_embeddings"]
-        for actual, expected in zip(replay_rotary, native_rotary):
-            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-        with torch.inference_mode():
-            expected = layer(hidden_states, **native_kwargs)
-            actual = layer(hidden_states, **prepared)
-        assert torch.isfinite(expected).all()
-        assert torch.isfinite(actual).all()
-        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-
-
-def test_model_rejects_plain_dynamic_cache():
-    from gptqmodel.models.ports.runtime import DynamicCache
-
-    model = tiny_model()
-    cache = DynamicCache(config=model.config)
-    with pytest.raises(TypeError, match="GigaChat4DynamicCache"):
-        model(torch.tensor([[1, 7, 9]]), cache=cache, use_cache=True)
-
-
-@pytest.mark.parametrize("full_attention_layers", [[], [1, 3]])
-@pytest.mark.parametrize("prefill_length", [1, 2])
-def test_cached_prefill_with_single_left_padding_token(full_attention_layers, prefill_length):
-    model = tiny_model(full_attention_layers=full_attention_layers)
-    generator = torch.Generator().manual_seed(18)
-    ids = torch.tensor([[1, 5, 7], [11, 6, 4]])
-    mask = torch.tensor([[1, 1, 1], [0, 1, 1]])
-    with torch.no_grad():
-        for parameter in model.parameters():
-            if parameter.ndim == 2:
-                parameter.copy_(
-                    torch.randn(parameter.shape, generator=generator) * 0.19
-                )
-        expected = model(ids, attention_mask=mask, use_cache=False).logits[:, prefill_length:]
-        prefix = model(
-            ids[:, :prefill_length], attention_mask=mask[:, :prefill_length], use_cache=True
-        )
-        continued = model(
-            ids[:, prefill_length:],
-            attention_mask=mask,
-            cache=prefix.cache,
-            use_cache=True,
-        )
-    torch.testing.assert_close(continued.logits, expected, atol=1e-4, rtol=1e-4)
-
-
-@pytest.mark.parametrize("attn_implementation", ["eager", "sdpa"])
-def test_dsa_fully_masked_query_has_zero_attention_output(attn_implementation):
-    model = tiny_model(attn_implementation=attn_implementation)
-    backbone = model.model
-    layer = backbone.layers[1].self_attn
-    hidden = backbone.token_embedding(torch.tensor([[1, 7, 9]])).detach().requires_grad_()
-    positions = torch.arange(3).unsqueeze(0)
-    position_embeddings = backbone.rotary_emb(hidden, positions)
-    allowed = torch.tensor([[[[False, False, False], [False, True, False], [False, True, True]]]])
-    output, weights = layer(hidden, position_embeddings, allowed, position_ids=positions)
-
-    torch.testing.assert_close(output[0, 0], torch.zeros_like(output[0, 0]), atol=0, rtol=0)
-    assert output[0, 1:].abs().max() > 0
-    if weights is not None:
-        assert torch.count_nonzero(weights[0, :, 0]) == 0
-    output.sum().backward()
-    assert torch.isfinite(hidden.grad).all()
-    assert torch.count_nonzero(hidden.grad[0, 0]) == 0
-
-
-def test_cache_reorder_repeat_select_crop_and_reset():
-    from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import (
-        GigaChat4DynamicCache,
-    )
-
-    config = GigaChat4Config(**tiny_args())
-    cache = GigaChat4DynamicCache(config)
-    layer = cache.layers[1]
-    keys = torch.arange(2 * 3 * 4).reshape(2, 1, 3, 4).float()
-    values = keys + 100
-    layer.update(keys, values)
-    index_keys = torch.arange(2 * 3 * 5).reshape(2, 3, 5).float()
-    cache.update_index_k(index_keys, 1)
-    cache.reorder_cache(torch.tensor([1, 0]))
-    torch.testing.assert_close(layer.keys[0], keys[1])
-    torch.testing.assert_close(layer.index_keys[0], index_keys[1])
-    cache.batch_repeat_interleave(2)
-    assert layer.keys.shape[0] == 4
-    cache.batch_select_indices(torch.tensor([3, 0]))
-    assert layer.keys.shape[0] == 2
-    layer.crop(-1)
-    assert layer.keys.shape[-2] == 2
-    assert layer.index_keys.shape[1] == 2
-    cache.reset()
-    assert cache.get_seq_length() == 0
-    assert layer.index_keys is None
-
-
-@pytest.mark.parametrize("full_attention_layers", [[0], [0, 1, 2, 3]])
-def test_cache_crop_keeps_attention_and_recurrent_states_consistent(full_attention_layers):
-    model = tiny_model(full_attention_layers=full_attention_layers)
-    ids = torch.tensor([[1, 7, 9, 5]])
-    with torch.inference_mode():
-        expected = model(ids, use_cache=False).logits
-        cache = model(ids[:, :3], use_cache=True).cache
-        layer = cache.layers[0]
-        if full_attention_layers == [0]:
-            assert not cache.is_croppable
-            with pytest.raises(ValueError, match="cannot roll back recurrent layers"):
-                cache.crop(-1)
-            assert layer.keys.shape[-2] == layer.index_keys.shape[1] == 3
-            actual = model(ids[:, 3:], cache=cache, use_cache=True).logits
-            torch.testing.assert_close(actual, expected[:, 3:], atol=1e-4, rtol=1e-4)
-        else:
-            assert cache.is_croppable
-            cache.crop(-1)
-            assert layer.keys.shape[-2] == layer.index_keys.shape[1] == 2
-            actual = model(ids[:, 2:], cache=cache, use_cache=True).logits
-            torch.testing.assert_close(actual, expected[:, 2:], atol=1e-4, rtol=1e-4)
-
-
-@pytest.mark.parametrize("attn_implementation", ["flex_attention", "flash_attention_2"])
-def test_dsa_rejects_non_dense_attention_backends(attn_implementation):
-    with pytest.raises(
-        ValueError,
-        match="eager/sdpa|does not support Flash Attention",
-    ):
-        model = tiny_model(attn_implementation=attn_implementation)
-        model(torch.tensor([[1, 7, 9, 5]]), use_cache=False)
-
-
-def test_flex_attention_matches_eager_without_dsa():
-    from gptqmodel.models.ports.runtime.import_utils import is_torch_flex_attn_available
-
-    if not is_torch_flex_attn_available():
-        pytest.skip("PyTorch flex attention is unavailable")
-    ids = torch.tensor([[1, 7, 9, 5, 6, 3]])
-    eager = tiny_model(index_topk=None, attn_implementation="eager")
-    flex = tiny_model(index_topk=None, attn_implementation="flex_attention")
-    with torch.no_grad():
-        expected = eager(ids, use_cache=False).logits
-        actual = flex(ids, use_cache=False).logits
-    torch.testing.assert_close(actual, expected, atol=1e-4, rtol=1e-4)
-
-
-def test_gated_norm_and_router_keep_fp32_arithmetic_under_autocast():
-    model = tiny_model()
-    generator = torch.Generator().manual_seed(29)
-    norm = model.model.layers[0].input_layernorm
-    with torch.no_grad():
-        for parameter in norm.parameters():
-            parameter.copy_(torch.randn(parameter.shape, generator=generator) * 0.3)
-        states = torch.randn(
-            (2, 3, model.config.hidden_size), generator=generator
-        )
-        expected = norm(states)
-        with torch.autocast("cpu", dtype=torch.bfloat16):
-            actual = norm(states)
-    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
-
-    router = model.model.layers[1].mlp.router
-    with torch.no_grad():
-        router.weight.copy_(torch.randn(router.weight.shape, generator=generator) * 0.3)
-        flat = torch.randn((6, model.config.hidden_size), generator=generator)
-        expected_indices, expected_weights = router(flat)
-        with torch.autocast("cpu", dtype=torch.bfloat16):
-            actual_indices, actual_weights = router(flat)
-    assert torch.equal(actual_indices, expected_indices)
-    torch.testing.assert_close(actual_weights, expected_weights, atol=0, rtol=0)
-
-
-def test_tied_embedding_checkpoint_reloads_with_one_weight(tmp_path):
-    from gptqmodel import BACKEND, GPTQModel
-    from gptqmodel.weight_loader import safe_open
-
-    model = tiny_model(tie_word_embeddings=True)
-    assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
-    assert {"lm_head.weight", "model.token_embedding.weight"} <= set(
-        model.state_dict()
-    )
-
-    path = tmp_path / "tied"
-    model.save_pretrained(path)
-    write_tokenizer(path)
-    with safe_open(path / "model.safetensors", framework="pt") as tensors:
-        assert "model.token_embedding.weight" in tensors.keys()
-        assert "lm_head.weight" not in tensors.keys()
-    loaded = GPTQModel.load(
-        str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32
-    ).model
-    assert loaded.get_input_embeddings().weight is loaded.get_output_embeddings().weight
-    ids = torch.tensor([[1, 5, 7]])
-    with torch.inference_mode():
-        torch.testing.assert_close(loaded(ids).logits, model(ids).logits)
-
-
-def test_embedding_replacement_keeps_module_identity_and_serves_token_ids():
-    model = tiny_model()
-    original = model.get_input_embeddings()
-    assert model.get_output_embeddings().weight is not original.weight
-    assert original.node_name == "token_embedding"
-    assert original.node_path == ".text.token_embedding"
-    assert (
-        model.model.layers[0].self_attn.conv1d.node_path
-        == ".text.layer.0.attention.conv1d"
-    )
-
-    replacement = torch.nn.Embedding.from_pretrained(
-        torch.ones_like(original.weight)
-    )
-    model.set_input_embeddings(replacement)
-    calls = []
-    hooks = [
-        table.register_forward_hook(lambda module, args, output: calls.append(module))
-        for table in (original, replacement)
-    ]
-    try:
-        with torch.inference_mode():
+            for table in (original, replacement)
+        ]
+        try:
             model(torch.tensor([[1, 5, 7]]), use_cache=False)
-    finally:
-        for hook in hooks:
-            hook.remove()
-    assert calls == [replacement]
-    assert replacement.node_name == original.node_name
-    assert replacement.node_path == original.node_path
+        finally:
+            for hook in hooks:
+                hook.remove()
+        assert calls == [replacement]
+        assert replacement.node_name == original.node_name
+        assert replacement.node_path == original.node_path
+
+        new_head = torch.nn.Linear(32, 64, bias=False)
+        model.set_output_embeddings(new_head)
+        assert model.get_output_embeddings() is new_head
 
 
-@pytest.mark.parametrize(
-    "child_path",
-    [
-        "input_layernorm.gate_up_projection",
-        "self_attn.conv1d",
-    ],
-)
-def test_offloaded_leaf_matches_resident_prefill_and_decode(tmp_path, child_path):
-    from gptqmodel import BACKEND, GPTQModel
-    from gptqmodel.weight_loader import Placement
+def test_checkpoint_key_translation_and_lazy_aliases():
+    assert GigaChat4QModel.checkpoint_key_for_load(
+        "model.layers.1.self_attn.indexer.wq_b.weight"
+    ) == "model.layers.1.self_attn.indexer.q.weight"
+    assert GigaChat4QModel.checkpoint_key_for_load(
+        "model.layers.1.self_attn.indexer.wk.weight"
+    ) == "model.layers.1.self_attn.indexer.k.weight"
+    assert GigaChat4QModel.checkpoint_key_for_load(
+        "model.layers.1.shared_head.head.weight"
+    ) == "model.layers.1.shared_head.lm_head.weight"
+    assert GigaChat4QModel.checkpoint_key_for_load(
+        "shared_head.head.weight"
+    ) == "shared_head.lm_head.weight"
+    assert GigaChat4QModel.checkpoint_key_for_load(
+        "model.embed_tokens.weight"
+    ) == "model.token_embedding.weight"
+    assert GigaChat4QModel.checkpoint_key_for_load(
+        "model.layers.0.self_attn.o_proj.weight"
+    ) == "model.layers.0.self_attn.out.weight"
+    assert GigaChat4QModel.checkpoint_key_for_load(
+        "model.layers.1.mlp.gate.weight"
+    ) == "model.layers.1.mlp.router.weight"
 
-    source = tiny_model(attn_implementation="eager")
-    path = tmp_path / "source"
-    leaf = f"model.layers.0.{child_path}"
-    with torch.no_grad():
-        torch.manual_seed(5123)
-        for parameter in source.parameters():
-            if parameter.ndim > 1:
-                parameter.copy_(torch.randn_like(parameter) * 0.15)
+    import pcre
+
+    aliases = GigaChat4QModel.lazy_checkpoint_aliases
+    runtime_to_checkpoint = (
+        (
+            "model.layers.1.self_attn.indexer.q.weight",
+            "model.layers.1.self_attn.indexer.wq_b.weight",
+        ),
+        (
+            "model.layers.1.self_attn.indexer.k.weight",
+            "model.layers.1.self_attn.indexer.wk.weight",
+        ),
+        (
+            "model.layers.1.shared_head.lm_head.weight",
+            "model.layers.1.shared_head.head.weight",
+        ),
+        ("shared_head.lm_head.weight", "shared_head.head.weight"),
+    )
+    for runtime, checkpoint in runtime_to_checkpoint:
+        matched = False
+        for pattern, replacement in aliases:
+            rewritten = pcre.compile(pattern).sub(replacement, runtime, count=1)
+            if rewritten != runtime and rewritten == checkpoint:
+                matched = True
+                break
+        assert matched, (runtime, checkpoint)
+
+
+
+def _quantized_roundtrip(tmp_path, source, method, expected_modules):
+    from safetensors.torch import load_file
+
+    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
+    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
+    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
+    from gptqmodel.quantization.config import AWQConfig, GPTQConfig
+
+    attn = "self_attn"
+    mlp = "mlp"
+    path = tmp_path / f"source-{method}"
     source.save_pretrained(path)
     write_tokenizer(path)
-    loaded = GPTQModel.load(
+    original = {key: value.clone() for key, value in source.state_dict().items()}
+    generator = torch.Generator().manual_seed(27)
+    rows = torch.randint(4, source.config.vocab, (4, 1, 16), generator=generator)
+    samples = [
+        {"input_ids": row, "attention_mask": torch.ones_like(row)}
+        for row in rows
+    ]
+    ids = samples[0]["input_ids"]
+    with torch.inference_mode():
+        dense_logits = source(ids, use_cache=False).logits
+        dense_tokens = source.generate(
+            ids, max_new_tokens=4, do_sample=False, eos_token_id=None
+        )
+    assert torch.isfinite(dense_logits).all()
+    assert dense_tokens.shape == (1, ids.shape[1] + 4)
+
+    if method == "gptq":
+        quant_config = GPTQConfig(
+            bits=4,
+            group_size=16,
+            device="cpu",
+            offload_to_disk_path=str(tmp_path / f"offload-{method}"),
+        )
+        packed_type = TorchLinear
+    else:
+        quant_config = AWQConfig(
+            bits=4,
+            group_size=16,
+            device="cpu",
+            fallback=None,
+            offload_to_disk_path=str(tmp_path / f"offload-{method}"),
+        )
+        packed_type = AwqTorchLinear
+
+    wrapper = GPTQModel.load(
         str(path),
+        quantize_config=quant_config,
         backend=BACKEND.TORCH,
-        dtype=torch.float32,
-        placement=Placement({"": "cpu", leaf: "disk>cpu"}),
-        offload_dir=tmp_path / "offload",
-    ).model
-    ids = torch.tensor([[1, 5, 7], [11, 6, 4]])
-    assert loaded.get_submodule(leaf).weight.is_meta
+        dtype=torch.float16,
+    )
+    if method == "awq":
+        for layer in wrapper.model.model.layers:
+            assert wrapper.awq_fold_declarations(layer) == []
+    wrapper.quantize(
+        CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
+        backend=BACKEND.TORCH,
+    )
+    packed = {
+        name: module
+        for name, module in wrapper.model.named_modules()
+        if isinstance(module, BaseQuantLinear)
+    }
+    assert set(packed) == expected_modules
+    assert all(type(module) is packed_type for module in packed.values())
+
+    protected = [
+        "model.layers.0.input_layernorm.weight",
+        "model.layers.0.input_layernorm.gate_up_projection.weight",
+        "model.layers.0.input_layernorm.gate_down_projection.weight",
+        f"model.layers.0.{attn}.conv1d.weight",
+        f"model.layers.0.{attn}.in_proj_ba.weight",
+        "model.layers.0.self_attn.A_log",
+        "model.layers.0.self_attn.dt_bias",
+        "model.layers.0.self_attn.norm.weight",
+        f"model.layers.1.{attn}.gate.weight",
+        f"model.layers.1.{attn}.indexer.q.weight",
+        f"model.layers.{1}.{attn}.indexer.k.weight",
+        f"model.layers.{1}.{attn}.indexer.k_norm.weight",
+        f"model.layers.1.{attn}.indexer.weights_proj.weight",
+        f"model.layers.1.{mlp}.router.weight",
+        f"model.layers.1.{mlp}.router.e_score_correction_bias",
+        f"model.layers.1.{mlp}.shared_expert_sigmoid.weight",
+    ]
+    for key in protected:
+        value = wrapper.model.state_dict()[key]
+        torch.testing.assert_close(
+            value, original[key].to(value.dtype), rtol=0, atol=0
+        )
     with torch.inference_mode():
-        expected = source(ids, use_cache=False).logits
-        prefill = loaded(ids[:, :2], use_cache=True)
-        decoded = loaded(ids[:, 2:], cache=prefill.cache, use_cache=True)
-    torch.testing.assert_close(
-        prefill.logits, expected[:, :2], atol=1e-4, rtol=1e-4
+        logits = wrapper.model(ids, use_cache=False).logits
+        tokens = wrapper.model.generate(
+            ids, max_new_tokens=4, do_sample=False, eos_token_id=None
+        )
+    assert torch.isfinite(logits).all()
+    assert logits.shape == dense_logits.shape
+    assert tokens.shape == dense_tokens.shape
+    assert tokens.min() >= 0 and tokens.max() < source.config.vocab
+
+    target = tmp_path / f"saved-{method}"
+    wrapper.save(str(target))
+    assert (target / "config.json").is_file()
+    payloads = list(target.glob("*.safetensors"))
+    assert payloads
+    assert not list(target.rglob("*.bin"))
+    assert not list(target.rglob("*.pt"))
+    assert not list(target.rglob("*.pth"))
+    saved_keys = set(load_file(str(payloads[0])))
+    assert {f"{name}.qweight" for name in expected_modules} <= saved_keys
+    for owner in (
+        f"model.layers.1.{attn}.gate",
+        f"model.layers.{1}.{attn}.indexer.q",
+        f"model.layers.1.{mlp}.router",
+        "model.layers.0.input_layernorm.gate_up_projection",
+    ):
+        assert f"{owner}.weight" in saved_keys
+        assert f"{owner}.qweight" not in saved_keys
+    reload_target = tmp_path / f"reload-{method}"
+    disable_checkpoint_offload(target, reload_target)
+    reloaded = GPTQModel.load(
+        str(reload_target),
+        backend=BACKEND.TORCH,
+        dtype=torch.float16,
+        device="cpu",
+        offload_dir=tmp_path / f"load-{method}",
     )
-    torch.testing.assert_close(
-        decoded.logits, expected[:, 2:], atol=1e-4, rtol=1e-4
-    )
-
-
-def _inventory_config():
-    # Only the geometry and forward options needed by the two inventory tests.
-    return GigaChat4Config(
-        hidden_size=2560, intermediate_size=8192, moe_intermediate_size=768,
-        num_hidden_layers=32, num_nextn_predict_layers=1, first_k_dense_replace=1,
-        n_routed_experts=192, num_attention_heads=32, num_key_value_heads=32,
-        full_attention_layers=list(range(3, 32, 4)),
-        linear_num_key_heads=16, linear_num_value_heads=32,
-        index_n_heads=64, index_head_dim=128, index_topk=2048,
-        swiglu_limit=10.0, final_logit_softcapping=30.0,
-        initializer_range=0.006,
-        rope_parameters={
-            "rope_type": "yarn", "factor": 32.0, "original_max_position_embeddings": 32768,
-            "beta_fast": 32, "beta_slow": 1, "mscale": 1.0, "mscale_all_dim": 1.0,
-        },
-    )
-
-
-def _inventory_digest(module):
-    # Reference digests come from ai-sage/GigaChat4-37B-A4B at 1b4ca599016ae8171b67e288811146219c93eea7.
-    # Split layer 32 from the backbone, omit FP8 inverse scales and map released names to canonical paths.
-    shapes = {key: list(value.shape) for key, value in module.state_dict().items()}
-    return len(shapes), hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest()
-
-
-def test_mtp_layer_key_mapping_and_forward():
-    config = _inventory_config()
-    layer = GigaChat4MTPLayer(config)
-    assert _inventory_digest(layer) == (43, "1fedab724b0587cd7c4a467d1d8b91a6af8d236df98c38f7868e5eeae86a3499")
-
-    ids = torch.tensor([[7]])
-    previous = torch.randn(1, 1, config.hidden_size)
+    reloaded_packed = {
+        name: module
+        for name, module in reloaded.model.named_modules()
+        if isinstance(module, BaseQuantLinear)
+    }
+    assert set(reloaded_packed) == expected_modules
+    assert all(type(module) is packed_type for module in reloaded_packed.values())
     with torch.inference_mode():
-        hidden = layer(ids, previous)
-        logits = layer.project_logits(hidden)
-    assert hidden.shape == (1, 1, config.hidden_size)
-    assert logits.shape == (1, 1, config.vocab)
-    assert logits.abs().max() <= config.final_logit_softcapping + 1e-3
+        reloaded_logits = reloaded.model(ids, use_cache=False).logits
+        reloaded_tokens = reloaded.model.generate(
+            ids, max_new_tokens=4, do_sample=False, eos_token_id=None
+        )
+        torch.testing.assert_close(reloaded_logits, logits, rtol=0, atol=0)
+        assert torch.equal(reloaded_tokens, tokens)
 
 
-def test_released_meta_model_matches_pinned_inventory_and_ignores_mtp():
-    config = _inventory_config()
-    assert config.layer_types[3] == "full_attention"
-    assert config.layer_types.count("full_attention") == 8
-    assert config.num_nextn_predict_layers == 1
-    with torch.device("meta"):
-        model = GigaChat4ForCausalLM(config)
-    assert _inventory_digest(model) == (18699, "7bab656714194a4bb16fd5a75993a3a0989adf9794f39f3160284a1cf23e2c9a")
+@pytest.mark.parametrize("method", ["gptq", "awq"])
+def test_public_gptq_and_plain_awq_roundtrip(tmp_path, method):
+    source = tiny_model(
+        attn_implementation="eager",
+        use_shared_expert_sigmoid=True,
+    )
+    expected_modules = expected_quantized_modules(source.config)
+    assert len(expected_modules) == 19
+    _quantized_roundtrip(tmp_path, source, method, expected_modules)
 
 
-def _write_tiny_fp8_checkpoint(tmp_path):
+@pytest.mark.parametrize("method", ["gptq", "awq"])
+def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
+    source = tiny_model(
+        attn_implementation="eager",
+        q_lora_rank=None,
+        use_shared_expert_sigmoid=True,
+    )
+    assert hasattr(source.model.layers[1].self_attn, "q")
+    assert not hasattr(source.model.layers[1].self_attn, "q_a_proj")
+    expected_modules = expected_quantized_modules(source.config)
+    assert len(expected_modules) == 18
+    _quantized_roundtrip(tmp_path, source, method, expected_modules)
+
+
+def _released_key(key):
+    attn = "self_attn"
+    if key == "model.token_embedding.weight":
+        return "model.embed_tokens.weight"
+    if ".mlp.experts." in key or ".mlp.shared_experts." in key:
+        for leaf in ("gate", "up", "down"):
+            key = key.replace(f".{leaf}.", f".{leaf}_proj.")
+    elif key.startswith("model.layers.0.mlp."):
+        for leaf in ("gate", "up", "down"):
+            key = key.replace(f".mlp.{leaf}.", f".mlp.{leaf}_proj.")
+    if ".mlp.router." in key:
+        key = key.replace(".mlp.router.", ".mlp.gate.")
+    if f".{attn}.out." in key:
+        key = key.replace(f".{attn}.out.", f".{attn}.out_proj.")
+    if f".{attn}.gate." in key:
+        key = key.replace(f".{attn}.gate.", f".{attn}.gate_proj.")
+    if f".{attn}.indexer.q." in key:
+        key = key.replace(f".{attn}.indexer.q.", f".{attn}.indexer.wq_b.")
+    if f".{attn}.indexer.k." in key:
+        key = key.replace(f".{attn}.indexer.k.", f".{attn}.indexer.wk.")
+    return key
+
+
+def _write_tiny_fp8_checkpoint(tmp_path, released_names):
     if not hasattr(torch, "float8_e4m3fn"):
         pytest.skip("float8_e4m3fn is unavailable")
-    options = {
-        "first_k_dense_replace": 1,
-        "index_topk": 16,
-        "index_n_heads": 4,
-        "index_head_dim": 8,
-    }
-    source = tiny_model(**options).to(torch.float16)
-    fp8_paths = set()
-    for layer_idx, layer in enumerate(source.model.layers):
-        if layer.layer_type == "linear_attention":
-            fp8_paths.add(
-                f"model.layers.{layer_idx}.self_attn.in_proj_qkvz.weight"
-            )
-            fp8_paths.add(f"model.layers.{layer_idx}.self_attn.out.weight")
-        else:
-            for leaf in (
-                "q_a_proj",
-                "q_b_proj",
-                "kv_a_proj_with_mqa",
-                "kv_b_proj",
-                "out",
-            ):
-                fp8_paths.add(
-                    f"model.layers.{layer_idx}.self_attn.{leaf}.weight"
-                )
-            fp8_paths.add(
-                f"model.layers.{layer_idx}.self_attn.indexer.q.weight"
-            )
-        if layer_idx >= 1:
-            for expert_idx in range(4):
-                for leaf in ("gate", "up", "down"):
-                    fp8_paths.add(
-                        f"model.layers.{layer_idx}.mlp.experts.{expert_idx}.{leaf}.weight"
-                    )
+    from safetensors.torch import save_file
 
+    attn = "self_attn"
+    options = tiny_values(attn_implementation="eager", num_nextn_predict_layers=1)
+    source = tiny_model(attn_implementation="eager")
+    quantized = expected_quantized_modules(source.config)
+    quantized.add(f"model.layers.1.{attn}.indexer.q")
     block = (8, 8)
     fp8_dtype = torch.float8_e4m3fn
     fp8_max = torch.finfo(fp8_dtype).max
     tensors = {}
     reference_state = {}
-
-    def released_key(key):
-        key = key.replace(
-            "model.token_embedding.", "model.embed_tokens.", 1
-        )
-        key = key.replace(".gate.", ".gate_proj.")
-        key = key.replace(".up.", ".up_proj.")
-        key = key.replace(".down.", ".down_proj.")
-        key = key.replace(".mlp.router.", ".mlp.gate.")
-        key = key.replace(".indexer.q.", ".indexer.wq_b.").replace(".indexer.k.", ".indexer.wk.")
-        parts = key.split(".")
-        if len(parts) > 3 and parts[:2] == ["model", "layers"]:
-            layer = source.model.layers[int(parts[2])]
-            if layer.layer_type == "linear_attention":
-                key = key.replace(
-                    ".self_attn.out.", ".self_attn.out_proj."
-                )
-            else:
-                key = key.replace(".self_attn.out.", ".self_attn.o_proj.")
-        return key
-
     for key, value in source.state_dict().items():
-        checkpoint_key = released_key(key)
-        if key in fp8_paths:
+        checkpoint_key = _released_key(key) if released_names else key
+        module_name = key[:-7] if key.endswith(".weight") else None
+        if (
+            value.ndim == 2
+            and module_name is not None
+            and module_name in quantized
+        ):
             rows, cols = value.shape
             br, bc = block
             pad_rows, pad_cols = -rows % br, -cols % bc
             padded = F.pad(value.float(), (0, pad_cols, 0, pad_rows))
             blocks = padded.reshape(
-                (rows + pad_rows) // br,
-                br,
-                (cols + pad_cols) // bc,
-                bc,
+                (rows + pad_rows) // br, br, (cols + pad_cols) // bc, bc
             )
-            scale = (blocks.abs().amax(dim=(1, 3)) / fp8_max).clamp(
-                min=torch.finfo(torch.float32).tiny
-            )
+            scale = (
+                blocks.abs().amax(dim=(1, 3)) / fp8_max
+            ).clamp(min=torch.finfo(torch.float32).tiny)
             expanded = scale.repeat_interleave(br, dim=0).repeat_interleave(
                 bc, dim=1
             )[:rows, :cols]
@@ -1487,50 +1301,54 @@ def _write_tiny_fp8_checkpoint(tmp_path):
         else:
             tensors[checkpoint_key] = value
             reference_state[key] = value
+    if released_names:
+        extra = f"model.layers.2.{attn}.o_proj.weight"
+        tensors[extra] = torch.ones(block).to(fp8_dtype)
+        tensors[extra + "_scale_inv"] = torch.ones(1, 1)
+        tensors["model.layers.2.shared_head.head.weight"] = torch.ones(8, 8)
 
     checkpoint = tmp_path / "fp8"
     checkpoint.mkdir()
     save_file(tensors, str(checkpoint / "model.safetensors"))
-    values = tiny_values(**options)
-    values["quantization_config"] = {
+    config = tiny_values(attn_implementation="eager", num_nextn_predict_layers=1)
+    attn_path = f"model.layers.1.{attn}"
+    config["quantization_config"] = {
         "activation_scheme": "dynamic",
         "fmt": "e4m3",
         "quant_method": "fp8",
+        "offload_to_disk": False,
         "weight_block_size": list(block),
+        "weight_scale_semantics": "multiplier",
         "ignored_layers": [
             "lm_head",
-            "embed_tokens",
-            "shared_head.head",
-            "mlp.gate.weight",
-            "eh_proj",
-            "self_attn.A_log",
-            "self_attn.conv1d",
-            "self_attn.dt_bias",
-            "self_attn.in_proj_ba",
-            "self_attn.norm.weight",
-            "self_attn.gate_proj",
+            "model.embed_tokens",
+            f"{attn_path}.gate_proj",
+            f"{attn_path}.indexer.wk",
+            f"{attn_path}.indexer.weights_proj",
+            f"{attn_path}.indexer.k_norm",
+            f"{attn_path}.in_proj_ba",
+            f"{attn_path}.conv1d",
+            "model.layers.1.mlp.router",
             "gate_up_projection",
             "gate_down_projection",
-            "shared_expert_sigmoid",
-            "indexer.wk",
-            "indexer.weights_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
-            "mlp.shared_experts",
         ],
     }
-    (checkpoint / "config.json").write_text(json.dumps(values))
+    (checkpoint / "config.json").write_text(json.dumps(config))
     write_tokenizer(checkpoint)
-    return checkpoint, options, fp8_paths, reference_state
+    return checkpoint, GigaChat4Config(**options), quantized, reference_state
 
 
-def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
+@pytest.mark.parametrize(
+    "released_names", [False, True], ids=["canonical", "released"]
+)
+def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(
+    tmp_path, released_names
+):
     from gptqmodel import BACKEND, GPTQModel
     from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
 
-    checkpoint, options, fp8_paths, reference_state = _write_tiny_fp8_checkpoint(
-        tmp_path
+    checkpoint, config, quantized, reference_state = _write_tiny_fp8_checkpoint(
+        tmp_path, released_names
     )
     loaded = GPTQModel.load(
         str(checkpoint),
@@ -1540,15 +1358,17 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
         offload_dir=tmp_path / "load-fp8",
     )
     fp8_modules = {
-        f"{name}.weight"
+        name
         for name, module in loaded.model.named_modules()
         if isinstance(module, TorchFP8Linear)
     }
-    assert fp8_modules == fp8_paths
-    for layer_idx in (1, 3):
-        name = f"model.layers.{layer_idx}.self_attn.indexer.k.weight"
-        torch.testing.assert_close(loaded.model.get_parameter(name), reference_state[name].float(), rtol=0, atol=0)
-    reference = tiny_model(**options)
+    assert fp8_modules == quantized
+    assert "model.layers.1.self_attn.indexer.q" in fp8_modules
+    assert "model.layers.1.self_attn.indexer.k" not in fp8_modules
+    assert "model.layers.1.self_attn.gate" not in fp8_modules
+    assert not any(name.startswith("model.layers.2") for name in fp8_modules)
+
+    reference = GigaChat4ForCausalLM(config).eval()
     reference.load_state_dict(reference_state, strict=True)
     ids = torch.tensor(
         [[1, 7, 9, 5, 12, 17, 21, 32, 15, 24, 36, 42, 51, 61, 11, 8]]
@@ -1559,268 +1379,442 @@ def test_tiny_fp8_checkpoint_loads_and_matches_dequantized_oracle(tmp_path):
     torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
 
 
-@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
-def test_requantize_released_fp8_checkpoint(tmp_path, dtype):
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-    from gptqmodel.quantization.config import GPTQConfig
-    from gptqmodel.weight_loader import safe_open
+def test_fp8_block128_partial_edge_and_ignored_layer(tmp_path):
+    if not hasattr(torch, "float8_e4m3fn"):
+        pytest.skip("float8_e4m3fn is unavailable")
+    from safetensors.torch import load_file, save_file
 
-    source, options, _, reference_state = _write_tiny_fp8_checkpoint(tmp_path)
-    config = GPTQConfig(
-        bits=4,
-        group_size=16,
-        device="cpu",
-        offload_to_disk_path=str(tmp_path / "offload"),
+    from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.nn_modules.qlinear.fp8 import TorchFP8Linear
+    from gptqmodel.utils.model_dequant import dequantize_model
+
+    attn = "self_attn"
+    attn_path = f"model.layers.0.{attn}"
+    values = tiny_values(
+        hidden_size=130,
+        intermediate_size=8,
+        moe_intermediate_size=8,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        q_lora_rank=130,
+        kv_lora_rank=16,
+        qk_nope_head_dim=8,
+        qk_rope_head_dim=8,
+        v_head_dim=8,
+        full_attention_layers=[0],
+        dense_attention_layers=[],
+        index_n_heads=2,
+        index_head_dim=16,
+        index_topk=4,
+        first_k_dense_replace=1,
     )
-    wrapper = GPTQModel.load(
-        str(source),
-        quantize_config=config,
-        dtype=dtype,
-        backend=BACKEND.TORCH,
-    )
-    assert wrapper.checkpoint_source is not None
-    generator = torch.Generator().manual_seed(27)
-    rows = torch.randint(4, 64, (4, 1, 16), generator=generator)
-    samples = [
-        {"input_ids": row, "attention_mask": torch.ones_like(row)} for row in rows
-    ]
-    wrapper.quantize(
-        CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
-        backend=BACKEND.TORCH,
-    )
-    reference_source = tiny_model(**options)
-    plan = GigaChat4QModel(
-        model=reference_source,
-        quantized=False,
-        quantize_config=config,
-    ).module_plan()
-    expected = set()
-    for index, layer in enumerate(reference_source.model.layers):
-        for name, module in layer.named_modules():
-            if isinstance(module, torch.nn.Linear):
-                spec = plan.find(name)
-                if spec is not None and spec.quantize:
-                    expected.add(f"model.layers.{index}.{name}")
-    packed = {
-        name
-        for name, module in wrapper.model.named_modules()
-        if isinstance(module, BaseQuantLinear)
+    config = GigaChat4Config(**values)
+    config._attn_implementation = "eager"
+    torch.manual_seed(731)
+    source = GigaChat4ForCausalLM(config).eval()
+    quantized = {
+        f"{attn_path}.q_a_proj",
+        f"{attn_path}.q_b_proj",
+        f"{attn_path}.kv_a_proj_with_mqa",
+        f"{attn_path}.kv_b_proj",
+        f"{attn_path}.out",
+        f"{attn_path}.indexer.q",
+        "model.layers.0.mlp.gate",
+        "model.layers.0.mlp.up",
+        "model.layers.0.mlp.down",
     }
-    assert packed == expected
+    ignored = {f"{attn_path}.q_b_proj"}
+    effective = quantized - ignored
+    block = (128, 128)
+    fp8_dtype = torch.float8_e4m3fn
+    fp8_max = torch.finfo(fp8_dtype).max
+    tensors = {}
+    reference_state = {}
+    for key, value in source.state_dict().items():
+        module_name = key[:-7] if key.endswith(".weight") else None
+        if value.ndim == 2 and module_name in effective:
+            rows, cols = value.shape
+            br, bc = block
+            pad_rows, pad_cols = -rows % br, -cols % bc
+            padded = F.pad(value.float(), (0, pad_cols, 0, pad_rows))
+            blocks = padded.reshape(
+                (rows + pad_rows) // br, br, (cols + pad_cols) // bc, bc
+            )
+            scale = (
+                blocks.abs().amax(dim=(1, 3)) / fp8_max
+            ).clamp(min=torch.finfo(torch.float32).tiny)
+            expanded = scale.repeat_interleave(br, dim=0).repeat_interleave(
+                bc, dim=1
+            )[:rows, :cols]
+            codes = (value.float() / expanded).clamp(-fp8_max, fp8_max).to(
+                fp8_dtype
+            )
+            tensors[key] = codes
+            tensors[key + "_scale_inv"] = scale.float()
+            reference_state[key] = codes.float() * expanded
+        else:
+            tensors[key] = value
+            reference_state[key] = value
+    assert tensors[f"{attn_path}.q_a_proj.weight_scale_inv"].shape == (2, 2)
+    assert f"{attn_path}.q_b_proj.weight_scale_inv" not in tensors
 
-    output = tmp_path / "gptq"
-    wrapper.save(str(output))
-    saved_keys = set()
-    for shard in output.glob("*.safetensors"):
-        with safe_open(shard, framework="pt") as handle:
-            saved_keys.update(handle.keys())
-    for layer_idx in (1, 3):
-        prefix = f"model.layers.{layer_idx}.self_attn.indexer"
-        assert {f"{prefix}.q.weight", f"{prefix}.k.weight"} <= saved_keys
-        assert not {f"{prefix}.wq_b.weight", f"{prefix}.wk.weight"} & saved_keys
+    checkpoint = tmp_path / "fp8-128"
+    checkpoint.mkdir()
+    save_file(tensors, str(checkpoint / "model.safetensors"))
+    checkpoint_config = dict(values)
+    checkpoint_config["quantization_config"] = {
+        "activation_scheme": "dynamic",
+        "fmt": "e4m3",
+        "quant_method": "fp8",
+        "offload_to_disk": False,
+        "weight_block_size": list(block),
+        "weight_scale_semantics": "multiplier",
+        "ignored_layers": sorted(ignored),
+    }
+    (checkpoint / "config.json").write_text(json.dumps(checkpoint_config))
+    write_tokenizer(checkpoint)
+
     loaded = GPTQModel.load(
-        str(output),
+        str(checkpoint),
         backend=BACKEND.TORCH,
         device="cpu",
-        dtype=dtype,
-        offload_dir=tmp_path / "load-gptq",
+        dtype=torch.float32,
+        offload_dir=tmp_path / "load-fp8-128",
     )
-    metadata = json.loads((output / "config.json").read_text())
-    assert "rope_scaling" not in metadata
-    assert loaded.model.config.rope_parameters == wrapper.model.config.rope_parameters
-    for layer_idx in (1, 3):
-        name = f"model.layers.{layer_idx}.self_attn.indexer.k.weight"
-        torch.testing.assert_close(loaded.model.get_parameter(name), reference_state[name].to(dtype), rtol=0, atol=0)
-    with torch.inference_mode():
-        expected_logits = wrapper.model(rows[0], use_cache=False).logits
-        actual_logits = loaded.model(rows[0], use_cache=False).logits
-    assert torch.isfinite(actual_logits).all()
-    torch.testing.assert_close(actual_logits, expected_logits, atol=0, rtol=0)
+    fp8_modules = {
+        name
+        for name, module in loaded.model.named_modules()
+        if isinstance(module, TorchFP8Linear)
+    }
+    assert fp8_modules == effective
+    assert f"{attn_path}.indexer.q" in fp8_modules
+    assert f"{attn_path}.q_b_proj" not in fp8_modules
+
+    reference = GigaChat4ForCausalLM(config).eval()
+    reference.load_state_dict(reference_state, strict=True)
+    ids = torch.tensor(
+        [[1, 7, 9, 5, 12, 17, 21, 32, 15, 24, 36, 42, 51, 61, 11, 8]]
+    )
+    with torch.no_grad():
+        actual = loaded.model(ids, use_cache=False).logits.float()
+        expected = reference(ids, use_cache=False).logits.float()
+    torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
+
+    dense = tmp_path / "dense-128"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    dequantized = {}
+    for payload in dense.glob("*.safetensors"):
+        dequantized.update(load_file(str(payload)))
+    q_a_key = f"{attn_path}.q_a_proj.weight"
+    assert q_a_key in dequantized
+    assert q_a_key + "_scale_inv" not in dequantized
+    codes = tensors[q_a_key].float()
+    scale = tensors[q_a_key + "_scale_inv"].float()
+    expanded = scale.repeat_interleave(128, 0).repeat_interleave(128, 1)[
+        :130, :130
+    ]
+    torch.testing.assert_close(
+        dequantized[q_a_key], codes * expanded, atol=0, rtol=0
+    )
+    q_b_key = f"{attn_path}.q_b_proj.weight"
+    assert q_b_key in dequantized
+    assert q_b_key + "_scale_inv" not in dequantized
+    torch.testing.assert_close(
+        dequantized[q_b_key], source.state_dict()[q_b_key], atol=0, rtol=0
+    )
 
 
-@pytest.mark.parametrize("method", ["gptq", "awq"])
-def test_public_gptq_and_plain_awq_roundtrip_preserves_mtp(tmp_path, method):
+def test_dequantize_model_honors_component_ignored_layers(tmp_path):
     from safetensors.torch import load_file
 
-    from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
-    from gptqmodel.nn_modules.qlinear import BaseQuantLinear
-    from gptqmodel.nn_modules.qlinear.torch import TorchLinear
-    from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
-    from gptqmodel.quantization.config import AWQConfig, GPTQConfig
+    from gptqmodel.utils.model_dequant import dequantize_model
 
-    source = tiny_model(
-        first_k_dense_replace=1,
-        num_nextn_predict_layers=1,
+    checkpoint, _, _, reference_state = _write_tiny_fp8_checkpoint(
+        tmp_path, released_names=True
     )
-    path = tmp_path / "source"
-    source.save_pretrained(path)
-    write_tokenizer(path)
-    payload = path / "model.safetensors"
-    tensors = load_file(str(payload))
-    hidden = source.config.hidden_size
-    vocab = source.config.vocab
-    mtp = {
-        "model.layers.4.enorm.weight": torch.linspace(
-            -1.0, 1.0, hidden, dtype=torch.float16
-        ),
-        "model.layers.4.eh_proj.weight": torch.randn(
-            hidden, hidden * 2, dtype=torch.float16
-        ),
-        "model.layers.4.shared_head.head.weight": torch.randn(
-            vocab, hidden, dtype=torch.float16
-        ),
-    }
-    save_file({**tensors, **mtp}, str(payload), metadata={"format": "pt"})
-    original = {key: value.clone() for key, value in source.state_dict().items()}
-    generator = torch.Generator().manual_seed(27)
-    calibration_rows = torch.randint(
-        4, source.config.vocab, (4, 1, 16), generator=generator
+    dense = tmp_path / "dense"
+    dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
+    tensors = {}
+    for payload in dense.glob("*.safetensors"):
+        tensors.update(load_file(str(payload)))
+    attn = "self_attn"
+    attn_root = f"model.layers.1.{attn}"
+    assert f"{attn_root}.gate_proj.weight" in tensors
+    assert f"{attn_root}.gate_proj.weight_scale_inv" not in tensors
+    assert "model.embed_tokens.weight" in tensors
+    assert "model.embed_tokens.weight_scale_inv" not in tensors
+    indexer_key = f"{attn_root}.indexer.wq_b.weight"
+    assert indexer_key in tensors
+    assert f"{indexer_key}_scale_inv" not in tensors
+    source = load_file(str(checkpoint / "model.safetensors"))
+    codes = source[indexer_key].float()
+    scale = source[indexer_key + "_scale_inv"].float()
+    rows, cols = codes.shape
+    expanded = scale.repeat_interleave(8, 0).repeat_interleave(8, 1)
+    torch.testing.assert_close(
+        tensors[indexer_key],
+        codes * expanded[:rows, :cols],
+        atol=0,
+        rtol=0,
     )
-    samples = [
-        {"input_ids": row, "attention_mask": torch.ones_like(row)}
-        for row in calibration_rows
-    ]
-    if method == "gptq":
-        qcfg = GPTQConfig(
-            bits=4,
-            group_size=16,
-            device="cpu",
-            offload_to_disk_path=str(tmp_path / "offload-gptq"),
+    torch.testing.assert_close(
+        tensors[f"{attn_root}.gate_proj.weight"],
+        reference_state[f"{attn_root}.gate.weight"].float(),
+        atol=0,
+        rtol=0,
+    )
+
+
+def test_loss_ignores_minus_100_and_tensor_logits_to_keep():
+    with deterministic_cpu(), torch.inference_mode():
+        model = tiny_model(attn_implementation="eager")
+        ids = torch.tensor([[1, 5, 7, 9, 11, 12], [2, 6, 8, 10, 13, 14]])
+        labels = ids.clone()
+        labels[0, 2] = -100
+        labels[1, 0] = -100
+        output = model(ids, labels=labels, use_cache=False)
+        expected = F.cross_entropy(
+            output.logits[:, :-1].reshape(-1, output.logits.shape[-1]),
+            labels[:, 1:].reshape(-1),
+            ignore_index=-100,
         )
+        torch.testing.assert_close(output.loss, expected, atol=1e-6, rtol=1e-6)
+
+        keep = torch.tensor([1, 4])
+        sliced = model(ids, logits_to_keep=keep, use_cache=False).logits
+        full = model(ids, use_cache=False).logits
+        torch.testing.assert_close(sliced, full[:, keep], atol=0, rtol=0)
+
+
+def test_input_validation_requires_exactly_one_input_kind():
+    model = tiny_model(attn_implementation="eager")
+    ids = torch.tensor([[1, 5, 7]])
+    embeds = model.get_input_embeddings()(ids)
+    with pytest.raises(ValueError, match="exactly one"):
+        model()
+    with pytest.raises(ValueError, match="exactly one"):
+        model(ids, inputs_embeds=embeds)
+
+
+def test_router_and_sparse_selection_prefer_lower_indices_on_ties():
+    from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import (
+        GigaChat4TopkRouter,
+        _sparse_select,
+    )
+
+    config = GigaChat4Config(
+        **tiny_values(
+            n_group=2,
+            topk_group=1,
+            n_routed_experts=4,
+            num_experts_per_tok=2,
+            routed_scaling_factor=2.5,
+            norm_topk_prob=True,
+        )
+    )
+    router = GigaChat4TopkRouter(config)
+    router.weight.data.zero_()
+    router.e_score_correction_bias.zero_()
+    indices, weights = router(torch.zeros(1, 1, config.hidden_size))
+    assert indices.tolist() == [[0, 1]]
+    torch.testing.assert_close(
+        weights, torch.tensor([[1.25, 1.25]]), atol=0, rtol=0
+    )
+
+    scores = torch.zeros(2, 2, 5)
+    allowed = torch.ones(1, 1, 2, 5, dtype=torch.bool)
+    selected = _sparse_select(scores, allowed, 3)
+    assert selected[0, 0, 0].tolist() == [True, True, True, False, False]
+    assert selected[0, 0, 1].tolist() == [True, True, True, False, False]
+
+
+@pytest.mark.parametrize(
+    "gating",
+    [
+        "gated_rmsnorm_sigmoid",
+        "gated_rmsnorm_sigmoid_zero_centered",
+        "gated_rmsnorm",
+        "sigmoid_gate",
+    ],
+)
+def test_linear_output_gating_variants(gating):
+    from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import (
+        GigaChat4GatedDeltaNet,
+    )
+
+    config = GigaChat4Config(**tiny_values(linear_gating_type=gating))
+    layer = GigaChat4GatedDeltaNet(config, 0)
+    torch.manual_seed(33)
+    core = torch.randn(2, 3, 4, 4)
+    gate = torch.randn(2, 3, 4, 4)
+    if layer.norm is not None:
+        layer.norm.weight.data.copy_(torch.randn(4))
+    actual = layer._apply_output_gate(core, gate).reshape(2, 3, -1)
+    flat = core.reshape(-1, 4)
+    gated = gate.reshape(-1, 4)
+    rms = flat * torch.rsqrt(flat.pow(2).mean(-1, keepdim=True) + 1e-6)
+    if gating == "gated_rmsnorm_sigmoid":
+        expected = rms * layer.norm.weight * torch.sigmoid(gated) * 2.0
+    elif gating == "gated_rmsnorm_sigmoid_zero_centered":
+        expected = rms * (1.0 + layer.norm.weight) * torch.sigmoid(gated) * 2.0
+    elif gating == "gated_rmsnorm":
+        expected = rms * layer.norm.weight * F.silu(gated)
     else:
-        qcfg = AWQConfig(
-            bits=4,
-            group_size=16,
-            device="cpu",
-            fallback=None,
-            offload_to_disk_path=str(tmp_path / "offload-awq"),
-        )
+        expected = flat * torch.sigmoid(2.0 * gated)
+    torch.testing.assert_close(
+        actual, expected.reshape(2, 3, -1), atol=1e-6, rtol=1e-6
+    )
 
-    wrapper = GPTQModel.load(
-        str(path),
-        quantize_config=qcfg,
-        backend=BACKEND.TORCH,
-        dtype=torch.float16,
-    )
-    for layer in wrapper.model.model.layers:
-        assert wrapper.awq_fold_declarations(layer) == []
-    wrapper.quantize(
-        CalibrationConfig(dataset=samples, batch_size=1, min_length=1),
-        backend=BACKEND.TORCH,
-    )
-    expected = expected_tiny_quantized_paths()
-    assert len(expected) == 62
-    packed = {
-        name: module
-        for name, module in wrapper.model.named_modules()
-        if isinstance(module, BaseQuantLinear)
-    }
-    assert set(packed) == expected, (qcfg, sorted(set(packed) ^ expected))
-    expected_type = TorchLinear if method == "gptq" else AwqTorchLinear
-    assert all(type(module) is expected_type for module in packed.values())
-    for module in packed.values():
-        assert module.qweight is not None and module.qweight.numel() > 0
-        assert module.scales is not None and module.scales.numel() > 0
-    source_linears = {
-        name
-        for name, module in source.named_modules()
-        if isinstance(module, torch.nn.Linear)
-    }
-    excluded = source_linears - expected
-    assert excluded
-    wrapper_modules = dict(wrapper.model.named_modules())
-    for name in excluded:
-        module = wrapper_modules[name]
-        assert isinstance(module, torch.nn.Linear), name
-        assert not isinstance(module, BaseQuantLinear), name
-        torch.testing.assert_close(
-            module.weight,
-            dict(source.named_modules())[name].weight.to(module.weight.dtype),
-            rtol=0,
-            atol=0,
-        )
-    for key, value in wrapper.model.state_dict().items():
-        if any(
-            marker in key
-            for marker in (
-                "gate_up_projection",
-                "gate_down_projection",
-                ".router.",
-                ".indexer.",
+
+def test_masked_singleton_linear_input_is_suppressed():
+    with deterministic_cpu(), torch.inference_mode():
+        model = tiny_model(attn_implementation="eager")
+        captured = []
+
+        def record(module, args, output):
+            del module, args
+            captured.append(output[0] if isinstance(output, tuple) else output)
+
+        hook = model.model.layers[0].self_attn.register_forward_hook(record)
+        try:
+            output = model(
+                torch.tensor([[7]]),
+                attention_mask=torch.zeros(1, 1, dtype=torch.long),
+                use_cache=False,
             )
-        ):
-            if key in original:
-                torch.testing.assert_close(
-                    value, original[key].to(value.dtype), rtol=0, atol=0
-                )
+        finally:
+            hook.remove()
+        assert torch.isfinite(output.logits).all()
+        assert torch.count_nonzero(captured[0]) == 0
 
-    ids = samples[0]["input_ids"]
-    attention_mask = samples[0]["attention_mask"]
-    with torch.no_grad():
-        logits = wrapper.model(ids, use_cache=False).logits
+
+@pytest.mark.parametrize(
+    "layernorm_type,pre,post",
+    [("pre", True, False), ("post", False, True), ("pre_post", True, True)],
+)
+def test_layernorm_modes_omit_unused_normalizations(layernorm_type, pre, post):
+    with deterministic_cpu(), torch.inference_mode():
+        config = GigaChat4Config(**tiny_values(layernorm_type=layernorm_type))
+        model = GigaChat4ForCausalLM(config).eval()
+        state = model.state_dict()
+        for index in range(config.num_hidden_layers):
+            prefix = f"model.layers.{index}"
+            for name in ("input_layernorm", "post_attention_layernorm"):
+                assert (f"{prefix}.{name}.weight" in state) is pre
+            for name in ("post_self_attn_layernorm", "post_feedforward_layernorm"):
+                assert (f"{prefix}.{name}.weight" in state) is post
+        ids = torch.tensor([[1, 5, 7]])
+        logits = model(ids, use_cache=False).logits
         assert torch.isfinite(logits).all()
-        generated = wrapper.generate(
-            ids,
-            attention_mask=attention_mask,
-            max_new_tokens=3,
-            do_sample=False,
-            eos_token_id=None,
-            use_cache=False,
+
+
+@pytest.mark.parametrize("q_lora_rank", [None, 16])
+def test_indexer_receives_direct_query_or_scaled_query_latent(q_lora_rank):
+    with deterministic_cpu(), torch.inference_mode():
+        config = GigaChat4Config(**tiny_values(q_lora_rank=q_lora_rank))
+        model = GigaChat4ForCausalLM(config).eval()
+        attention = model.model.layers[1].self_attn
+        captured = {}
+
+        def capture_branch(module, args, output):
+            del module, args
+            captured["branch"] = output
+
+        def capture_index_input(module, args, kwargs):
+            del module, kwargs
+            captured["index_input"] = args[0]
+
+        hooks = []
+        if q_lora_rank is None:
+            hooks.append(
+                model.model.layers[1].input_layernorm.register_forward_hook(
+                    capture_branch
+                )
+            )
+            assert hasattr(attention, "q")
+            assert not hasattr(attention, "q_a_proj")
+        else:
+            hooks.append(
+                attention.q_a_layernorm.register_forward_hook(capture_branch)
+            )
+            assert hasattr(attention, "q_a_proj")
+            assert not hasattr(attention, "q")
+        hooks.append(
+            attention.indexer.q.register_forward_pre_hook(
+                capture_index_input, with_kwargs=True
+            )
         )
-        cached_generated = wrapper.generate(
-            ids,
-            attention_mask=attention_mask,
-            max_new_tokens=3,
-            do_sample=False,
-            eos_token_id=None,
-            use_cache=True,
+        try:
+            model(torch.tensor([[1, 5, 7, 9]]), use_cache=False)
+        finally:
+            for hook in hooks:
+                hook.remove()
+        expected = captured["branch"]
+        if q_lora_rank is not None:
+            expected = expected * (config.hidden_size / q_lora_rank) ** 0.5
+        torch.testing.assert_close(
+            captured["index_input"], expected, atol=1e-6, rtol=1e-6
         )
-    assert torch.equal(generated, cached_generated)
-    target = tmp_path / f"saved-{method}"
-    wrapper.save(str(target))
-    assert list(target.glob("*.safetensors"))
-    assert not list(target.glob("*.bin"))
-    assert not list(target.glob("*.pt"))
-    saved = {}
-    for shard in target.glob("*.safetensors"):
-        saved.update(load_file(str(shard)))
-    for key, value in mtp.items():
-        assert torch.equal(saved[key], value), key
-    reloaded = GPTQModel.load(
-        str(target),
-        backend=BACKEND.TORCH,
-        dtype=torch.float16,
-        device="cpu",
-        offload_dir=tmp_path / f"load-{method}",
+
+
+def test_mla_scaling_and_attention_gate_toggles():
+    with deterministic_cpu(), torch.inference_mode():
+        config = GigaChat4Config(
+            **tiny_values(use_mla_scaling_factor=False, gated_attention=False)
+        )
+        model = GigaChat4ForCausalLM(config).eval()
+        attention = model.model.layers[1].self_attn
+        assert attention.alpha_q == 1.0
+        assert attention.alpha_kv == 1.0
+        assert not hasattr(attention, "gate")
+        logits = model(torch.tensor([[1, 5, 7]]), use_cache=False).logits
+        assert torch.isfinite(logits).all()
+
+
+def test_swiglu_limit_and_shared_expert_sigmoid_gate():
+    from gptqmodel.models.ports.gigachat4.modeling_gigachat4 import (
+        GigaChat4MLP,
+        GigaChat4MoE,
     )
-    reloaded_packed = {
-        name: module
-        for name, module in reloaded.model.named_modules()
-        if isinstance(module, BaseQuantLinear)
-    }
-    assert set(reloaded_packed) == expected
-    assert all(
-        type(module) is expected_type for module in reloaded_packed.values()
-    )
-    with torch.no_grad():
-        reloaded_logits = reloaded.model(ids, use_cache=False).logits
-        torch.testing.assert_close(reloaded_logits, logits, rtol=0, atol=0)
-        reloaded_generated = reloaded.generate(
-            ids,
-            attention_mask=attention_mask,
-            max_new_tokens=3,
-            do_sample=False,
-            eos_token_id=None,
-            use_cache=False,
+
+    with deterministic_cpu(), torch.inference_mode():
+        torch.manual_seed(403)
+        config = GigaChat4Config(
+            **tiny_values(swiglu_limit=0.8, use_shared_expert_sigmoid=True)
         )
-        reloaded_cached = reloaded.generate(
-            ids,
-            attention_mask=attention_mask,
-            max_new_tokens=3,
-            do_sample=False,
-            eos_token_id=None,
-            use_cache=True,
+        mlp = GigaChat4MLP(config, intermediate_size=8)
+        x = torch.randn(2, 3, config.hidden_size)
+        gate = mlp.gate(x).clamp(max=0.8)
+        up = mlp.up(x).clamp(-0.8, 0.8)
+        expected_mlp = mlp.down(F.silu(gate) * up)
+        torch.testing.assert_close(mlp(x), expected_mlp, atol=0, rtol=0)
+
+        moe = GigaChat4MoE(config)
+        moe.router.weight.data.normal_(0.0, config.initializer_range)
+        moe.router.e_score_correction_bias.zero_()
+        hidden = torch.randn(2, 3, config.hidden_size)
+        indices, weights = moe.router(hidden)
+        flat = hidden.reshape(-1, hidden.shape[-1])
+        combined = torch.zeros_like(flat, dtype=torch.float32)
+        weights = weights.to(torch.float32)
+        for expert_index, expert in enumerate(moe.experts):
+            token_indices, slot_indices = torch.where(indices == expert_index)
+            if token_indices.numel() == 0:
+                continue
+            output = expert(flat[token_indices])
+            combined.index_add_(
+                0,
+                token_indices,
+                output.to(torch.float32)
+                * weights[token_indices, slot_indices].unsqueeze(-1),
+            )
+        routed = combined.to(hidden.dtype).view_as(hidden)
+        shared = moe.shared_experts(hidden)
+        gate_values = moe.shared_expert_sigmoid(hidden).to(torch.float32)
+        expected_shared = (
+            shared.to(torch.float32) * torch.sigmoid(gate_values)
+        ).to(shared.dtype)
+        torch.testing.assert_close(
+            moe(hidden), routed + expected_shared, atol=0, rtol=0
         )
-    assert torch.equal(reloaded_generated, generated)
-    assert torch.equal(reloaded_cached, cached_generated)
