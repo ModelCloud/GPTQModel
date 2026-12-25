@@ -814,6 +814,10 @@ def test_model_masked_tokens_and_full_key_mask(work_root):
             labels[:, 1:3].reshape(-1),
         )
         torch.testing.assert_close(output.loss, expected_loss, atol=1e-7, rtol=1e-7)
+        additive = torch.zeros_like(causal, dtype=torch.float32).masked_fill(~causal, float("-inf"))
+        for mask in (causal, additive):
+            output = model(input_ids=ids, attention_mask=mask, labels=labels, use_cache=False)
+            torch.testing.assert_close(output.loss, expected_loss, atol=1e-7, rtol=1e-7)
 
         masked_labels = torch.tensor([[-100, 4, 6, 9]], dtype=torch.long)
         masked_attention = torch.tensor([[1, 1, 1, 0]], dtype=torch.long)

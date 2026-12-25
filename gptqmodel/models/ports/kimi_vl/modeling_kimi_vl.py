@@ -553,16 +553,15 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         shifted_logits = logits[:, :-1]
         shifted_labels = labels[:, 1:]
         ignore_index = self.config.ignore_index
-        if attention_mask is None:
-            return F.cross_entropy(
-                shifted_logits.reshape(-1, shifted_logits.size(-1)),
-                shifted_labels.reshape(-1),
-                ignore_index=ignore_index,
-            )
-        mask = attention_mask[:, 1:].bool() & shifted_labels.ne(ignore_index)
-        if not mask.any():
-            return logits.new_zeros(())
-        return F.cross_entropy(shifted_logits[mask], shifted_labels[mask])
+        # A 4-D mask controls attention edges. Only a 2-D padding mask
+        # supplies token validity in addition to the labels' ignore index.
+        valid = shifted_labels.ne(ignore_index)
+        if attention_mask is not None and attention_mask.ndim == 2:
+            padding = attention_mask[:, -labels.size(1):].to(device=labels.device, dtype=torch.bool)
+            valid = valid & padding[:, 1:]
+        if not valid.any():
+            return shifted_logits[valid].sum()
+        return F.cross_entropy(shifted_logits[valid], shifted_labels[valid], ignore_index=ignore_index)
 
     def forward(
         self,
