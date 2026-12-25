@@ -438,7 +438,7 @@
     },
     "ernie5_5_moe": {
       "definition": "Ernie5_5QModel",
-      "reason": "ERNIE 5.5 Flash has no qualified fused executor; hyper-connected MLA/HCA and routed experts remain separate projections."
+      "reason": "Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor."
     },
     "deepseek_vl": {
       "definition": "DeepSeekVLQModel",

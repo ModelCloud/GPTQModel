@@ -10,9 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from gptqmodel import GPTQModel
 from gptqmodel.models.definitions.ernie5_5 import Ernie5_5QModel
 from gptqmodel.models.fusable import require_fusable_config
 from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.ernie5_5.gptq import _quantizable_path
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -85,3 +87,29 @@ def test_plan_preserves_structural_weights_and_quantizes_projection_roles():
 
 def test_draft_layers_are_declared_out_of_model():
     assert Ernie5_5QModel.out_of_model_tensors == {"prefixes": ["mtp"]}
+
+
+def test_loaded_decoder_weights_match_plan_and_gptq_targets():
+    checkpoint = FIXTURES.parents[1] / "fixtures" / "cleanroom" / "ernie5_5" / "2"
+    wrapper = GPTQModel.load(checkpoint, device="cpu", backend="torch")
+    plan = wrapper.module_plan()
+    simple = {
+        name for block in wrapper.simple_layer_modules(wrapper.model.config, None) for name in block
+    }
+    for index, layer in enumerate(wrapper.model.layers):
+        planned = set()
+        for key, value in layer.state_dict().items():
+            owner = key if plan.find(key) is not None else key.rpartition(".")[0]
+            entry = plan.find(owner)
+            assert entry is not None and not value.is_meta, (index, key)
+            assert entry.quantize == _quantizable_path(f"layers.{index}.{owner}"), owner
+            if entry.quantize:
+                planned.add(owner)
+            else:
+                assert "!" in entry.flags, owner
+        assert planned == {name for name in simple if name in dict(layer.named_modules())}
+
+    assert plan.moe_roots()[0].template == "mlp"
+    assert plan.expert_root("mlp.experts.2.gate") == "mlp.experts.2"
+    assert plan.shared_expert_containers() == ("mlp.shared_experts",)
+    assert plan.find("self_attn.compressor.wkv.undeclared") is None

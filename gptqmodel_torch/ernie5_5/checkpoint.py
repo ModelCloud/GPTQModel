@@ -174,8 +174,6 @@ def runtime_key(source):
             return TensorSpec("mtp.markov_head.markov_w2.weight")
         if rest.startswith("norm.weight"):
             return TensorSpec("mtp.final_layernorm.weight")
-        if rest.startswith("feature_projection.weight_scale_inv"):
-            return TensorSpec("mtp.feature_projection.scale")
         return TensorSpec("mtp." + rest)
     if source == "model.embed_tokens.weight":
         return TensorSpec("token_embedding.weight")
@@ -189,6 +187,10 @@ def runtime_key(source):
             return TensorSpec("mhc_contract.fn", transpose=True)
         if tail in ("base", "scale"):
             return TensorSpec("mhc_contract." + tail)
+    root, _, leaf = source.partition(".")
+    legacy_roots = {"embed": "token_embedding", "norm": "final_layernorm", "head": "lm_head"}
+    if root in legacy_roots:
+        return TensorSpec(f"{legacy_roots[root]}.{leaf}")
     return TensorSpec(source)
 
 

@@ -347,7 +347,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |
 | Ergo | `ergo` |
 | SDAR 1.7B Chat | `sdar` |
-| ERNIE decoder / 4.5 / 5.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie5_5_moe`, `ernie` |
+| ERNIE decoder / 4.5 / [5.5 Flash](docs/supported-models.md#ernie-55-flash) / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie5_5_moe`, `ernie` |
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |

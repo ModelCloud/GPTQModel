@@ -247,6 +247,40 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 
 These entry points load safetensors locally with `from_pretrained`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
 
+### ERNIE 5.5 Flash
+
+`GPTQModel.load` accepts the indexed FP8/MXFP4 checkpoint and GPTQ_V2 exports
+from the `ernie5_5_moe` port, including older per-head MLA GPTQ payloads.
+Projection GPTQ uses explicit decoder paths,
+for example `layers.1.self_attn.wkv_b`. The bundled DSpark draft runs through
+`forward_spec`. Placement rules and budgets can assign each draft layer
+independently. AWQ and projection fusion are unavailable.
+
+| Operation | Replacement before review | Current implementation |
+| --- | --- | --- |
+| MLA `wkv_b` | Expanded the current chunk and projected selected cached latents into per-head keys and values. | Folds the key matrix into each query and applies the value matrix after the weighted sum of latents. |
+| GPTQ calibration | Captured inputs at the `wkv_b` linear. | Captures the normalized latents at `kv_norm` and saves the packed projection under the same checkpoint path. |
+| Draft placement | Budgeted all draft weights as one unit. | Budgets each draft layer and each auxiliary module independently. |
+
+```mermaid
+flowchart TD
+    A["ErnieMLAAttention.forward"] --> N["kv_norm"]
+    N --> C["Cache normalized latents and rotary/index keys"]
+    N --> G["quantize_projections captures latents for wkv_b"]
+    G --> P["Pack GPTQ_V2 and replace wkv_b"]
+    C --> S["Select past and local tokens"]
+    W["wkv_b.decoded_weight"] --> Q["Fold key weight into the query"]
+    Q --> D["Score selected latents and rotary keys"]
+    S --> D
+    D --> R["Sum weighted latents"]
+    W --> V["Apply value weight"]
+    R --> V
+```
+
+The MLA cache owns normalized latents, rotary keys and index keys. The decoded
+`wkv_b` weight is local to the current forward. Released and legacy tensor
+names are resolved when loading, and exports use canonical tensor paths.
+
 ### PaddleOCR-VL
 
 The `paddleocr_vl` definition loads the released PaddleOCR-VL configuration and

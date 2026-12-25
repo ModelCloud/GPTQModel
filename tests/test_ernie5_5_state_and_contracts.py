@@ -27,6 +27,7 @@ from gptqmodel.quantization.config import (
 from gptqmodel.utils.backend import BACKEND, PROFILE
 from gptqmodel.weight_loader import Placement
 from gptqmodel_torch.ernie5_5 import ErnieCache, ErnieDraftCache
+from gptqmodel_torch.ernie5_5.layers import PackedFP8Linear
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "cleanroom" / "ernie5_5"
@@ -127,6 +128,12 @@ def test_config_normalizes_and_rejects_invalid_geometry():
         {"n_shared_experts": 2},
         {"scoring_func": "softmax"},
         {"norm_topk_prob": False},
+        {"attention_bias": True},
+        {"tie_word_embeddings": True},
+        {"moe_layer_freq": 2},
+        {"enable_hyper_connections": False},
+        {"hybrid_mla_qk_rope_head_dim": 256},
+        {"activation_situ_beta": float("inf")},
         {"num_experts_per_tok": 0},
         {"num_experts_per_tok": 513},
         {"hc_mult": 1},
@@ -150,6 +157,57 @@ def test_config_normalizes_and_rejects_invalid_geometry():
     for changes in invalid:
         with pytest.raises(ValueError):
             Ernie5_5Config.from_dict({**base, **changes})
+
+
+@pytest.mark.parametrize(
+    ("path", "output_dtype"),
+    [
+        ("layers.0.self_attn.wq_a", torch.bfloat16),
+        ("layers.1.mlp.experts.0.gate", torch.float32),
+    ],
+)
+def test_published_projection_locks_forward_dtype(loaded_model, path, output_dtype):
+    projection = loaded_model.model.get_submodule(path)
+    x = torch.ones(1, projection.in_features, dtype=torch.bfloat16)
+    expected = projection(x)
+    assert expected.dtype == output_dtype
+    with pytest.raises(RuntimeError, match="forward received torch.float32"):
+        projection(x.float())
+    with pytest.raises(RuntimeError, match="after the module's first forward"):
+        projection.float()
+    torch.testing.assert_close(projection(x), expected, atol=0, rtol=0)
+
+
+def test_grouped_fp8_quantizes_each_input_group_independently():
+    projection = PackedFP8Linear(32, 2, groups=2)
+    weight = torch.zeros(2, 32)
+    weight[:, 0] = 1
+    projection.weight.copy_(weight.to(torch.float8_e4m3fn))
+    projection.scale.view(torch.uint8).fill_(127)
+    x = torch.zeros(1, 64, dtype=torch.bfloat16)
+    x[0, 0] = 2**-10
+    x[0, 32] = 2**10
+    torch.testing.assert_close(projection(x), x[:, [0, 32]], atol=0, rtol=0)
+
+
+def test_mla_cache_keeps_keys_and_values_in_latent_space(loaded_model):
+    model = loaded_model.model
+    attention = model.layers[1].self_attn
+    prompt = torch.tensor([[4, 7, 8, 9, 11, 12, 21, 20]])
+    expanded_shapes = []
+    handle = attention.wkv_b.register_forward_hook(
+        lambda _module, _args, output: expanded_shapes.append(tuple(output.shape))
+    )
+    try:
+        prefix = model(input_ids=prompt[:, :-1], use_cache=True)
+        resumed = model(input_ids=prompt[:, -1:], cache=prefix.cache, use_cache=True)
+    finally:
+        handle.remove()
+    full = model(input_ids=prompt, use_cache=False)
+    torch.testing.assert_close(resumed.logits, full.logits[:, -1:], atol=1e-5, rtol=1e-5)
+    assert not expanded_shapes
+    with pytest.raises(RuntimeError, match="after the module's first forward"):
+        attention.wkv_b.float()
 
 
 def test_base_cache_transitions(loaded_model):
@@ -686,6 +744,30 @@ def test_canonical_checkpoint_save_and_reload(tmp_path):
     assert reloaded.tokenizer.encode("t4") == [4]
 
 
+def test_legacy_checkpoint_root_names(tmp_path, loaded_model):
+    checkpoint = _copy_checkpoint(tmp_path)
+    shard = checkpoint / "main.safetensors"
+    tensors = load_file(str(shard))
+    aliases = {
+        "model.embed_tokens.weight": "embed.weight",
+        "model.norm.weight": "norm.weight",
+        "lm_head.weight": "head.weight",
+    }
+    for source, alias in aliases.items():
+        tensors[alias] = tensors.pop(source)
+    save_file(tensors, str(shard))
+
+    def rename(index):
+        for source, alias in aliases.items():
+            index["weight_map"][alias] = index["weight_map"].pop(source)
+
+    _write_index(checkpoint, rename)
+    model = GPTQModel.load(checkpoint, device="cpu", backend="torch").model
+    prompt = torch.tensor([[4, 7, 8, 9]])
+    expected = loaded_model.model(input_ids=prompt, use_cache=False).logits
+    torch.testing.assert_close(model(input_ids=prompt, use_cache=False).logits, expected, atol=0, rtol=0)
+
+
 def test_budget_placement_and_insufficient_budget():
     expected = load_file(str(FIXTURES / "1_expected.safetensors"))["full"]
     wrapper = GPTQModel.load(
@@ -695,11 +777,18 @@ def test_budget_placement_and_insufficient_budget():
         placement=Placement.budget({"cpu": "1GiB"}),
     )
     assert set(wrapper.model.hf_device_map.values()) == {"cpu"}
-    assert "mtp" in wrapper.model.hf_device_map
+    assert all(f"mtp.layers.{i}" in wrapper.model.hf_device_map for i in range(2))
     actual = wrapper.model(
         input_ids=torch.tensor([[4, 7, 8, 9, 11, 12]]), use_cache=False
     ).logits
-    assert (actual - expected).abs().max().item() == 0.0
+    torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-5)
+
+    with pytest.raises(ValueError, match="matches no module or tensor"):
+        GPTQModel.load(
+            FIXTURES / "1",
+            backend="torch",
+            placement=Placement({"": "cpu", "mtp.layers.20": "cpu"}),
+        )
 
     with pytest.raises(ValueError):
         GPTQModel.load(
@@ -822,6 +911,8 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     grouped = wrapper.model.get_submodule("layers.0.self_attn.wo_a")
     assert isinstance(grouped, ErnieGPTQLinear)
     assert grouped.groups == 2
+    assert grouped.node_name == "wo_a"
+    assert grouped.node_path == ".text.layer.0.attention.wo_a"
     spec = {
         "bits": 4,
         "group_size": 32,
@@ -842,6 +933,15 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     ).model.eval()
     reloaded_logits = reloaded(input_ids=ids, use_cache=False).logits
     assert (reloaded_logits - logits).abs().max().item() <= 1e-5
+    x = torch.ones(1, grouped.in_features * grouped.groups, dtype=torch.bfloat16)
+    for projection in (grouped, reloaded.layers[0].self_attn.wo_a):
+        assert projection.node_path == ".text.layer.0.attention.wo_a"
+        expected = projection(x)
+        with pytest.raises(RuntimeError, match="forward received torch.float32"):
+            projection(x.float())
+        with pytest.raises(RuntimeError, match="after the module's first forward"):
+            projection.float()
+        torch.testing.assert_close(projection(x), expected, atol=0, rtol=0)
 
     duplicate = GPTQModel.load(
         str(FIXTURES / "2"),
@@ -975,6 +1075,27 @@ def test_multi_device_forward_draft_and_generate():
     assert (
         auto_confidence.cpu() - expected["confidence"]
     ).abs().max().item() <= 1e-6
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two accelerator devices")
+def test_explicit_draft_layer_placement_matches_cpu():
+    expected = load_file(str(FIXTURES / "1_expected.safetensors"))
+    inputs = load_file(str(FIXTURES / "1_inputs.safetensors"))
+    model = GPTQModel.load(
+        str(FIXTURES / "1"),
+        backend="torch",
+        placement=Placement({"": "cuda:0", "mtp.layers.1": "cuda:1"}),
+    ).model
+    assert model.hf_device_map["mtp.layers.0"] == "cuda:0"
+    assert model.hf_device_map["mtp.layers.1"] == "cuda:1"
+    prompt = inputs["prompt"]
+    features = model(input_ids=prompt, use_cache=False, output_mtp_features=True).mtp_features
+    draft_ids, logits, confidence = model.forward_spec(
+        prompt[:, -1], features, cache=ErnieDraftCache(model.config), temperature=0.0,
+    )
+    torch.testing.assert_close(draft_ids.cpu(), expected["draft_ids"], atol=0, rtol=0)
+    torch.testing.assert_close(logits.cpu(), expected["draft_logits"], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(confidence.cpu(), expected["confidence"], atol=1e-6, rtol=1e-6)
 
 
 def test_standalone_runtime_without_transformers():

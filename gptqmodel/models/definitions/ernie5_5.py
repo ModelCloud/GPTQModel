@@ -59,10 +59,10 @@ class Ernie5_5QModel(BaseQModel):
                     "vha_v:!",
                     "attn_sink:!",
                 ),
-                "compressor": ("wkv:!", "wgate:!", "ape:!", "norm:!"),
-                "indexer": ("wq_b:!", "weights_proj:!", "wk:!", "k_norm:!"),
+                "compressor:!": ("wkv:!", "wgate:!", "ape:!", "norm:!"),
+                "indexer:!": ("wq_b:!", "weights_proj:!", "wk:!", "k_norm:!"),
             },
-            "mlp": {
+            "mlp:moe": {
                 "": ("gate", "up", "down", "fc1_latent_proj", "fc2_latent_proj"),
                 "router:!": ("weight:!", "weight_1:!", "e_score_correction_bias:!", "routed_scaling_factor:!"),
                 "experts": {"#": ("gate", "up", "down")},

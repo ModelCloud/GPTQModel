@@ -10,9 +10,10 @@ from collections import defaultdict
 import torch
 from torch import nn
 
-from gptqmodel.weight_loader import safe_open
 from gptqmodel_torch.ernie5_5.layers import PackedFP8Linear, PackedMXFP4Linear
-from gptqmodel_torch.ernie5_5.ops import decode_fp8, decode_mxfp4, fp8_roundtrip
+from gptqmodel_torch.ernie5_5.ops import fp8_roundtrip
+from gptqmodel_torch.forward_dtype_lock import ForwardDtypeLockMixin
+from gptqmodel_torch.model_nodes import inherit_module_node
 
 from ....looper.gptq_processor import clone_gptq_config_for_module
 from ....looper.loop_processor import prepare_calibration_dataset_once
@@ -55,27 +56,17 @@ def _quantizable_path(path):
     return False
 
 
-def _is_rounded_input(source):
-    if isinstance(source, PackedFP8Linear):
-        return bool(source.round_input)
-    return False
+class ErnieGPTQLinear(ForwardDtypeLockMixin, nn.Module):
+    """A packed GPTQ projection preserving the source output dtype policy."""
 
-
-def _is_output_fp32(source):
-    if isinstance(source, PackedMXFP4Linear):
-        return True
-    return bool(getattr(source, "output_fp32", False))
-
-
-class ErnieGPTQLinear(nn.Module):
-    def __init__(self, in_features, out_features, groups, rounded_input, output_fp32, bias, spec):
+    def __init__(self, in_features, out_features, groups, rounded_input, output_fp32, spec, *, split_input):
         super().__init__()
         self.in_features = int(in_features)
         self.out_features = int(out_features)
         self.groups = int(groups)
+        self.split_input = split_input
         self.rounded_input = bool(rounded_input)
         self.output_fp32 = bool(output_fp32)
-        self.has_bias = bool(bias)
         if self.out_features % self.groups:
             raise ValueError("ERNIE GPTQ projection groups must divide output width")
         group_width = self.out_features // self.groups
@@ -88,7 +79,7 @@ class ErnieGPTQLinear(nn.Module):
                 pack_dtype=getattr(torch, spec["pack_dtype"]),
                 in_features=self.in_features,
                 out_features=group_width,
-                bias=self.has_bias,
+                bias=False,
                 format=FORMAT.GPTQ_V2,
                 compile=False,
             )
@@ -100,19 +91,24 @@ class ErnieGPTQLinear(nn.Module):
             module.qzero_format(format=2)
             module.post_init()
 
+    def decoded_weight(self):
+        weights = [module.dequantize_weight(dtype=torch.float32).T for module in self.projections]
+        return weights[0] if self.groups == 1 else torch.cat(weights, dim=0)
+
     def forward(self, x):
-        values = fp8_roundtrip(x) if self.rounded_input else x
         target_dtype = torch.float32 if self.output_fp32 else x.dtype
 
-        if self.groups == 1:
-            weight = self.projections[0].dequantize_weight(dtype=torch.float32)
+        if not self.split_input:
+            values = fp8_roundtrip(x) if self.rounded_input else x
             out = torch.nn.functional.linear(
-                values.to(target_dtype), weight.to(target_dtype).T
+                values.to(target_dtype), self.decoded_weight().to(target_dtype)
             )
         else:
-            if values.shape[-1] != self.in_features * self.groups:
+            if x.shape[-1] != self.in_features * self.groups:
                 raise ValueError("ERNIE grouped GPTQ projection input width differs from its geometry")
-            grouped = values.unflatten(-1, (self.groups, self.in_features))
+            grouped = x.unflatten(-1, (self.groups, self.in_features))
+            if self.rounded_input:
+                grouped = fp8_roundtrip(grouped)
             parts = []
             for module, group in zip(self.projections, grouped.unbind(-2), strict=True):
                 weight = module.dequantize_weight(dtype=torch.float32)
@@ -123,7 +119,7 @@ class ErnieGPTQLinear(nn.Module):
         return out if self.output_fp32 else out.to(x.dtype)
 
 
-def make_gptq_projection(source, spec):
+def make_gptq_projection(source, spec, *, output_groups=None):
     if not isinstance(spec, dict) or set(spec) != {
         "bits", "group_size", "sym", "desc_act", "pack_dtype"
     }:
@@ -143,70 +139,24 @@ def make_gptq_projection(source, spec):
         raise ValueError("Invalid ERNIE GPTQ pack dtype")
     if not isinstance(source, _SOURCE_LINEAR_TYPES):
         raise ValueError("ERNIE GPTQ projection must replace a packed decoder projection")
-    groups = getattr(source, "groups", 1)
-    bias = getattr(source, "bias", None)
-    return ErnieGPTQLinear(
+    replacement = ErnieGPTQLinear(
         source.in_features,
         source.out_features,
-        groups,
-        _is_rounded_input(source),
-        _is_output_fp32(source),
-        bias is not None,
+        source.groups if output_groups is None else output_groups,
+        source.round_input,
+        source.output_fp32,
         spec,
+        split_input=source.groups > 1,
     )
+    return inherit_module_node(source, replacement)
 
 
-def _source_name(model, name):
-    return model.source_key_map.get(name, name)
-
-
-def _source_weight(model, path, device):
-    name = _source_name(model, f"{path}.weight")
-    scales = _source_name(model, f"{path}.scale")
-    if name not in model.source_weight_map:
-        raise ValueError(f"Missing original ERNIE source weight for {path}")
-    with safe_open(model.source_shards[model.source_weight_map[name]], framework="pt", device="cpu") as handler:
-        weight = handler.get_tensor(name)
-    scale = None
-    if scales in model.source_weight_map:
-        with safe_open(model.source_shards[model.source_weight_map[scales]], framework="pt", device="cpu") as handler:
-            scale = handler.get_tensor(scales)
-    module = model.get_submodule(path)
-    if isinstance(module, PackedFP8Linear):
-        if scale is None:
-            raise ValueError(f"Missing ERNIE FP8 scale for {path}")
-        if scale.dtype in (torch.uint8, torch.int8):
-            scale = scale.view(torch.float8_e8m0fnu)
-        dense = decode_fp8(weight, scale)
-    elif isinstance(module, PackedMXFP4Linear):
-        if scale is None:
-            raise ValueError(f"Missing ERNIE MXFP4 scale for {path}")
-        if weight.dtype != torch.uint8:
-            weight = weight.view(torch.uint8)
-        if scale.dtype in (torch.uint8, torch.int8):
-            scale = scale.view(torch.float8_e8m0fnu)
-        dense = decode_mxfp4(weight, scale)
-    else:
-        dense = weight.float()
-    return dense.to(device=device, dtype=torch.bfloat16)
-
-
-def _projection_device(module, config):
-    if isinstance(module, PackedFP8Linear):
-        destination = module.weight.device
-    else:
-        destination = module.weight.device
-    return destination, destination if getattr(config, "device", None) is None else as_torch_device(config.device)
-
-
-def _quantize_projection(model, path, module, inputs, config):
-    destination, device = _projection_device(module, config)
-    source = _source_weight(model, path, device)
-    groups = getattr(module, "groups", 1)
-    rounded_input = _is_rounded_input(module)
-    output_fp32 = _is_output_fp32(module)
-    bias = getattr(module, "bias", None)
-    n, k = source.shape
+def _quantize_projection(path, module, inputs, config):
+    destination = module.weight.device
+    device = destination if config.device is None else as_torch_device(config.device)
+    source = module.decoded_weight().to(device=device, dtype=torch.bfloat16)
+    groups = module.groups
+    k = module.in_features
     spec = {
         "bits": int(config.bits),
         "group_size": int(config.group_size),
@@ -214,35 +164,25 @@ def _quantize_projection(model, path, module, inputs, config):
         "desc_act": bool(config.desc_act),
         "pack_dtype": str(config.pack_dtype).removeprefix("torch."),
     }
-    replacement = ErnieGPTQLinear(k, n, groups, rounded_input, output_fp32, bias is not None, spec)
+    replacement = make_gptq_projection(module, spec)
     reports = []
     rows = source.chunk(groups)
     for index, weight in enumerate(rows):
-        dense = nn.Linear(k, weight.size(0), bias=bias is not None, device="meta", dtype=weight.dtype)
+        dense = nn.Linear(k, weight.size(0), bias=False, device="meta", dtype=weight.dtype)
         dense.weight = nn.Parameter(weight, requires_grad=False)
-        if bias is not None:
-            dense.bias = nn.Parameter(bias.detach().to(device), requires_grad=False)
         task = GPTQ(dense, qcfg=config)
         try:
             task.quantizer.configure(perchannel=True)
             for value in inputs:
-                if groups > 1:
-                    if rounded_input:
-                        whole = fp8_roundtrip(value)
-                    else:
-                        whole = value
-                    group = whole.unflatten(-1, (groups, k))[..., index, :].to(device)
-                else:
-                    group = (fp8_roundtrip(value) if rounded_input else value).to(device)
-                task.add_batch(group, None)
+                group = value.unflatten(-1, (groups, k))[..., index, :] if groups > 1 else value
+                group = group.to(device)
+                task.add_batch(fp8_roundtrip(group) if module.round_input else group, None)
             quantized, scales, zeros, group_index, seconds, loss, damp, samples = task.quantize()
         finally:
             task.free()
         if not samples or not math.isfinite(loss) or not torch.isfinite(scales).all():
             raise ValueError(f"Invalid GPTQ result for ERNIE projection {path}")
         dense.weight = nn.Parameter(quantized.cpu(), requires_grad=False)
-        if dense.bias is not None:
-            dense.bias = nn.Parameter(dense.bias.cpu(), requires_grad=False)
         hf_pack_layer(
             replacement.projections[index],
             dense,
@@ -293,8 +233,6 @@ def quantize_projections(wrapper, calibration, projections):
             raise ValueError(f"ERNIE projection {path} does not exist") from exc
         if not isinstance(module, _SOURCE_LINEAR_TYPES):
             raise ValueError(f"ERNIE projection {path} is not a packed decoder projection")
-        if f"{path}.weight" not in model.source_weight_map and _source_name(model, f"{path}.weight") not in model.source_weight_map:
-            raise ValueError(f"ERNIE projection {path} has no original packed weight")
         resolved = clone_gptq_config_for_module(config, path)
         if resolved is None:
             continue
@@ -319,10 +257,19 @@ def quantize_projections(wrapper, calibration, projections):
             activations[path].append(args[0].detach().to(device="cpu", copy=True))
         return capture
 
+    def capture_latent(path):
+        def capture(_module, _args, output):
+            activations[path].append(output.detach().to(device="cpu", copy=True))
+        return capture
+
     handles = []
     try:
         for path, (module, _) in selected.items():
-            handles.append(module.register_forward_pre_hook(hook(path)))
+            if path.endswith(".wkv_b"):
+                norm = model.get_submodule(path.rsplit(".", 1)[0] + ".kv_norm")
+                handles.append(norm.register_forward_hook(capture_latent(path)))
+            else:
+                handles.append(module.register_forward_pre_hook(hook(path)))
         for batch in batches:
             model(**batch, use_cache=False, logits_to_keep=1)
     finally:
@@ -330,18 +277,14 @@ def quantize_projections(wrapper, calibration, projections):
             handle.remove()
 
     replacements, specs, reports = {}, {}, []
-    try:
-        for path, (module, resolved) in selected.items():
-            inputs = activations.pop(path, None)
-            if not inputs:
-                raise ValueError(f"Calibrate ERNIE projection {path} with inputs that exercise it")
-            replacement, spec, report = _quantize_projection(model, path, module, inputs, resolved)
-            replacements[path] = replacement
-            specs[path] = spec
-            reports.extend(report)
-    except Exception:
-        # No live module has been replaced yet; the caller retains the source model.
-        raise
+    for path, (module, resolved) in selected.items():
+        inputs = activations.pop(path, None)
+        if not inputs:
+            raise ValueError(f"Calibrate ERNIE projection {path} with inputs that exercise it")
+        replacement, spec, report = _quantize_projection(path, module, inputs, resolved)
+        replacements[path] = replacement
+        specs[path] = spec
+        reports.extend(report)
     for path, replacement in replacements.items():
         model.set_submodule(path, replacement)
     source = model.config.gptqmodel_ernie_source_quantization

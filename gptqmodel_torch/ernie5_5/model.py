@@ -11,6 +11,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..dimensions import StandaloneConfigBoundary
+from ..model_nodes import describe_text_model
 from ..outputs import DecoderOutput
 from .cache import ErnieCache, ErnieDraftCache
 from .layers import (
@@ -67,9 +68,12 @@ class ErnieLMHead(nn.Module):
         self.multimax_ranges = nn.Parameter(torch.empty(4, dtype=torch.float32))
         self.multimax_ts = nn.Parameter(torch.empty(4, dtype=torch.float32))
 
+    def raw_logits(self, hidden):
+        values = hidden.float()
+        return torch.cat([F.linear(values, weight.float()) for weight in self.weight.split(8192)], dim=-1)
+
     def forward(self, hidden):
-        logits = F.linear(hidden.float(), self.weight.float())
-        return multimax(logits, self.multimax_ranges, self.multimax_ts)
+        return multimax(self.raw_logits(hidden), self.multimax_ranges, self.multimax_ts)
 
 
 class ErnieDecoderLayer(nn.Module):
@@ -204,6 +208,7 @@ class ErnieBackbone:
         if config.dspark_target_layer_ids:
             self.mtp = ErnieDraftHead(config, dtype)
         self.vocab_size = config.vocab_size
+        describe_text_model(self, backbone="")
 
     @property
     def device(self):
@@ -621,10 +626,7 @@ class ErnieBackbone:
                     _on_device(collapsed, _module_device(draft.final_layernorm))
                 )
                 head_device = _module_device(self.lm_head)
-                raw = F.linear(
-                    _on_device(normalized, head_device).float(),
-                    self.lm_head.weight.float(),
-                )
+                raw = self.lm_head.raw_logits(_on_device(normalized, head_device))
                 markov_device = _module_device(draft.markov_head)
                 previous = tokens[0:1]
                 marks = []

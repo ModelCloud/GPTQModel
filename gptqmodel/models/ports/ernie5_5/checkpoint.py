@@ -41,13 +41,17 @@ def _is_source_format(config):
     return True
 
 
-def _checkpoint_tensors(index, expected):
+def _weight_map(index):
     if not isinstance(index, dict) or not isinstance(index.get("weight_map"), dict):
         raise ValueError("Invalid ERNIE checkpoint index")
+    return index["weight_map"]
+
+
+def _checkpoint_tensors(weight_map, expected):
     shards = defaultdict(dict)
-    direct = {}
-    alpha = defaultdict(dict)
-    for source, shard in index["weight_map"].items():
+    direct = set()
+    alpha = defaultdict(set)
+    for source, shard in weight_map.items():
         if not isinstance(source, str) or not isinstance(shard, str):
             raise ValueError("Invalid ERNIE checkpoint index entry")
         if Path(shard).name != shard or "\\" in shard or not shard.endswith(".safetensors"):
@@ -61,23 +65,23 @@ def _checkpoint_tensors(index, expected):
         if spec.alpha_slot is not None:
             if spec.alpha_slot not in (0, 1, 2) or spec.alpha_slot in alpha[target]:
                 raise ValueError(f"Duplicate or invalid ERNIE alpha slot for {target}")
-            alpha[target][spec.alpha_slot] = source
+            alpha[target].add(spec.alpha_slot)
         else:
             if target in direct:
                 raise ValueError(f"Duplicate ERNIE checkpoint owner for {target}")
-            direct[target] = source
+            direct.add(target)
         shards[shard][source] = (target, spec)
-    mapped = set(direct) | set(alpha)
-    mixed = set(direct) & set(alpha)
+    mapped = direct | alpha.keys()
+    mixed = direct & alpha.keys()
     if mixed:
         raise ValueError(f"Mixed merged and separate ERNIE scales for {min(mixed)}")
     for target, slots in alpha.items():
-        if set(slots) != {0, 1, 2}:
+        if slots != {0, 1, 2}:
             raise ValueError(f"Partial ERNIE alpha triple for {target}")
     missing = set(expected) - mapped
     if missing:
         raise ValueError(f"Missing ERNIE checkpoint tensor {min(missing)} ({len(missing)} missing)")
-    return shards, direct, alpha
+    return shards
 
 
 def _validate_quantization(config, specs):
@@ -108,6 +112,12 @@ def _placement_units(model):
             continue
         if name == "layers":
             units.extend(f"{name}.{index}" for index in range(len(child)))
+        elif name == "mtp":
+            for child_name, nested in child.named_children():
+                if child_name == "layers":
+                    units.extend(f"mtp.layers.{index}" for index in range(len(nested)))
+                else:
+                    units.append(f"mtp.{child_name}")
         else:
             units.append(name)
     return units
@@ -174,6 +184,7 @@ def _get_placements(model, expected, device, placement):
     else:
         if not placement.is_bound:
             raise ValueError("ERNIE 5.5 binds only whole-model policies (`accel:auto` or a budget)")
+        placement.check_rules(model)
         units = None
     tensor_devices = {}
     layer_devices = {}
@@ -192,7 +203,12 @@ def _get_placements(model, expected, device, placement):
             target = as_torch_device(resolved.execution)
         tensor_devices[name] = target
         parts = name.split(".")
-        unit = ".".join(parts[:2]) if parts[0] in ("layers", "mtp") else parts[0]
+        if parts[:2] == ["mtp", "layers"]:
+            unit = ".".join(parts[:3])
+        elif parts[0] in ("layers", "mtp"):
+            unit = ".".join(parts[:2])
+        else:
+            unit = parts[0]
         if layer_devices.setdefault(unit, target) != target:
             raise ValueError(f"ERNIE requires a single device for {unit}")
     if units is None:
@@ -269,6 +285,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
         raise ValueError("ERNIE 5.5 requires bfloat16 compute; FP32 and other compute dtypes are rejected")
     config.dtype = dtype
 
+    weight_map = _weight_map(json.loads(index_path.read_text(encoding="utf-8")))
     with torch.device("meta"):
         model = loader.from_config(config, dtype=dtype)
         if specs:
@@ -279,17 +296,20 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
                     source = model.get_submodule(path)
                 except AttributeError as exc:
                     raise ValueError(f"ERNIE GPTQ checkpoint names missing projection {path}") from exc
-                model.set_submodule(path, make_gptq_projection(source, spec))
+                output_groups = None
+                if path.endswith(".wkv_b") and f"{path}.projections.1.qweight" in weight_map:
+                    # Previous ERNIE exports packed each MLA head separately.
+                    output_groups = config.hybrid_mla_num_attention_heads
+                model.set_submodule(path, make_gptq_projection(source, spec, output_groups=output_groups))
     expected = model.state_dict(keep_vars=True)
-    index = json.loads(index_path.read_text(encoding="utf-8"))
-    shards, direct, alpha = _checkpoint_tensors(index, set(expected))
+    shards = _checkpoint_tensors(weight_map, set(expected))
     published, placements = _get_placements(model, expected, device, placement)
     files = {Path(path).name: path for path in cached_files(checkpoint, list(shards), **selection)}
     for filename in files.values():
         validate_safetensors_file(index_path.parent, filename)
 
-    source_entries = {}
-    weight_map = index["weight_map"]
+    source_entries = defaultdict(list)
+    pending_alpha = defaultdict(dict)
     for shard_name, tensors in shards.items():
         filename = files[shard_name]
         with safe_open(filename, framework="pt", device="cpu") as shard:
@@ -315,7 +335,9 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
                     value = raw.reshape(())
                 else:
                     value = _read_tensor(shard, source, template, placements[target], transpose=spec.transpose)
-                source_entries.setdefault(target, []).append((source, spec, shard_name))
+                    if target.endswith(".qzeros_format") and value.item() != 2:
+                        raise ValueError(f"ERNIE GPTQ tensor {source} requires the v2 zero-point convention")
+                source_entries[target].append((source, spec, shard_name))
                 if spec.alpha_slot is None:
                     parent, _, leaf = target.rpartition(".")
                     module = model.get_submodule(parent)
@@ -324,35 +346,19 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
                     setattr(module, leaf, value)
                 else:
                     # Defer stacking until all three scalar slots are read.
-                    if not hasattr(model, "_ernie_alpha_pending"):
-                        model._ernie_alpha_pending = {}
-                    model._ernie_alpha_pending.setdefault(target, {})[spec.alpha_slot] = value
-    if hasattr(model, "_ernie_alpha_pending"):
-        for target, slots in model._ernie_alpha_pending.items():
-            if set(slots) != {0, 1, 2}:
-                raise ValueError(f"Partial ERNIE alpha triple for {target}")
-            template = expected[target]
-            value = torch.stack([slots[0].reshape(()), slots[1].reshape(()), slots[2].reshape(())])
-            value = value.to(device=placements[target], dtype=template.dtype)
-            parent, _, leaf = target.rpartition(".")
-            module = model.get_submodule(parent)
-            if isinstance(template, torch.nn.Parameter):
-                value = torch.nn.Parameter(value, requires_grad=False)
-            setattr(module, leaf, value)
-        del model._ernie_alpha_pending
+                    pending_alpha[target][spec.alpha_slot] = value
+    for target, slots in pending_alpha.items():
+        template = expected[target]
+        value = torch.stack([slots[0], slots[1], slots[2]]).to(device=placements[target], dtype=template.dtype)
+        parent, _, leaf = target.rpartition(".")
+        module = model.get_submodule(parent)
+        if isinstance(template, torch.nn.Parameter):
+            value = torch.nn.Parameter(value, requires_grad=False)
+        setattr(module, leaf, value)
 
     for path in specs:
         model.get_submodule(path).post_init()
     model.hf_device_map = published
-    model.source_weight_map = weight_map
     model.source_shards = files
-    model.source_key_map = {}
     model.source_entries = source_entries
-    for target, entries in source_entries.items():
-        if len(entries) == 1 and entries[0][1].alpha_slot is None:
-            model.source_key_map[target] = entries[0][0]
-        else:
-            for source, spec, _ in entries:
-                if spec.alpha_slot is None:
-                    model.source_key_map[target] = source
     return model.eval(), str(index_path.parent), selection

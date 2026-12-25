@@ -5,12 +5,14 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from .cache import HCARowState, MLARowState
+from ..forward_dtype_lock import ForwardDtypeLockMixin, _check_forward_dtype
 from .ops import (
     collapse_streams,
     decode_fp8,
@@ -75,8 +77,8 @@ def _idx_wht(x, dtype):
     return y / math.sqrt(width)
 
 
-class PackedFP8Linear(nn.Module):
-    """An E4M3 projection with 128x128 E8M0 tile scales."""
+class PackedFP8Linear(ForwardDtypeLockMixin, nn.Module):
+    """An E4M3 projection with 128x128 E8M0 tile scales and optional FP32 output."""
 
     def __init__(self, in_features, out_features, *, groups=1, round_input=True, output_fp32=False):
         super().__init__()
@@ -106,8 +108,9 @@ class PackedFP8Linear(nn.Module):
         total = self.in_features * self.groups
         if x.shape[-1] != total:
             raise ValueError("Grouped FP8 input width differs from its geometry")
-        whole = fp8_roundtrip(x) if self.round_input else x
-        values = whole.unflatten(-1, (self.groups, self.in_features))
+        values = x.unflatten(-1, (self.groups, self.in_features))
+        if self.round_input:
+            values = fp8_roundtrip(values)
         weight = self.decoded_weight().unflatten(0, (self.groups, -1))
         outputs = []
         for group in range(self.groups):
@@ -117,8 +120,12 @@ class PackedFP8Linear(nn.Module):
         return result if self.output_fp32 else result.to(x.dtype)
 
 
-class PackedMXFP4Linear(nn.Module):
-    """A packed E2M1 projection with one E8M0 factor per 32 inputs per row."""
+class PackedMXFP4Linear(ForwardDtypeLockMixin, nn.Module):
+    """A packed E2M1 projection with E8M0 block scales and FP32 output."""
+
+    groups = 1
+    round_input = False
+    output_fp32 = True
 
     def __init__(self, in_features, out_features):
         super().__init__()
@@ -298,11 +305,8 @@ class ErnieMoE(nn.Module):
         indices, weights = self.router(flat)
         latent = self.fc1_latent_proj(flat)
         accumulator = torch.zeros_like(latent, dtype=torch.float32)
-        for expert in range(len(self.experts)):
-            mask = indices == expert
-            if not mask.any():
-                continue
-            rows, slots = torch.where(mask)
+        for expert in sorted(indices.unique().tolist()):
+            rows, slots = torch.where(indices == expert)
             outputs = self.experts[expert](latent[rows]).float()
             combined = weights[rows, slots].unsqueeze(-1)
             accumulator.index_add_(0, rows, outputs * combined)
@@ -421,20 +425,15 @@ class ErnieHCAAttention(nn.Module):
         gate = torch.sigmoid(self.gate(q_normed))
         if self.compressor is not None:
             self.compressor(hidden, positions, state, theta=self.rope_theta, yarn=self.yarn)
-        raw_values = []
-        raw_positions = list(state.raw_positions)
-        if state.raw is not None:
-            raw_values = [state.raw[i] for i in range(state.raw.shape[0])]
+        raw_values = deque(() if state.raw is None else state.raw.unbind(0), maxlen=self.window)
+        raw_positions = deque(state.raw_positions, maxlen=self.window)
         outputs = []
         scale = math.sqrt(self.head_dim)
         for token in range(length):
             position = int(positions[token].item())
             raw_values.append(key_value[0, token])
             raw_positions.append(position)
-            start = max(0, position - self.window + 1)
-            candidates = [
-                value.float() for pos, value in zip(raw_positions, raw_values) if pos >= start
-            ]
+            candidates = [value.float() for value in raw_values]
             for block, summary in state.summaries:
                 end = (block + 1) * self.compressor.ratio - 1
                 if end <= position:
@@ -451,9 +450,8 @@ class ErnieHCAAttention(nn.Module):
             grouped = self.wo_a(mixed.reshape(1, self.heads * self.head_dim))
             gated = (grouped[0].float() * gate[0, token].float()).to(query.dtype)
             outputs.append(self.wo_b(gated.unsqueeze(0))[0])
-        keep = min(self.window, len(raw_values))
-        state.raw_positions = raw_positions[-keep:]
-        state.raw = torch.stack(raw_values[-keep:], dim=0).to(query.dtype)
+        state.raw_positions = list(raw_positions)
+        state.raw = torch.stack(tuple(raw_values), dim=0).to(query.dtype)
         return torch.stack(outputs, dim=0).unsqueeze(0)
 
 class ErnieIndexer(nn.Module):
@@ -537,23 +535,22 @@ class ErnieMLAAttention(nn.Module):
         latent_norm = self.kv_norm(latent)
         gate = torch.sigmoid(self.gate(q_normed))
         q_index, k_index, index_weights = self.indexer(hidden, q_normed, positions)
-        previous_latent = None if state.latent is None else state.latent
-        previous_rotary = None if state.rotary is None else state.rotary
-        previous_index = None if state.index_key is None else state.index_key
-        expanded = self.wkv_b(latent_norm).reshape(
-            batch, length, self.heads, self.plain + self.value_dim
-        )
+        # Fold the key projection into the query and project the value after
+        # summing the latents. The cache never expands to per-head K/V.
+        _check_forward_dtype(self.wkv_b, (latent_norm,), {})
+        kv_weight = self.wkv_b.decoded_weight().reshape(self.heads, self.plain + self.value_dim, self.kv_rank)
+        key_weight, value_weight = kv_weight.split((self.plain, self.value_dim), dim=1)
         chunk_latent = latent_norm[0]
         chunk_rotary = k_rope[0]
         chunk_index = k_index[0]
-        if previous_latent is None:
+        if state.latent is None:
             combined_latent = chunk_latent
             combined_rotary = chunk_rotary
             combined_index = chunk_index
         else:
-            combined_latent = torch.cat((previous_latent, chunk_latent), dim=0)
-            combined_rotary = torch.cat((previous_rotary, chunk_rotary), dim=0)
-            combined_index = torch.cat((previous_index, chunk_index), dim=0)
+            combined_latent = torch.cat((state.latent, chunk_latent), dim=0)
+            combined_rotary = torch.cat((state.rotary, chunk_rotary), dim=0)
+            combined_index = torch.cat((state.index_key, chunk_index), dim=0)
         outputs = []
         denominator = math.sqrt(self.plain + self.rope_width)
         for token in range(length):
@@ -574,25 +571,15 @@ class ErnieMLAAttention(nn.Module):
                 selected,
                 torch.arange(local_start, position + 1, device=hidden.device),
             )).long()
-            latents = combined_latent[chosen]
-            rotary = combined_rotary[chosen]
-            if previous_latent is None:
-                kv = expanded[0, chosen]
-            else:
-                kv = self.wkv_b(latents.unsqueeze(0))[0].reshape(
-                    chosen.numel(), self.heads, self.plain + self.value_dim
-                )
-            key_plain = kv[..., : self.plain]
-            value = kv[..., self.plain :]
-            qp = q_plain[0, token].float()
+            latents = combined_latent[chosen].float()
+            rotary = combined_rotary[chosen].float()
+            q_absorbed = torch.einsum("hd,hdl->hl", q_plain[0, token].float(), key_weight)
             qr = q_rope[0, token].float()
-            kp = key_plain.float()
-            kr = rotary.float()
-            plain_scores = torch.einsum("hd,khd->hk", qp, kp)
-            rope_scores = torch.einsum("hd,kd->hk", qr, kr)
+            plain_scores = q_absorbed @ latents.T
+            rope_scores = qr @ rotary.T
             scores = (plain_scores + rope_scores) / denominator
             probs = _softmax_sink(scores, self.attn_sink)
-            attended = torch.einsum("hk,khd->hd", probs, value.float()).to(hidden.dtype)
+            attended = torch.einsum("hl,hdl->hd", probs @ latents, value_weight).to(hidden.dtype)
             mixed = vha_mix(attended, self.vha_u, self.vha_v)
             gated = (mixed.flatten().float() * gate[0, token].float()).to(hidden.dtype)
             outputs.append(self.wo_b(gated.unsqueeze(0))[0])

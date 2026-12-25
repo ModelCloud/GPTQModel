@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from safetensors.torch import load_file
+from safetensors.torch import load_file, save_file
 
 from gptqmodel import GPTQModel
 from gptqmodel.quantization.config import FORMAT, CalibrationConfig, QuantizeConfig
@@ -242,3 +242,66 @@ def test_quantized_projection_fixture(tmp_path):
         input_ids=calibration_ids, max_new_tokens=3, do_sample=False, use_cache=True
     )
     _assert_int(reload_ids, expected["reload_ids"], "quant.reload_ids")
+
+    # Older exports stored one GPTQ payload per MLA head. The fixture has
+    # four heads of 32 output rows, each aligned to a GPTQ packing word.
+    index_path = destination / "model.safetensors.index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    weights = index["weight_map"]
+    prefix = "layers.1.self_attn.wkv_b.projections."
+    name = weights[prefix + "0.qweight"]
+    shard_path = destination / name
+    tensors = load_file(shard_path)
+    for leaf in ("qweight", "qzeros", "scales", "g_idx", "qzeros_format"):
+        source = prefix + "0." + leaf
+        value = tensors.pop(source)
+        del weights[source]
+        chunks = value.chunk(4, dim=-1) if leaf in ("qweight", "qzeros", "scales") else [value] * 4
+        for head, chunk in enumerate(chunks):
+            target = f"{prefix}{head}.{leaf}"
+            tensors[target] = chunk.clone(memory_format=torch.contiguous_format)
+            weights[target] = name
+    save_file(tensors, shard_path)
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    legacy = GPTQModel.load(destination, device="cpu", backend="torch")
+    assert len(legacy.model.layers[1].self_attn.wkv_b.projections) == 4
+    legacy_logits = legacy.model(input_ids=calibration_ids, use_cache=False).logits
+    _assert_tensor(legacy_logits, expected["reload"], atol=FP32_ATOL, rtol=FP32_RTOL, label="quant.legacy")
+
+    resaved = tmp_path / "resaved"
+    legacy.save_quantized(resaved)
+    resaved_index = json.loads((resaved / index_path.name).read_text(encoding="utf-8"))["weight_map"]
+    resaved_heads = {key for key in resaved_index if key.startswith(prefix)}
+    assert resaved_heads == {key for key in weights if key.startswith(prefix)}
+    resaved_model = GPTQModel.load(resaved, device="cpu", backend="torch").model
+    torch.testing.assert_close(
+        resaved_model(input_ids=calibration_ids, use_cache=False).logits, legacy_logits, atol=0, rtol=0,
+    )
+
+    tensors[prefix + "1.qzeros_format"].fill_(1)
+    save_file(tensors, shard_path)
+    with pytest.raises(ValueError, match="requires the v2 zero-point convention"):
+        GPTQModel.load(destination, device="cpu", backend="torch")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA or ROCm device")
+def test_accelerator_projection_gptq_round_trip(tmp_path):
+    device = "cuda:0"
+    inputs = load_file(str(FIXTURES / "quant_inputs.safetensors"))["calibration"]
+    config = QuantizeConfig(
+        bits=4, group_size=32, desc_act=False, act_group_aware=False, device=device, offload_to_disk=False,
+    )
+    wrapper = GPTQModel.load(FIXTURES / "2", quantize_config=config, device=device, backend="torch")
+    selected = ["layers.0.self_attn.wo_a", "layers.1.self_attn.wkv_b"]
+    wrapper.quantize(CalibrationConfig(dataset=inputs, min_length=0), projections=selected)
+    assert set(wrapper.model.config.gptqmodel_ernie_projections) == set(selected)
+    for path in selected:
+        packed = wrapper.model.get_submodule(path).projections
+        assert all(str(projection.qweight.device) == device for projection in packed)
+    before = wrapper.model(input_ids=inputs, use_cache=False).logits
+    assert torch.isfinite(before).all()
+    destination = tmp_path / "packed"
+    wrapper.save_quantized(destination)
+    reloaded = GPTQModel.load(destination, device=device, backend="torch").model
+    after = reloaded(input_ids=inputs, use_cache=False).logits
+    torch.testing.assert_close(after, before, atol=0, rtol=0)

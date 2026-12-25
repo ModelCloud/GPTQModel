@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import field
 
 from ..configuration import ModelingConfig
@@ -18,8 +19,8 @@ def _positive_int(name, value):
 
 
 def _positive_float(name, value):
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
-        raise ValueError(f"{name} must be positive")
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be positive and finite")
 
 
 def _nonnegative_int(name, value):
@@ -290,6 +291,24 @@ class Ernie5_5Config(ModelingConfig):
             raise ValueError("ERNIE HCA requires one shared KV stream")
         if self.hybrid_mla_num_attention_heads != self.hybrid_mla_num_key_value_heads:
             raise ValueError("ERNIE MLA query and KV head counts must match")
+        if self.attention_bias or self.use_bias or self.tie_word_embeddings:
+            raise ValueError("ERNIE requires bias-free projections and untied embeddings")
+        if self.hidden_act != "situ" or not self.gated_linear_unit:
+            raise ValueError("ERNIE requires the SiTU gated activation")
+        if self.moe_layer_freq != 1 or self.moe_group_experts or self.moe_shared_expert_gate:
+            raise ValueError("ERNIE requires contiguous MoE layers with one ungated shared expert")
+        if not self.moe_split_feature_routing or not self.latent_moe_use_norm or not self.routed_scaling_factor_learnable:
+            raise ValueError("ERNIE requires split-feature routing, a latent norm and learned expert scales")
+        if not self.enable_hyper_connections:
+            raise ValueError("ERNIE requires hyper-connections")
+        if (
+            not self.use_qk_norm or self.qk_norm_type != "per_head" or not self.use_vha_attention
+            or not self.use_gated_attn or self.gated_attn_act != "sigmoid" or not self.gated_attn_use_q_lora
+            or not self.add_full_attention_sink_bias or not self.rope_interleave or self.hca_rope_type != "yarn"
+        ):
+            raise ValueError("ERNIE requires per-head QK norm, VHA, gated attention, sinks and interleaved YaRN")
+        if self.num_nextn_predict_layers != 0 or self.multimax != "lm_head":
+            raise ValueError("ERNIE requires the DSpark draft layout and MultiMax output head")
         for name, heads in (
             ("num_attention_heads", self.num_attention_heads),
             ("hybrid_mla_num_attention_heads", self.hybrid_mla_num_attention_heads),
@@ -305,8 +324,10 @@ class Ernie5_5Config(ModelingConfig):
         ):
             if width % 2:
                 raise ValueError(f"ERNIE {name} must be even")
-        if self.hybrid_mla_qk_nope_head_dim + self.hybrid_mla_qk_rope_head_dim <= 0:
-            raise ValueError("ERNIE MLA head geometry must be positive")
+        if self.qk_pos_emb_head_dim != self.qk_rope_head_dim:
+            raise ValueError("ERNIE HCA positional width must match the rotary width")
+        if self.hybrid_mla_qk_rope_head_dim > self.index_head_dim:
+            raise ValueError("ERNIE MLA rotary width cannot exceed the index head width")
         if self.index_head_dim & (self.index_head_dim - 1):
             raise ValueError("ERNIE index width must be a power of two")
         if self.moe_latent_size % 32 or self.moe_intermediate_size % 32:
