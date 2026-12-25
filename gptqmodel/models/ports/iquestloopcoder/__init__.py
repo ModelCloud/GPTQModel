@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-owned IQuest looped Coder port."""
+"""Package-owned IQuest looped Coder implementation."""
 
-from .configuration_iquestloopcoder import IQuestLoopCoderConfig
-from .modeling_iquestloopcoder import (
+from .cache import IQuestLoopCoderCache
+from .configuration import IQuestLoopCoderConfig
+from .modeling import (
     IQuestLoopCoderAttention,
-    IQuestLoopCoderCache,
     IQuestLoopCoderDecoderLayer,
     IQuestLoopCoderForCausalLM,
     IQuestLoopCoderModel,
