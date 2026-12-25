@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-owned PLaMo 3 implementation; imported lazily by its definition."""
+"""PLaMo 3 Translate model port."""
 
 from gptqmodel_torch.tokenization.plamo3 import Plamo3Tokenizer
 

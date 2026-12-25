@@ -25,6 +25,11 @@ class Plamo3QModel(BaseQModel):
     checkpoint_key_for_load = staticmethod(checkpoint_key_for_load)
     HF_CONVERSION_MAP_REVERSED = HF_CONVERSION_MAP_REVERSED
 
+    @staticmethod
+    def checkpoint_key_for_save(name: str) -> str:
+        """New checkpoints use canonical runtime paths."""
+        return name
+
     module_tree = [
         "model",
         "layers",

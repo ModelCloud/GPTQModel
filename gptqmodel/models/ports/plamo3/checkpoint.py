@@ -1,16 +1,40 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Released PLaMo 3 checkpoint spelling and runtime canonical vocabulary."""
+"""Released PLaMo 3 checkpoint spellings and their canonical runtime names."""
+
+from __future__ import annotations
 
 from types import SimpleNamespace
 
+from ..runtime import WeightRenaming
 
-_TOP_LEVEL_TO_RUNTIME = (
-    ("model.embed_tokens", "model.token_embedding"),
-    ("model.norm", "model.final_layernorm"),
-)
 
-_LAYER_TO_RUNTIME = (
+conversion_map = {
+    "model.embed_tokens": "model.token_embedding",
+    "model.norm": "model.final_layernorm",
+    "model.layers.layers": "model.layers",
+    "mixer.qkv_proj": "self_attn.fused_qkv",
+    "mixer.o_proj": "self_attn.out",
+    "mixer.q_norm": "self_attn.q_norm",
+    "mixer.k_norm": "self_attn.k_norm",
+    "pre_mixer_norm": "input_layernorm",
+    "post_mixer_norm": "post_attention_layernorm",
+    "pre_mlp_norm": "pre_feedforward_layernorm",
+    "post_mlp_norm": "post_feedforward_layernorm",
+    "mlp.gate_up_proj": "mlp.fused_gate_up",
+    "mlp.down_proj": "mlp.down",
+}
+
+
+def _replace_component(name: str, source: str, target: str) -> str:
+    if name == source:
+        return target
+    if name.startswith(source + "."):
+        return target + name[len(source):]
+    return name
+
+
+_LAYER_COMPONENTS = (
     ("mixer.qkv_proj", "self_attn.fused_qkv"),
     ("mixer.o_proj", "self_attn.out"),
     ("mixer.q_norm", "self_attn.q_norm"),
@@ -24,71 +48,113 @@ _LAYER_TO_RUNTIME = (
 )
 
 
-def _replace_prefix(name, replacements):
-    for source, target in replacements:
-        if name == source or name.startswith(source + "."):
-            return target + name[len(source):]
-    return name
+def checkpoint_key_for_load(name: str) -> str:
+    """Map a released checkpoint key onto the canonical runtime path.
 
+    Unrelated keys and suffixes (``.weight`` or any other tail) are preserved.
+    """
 
-def _split_layer(name, prefix):
-    if not name.startswith(prefix):
-        return None
-    remainder = name[len(prefix):]
-    index, separator, tail = remainder.partition(".")
-    if not separator or not index.isdigit():
-        return None
-    return index, tail
-
-
-def checkpoint_key_for_load(name):
-    """Translate a released checkpoint key to the canonical runtime spelling."""
-    mapped = _replace_prefix(name, _TOP_LEVEL_TO_RUNTIME)
-    if mapped != name:
-        return mapped
-    layer = _split_layer(name, "model.layers.layers.")
-    if layer is None:
+    if not isinstance(name, str):
         return name
-    index, tail = layer
-    tail = _replace_prefix(tail, _LAYER_TO_RUNTIME)
-    return f"model.layers.{index}.{tail}"
+    result = name
+    for released, runtime in (
+        ("model.embed_tokens", "model.token_embedding"),
+        ("model.norm", "model.final_layernorm"),
+        ("model.layers.layers", "model.layers"),
+    ):
+        replaced = _replace_component(result, released, runtime)
+        if replaced != result:
+            result = replaced
+            break
+    if result.startswith("model.layers."):
+        prefix, _, remainder = result.partition("model.layers.")
+        index, separator, tail = remainder.partition(".")
+        if separator:
+            for released, runtime in _LAYER_COMPONENTS:
+                replaced = _replace_component(tail, released, runtime)
+                if replaced != tail:
+                    result = f"{prefix}model.layers.{index}.{replaced}"
+                    break
+    for released, runtime in _LAYER_COMPONENTS:
+        replaced = _replace_component(result, released, runtime)
+        if replaced != result:
+            result = replaced
+            break
+    return result
 
 
-def _top_level_entry(runtime_prefix, released_prefix):
-    escaped = runtime_prefix.replace(".", r"\.")
+def _entry(runtime_pattern: str, released_pattern: str):
     return SimpleNamespace(
-        source_patterns=[rf"^{escaped}(.+)$"],
-        target_patterns=["^" + released_prefix + r"\1$"],
+        source_patterns=[runtime_pattern],
+        target_patterns=[released_pattern],
         operations=[],
     )
 
 
-def _layer_entry(runtime_suffix, released_suffix):
-    escaped = runtime_suffix.replace(".", r"\.")
-    return SimpleNamespace(
-        source_patterns=[rf"^model\.layers\.(\d+)\.{escaped}\.(.+)$"],
-        target_patterns=["^model.layers.layers." + r"\1." + released_suffix + r".\2"],
-        operations=[],
-    )
+def _literal(text: str) -> str:
+    return text.replace(".", r"\.")
 
 
-def conversion_map():
-    entries = [
-        _top_level_entry(runtime, released)
-        for released, runtime in _TOP_LEVEL_TO_RUNTIME
-    ]
-    entries.extend(
-        _layer_entry(runtime, released)
-        for released, runtime in _LAYER_TO_RUNTIME
+def _build_conversion_entries():
+    entries = []
+    top_level = (
+        ("model.token_embedding", "model.embed_tokens"),
+        ("model.final_layernorm", "model.norm"),
     )
+    for runtime, released in top_level:
+        entries.append(
+            _entry(
+                rf"^{_literal(runtime)}\.(.+)$",
+                rf"^{_literal(released)}.\1$",
+            )
+        )
+        entries.append(
+            _entry(rf"^{_literal(runtime)}$", rf"^{_literal(released)}$")
+        )
+    for released, runtime in _LAYER_COMPONENTS:
+        runtime_layer = rf"model\.layers\.(\d+)\.{_literal(runtime)}"
+        released_layer = rf"model\.layers\.layers.\1.{_literal(released)}"
+        entries.append(
+            _entry(
+                rf"^{runtime_layer}\.(.+)$",
+                rf"^{released_layer}.\2$",
+            )
+        )
+        entries.append(_entry(rf"^{runtime_layer}$", rf"^{released_layer}$"))
     return tuple(entries)
 
 
-HF_CONVERSION_MAP_REVERSED = conversion_map()
+HF_CONVERSION_MAP_REVERSED = _build_conversion_entries()
+
+
+def _build_load_entries():
+    """Released -> runtime parameter entries for direct model loading."""
+
+    entries = [
+        WeightRenaming(
+            r"^model\.embed_tokens\.weight$", "model.token_embedding.weight"
+        ),
+        WeightRenaming(
+            r"^model\.norm\.weight$", "model.final_layernorm.weight"
+        ),
+    ]
+    for released, runtime in _LAYER_COMPONENTS:
+        released_path = released.replace(".", r"\.")
+        entries.append(
+            WeightRenaming(
+                rf"^model\.layers\.layers\.(\d+)\.{released_path}\.weight$",
+                f"model.layers.\\1.{runtime}.weight",
+            )
+        )
+    return tuple(entries)
+
+
+LOAD_CONVERSION_MAPPING = _build_load_entries()
 
 
 __all__ = [
     "HF_CONVERSION_MAP_REVERSED",
+    "LOAD_CONVERSION_MAPPING",
     "checkpoint_key_for_load",
     "conversion_map",
 ]
