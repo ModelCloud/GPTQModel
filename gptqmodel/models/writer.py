@@ -2654,6 +2654,8 @@ def ModelWriter(cls):
         """save quantized model and configs to local disk"""
         if not self.quantized:
             raise ValueError("Save aborted as model is not quantized. Please call `quantize()` first.")
+        if getattr(self, "_quantized_no_module", False):
+            raise ValueError("Save aborted: `quantize()` ran but quantized no module. Check the `dynamic` exclusions.")
 
         split_by_mode = _parse_split_by(split_by)
 

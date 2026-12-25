@@ -3672,6 +3672,7 @@ class BaseQModel(nn.Module):
                 raise TypeError("checkpoint must be a CheckpointConfig")
             validate_checkpoint_support(self, embed_quant_config=embed_quant_config, adapter=adapter)
 
+        BaseQModel._refuse_rotated_retry(self)
         if self.quantized and embed_quant_config is None:
             raise EnvironmentError("quantize() is called a model that is already quantized")
 
@@ -3859,7 +3860,7 @@ class BaseQModel(nn.Module):
         # Validate rotation before any weight is touched. The old order fused
         # norms and rotated the weights first and only then rejected the
         # backend, so a refused run left an unusable in-session model (#4666).
-        rotation = resolve_model_rotation(self.quantize_config)
+        rotation = None if self.quantized else resolve_model_rotation(self.quantize_config)
         if rotation:
             validate_rotation_format(self.quantize_config, format_code=format_code)
             validate_rotation_model_support(self)
@@ -3964,6 +3965,7 @@ class BaseQModel(nn.Module):
 
         # rotate model
         if rotation:
+            self._rotation_incomplete = True
             module_name_args = {
                 "layers_node": self.extract_layers_node(),
                 "lm_head_name": self.lm_head
@@ -4189,6 +4191,10 @@ class BaseQModel(nn.Module):
         # for the process lifetime.
         release_pinned_host_cache()
         self.log_budget()
+        if rotation:
+            from ..looper.checkpoint_modules import is_packed_module
+
+            self._rotation_incomplete = not any(is_packed_module(child) for child in self.model.modules())
         return result
 
     @staticmethod
@@ -4214,6 +4220,14 @@ class BaseQModel(nn.Module):
             return QuantizeEmbedConfig(embed_quant_mode=embed_quant_mode)
         return None
 
+    def _refuse_rotated_retry(self) -> None:
+        """Refuse a retry after a run that rotated the weights but did not quantize the model."""
+
+        if getattr(self, "_rotation_incomplete", False):
+            raise EnvironmentError(
+                "A previous `quantize()` rotated the weights but did not quantize the model. Load a fresh model."
+            )
+
     @torch.compiler.disable
     def requantize(
         self,
@@ -4234,6 +4248,7 @@ class BaseQModel(nn.Module):
         calibration = _materialized_calibration_config(calibration)
         if not self.quantized:
             raise EnvironmentError("requantize() must be called on a model that has already been quantized.")
+        BaseQModel._refuse_rotated_retry(self)
         embed_quant_config = self._normalize_embed_quant_config(embed_quant_config, embed_quant_mode)
         if norm is not None and not isinstance(norm, NormConfig):
             raise TypeError("`norm` must be a `NormConfig` instance.")
