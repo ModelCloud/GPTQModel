@@ -6675,7 +6675,10 @@ class BaseQModel(nn.Module):
             "cache": None,
             "position_ids": position_ids,
         }
-        if getattr(text_config, "use_bidirectional_attention", False):
+        # "vision" lets only the tokens of one image attend to each other. Image
+        # spans are not known here, so these masks are causal for every row.
+        bidirectional = getattr(text_config, "use_bidirectional_attention", False)
+        if bidirectional and bidirectional != "vision":
             or_mask_function = self._layer_type_or_mask(layer_type, text_config)
             if or_mask_function is None:
                 return _LAYER_TYPE_MASK_UNSUPPORTED
