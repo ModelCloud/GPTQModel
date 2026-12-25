@@ -169,6 +169,24 @@ def test_failed_live_capture_refuses_reuse_and_finalization(monkeypatch, failure
             operation()
 
 
+def test_cpu_retry_keeps_capture_source_key(monkeypatch):
+    task = _task(None)
+    first, _ = _batches()
+    _simulate_cuda(task, monkeypatch)
+    compute = task.compute_hessian_xtx
+
+    def fail(matrix, **kwargs):
+        if matrix.device == CUDA:
+            raise torch.OutOfMemoryError("injected before GEMM")
+        return compute(matrix, **kwargs)
+
+    monkeypatch.setattr(task, "compute_hessian_xtx", fail)
+    count, product, key = task.process_batch(first.as_subclass(_CudaTensor))
+    assert count == len(first)
+    assert product.device == CPU
+    assert key == CUDA
+
+
 def test_default_unchunked_prewrite_oom_retains_cpu_fallback(monkeypatch):
     task = _task(None)
     first, second = _batches()
@@ -287,16 +305,18 @@ def test_cuda_refused_blas_workspace_continues_on_cpu(monkeypatch, chunk_size, l
     torch.cuda.synchronize()
     release_workspace_cache()
     torch.cuda.empty_cache()
-    limit = torch.cuda.memory_reserved() + (4 << 20)
+    device = small.device
+    previous = torch.cuda.get_per_process_memory_fraction(device)
+    limit = torch.cuda.memory_reserved(device) + (4 << 20)
     try:
-        torch.cuda.set_per_process_memory_fraction(limit / torch.cuda.get_device_properties(0).total_memory)
+        torch.cuda.set_per_process_memory_fraction(limit / torch.cuda.get_device_properties(device).total_memory, device)
         with monkeypatch.context() as patch:
             patch.setattr(torch.Tensor, "addmm_", watch(addmm))
             patch.setattr(torch, "mm", watch(mm))
             for batch in batches[int(live_partial):]:
                 task.add_batch(batch, None)
     finally:
-        torch.cuda.set_per_process_memory_fraction(1.0)
+        torch.cuda.set_per_process_memory_fraction(previous, device)
     del small
     assert refused and (all(refused) or not live_partial)
     assert task.nsamples == 24

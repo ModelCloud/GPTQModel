@@ -2506,26 +2506,22 @@ class GPTQ:
             reshaped_inp = torch.cat((reshaped_inp, pad), dim=1)
             del pad
         source_device = torch.device(inp_device)
-        canonical_device = source_device
 
         # A Hessian owner moves the compute to one device, but the partial is
         # still keyed by the replica it came from so the final reduction has a
         # deterministic, thread-independent order (#5518).
-        keyed_by_source = False
         accumulator_device = self._hessian_accumulator_device
-        if accumulator_device is not None and canonical_device != accumulator_device:
+        if accumulator_device is not None and source_device != accumulator_device:
             reshaped_inp = reshaped_inp.to(
                 device=accumulator_device,
                 non_blocking=False,
             )
-            canonical_device = accumulator_device
-            keyed_by_source = True
 
         batch_token_size = reshaped_inp.shape[0]
 
         if batch_token_size == 0:
             del reshaped_inp
-            return 0, None, canonical_device
+            return 0, None, source_device
 
         if row_weights is not None:
             if (
@@ -2544,7 +2540,7 @@ class GPTQ:
                 raise ValueError("MoEQuant AGQ: row_weights must be non-negative.")
             if float(row_weights.sum().item()) <= 0.0:
                 del reshaped_inp
-                return 0, None, canonical_device
+                return 0, None, source_device
             row_weights = row_weights.to(device=reshaped_inp.device, dtype=torch.float32)
 
         try:
@@ -2570,7 +2566,6 @@ class GPTQ:
                 )
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                canonical_device = torch.device("cpu")
                 # ``out`` lives on the device that just failed; the retry has to
                 # allocate its own product and be merged like a first batch.
                 xtx = self.compute_hessian_xtx(
@@ -2586,8 +2581,7 @@ class GPTQ:
             del reshaped_inp
 
         self._snapshot_borrow_workspace_stats(context="process_batch")
-        partial_key_device = source_device if keyed_by_source else canonical_device
-        return batch_token_size, xtx, partial_key_device
+        return batch_token_size, xtx, source_device
 
     def _select_hessian_target_device(self, requested: Optional[torch.device]) -> torch.device:
         with self.lock:
