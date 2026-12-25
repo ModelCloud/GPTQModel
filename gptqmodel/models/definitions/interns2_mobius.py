@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from ...utils.model import MODALITY
+from ...utils.torch import CPU
 from ..local import LocalModelLoader
 from ..ports.interns2_mobius.checkpoint_keys import checkpoint_key_for_load
 from .base_qwen3_vl import BaseQwen3VLGPTQ
@@ -101,6 +102,28 @@ class InternS2MobiusQModel(BaseQwen3VLGPTQ):
 
     def awq_fold_declarations(self, layer):
         return ()
+
+    def capture_first_layer_input_kwargs(self, args, kwargs, batch_device, layer_input_kwargs):
+        captured = super().capture_first_layer_input_kwargs(args, kwargs, batch_device, layer_input_kwargs)
+        captured.pop("bank", None)
+        return captured
+
+    def prepare_layer_replay_kwargs(self, layer, layer_input, additional_inputs, target_device):
+        from ..ports.interns2_mobius.modeling_interns2_mobius import InternS2MobiusDecoderLayer
+
+        additional_inputs = super().prepare_layer_replay_kwargs(
+            layer, layer_input, additional_inputs, target_device
+        )
+        if isinstance(layer, InternS2MobiusDecoderLayer) and layer.routed:
+            decoder = self.model.get_decoder()
+            bank = decoder.bank_for_layer(layer)
+            with self._checkpoint_source_lock:
+                if bank.router.weight.is_meta:
+                    # Each decoder replica can read the same dense bank without
+                    # moving its weights between replay devices.
+                    bank = self.shell_module_materialize(bank, CPU)
+            additional_inputs["bank"] = bank
+        return additional_inputs
 
     @classmethod
     def extract_layers_node(cls):

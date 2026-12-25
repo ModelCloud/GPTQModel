@@ -213,6 +213,24 @@ text are `0`, and the model still derives video positions from its video
 placeholders. Calibration therefore replays per-layer inputs after this
 outer-loop substitution and position selection.
 
+| Operation | Before the review fix | Current behavior |
+| --- | --- | --- |
+| Replay a decoder layer | First-layer capture carried its bank into other layers. | `prepare_layer_replay_kwargs` selects the bank for the replayed layer and materializes lazy banks on demand. |
+| Generate new tokens | Only the final rotary axis advanced from the maximum visual coordinate. | All three rotary axes advance from that coordinate. The causal plane tracks text order. |
+| Resume a cached request | The model instance held the most recent request's rotary offset. | The request cache owns its rotary offset and reorders it with the cached rows. |
+
+```mermaid
+flowchart LR
+    A[First-layer capture] --> B[Layer inputs and attention masks]
+    B --> C[prepare_layer_replay_kwargs]
+    C --> D[bank_for_layer]
+    D --> E[InternS2MobiusDecoderLayer]
+    F[Multimodal prompt] --> G[get_rope_index]
+    G --> H[Visual rotary positions]
+    H --> I[Request cache stores rotary offset]
+    I --> J[Cache continuation or beam reorder]
+```
+
 The processor sizes are image area 65536–16777216 and video area
 4096–25165824, with patch 16, spatial merge 2 and temporal patch 2. Image and
 video pixel outputs and the image/video fixture IDs and masks are covered by

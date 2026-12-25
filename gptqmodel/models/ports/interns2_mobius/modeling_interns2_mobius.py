@@ -168,9 +168,10 @@ class InternS2MobiusBank(nn.Module):
 
     def forward(self, hidden_states):
         flat = hidden_states.reshape(-1, hidden_states.shape[-1])
-        _, weights, indices = self.router(flat)
-        routed = self.experts(flat, indices, weights)
-        return routed.reshape_as(hidden_states)
+        _, weights, indices = self.router(flat.to(self.router.weight.device))
+        device = self.experts.gate_up_proj.device
+        routed = self.experts(flat.to(device), indices.to(device), weights.to(device))
+        return routed.to(hidden_states.device).reshape_as(hidden_states)
 
 
 class InternS2MobiusDecoderLayer(GradientCheckpointingLayer):
@@ -287,6 +288,9 @@ class InternS2MobiusTextModel(InternS2MobiusPreTrainedModel):
     def set_input_embeddings(self, value):
         self.token_embedding = inherit_module_node(self.token_embedding, value)
 
+    def bank_for_layer(self, layer):
+        return self.meta_mlp[layer.layer_idx % len(self.meta_mlp)] if layer.routed else None
+
     def _full_attention_layer(self):
         for index, layer_type in enumerate(self.config.layer_types):
             if layer_type == "full_attention":
@@ -351,15 +355,14 @@ class InternS2MobiusTextModel(InternS2MobiusPreTrainedModel):
         if use_cache and cache is None:
             cache = make_leapquant_cache(self.config, state_quant)
 
-        for index, layer in enumerate(self.layers):
-            bank = self.meta_mlp[index % self.config.num_blocks] if layer.routed else None
+        for layer in self.layers:
             hidden = layer(
                 hidden,
                 position_embeddings=rotary,
                 attention_mask=masks[layer.block_type],
                 position_ids=text_positions,
                 cache=cache,
-                bank=bank,
+                bank=self.bank_for_layer(layer),
                 **kwargs,
             )
         return self.output_class(last_hidden_state=self.norm(hidden), cache=cache)
@@ -526,7 +529,6 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
                 else None
             )
             self.language_model = InternS2MobiusTextModel._from_config(config.text_config)
-        self.rope_deltas = None
         self.post_init()
         if self.visual is None:
             describe_text_model(self, backbone="language_model")
@@ -573,16 +575,19 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
             + start_position
         )
 
-    def _infer_token_types(self, input_ids, mm_token_type_ids, length):
+    def _infer_token_types(self, input_ids):
+        types = torch.zeros_like(input_ids)
+        if isinstance(self.config, InternS2MobiusConfig):
+            types[input_ids == self.config.image_token_id] = 1
+            types[input_ids == self.config.video_token_id] = 2
+        return types
+
+    def _placeholder_matches(self, input_ids, inputs_embeds, token_id):
         if input_ids is not None:
-            types = torch.zeros_like(input_ids)
-            if isinstance(self.config, InternS2MobiusConfig):
-                types[input_ids == self.config.image_token_id] = 1
-                types[input_ids == self.config.video_token_id] = 2
-            return types
-        if mm_token_type_ids is not None:
-            return mm_token_type_ids
-        return torch.zeros((1, length), dtype=torch.long)
+            return input_ids == token_id
+        token = torch.tensor(token_id, dtype=torch.long, device=inputs_embeds.device)
+        placeholder = self.get_input_embeddings()(token)
+        return (inputs_embeds == placeholder).all(-1)
 
     def get_rope_index(
         self,
@@ -597,7 +602,7 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
         if input_ids is not None:
             batch_size, length = input_ids.shape
             device = input_ids.device
-            types = self._infer_token_types(input_ids, mm_token_type_ids, length)
+            types = self._infer_token_types(input_ids)
         elif mm_token_type_ids is not None:
             batch_size, length = mm_token_type_ids.shape
             device = mm_token_type_ids.device
@@ -702,7 +707,7 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
             raise ValueError("video_grid_thw rows do not match video placeholders")
         return positions, torch.tensor(deltas, dtype=torch.long, device=device)[:, None]
 
-    def _has_media_tokens(self, input_ids, mm_token_type_ids, length):
+    def _has_media_tokens(self, input_ids, mm_token_type_ids):
         if isinstance(self.config, InternS2MobiusConfig):
             if input_ids is not None:
                 return bool(
@@ -728,11 +733,10 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
         length = inputs_embeds.size(1) if inputs_embeds is not None else (
             input_ids.size(1) if input_ids is not None else mm_token_type_ids.size(1)
         )
-        has_media = self._has_media_tokens(input_ids, mm_token_type_ids, length)
-        cache_empty = cache is None or cache.get_seq_length() == 0
+        has_media = self._has_media_tokens(input_ids, mm_token_type_ids)
 
         if has_media and has_grids:
-            positions, self.rope_deltas = self.get_rope_index(
+            positions, _ = self.get_rope_index(
                 input_ids,
                 mm_token_type_ids,
                 image_grid_thw,
@@ -744,23 +748,18 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
         if has_media and not has_grids:
             raise ValueError("Media placeholder tokens require image_grid_thw or video_grid_thw")
 
-        if not cache_empty and self.rope_deltas is not None:
-            tokens = torch.arange(
-                length,
-                dtype=self.rope_deltas.dtype,
-                device=self.rope_deltas.device,
-            )
-            return (tokens + cache.get_seq_length() + self.rope_deltas).unsqueeze(
-                0
-            ).expand(3, -1, -1)
-
-        if cache_empty:
-            self.rope_deltas = None
+        if cache is not None and cache.multimodal_rope_delta is not None:
+            device = inputs_embeds.device if inputs_embeds is not None else input_ids.device
+            delta = cache.multimodal_rope_delta.to(device)
+            tokens = torch.arange(length, device=device)
+            return (tokens + cache.get_seq_length() + delta).unsqueeze(0).expand(3, -1, -1)
         return None
 
     def _feature_list(self, output, grid):
         pooler = output.pooler_output
         if isinstance(pooler, torch.Tensor):
+            if grid is None:
+                raise ValueError("A media grid is required for unsplit visual features")
             sizes = (
                 grid.prod(dim=-1) // self.visual.spatial_merge_size**2
             ).tolist()
@@ -789,11 +788,7 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
     def _placeholder_mask(
         self, input_ids, inputs_embeds, token_id, features, modality
     ):
-        if input_ids is not None:
-            match = input_ids == token_id
-        else:
-            placeholder = self.get_input_embeddings().weight[token_id]
-            match = (inputs_embeds == placeholder).all(-1)
+        match = self._placeholder_matches(input_ids, inputs_embeds, token_id)
         if features is not None:
             expected = int(match.sum()) * inputs_embeds.size(-1)
             if expected != features.numel():
@@ -867,8 +862,6 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
             ):
                 output = media.get(name)
                 if output is not None:
-                    if grid is None:
-                        raise ValueError(f"{name}_grid_thw is required with {name} features")
                     features = torch.cat(self._feature_list(output, grid)).to(hidden)
                     mask = self._placeholder_mask(
                         input_ids, hidden, token_id, features, name
@@ -880,7 +873,7 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
                                 hidden.shape[:2], dtype=torch.long, device=hidden.device
                             )
                         inferred_mm_types[mask.squeeze(-1)] = 1 if name == "image" else 2
-                else:
+                elif input_ids is not None or self.visual is not None:
                     self._placeholder_mask(input_ids, hidden, token_id, None, name)
         for mask, features in replacements:
             hidden = hidden.masked_scatter(mask, features)
@@ -899,6 +892,7 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
                 second_per_grid_ts=second_per_grid_ts,
             )
 
+        past_length = cache.get_seq_length() if cache is not None else 0
         output = self.language_model(
             inputs_embeds=hidden,
             attention_mask=attention_mask,
@@ -908,6 +902,12 @@ class InternS2MobiusModel(InternS2MobiusPreTrainedModel):
             return_dict=True,
             **kwargs,
         )
+        if output.cache is not None and position_ids is not None and position_ids.ndim == 3:
+            next_position = position_ids[-3:].amax(dim=(0, 2)).unsqueeze(-1) + 1
+            previous_delta = output.cache.multimodal_rope_delta
+            if previous_delta is not None:
+                next_position = torch.maximum(next_position, previous_delta.to(next_position.device) + past_length)
+            output.cache.multimodal_rope_delta = next_position - output.cache.get_seq_length()
         return self.output_class(
             last_hidden_state=output.last_hidden_state,
             cache=output.cache,
@@ -950,10 +950,13 @@ class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2M
         super().__init__(config)
         if isinstance(config, InternS2MobiusTextConfig):
             self.model = InternS2MobiusTextModel(config)
+            self._tied_weights_keys = InternS2MobiusForCausalLM._tied_weights_keys
             text_config = config
         else:
             self.model = InternS2MobiusModel(config)
             text_config = config.text_config
+            if self.model.visual is not None:
+                self.input_modalities = self.model.input_modalities
         self.lm_head = nn.Linear(text_config.hidden_size, text_config.vocab, bias=False)
         self.post_init()
         if isinstance(self.model, InternS2MobiusTextModel):
@@ -985,23 +988,33 @@ class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2M
         text_positions = super()._prepare_position_ids_for_generation(
             inputs_tensor, model_kwargs
         )
-        input_ids = model_kwargs.get("input_ids")
-        if input_ids is None and inputs_tensor.ndim == 2 and inputs_tensor.dtype in (
-            torch.long,
-            torch.int,
-        ):
-            input_ids = inputs_tensor
+        if "image" not in self.input_modalities:
+            return text_positions
+        cache = model_kwargs.get("cache")
+        if cache is not None and cache.multimodal_rope_delta is not None:
+            # The generation loop provides a full-length mask during cache continuation.
+            physical = torch.arange(text_positions.size(-1), device=text_positions.device)
+            spatial = physical + cache.multimodal_rope_delta.to(text_positions.device)
+            return torch.cat((text_positions[None], spatial.expand(3, -1, -1)))
+
         has_grids = (
             model_kwargs.get("image_grid_thw") is not None
             or model_kwargs.get("video_grid_thw") is not None
         )
-        if not has_grids or input_ids is None:
+        if not has_grids:
             return text_positions
-        if isinstance(self.model, InternS2MobiusTextModel):
-            return text_positions
-        positions, self.model.rope_deltas = self.model.get_rope_index(
+        input_ids = model_kwargs.get("input_ids")
+        if inputs_tensor.ndim == 2:
+            input_ids = inputs_tensor
+        token_types = model_kwargs.get("mm_token_type_ids")
+        if inputs_tensor.ndim == 3 and (input_ids is None or input_ids.size(-1) == 0):
+            input_ids = None
+            token_types = torch.zeros(inputs_tensor.shape[:2], dtype=torch.long, device=inputs_tensor.device)
+            for modality, token_id in ((1, self.config.image_token_id), (2, self.config.video_token_id)):
+                token_types[self.model._placeholder_matches(None, inputs_tensor, token_id)] = modality
+        positions, _ = self.model.get_rope_index(
             input_ids,
-            model_kwargs.get("mm_token_type_ids"),
+            token_types,
             model_kwargs.get("image_grid_thw"),
             model_kwargs.get("video_grid_thw"),
             model_kwargs.get("attention_mask"),
@@ -1043,8 +1056,7 @@ class InternS2MobiusForConditionalGeneration(LeapQuantGenerationMixin, InternS2M
         )
         if multimodal_next is not None and "position_ids" in model_kwargs:
             updated = model_kwargs["position_ids"]
-            start = updated.size(0) - 1 if updated.size(0) == 4 else 0
-            updated[start:, :, -num_new_tokens:] = multimodal_next.unsqueeze(0)
+            updated[-3:, :, -num_new_tokens:] = multimodal_next.unsqueeze(0)
         return model_kwargs
 
     @deprecate_kwarg("past_key_values", "5.28", new_name="cache")

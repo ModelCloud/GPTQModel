@@ -254,12 +254,10 @@ def test_multimodal_positions_deltas_and_generation(tiny_model):
     ]
     assert deltas.tolist() == [[0]]
 
-    model.rope_deltas = None
     positions = model.compute_3d_position_ids(
         input_ids=inputs["image"], image_grid_thw=inputs["grid"]
     )
     assert positions.shape == (3, 1, 6)
-    assert model.rope_deltas.tolist() == [[0]]
     with torch.inference_mode():
         output = tiny_model(
             input_ids=inputs["image"],
@@ -268,12 +266,12 @@ def test_multimodal_positions_deltas_and_generation(tiny_model):
             use_cache=True,
         )
         assert output.cache.get_seq_length() == 6
+        assert output.cache.multimodal_rope_delta.tolist() == [[0]]
     continuation = model.compute_3d_position_ids(
         input_ids=torch.tensor([[9]]), cache=output.cache
     )
     assert continuation.tolist() == [[[6]], [[6]], [[6]]]
-    model.compute_3d_position_ids(input_ids=torch.tensor([[9]]), cache=None)
-    assert model.rope_deltas is None
+    assert model.compute_3d_position_ids(input_ids=torch.tensor([[9]]), cache=None) is None
 
     pixels = torch.randn(16, 24, generator=torch.Generator().manual_seed(91))
     ids = torch.tensor([[5, 73, 71, 71, 71, 71]])
@@ -346,6 +344,90 @@ def test_fourth_position_plane_controls_causal_segments(tiny_model):
         matching_fourth_plane, baseline, atol=3e-5, rtol=2e-5
     )
     assert (independent_fourth_plane[:, 3:] - baseline[:, 3:]).abs().max() > 1e-3
+
+
+@pytest.mark.parametrize("use_cache", [False, True])
+def test_multimodal_generation_logits_match_dense_positions(tiny_model, use_cache):
+    ids = torch.tensor([[5, 73, 71, 71, 71, 71]])
+    pixels = torch.randn(16, 24, generator=torch.Generator().manual_seed(91))
+    grid = torch.tensor([[2, 2, 4]])
+    prompt_positions = torch.tensor([
+        [[0, 1, 2, 3, 4, 5]],
+        [[0, 1, 2, 2, 3, 3]],
+        [[0, 1, 2, 2, 2, 2]],
+        [[0, 1, 2, 3, 2, 3]],
+    ])
+    media = {"pixel_values": pixels, "image_grid_thw": grid}
+    with torch.inference_mode():
+        generated = tiny_model.generate(
+            input_ids=ids, max_new_tokens=3, use_cache=use_cache,
+            output_logits=True, return_dict_in_generate=True,
+            eos_token_id=None, pad_token_id=0, **media,
+        )
+        for step, logits in enumerate(generated.logits):
+            suffix = torch.arange(step).view(1, 1, -1) + torch.tensor([6, 4, 4, 4]).view(4, 1, 1)
+            expected = tiny_model(
+                input_ids=generated.sequences[:, :ids.size(1) + step],
+                position_ids=torch.cat((prompt_positions, suffix), dim=-1),
+                use_cache=False, **media,
+            ).logits[:, -1]
+            torch.testing.assert_close(logits, expected, atol=3e-5, rtol=2e-5)
+
+
+def test_multimodal_generation_with_beams_and_input_embeddings(tiny_model):
+    inputs = fixture_tensors("inputs.safetensors")
+    ids = inputs["image"]
+    with torch.inference_mode():
+        media = {"pixel_values": inputs["pixels"], "image_grid_thw": inputs["grid"]}
+        options = {"num_beams": 2, "max_new_tokens": 2, "eos_token_id": None, "pad_token_id": 0}
+        expected = tiny_model.generate(input_ids=ids, **media, **options)
+        actual = tiny_model.generate(
+            inputs_embeds=tiny_model.get_input_embeddings()(ids), **media, **options,
+        )
+    assert torch.equal(actual, expected[:, ids.size(1):])
+
+
+def test_multimodal_cache_keeps_its_positions_across_other_requests(tiny_model):
+    ids = torch.tensor([[5, 73, 71, 71, 71, 71]])
+    pixels = torch.randn(16, 24, generator=torch.Generator().manual_seed(91))
+    next_ids = torch.tensor([[9]])
+    with torch.inference_mode():
+        prefill = tiny_model(
+            input_ids=ids, pixel_values=pixels, image_grid_thw=torch.tensor([[2, 2, 4]]),
+            use_cache=True,
+        )
+        tiny_model(input_ids=torch.tensor([[1, 2, 3]]), use_cache=False)
+        expected = tiny_model(
+            input_ids=next_ids, position_ids=torch.full((3, 1, 1), 4),
+            cache=prefill.cache, use_cache=True,
+        ).logits
+        fresh = tiny_model(
+            input_ids=ids, pixel_values=pixels, image_grid_thw=torch.tensor([[2, 2, 4]]),
+            use_cache=True,
+        )
+        tiny_model(input_ids=torch.tensor([[1, 2, 3]]), use_cache=False)
+        actual = tiny_model(input_ids=next_ids, cache=fresh.cache, use_cache=True).logits
+    torch.testing.assert_close(actual, expected, atol=3e-5, rtol=2e-5)
+
+
+def test_multimodal_cache_reorders_and_resets_position_offsets(tiny_model):
+    ids = torch.tensor([[5, 73, 71, 71, 71, 71], [1, 2, 3, 4, 5, 6]])
+    pixels = torch.randn(16, 24, generator=torch.Generator().manual_seed(91))
+    media = {"pixel_values": pixels, "image_grid_thw": torch.tensor([[2, 2, 4]])}
+    next_ids = torch.tensor([[9], [10]])
+    with torch.inference_mode():
+        expected_cache = tiny_model(input_ids=ids, use_cache=True, **media).cache
+        expected = tiny_model(
+            input_ids=next_ids, position_ids=torch.tensor([[[4], [6]]]).expand(3, -1, -1),
+            cache=expected_cache, use_cache=True,
+        ).logits
+        cache = tiny_model(input_ids=ids, use_cache=True, **media).cache
+        batch_order = torch.tensor([1, 0])
+        cache.reorder_cache(batch_order)
+        actual = tiny_model(input_ids=next_ids[batch_order], cache=cache, use_cache=True).logits
+        torch.testing.assert_close(actual, expected[batch_order], atol=3e-5, rtol=2e-5)
+        cache.reset()
+        assert cache.multimodal_rope_delta is None
 
 
 def test_inputs_embeds_substitution_and_placeholder_errors(tiny_model):
@@ -636,6 +718,20 @@ def test_text_only_config_causal_lm_and_loader(tmp_path, tiny_model):
             generated,
             fixture_tensors("expected.safetensors")["generateTrue"],
         )
+
+
+def test_tied_text_checkpoint_uses_direct_embedding_owner(tmp_path):
+    config = tiny_config().text_config
+    config.tie_word_embeddings = True
+    model = InternS2MobiusForConditionalGeneration(config).eval()
+    embedding = model.get_input_embeddings().weight
+    assert model.lm_head.weight is embedding
+    with torch.no_grad():
+        embedding[9].fill_(0.25)
+    model.save_pretrained(tmp_path)
+    restored = MODEL_MAP["interns2_mobius"].loader.from_pretrained(tmp_path, dtype=torch.float32)
+    assert restored.lm_head.weight is restored.get_input_embeddings().weight
+    torch.testing.assert_close(restored.lm_head.weight[9], torch.full((config.hidden_size,), 0.25))
 
 
 def test_processor_image_video_fixtures_and_mm_types(tokenizer_assets, tmp_path):
@@ -1165,8 +1261,9 @@ def test_lazy_checkpoint_source_maps_released_keys(tmp_path):
         torch.testing.assert_close(actual, value.to(actual.dtype), atol=0, rtol=0)
 
 
-def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path):
+def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path, monkeypatch):
     from gptqmodel import BACKEND, GPTQModel
+    from gptqmodel.models.ports.interns2_mobius.modeling_interns2_mobius import InternS2MobiusDecoderLayer
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
     from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 
@@ -1197,10 +1294,23 @@ def test_gptq_tiny_calibration_pack_save_reload_and_generate(tmp_path):
         {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
         for _ in range(2)
     ]
-    wrapper.quantize(
-        CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
-        backend=BACKEND.TORCH,
-    )
+    banks = wrapper.model.model.language_model.meta_mlp
+    visited = set()
+    forward = InternS2MobiusDecoderLayer.forward
+
+    def check_bank(layer, *args, bank=None, **kwargs):
+        assert bank is banks[layer.layer_idx % len(banks)]
+        assert not bank.router.weight.is_meta
+        visited.add(layer.layer_idx)
+        return forward(layer, *args, bank=bank, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(InternS2MobiusDecoderLayer, "forward", check_bank)
+        wrapper.quantize(
+            CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
+            backend=BACKEND.TORCH,
+        )
+    assert {0, 1, 2, 3}.issubset(visited)
     with torch.inference_mode():
         before = wrapper.model(input_ids=ids, use_cache=False).logits
         generated_before = wrapper.model.generate(

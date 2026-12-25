@@ -1959,6 +1959,7 @@ class Cache(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
                 "You should provide exactly one of `layers` or `layer_class_to_replicate` to initialize a Cache."
             )
         self.layers = layers if layers is not None else []
+        self.multimodal_rope_delta: torch.Tensor | None = None
         self.layer_class_to_replicate = layer_class_to_replicate
         self.offloading = offloading
         if self.offloading:
@@ -2271,11 +2272,13 @@ class Cache(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
         """Recursively reset all layers tensors"""
         for layer_idx in range(len(self.layers)):
             self.layers[layer_idx].reset()
+        self.multimodal_rope_delta = None
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         """Reorder the cache for beam search"""
         for layer_idx in range(len(self.layers)):
             self.layers[layer_idx].reorder_cache(beam_idx)
+        self._select_multimodal_rope_delta(beam_idx)
 
     def crop(self, tokens_to_remove: int) -> None:
         """
@@ -2291,11 +2294,19 @@ class Cache(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
         """Repeat and interleave the cache"""
         for layer_idx in range(len(self.layers)):
             self.layers[layer_idx].batch_repeat_interleave(repeats)
+        if self.multimodal_rope_delta is not None:
+            self.multimodal_rope_delta = self.multimodal_rope_delta.repeat_interleave(repeats, dim=0)
 
     def batch_select_indices(self, indices: torch.Tensor):
         """Select indices from the cache"""
         for layer_idx in range(len(self.layers)):
             self.layers[layer_idx].batch_select_indices(indices)
+        self._select_multimodal_rope_delta(indices)
+
+    def _select_multimodal_rope_delta(self, indices: torch.Tensor):
+        delta = self.multimodal_rope_delta
+        if delta is not None:
+            self.multimodal_rope_delta = delta.index_select(0, indices.to(delta.device))
 
     def activate_past_recording(self, **kwargs):
         """
