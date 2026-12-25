@@ -12,48 +12,17 @@ from tempfile import TemporaryDirectory
 import torch
 
 from ....quantization.config import FORMAT
-from ....utils.model import OffloadTensorRef, TensorSource, streaming_state_dict_to_shards
-from ....utils.offload import _read_safetensors_header
-from ...writer import _parse_max_shard_size, _torch_dtype_from_safetensors_name
+from ....utils.model import TensorSource, streaming_state_dict_to_shards
+from ...writer import _parse_max_shard_size
 
 
 def _checkpoint_sources(model):
-    specs = model.config.gptqmodel_ernie_projections or {}
-    state = model.state_dict(keep_vars=True)
+    # A matching shard name, shape and dtype cannot establish that values are unchanged.
     payload = {}
-    headers = {}
-    entries = getattr(model, "source_entries", {})
-    for name, tensor in state.items():
-        if not isinstance(tensor, torch.Tensor):
-            continue
-        tensor = tensor.detach()
-        use_stream = False
-        if name not in specs and not any(name.startswith(path + ".") for path in specs):
-            sources = entries.get(name)
-            if sources and len(sources) == 1:
-                source, spec, shard_name = sources[0]
-                if spec.alpha_slot is None and not spec.transpose:
-                    path = model.source_shards[shard_name]
-                    if path not in headers:
-                        headers[path] = _read_safetensors_header(path)
-                    base, header = headers[path]
-                    entry = header.get(source)
-                    if entry is not None:
-                        dtype = _torch_dtype_from_safetensors_name(entry["dtype"])
-                        shape = tuple(entry["shape"])
-                        start, end = entry["data_offsets"]
-                        if dtype == tensor.dtype and shape == tuple(tensor.shape):
-                            ref = OffloadTensorRef(
-                                path, dtype, shape, "safetensors", source, (base + start, base + end)
-                            )
-                            if start < 0 or end - start != ref.num_bytes:
-                                raise ValueError(f"Invalid ERNIE checkpoint extent for {source}")
-                            payload[name] = TensorSource(name, dtype, shape, ref)
-                            use_stream = True
-        if not use_stream:
-            tensor = tensor.contiguous()
-            payload[name] = TensorSource(name, tensor.dtype, tuple(tensor.shape), tensor)
-    return {name: payload[name] for name in sorted(payload)}
+    for name, tensor in sorted(model.state_dict().items()):
+        if isinstance(tensor, torch.Tensor):
+            payload[name] = TensorSource(name, tensor.dtype, tuple(tensor.shape), tensor.contiguous())
+    return payload
 
 
 def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, meta_quantizer):

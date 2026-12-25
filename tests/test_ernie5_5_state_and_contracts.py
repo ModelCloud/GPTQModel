@@ -362,7 +362,9 @@ def test_draft_cache_commit_discard_reorder_rollback(loaded_model):
     batch_cache = ErnieDraftCache(model.config)
     anchors = torch.tensor([12, 12])
     batch_features = features.expand(2, -1, -1)
-    batch_cache.ensure_batch(2)
+    with pytest.raises(ValueError, match="main_hidden"):
+        model.forward_spec(anchors[:1], features[:, :, :-1], cache=batch_cache)
+    assert batch_cache.batch_size is None and batch_cache.rows == []
     model.forward_spec(anchors, batch_features, cache=batch_cache, temperature=0.0)
     batch_cache.commit([2, 3])
     batch_cache.reorder([0, 0])
@@ -372,7 +374,7 @@ def test_draft_cache_commit_discard_reorder_rollback(loaded_model):
     batch_cache.rollback([3, 5])
     assert batch_cache.rows[0].context_positions == [0, 1, 2]
     assert batch_cache.rows[1].context_positions == [0, 1, 2, 3, 4]
-    assert batch_cache.rows[0].context.shape[0] == 3
+    assert batch_cache.row(0).context.shape[0] == 3
     assert batch_cache.rows[1].context.shape[0] == 5
     with pytest.raises(ValueError):
         batch_cache.rollback([9, 5])
@@ -387,6 +389,9 @@ def test_draft_forward_validation_and_queries(loaded_model, monkeypatch):
     prompt = torch.tensor([[4, 7, 8, 9, 11, 12]])
     features = model(input_ids=prompt, use_cache=False, output_mtp_features=True).mtp_features
     cache = ErnieDraftCache(model.config)
+    cache.ensure_batch(2)
+    assert cache.row(0) is cache.rows[0]
+    cache.reset()
     block = model.config.dspark_block_size
 
     with pytest.raises(ValueError):
@@ -705,6 +710,8 @@ def test_canonical_checkpoint_save_and_reload(tmp_path):
         str(FIXTURES / "1"), device="cpu", backend="torch"
     )
     prompt = torch.tensor([[4, 7, 8, 9, 11, 12]])
+    with torch.no_grad():
+        source.model.token_embedding.weight[4].zero_()
     expected = source.model(input_ids=prompt, use_cache=False).logits
 
     destination = tmp_path / "saved"
@@ -739,6 +746,7 @@ def test_canonical_checkpoint_save_and_reload(tmp_path):
     assert "auto_map" not in tokenizer_config
 
     reloaded = GPTQModel.load(str(destination), device="cpu", backend="torch")
+    assert torch.equal(reloaded.model.token_embedding.weight, source.model.token_embedding.weight)
     actual = reloaded.model(input_ids=prompt, use_cache=False).logits
     assert (actual - expected).abs().max().item() <= 1e-5
     assert reloaded.tokenizer.encode("t4") == [4]

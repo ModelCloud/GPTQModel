@@ -525,11 +525,11 @@ class ErnieBackbone:
         ):
             raise ValueError("ERNIE draft start_pos must have one nonnegative value per row")
 
-        cache.ensure_batch(batch)
         if any(row.pending_ids is not None for row in cache.rows):
             raise ValueError("ERNIE draft cache has an uncommitted pending block")
         snapshot = cache.snapshot()
         try:
+            cache.ensure_batch(batch)
             rows = []
             if main_hidden is not None:
                 if isinstance(main_hidden, torch.Tensor):
@@ -675,13 +675,13 @@ class ErnieBackbone:
                         confidence.to(device),
                     )
                 )
+            ids = torch.stack([output[0] for output in outputs], dim=0)
+            logits = torch.stack([output[1] for output in outputs], dim=0)
+            confidence = torch.stack([output[2] for output in outputs], dim=0)
+            return ids, logits, confidence
         except Exception:
             cache.restore(snapshot)
             raise
-        ids = torch.stack([output[0] for output in outputs], dim=0)
-        logits = torch.stack([output[1] for output in outputs], dim=0)
-        confidence = torch.stack([output[2] for output in outputs], dim=0)
-        return ids, logits, confidence
 
 
 class StandaloneErnie5_5(ErnieBackbone, nn.Module, metaclass=StandaloneConfigBoundary):

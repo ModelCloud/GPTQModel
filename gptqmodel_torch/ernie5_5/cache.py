@@ -313,7 +313,10 @@ class ErnieDraftCache:
             self.rows = [_DraftRow() for _ in range(batch)]
 
     def row(self, index):
-        self.ensure_batch(index + 1)
+        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+            raise IndexError("Invalid ERNIE draft cache row")
+        if self.batch_size is None:
+            self.ensure_batch(index + 1)
         return self.rows[index]
 
     def snapshot(self):

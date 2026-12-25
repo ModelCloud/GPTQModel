@@ -308,7 +308,6 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     for filename in files.values():
         validate_safetensors_file(index_path.parent, filename)
 
-    source_entries = defaultdict(list)
     pending_alpha = defaultdict(dict)
     for shard_name, tensors in shards.items():
         filename = files[shard_name]
@@ -337,7 +336,6 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
                     value = _read_tensor(shard, source, template, placements[target], transpose=spec.transpose)
                     if target.endswith(".qzeros_format") and value.item() != 2:
                         raise ValueError(f"ERNIE GPTQ tensor {source} requires the v2 zero-point convention")
-                source_entries[target].append((source, spec, shard_name))
                 if spec.alpha_slot is None:
                     parent, _, leaf = target.rpartition(".")
                     module = model.get_submodule(parent)
@@ -359,6 +357,4 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
     for path in specs:
         model.get_submodule(path).post_init()
     model.hf_device_map = published
-    model.source_shards = files
-    model.source_entries = source_entries
     return model.eval(), str(index_path.parent), selection
