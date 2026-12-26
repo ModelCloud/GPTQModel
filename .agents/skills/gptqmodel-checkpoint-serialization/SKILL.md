@@ -46,6 +46,10 @@ and placement policy in GPT-QModel. Follow the
    [published module names](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields)
    in the packed keys and Optimum inclusion list against the receiving model.
    Test definition and dynamic exclusions separately.
+6. For [dense export](../gptqmodel-regression-test-design/SKILL.md#dense-export-to-a-stock-model),
+   trace a decoded projection through orientation, cross-shard assembly and
+   stock reload. Check that resume rebuilds shards written with an obsolete
+   key or layout version.
 
 Writer examples: `gptqmodel/models/writer.py`, `gptqmodel/utils/model_dequant.py`,
 `gptqmodel/looper/input_cache.py`, and `save_blockfloat_checkpoint` /

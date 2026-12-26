@@ -269,6 +269,26 @@ For an optional child, compare the live attribute by
 identity with its entry in `dict(model.named_modules())` when enabled.
 Check the disabled branch separately as in the [Granite hybrid fixture](../../../tests/test_standalone_granitemoehybrid.py).
 
+#### Dense export to a stock model
+
+A stock loader can initialize a missing weight and still return finite
+logits. Export a tiny packed checkpoint through `dequantize_model`. Load the
+**same export** twice through Transformers `from_pretrained` with different
+initialization seeds. For a complete fixture, request `output_loading_info=True`
+and assert empty `missing_keys` and `unexpected_keys`. Compare fixed-token
+logits in evaluation mode. Seed agreement alone misses a deterministic
+layout error. Compare the saved and reloaded tensors with independently
+arranged decoded values, as in the [VPTQ fixtures](../../../tests/test_vptq_dense_export.py).
+
+- For Conv1D, use a non-symmetric square weight so a missed or repeated
+  transpose preserves shape. Check the published matrix for both a linear
+  decoder and a sidecar that already specifies its orientation.
+- For a fused target, give gate, up and each expert distinct values. Verify
+  in the source index that fragments span shards. Check the receiving key,
+  gate/up order and expert order, and reject leftover split keys. Repeat with
+  `resume=True`. Drop a required fragment and require an error before the
+  exporter publishes a complete index. See the [sharded export tests](../../../tests/test_model_dequant_dense.py).
+
 #### Native port checkpoint fixtures
 
 **Offloaded child modules.** When a block reads a descendant's weight directly,
@@ -300,22 +320,24 @@ A round trip using only constructor defaults can pass even if the initializer
 overwrites every saved value. See the [Whisper position table](../../../tests/test_minicpm_o_local_port.py)
 and [Nemotron-H mixer parameters](../../../tests/test_nemotron_h_local_port.py).
 
-**Non-persistent buffers built on meta.** A clean checkpoint report and
-the right device can hide uninitialized storage. Pick a constructor-owned
-buffer with nonconstant values, such as `position_ids = arange(n)[None]`.
-Assert the key is absent from the checkpoint. After [pretrained load](../../../tests/test_runtime_checkpoint_io.py)
-and each affected [recursive or direct lazy materialization](../../../tests/test_offload_files.py),
-compare values, dtype and device with an independent CPU reference moved to
-the target. Check the first lookup and continued exclusion from `state_dict()`.
+**Non-persistent buffers built on meta.** Use a nonconstant position buffer,
+such as `position_ids = arange(n)[None]`, and assert its key is absent from
+the checkpoint and from the loaded model's `state_dict()`. Give a persistent
+sibling that initially shares storage a distinct saved value. Load fresh
+meta shells through [eager](../../../tests/test_runtime_checkpoint_io.py),
+[recursive lazy and direct lazy paths](../../../tests/test_offload_files.py)
+where supported. Check exact values, dtype and device, and compare the first
+lookup or forward with an independent CPU reference using the same saved
+weights. Check that the persistent sibling loads independently and that
+non-persistent views retain shared storage, strides and offsets.
 
-Exercise an owner whose required constructor argument is unavailable or
-whose template has the wrong shape. In a fresh process, enable
-`torch.use_deterministic_algorithms(True)` and
-`torch.utils.deterministic.fill_uninitialized_memory = True` to expose
-unwritten storage. Check values after the designated initializer runs or
-require an explicit failure before use. A shape-only fallback test proves
-allocation alone. Keep a materialized sentinel intact and verify shared
-non-persistent aliases still share storage.
+Force a rebuild shape mismatch. Require the error to name the slot and
+leave pending aliases on meta. For a missing constructor argument or an
+unusable template, enable `torch.use_deterministic_algorithms(True)` and
+`torch.utils.deterministic.fill_uninitialized_memory = True` in a fresh
+process to expose unwritten storage. Verify the designated initializer
+writes the expected values or the load fails before use. Preserve an
+already-materialized sentinel. See the [loader fixtures](../../../tests/test_non_persistent_buffer_contract_10407.py).
 
 **Optional rotary embeddings.** Vary the configured RoPE parameters and the
 layers that consume them independently. For OLMo Hybrid, preserve the released
@@ -474,6 +496,25 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   test the same values at dataset ingestion and decoder replay.
 - For [ByteLevel tokenizers](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
   decode before and after extending the vocabulary on the same instance.
+
+#### KV cache retention and calibration
+
+- Prefill beyond sliding windows 1 and 2, then decode twice. Compare each
+  decode's K/V with the previous `window - 1` tokens plus the new token and
+  check the mask length and offset. For window 1, require zero retained
+  tokens and bytes between ordinary updates. A `-0:` slice keeps everything
+  and a `:0` view can still pin the allocation. With
+  past recording enabled, check retention after [crop and rollback](../../../tests/test_runtime_cache.py).
+- For [dense accounting](../../../tests/test_kv_cache_calibration_storage.py),
+  share a short tail of one large allocation across layers. Count logical
+  bytes per view and backing bytes once at the first owner. Use compact,
+  independent tensors as the equality control. For [packed caches](../../../tests/test_kv_cache_calibration_10403.py),
+  interleave dummy and populated layers. Check zeroes at the original
+  dummy indices and reconcile the per-layer sum with `cache.storage_bytes()`.
+- Run [two calibration lengths](../../../tests/test_kv_cache_calibration_cache_lifetime_10405.py).
+  Keep only weak references in the probe. Inside the second forward,
+  require the previous cache to be gone and the current one to be live.
+  Checking after the loop misses a result reference held across rows.
 
 ### Measurement windows, batching and logit capture
 
