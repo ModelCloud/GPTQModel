@@ -169,22 +169,49 @@ class Synthesis(nn.Module):
         return self.mixer(torch.stack([branch(h) for branch in self.branches], 1).to(x)).squeeze(1)
 
 
-def resample(wave, source, target):
+def resample(wave, source, target, width=16):
     """Windowed sinc interpolation using a polyphase filter bank."""
     factor = math.gcd(source, target)
     src, dst = source // factor, target // factor
     cutoff = min(src, dst) * 0.99
-    radius = math.ceil(16 * src / cutoff)
+    radius = math.ceil(width * src / cutoff)
     taps = torch.arange(-radius, radius + src, device=wave.device, dtype=torch.float64) / src
     offsets = torch.arange(dst, device=wave.device, dtype=torch.float32) / dst
-    phase = ((taps - offsets[:, None]) * cutoff).clamp(-16, 16)
-    kernel = torch.sinc(phase) * (phase * math.pi / 32).cos().square() * (cutoff / src)
+    phase = ((taps - offsets[:, None]) * cutoff).clamp(-width, width)
+    kernel = torch.sinc(phase) * (phase * math.pi / (2 * width)).cos().square() * (cutoff / src)
     padded = F.pad(wave.float(), (radius, radius + src))
     result = F.conv1d(padded[:, None], kernel.float()[:, None], stride=src)
     return result.transpose(1, 2).flatten(1)[:, :math.ceil(wave.size(1) * dst / src)]
 
 
-class ZacDecoder(nn.Module):
+class ZacComponent(nn.Module):
+    @staticmethod
+    def checkpoint_key(name):
+        if name.startswith(("decoder.stages.", "encoder.acoustic_encoder.stages.")):
+            for old, new in (("q_proj", "q"), ("k_proj", "k"), ("v_proj", "v"), ("o_proj", "out"),
+                             ("fc1", "up"), ("fc2", "down"), ("self_attn_layer_scale.scale", "attn_scale"),
+                             ("mlp_layer_scale.scale", "mlp_scale")):
+                name = name.replace("." + old, "." + new)
+        if name.startswith("encoder.semantic_model."):
+            return name.replace(".linear_", ".").replace(".intermediate_dense.", ".up.").replace(".output_dense.", ".down.")
+        return name
+
+    @classmethod
+    def from_pretrained(cls, directory):
+        from gptqmodel.weight_loader import safe_open
+
+        path = Path(directory)
+        with torch.device("meta"):
+            model = cls(json.loads((path / "config.json").read_text()))
+        expected = model.state_dict()
+        with safe_open(str(path / "model.safetensors"), device="cpu") as archive:
+            weights = {cls.checkpoint_key(k): archive.get_tensor(k).float() for k in archive.keys()
+                       if cls.checkpoint_key(k) in expected}
+        model.load_state_dict(weights, strict=True, assign=True)
+        return model.eval()
+
+
+class ZacDecoder(ZacComponent):
     def __init__(self, cfg):
         super().__init__()
         self.quantizer = CodeDecoder(cfg)
@@ -200,26 +227,3 @@ class ZacDecoder(nn.Module):
         latents = self.quantizer(codes)
         features = self.decoder.stages(latents.transpose(1, 2))
         return resample(self.decoder.head(features.transpose(1, 2)), self.source_rate, self.sample_rate)
-
-    @staticmethod
-    def checkpoint_key(name):
-        if name.startswith("decoder.stages."):
-            for old, new in (("q_proj", "q"), ("k_proj", "k"), ("v_proj", "v"), ("o_proj", "out"),
-                             ("fc1", "up"), ("fc2", "down"), ("self_attn_layer_scale.scale", "attn_scale"),
-                             ("mlp_layer_scale.scale", "mlp_scale")):
-                name = name.replace("." + old, "." + new)
-        return name
-
-    @classmethod
-    def from_pretrained(cls, directory):
-        from gptqmodel.weight_loader import safe_open
-
-        path = Path(directory)
-        with torch.device("meta"):
-            model = cls(json.loads((path / "config.json").read_text()))
-        expected = model.state_dict()
-        with safe_open(str(path / "model.safetensors"), device="cpu") as archive:
-            weights = {cls.checkpoint_key(k): archive.get_tensor(k) for k in archive.keys()
-                       if cls.checkpoint_key(k) in expected}
-        model.load_state_dict(weights, strict=True, assign=True)
-        return model.eval()
