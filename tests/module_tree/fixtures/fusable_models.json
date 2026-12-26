@@ -3333,6 +3333,10 @@
       "definition": "PaliGemmaQModel",
       "reason": "Image-prefix decoder. Fused projection execution has not been qualified."
     },
+    "qwen3_asr": {
+      "definition": "Qwen3ASRQModel",
+      "reason": "Audio-conditioned language decoder. Fused projection execution has not been qualified."
+    },
     "cohere_asr_v2": {
       "definition": "CohereAsrV2QModel",
       "reason": "Cross-attention keys and values consume speech encoder features."

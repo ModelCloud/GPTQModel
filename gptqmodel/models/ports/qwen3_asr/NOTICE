@@ -1,0 +1,6 @@
+Qwen3-ASR speech recognition
+Independent processor and model wrapper using GPTQModel's native Qwen3 text and Omni audio components.
+Published configurations, tokenizer, weights and processor metadata
+https://huggingface.co/Qwen/Qwen3-ASR-0.6B/tree/5eb144179a02acc5e5ba31e748d22b0cf3e303b0
+https://huggingface.co/Qwen/Qwen3-ASR-1.7B/tree/7278e1e70fe206f11671096ffdd38061171dd6e5
+https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf
