@@ -966,8 +966,20 @@ class BaseQuantLinear(ForwardDtypeLockMixin, nn.Module):
     def smooth_block_size(self) -> int:
         return -1
 
+    def validate_decode_range(self) -> None:
+        """Validate that materialized packed buffers decode within finite range.
+
+        Formats with packed-value decode-range invariants override this hook.
+        ``BaseQuantLinear.post_init()`` invokes it before kernel/adapter setup
+        when checkpoint tensors are materialized (skipping meta templates, and
+        running inside ``_post_init_offloaded()``'s materialization scope).
+        """
+        return None
+
     # override me, to perform post-weight load to device init
     def post_init(self):
+        if not self.checkpoint_payload_is_meta():
+            self.validate_decode_range()
         self.clear_autotune()
         if self.adapter is not None:
             device = self.runtime_device()
