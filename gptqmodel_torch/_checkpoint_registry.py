@@ -637,7 +637,7 @@ CONFIG_FAMILIES = {
         "marin",
         "qwen3"
     ],
-    "gptqmodel.models.ports.qwen3_asr.modeling.Qwen3ASRConfig": [
+    "gptqmodel.models.ports.qwen3_asr.configuration.Qwen3ASRConfig": [
         "qwen3_asr"
     ],
     "gptqmodel.models.ports.qwen_drive.QwenDriveConfig": [

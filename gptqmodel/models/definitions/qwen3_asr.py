@@ -25,7 +25,7 @@ class Qwen3ASRLoader(LocalModelLoader):
 
 class Qwen3ASRQModel(BaseQModel):
     loader = Qwen3ASRLoader(
-        config_class="gptqmodel.models.ports.qwen3_asr.modeling.Qwen3ASRConfig",
+        config_class="gptqmodel.models.ports.qwen3_asr.configuration.Qwen3ASRConfig",
         model_class="gptqmodel.models.ports.qwen3_asr.modeling.Qwen3ASRForConditionalGeneration",
         processor_class="gptqmodel.models.ports.qwen3_asr.processing.Qwen3ASRProcessor",
         checkpoint_key_for_load=checkpoint_key,
