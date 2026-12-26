@@ -401,6 +401,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.musicgen.MusicgenMelodyDecoderConfig": [
         "musicgen_melody_decoder"
     ],
+    "gptqmodel.models.ports.musicgen.composite.MusicgenConfig": [
+        "musicgen"
+    ],
+    "gptqmodel.models.ports.musicgen.composite.MusicgenMelodyConfig": [
+        "musicgen_melody"
+    ],
     "gptqmodel.models.ports.nanbeige.configuration_nanbeige.NanbeigeConfig": [
         "nanbeige"
     ],

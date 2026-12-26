@@ -2434,6 +2434,24 @@
       }
     }
   },
+  "musicgen": {
+    "default": {
+      "layers": {
+        "decoder.model.decoder.layers": [
+          {"layers": "0-23", "groups": []}
+        ]
+      }
+    }
+  },
+  "musicgen_melody": {
+    "default": {
+      "layers": {
+        "decoder.model.decoder.layers": [
+          {"layers": "0-47", "groups": []}
+        ]
+      }
+    }
+  },
   "musicgen_decoder": {
     "default": {
       "layers": {

@@ -125,7 +125,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
-| MusicGen / MusicGen Melody audio decoders | `musicgen_decoder`, `musicgen_melody_decoder` |
+| MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
 | MVP | `mvp` |
 | Nanbeige 4.2 | `nanbeige` |
 | NanoChat | `nanochat` |
@@ -200,13 +200,27 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 | BERT-family decoders, RoFormer and Reformer | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
 | XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
 | BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, TrOCR and Whisper | Load a standalone causal decoder checkpoint such as `BartForCausalLM` or `WhisperForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
-| MusicGen, MusicGen Melody and Moshi | Extract the audio-token or temporal decoder from a composite release. For MusicGen, calibrate with audio codes and the text encoder's hidden states. Melody takes the combined melody/text conditioning sequence. Moshi accepts text IDs or the temporal decoder's fused embeddings. |
+| MusicGen and MusicGen Melody | Load the composite model with its text encoder and codec, or extract a standalone audio decoder. Composite calibration uses text tokens and audio decoder codes. Melody can also take chroma features. |
+| Moshi | Extract the temporal decoder and calibrate with text IDs or the temporal decoder's fused embeddings. |
 | Aria, Fuyu, GIT and MOSS Transcribe Diarize | Use representative image or audio examples for the composite checkpoint. The processor prepares the conditioning inputs and the quantizer targets the decoder projections. See [multimodal calibration](multimodal-calibration.md). |
 | Emu3 | Load the standalone discrete-token decoder. Pass text and visual token IDs produced by the matching tokenizer and image codec. |
 | Byte Latent Transformer | Calibrate on byte IDs. GPT-QModel runs the patcher and local encoder to build the input to the global transformer, whose projections are quantized. |
 | BitNet | For an online AutoBitLinear checkpoint, use the dense source weights. GPT-QModel fits the quantizer to the ternary weights consumed during inference. |
 
 Masked-language encoders, classifiers, standalone image/audio encoders and speculative assistant heads are outside this decoder inventory. For checkpoints with a separately registered text backbone, use that backbone's model type when quantizing its standalone release.
+
+### MusicGen composite checkpoints
+
+Load a MusicGen or MusicGen Melody checkpoint with `GPTQModel.load`. The
+processor prepares the text prompt and accepts optional 32 kHz waveforms.
+MusicGen uses waveforms as a continuation prompt. Melody converts them to
+chroma features for conditioning. Generation returns waveforms. Pass
+`return_audio_codes=True` to receive the generated codebooks instead.
+
+For GPTQ or AWQ, pass tensor calibration rows containing `input_ids`,
+`attention_mask`, and `decoder_input_ids` with representative audio codes.
+Melody rows may include `input_features` containing chroma. The quantizer targets
+the audio decoder projections and preserves the text encoder and codec.
 
 #### Calibrating an audio decoder
 

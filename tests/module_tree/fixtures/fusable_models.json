@@ -5586,6 +5586,14 @@
       "definition": "MossTranscribeDiarizeQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "musicgen": {
+      "definition": "MusicgenCompositeQModel",
+      "reason": "Composite multi-codebook audio generator. Fused projection execution has not been qualified."
+    },
+    "musicgen_melody": {
+      "definition": "MusicgenMelodyCompositeQModel",
+      "reason": "Composite multi-codebook audio generator. Fused projection execution has not been qualified."
+    },
     "musicgen_decoder": {
       "definition": "MusicgenQModel",
       "reason": "Definition does not opt this model type into projection fusion."
