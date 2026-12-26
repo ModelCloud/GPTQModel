@@ -24,6 +24,23 @@ Test a non-memory exception separately: it must propagate, not trigger an OOM
 fallback. Bound retries, require monotonic progress (for example shrinking the
 effective batch), and reset retry state between top-level calls.
 
+**GPTQ capture and reduction.** Start with a live sum. After one chunk
+contributes, refuse a CUDA allocation before the
+[next product](../../../../tests/test_hessian_chunk_retry.py). Check that
+CPU recovery resumes at the first unwritten row and credits the original
+source device once. Use nonuniform row weights and an outlier so computing
+the cap on the suffix changes the result. Compare with an independent
+whole-batch sum. Separately, for plain GPTQ without GSQ, fail a
+[partial transfer](../../../../tests/test_hessian_allocation_recovery.py)
+after one successful addition. Check the final CPU matrix includes each
+partial once with the full row count and correct normalization.
+
+Then raise after a real in-place product has updated the live sum but
+before its rows are counted. An allocation error message alone cannot
+prove that the write never started. Require the failed capture to reject
+further appends, snapshots and finalization, including through a follower
+sharing the same state.
+
 For numerical solver fallback, inject factorization failure, nonfinite spectrum,
 iterate and final loss separately. Compare the returned weight/grid metadata
 with an independent fresh fallback and assert the recorded reason and completed

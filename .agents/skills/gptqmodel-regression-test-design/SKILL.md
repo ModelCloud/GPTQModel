@@ -409,8 +409,12 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
 - A state-dict copy can bypass fitting and leave derived state stale.
   [Load into a quantizer with a different grid](../gptqmodel-quantization-quality/SKILL.md#quantizer-state-transfer)
   and check the first quantized output before any refit.
-- For partial failure, inject the error after the first state change. Retry on
-  the same owner and compare with a fresh run. For overlapping work, vary
+- For [resumed Hessian capture](../gptqmodel-quantization-quality/SKILL.md#resuming-hessian-capture),
+  append new rows after materialization and after adoption. Check both the
+  combined statistic and the earlier snapshot.
+- Inject failure after the first state change. Compare a supported retry
+  on the same owner with a fresh run. If a write may have left uncounted
+  rows in a live sum, verify that reuse fails. For overlapping work, vary
   completion order and distinguish result readiness from storage lifetime.
   [Failure, retry, concurrency and caches](references/failure-and-concurrency.md)
 - When replacing cache slice assignments with indexed writes, check whether
@@ -696,6 +700,9 @@ calibration objectives and candidate ranking, use the
   the routed activation shapes, routing indices, and backend workspace.
   Advanced indexing into the weight bank can allocate a full projection per
   routing slot. Use peak live allocated bytes for a peak-workspace claim.
+- For [float64 work on MPS](../gptqmodel-device-families/SKILL.md#float64-work-on-mps),
+  exercise the recheck or indexed product after the CPU calculation. A CPU-only
+  comparison hides operands left on different devices.
 - Vary [ambient autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve)
   independently during first capture, later accumulation and solve. Check
   moment values and selected codes. FP32 storage can hide a rounded product.
