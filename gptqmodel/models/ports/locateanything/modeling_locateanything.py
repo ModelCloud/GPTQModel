@@ -22,17 +22,64 @@ from .modeling_vit import MoonViTPositionTable, MoonViTPreTrainedModel
 _GENERATION_MODES = ("fast", "slow", "hybrid")
 
 
-def _wrap_lora(module: nn.Module, rank: int, target_modules: list[str], task_type: str | None = None):
-    from peft import LoraConfig, get_peft_model
+class _LoRALinear(nn.Module):
+    """Single default adapter with the original checkpoint's parameter names."""
 
-    lora_config = LoraConfig(
-        r=rank,
-        lora_alpha=2 * rank,
-        lora_dropout=0.05,
-        target_modules=target_modules,
-        task_type=task_type,
-    )
-    return get_peft_model(module, lora_config)
+    def __init__(self, layer, rank):
+        super().__init__()
+        self.base_layer = layer
+        self.lora_dropout = nn.Dropout(0.05)
+        self.lora_A = nn.ModuleDict({"default": nn.Linear(layer.in_features, rank, bias=False)})
+        self.lora_B = nn.ModuleDict({"default": nn.Linear(rank, layer.out_features, bias=False)})
+        nn.init.zeros_(self.lora_B.default.weight)
+
+    def forward(self, x):
+        delta = self.lora_B.default(self.lora_A.default(self.lora_dropout(x)))
+        return self.base_layer(x) + delta * 2  # alpha = 2 * rank
+
+
+class _AdaptedModel(nn.Module):
+    """Preserve the base_model.model prefix used by full adapter checkpoints."""
+
+    def __init__(self, module, rank, targets):
+        super().__init__()
+        self.base_model = nn.Module()
+        self.base_model.model = module.requires_grad_(False)
+        for name, layer in list(module.named_modules()):
+            if isinstance(layer, nn.Linear) and name.split(".")[-1] in targets:
+                module.set_submodule(name, _LoRALinear(layer, rank))
+
+    def forward(self, *args, **kwargs):
+        return self.base_model.model(*args, **kwargs)
+
+    @property
+    def device(self):
+        return self.base_model.model.device
+
+    @property
+    def dtype(self):
+        return self.base_model.model.dtype
+
+    def prepare_inputs_for_generation(self, *args, **kwargs):
+        return self.base_model.model.prepare_inputs_for_generation(*args, **kwargs)
+
+    def get_input_embeddings(self):
+        return self.base_model.model.get_input_embeddings()
+
+    def set_input_embeddings(self, value):
+        self.base_model.model.set_input_embeddings(value)
+
+    def get_output_embeddings(self):
+        return self.base_model.model.get_output_embeddings()
+
+    def set_output_embeddings(self, value):
+        self.base_model.model.set_output_embeddings(value)
+
+    def get_decoder(self):
+        return self.base_model.model.get_decoder()
+
+    def set_decoder(self, value):
+        self.base_model.model.set_decoder(value)
 
 
 class LocateAnythingPreTrainedModel(TypedPreTrainedModel):
@@ -93,20 +140,20 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
         else:
             self.language_model = LocateAnythingQwen2ForCausalLM(config.text_config)
 
+        self.token_ids = config.sampler_token_ids
+        self.post_init()
         if config.use_backbone_lora:
-            self.vision_model = _wrap_lora(
+            self.vision_model = _AdaptedModel(
                 self.vision_model, config.use_backbone_lora, ["wqkv", "wo", "fc0", "fc1"]
             )
         if config.use_llm_lora:
-            self.language_model = _wrap_lora(
+            self.language_model = _AdaptedModel(
                 self.language_model,
                 config.use_llm_lora,
                 ["q", "k", "v", "out", "gate", "up", "down"],
-                task_type="CAUSAL_LM",
             )
 
-        self.token_ids = config.sampler_token_ids
-        self.post_init()
+
 
     def get_input_embeddings(self):
         return self.language_model.get_input_embeddings()

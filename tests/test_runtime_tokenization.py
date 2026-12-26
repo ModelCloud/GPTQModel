@@ -20,6 +20,15 @@ from gptqmodel.models.ports import runtime
 from gptqmodel.models.ports.runtime import tokenization_base, tokenization_tokenizers
 
 
+@pytest.fixture(scope="module", autouse=True)
+def enable_tokenizer_interop():
+    import transformers
+
+    from gptqmodel import hf_compat
+
+    hf_compat.enable(transformers)
+
+
 def test_tokenization_aliases_match_the_framework():
     assert runtime.TextInput is tokenization_utils_base.TextInput
     assert runtime.PreTokenizedInput == tokenization_utils_base.PreTokenizedInput

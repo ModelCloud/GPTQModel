@@ -12,12 +12,13 @@ as the corresponding package class.
 
 from __future__ import annotations
 
-import sys
 from abc import ABC, ABCMeta, abstractmethod
 from collections import UserDict, defaultdict
 from collections.abc import Iterable
 
 import torch
+
+from gptqmodel_torch.framework_compat import loaded_namespace
 
 from .compiler import is_torchdynamo_compiling
 from .configuration import PreTrainedConfig
@@ -28,9 +29,6 @@ from .import_utils import (
     is_torch_greater_or_equal,
 )
 
-
-if is_hqq_available():
-    from hqq.core.quantize import Quantizer as HQQQuantizer
 
 _is_torch_greater_or_equal_than_2_7 = is_torch_greater_or_equal("2.7", accept_dev=True)
 
@@ -54,10 +52,7 @@ def _framework_counterpart(instance):
     importing Transformers eagerly.
     """
     instance_cls = type(instance)
-    module = sys.modules.get(_FRAMEWORK_CACHE_MODULE)
-    if module is None:
-        return instance_cls
-    framework_classes = vars(module)
+    framework_classes = loaded_namespace(_FRAMEWORK_CACHE_MODULE)
     for base in instance_cls.__mro__:
         counterpart = framework_classes.get(base.__name__)
         if isinstance(counterpart, type) and counterpart.__module__ == _FRAMEWORK_CACHE_MODULE:
@@ -66,10 +61,7 @@ def _framework_counterpart(instance):
 
 
 def _is_exact_framework_class(candidate: type, name: str) -> bool:
-    framework_module = sys.modules.get(_FRAMEWORK_CACHE_MODULE)
-    if framework_module is None:
-        return False
-    return vars(framework_module).get(name) is candidate
+    return loaded_namespace(_FRAMEWORK_CACHE_MODULE).get(name) is candidate
 
 
 def cache_multimodal_rope_delta(cache):
@@ -1281,7 +1273,9 @@ class HQQQuantizedLayer(QuantizedLayer):
         if self.axis_value not in [0, 1]:
             raise ValueError(f"`axis_value` for `HQQ` backend has to be one of [`0`, `1`] but got {self.axis_value}")
 
-        self.quantizer = HQQQuantizer
+        from hqq.core.quantize import Quantizer
+
+        self.quantizer = Quantizer
 
     def _quantize(self, tensor, axis):
         qtensor, meta = self.quantizer.quantize(

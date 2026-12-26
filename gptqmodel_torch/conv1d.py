@@ -4,10 +4,10 @@
 
 from __future__ import annotations
 
-import sys
-
 import torch
 from torch import nn
+
+from gptqmodel_torch.framework_compat import loaded_namespace
 
 
 class _Conv1DMeta(type):
@@ -22,8 +22,7 @@ class _Conv1DMeta(type):
     def __instancecheck__(cls, instance: object) -> bool:
         if super().__instancecheck__(instance):
             return True
-        pytorch_utils = sys.modules.get("transformers.pytorch_utils")
-        framework = getattr(pytorch_utils, "Conv1D", None)
+        framework = loaded_namespace("transformers.pytorch_utils").get("Conv1D")
         return framework is not None and isinstance(instance, framework)
 
 

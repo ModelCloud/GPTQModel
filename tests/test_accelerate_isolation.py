@@ -7,7 +7,7 @@ GPT-QModel entry point Transformers sees no Accelerate, outside it Transformers,
 Optimum, PEFT and the ``Trainer`` behave exactly as upstream (#6471, #6499).
 
 Each case runs in a fresh interpreter, because the isolation is installed by
-``import gptqmodel`` and the point is what happens to Transformers afterwards.
+``hf_compat.enable(transformers)`` and the point is what happens to Transformers afterwards.
 """
 
 import importlib.util
@@ -52,6 +52,9 @@ def test_accelerate_is_hidden_only_inside_gptqmodel_calls():
     result = _run(
         """
         import gptqmodel
+        import transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         from gptqmodel._accelerate_isolation import isolated, is_isolated
         from transformers import modeling_utils
         from transformers.integrations import accelerate as hf_accelerate
@@ -87,6 +90,9 @@ def test_add_hook_to_module_dispatches_by_hook_type():
         """
         import torch
         import gptqmodel
+        import transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         import accelerate.hooks as acc_hooks
         from transformers import modeling_utils
         from transformers.generation import utils as generation_utils
@@ -121,6 +127,9 @@ def test_resize_token_embeddings_keeps_gptqmodel_hook():
     result = _run(
         """
         import gptqmodel
+        import transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         from gptqmodel.weight_loader import AlignDevicesHook, add_hook_to_module
         """,
         _TINY_LLAMA,
@@ -146,6 +155,8 @@ def test_gguf_load_inside_gptqmodel_calls_is_not_refused_for_missing_accelerate(
         f"""
         sys.modules["accelerate"] = None  # the shipped case: Accelerate not installed
         import gptqmodel, transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         from gptqmodel._accelerate_isolation import isolated
         try:
             with isolated():
@@ -164,6 +175,9 @@ def test_unwrap_model_inside_gptqmodel_calls_uses_gptqmodel_unwrapping():
     result = _run(
         """
         import torch, gptqmodel
+        import transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         from gptqmodel._accelerate_isolation import isolated
         from transformers.modeling_utils import unwrap_model
         inner = torch.nn.Linear(2, 2)
@@ -180,6 +194,9 @@ def test_device_map_is_upstream_outside_and_refused_inside_gptqmodel_calls(tmp_p
     result = _run(
         """
         import gptqmodel
+        import transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         from gptqmodel._accelerate_isolation import isolated
         """,
         _TINY_LLAMA,
@@ -234,6 +251,9 @@ def test_transformers_module_first_imported_inside_the_scope_keeps_its_accelerat
     result = _run(
         """
         import gptqmodel
+        import transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         from gptqmodel._accelerate_isolation import isolated
         assert "transformers.models.gemma4.modeling_gemma4" not in sys.modules
         with isolated():
@@ -251,6 +271,9 @@ def test_isolation_rebinds_when_transformers_was_imported_first():
         import transformers.modeling_utils as modeling_utils  # imports Accelerate (installed)
         before = "accelerate" in sys.modules
         import gptqmodel
+        import transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         from gptqmodel._accelerate_isolation import isolated
         from transformers.utils import is_accelerate_available
         with isolated():
@@ -321,6 +344,9 @@ def test_transformers_trainer_still_trains_in_a_gptqmodel_process(tmp_path, orde
         f"""
         {first}
         import gptqmodel
+        import transformers
+        from gptqmodel import hf_compat
+        hf_compat.enable(transformers)
         OUT = {str(tmp_path / "out")!r}
         """,
         _TINY_LLAMA,

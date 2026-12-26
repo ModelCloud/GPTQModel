@@ -18,6 +18,7 @@ from gptqmodel.utils.device import get_device
 from gptqmodel.utils.device import resolve_module_exec_device as _resolve_module_exec_device
 from gptqmodel.utils.model import move_to
 from gptqmodel_torch.activations import GELUActivation, GELUTanh, NewGELUActivation
+from gptqmodel_torch.framework_compat import external_fold_types
 
 
 log = logging.getLogger(__name__)
@@ -54,31 +55,16 @@ allowed_act_fns = [
     *(_vendored(family, name) for family, name in _VENDORED_FOLD_ACTIVATIONS),
 ]
 
-# Stock Transformers modules passed in by external callers are recognized by
-# class path, without importing Transformers. Package-owned ports match the
-# class lists above.
-_TRANSFORMERS_FOLD_NORM_PATHS = frozenset(
-    f"transformers.models.{family}.modeling_{family}.{name}" for family, name in _VENDORED_FOLD_NORMS
-)
-_TRANSFORMERS_FOLD_ACTIVATION_PATHS = frozenset(
-    f"transformers.models.{family}.modeling_{family}.{name}" for family, name in _VENDORED_FOLD_ACTIVATIONS
-) | {"transformers.activations.GELUActivation", "transformers.activations.NewGELUActivation", "transformers.activations.GELUTanh"}
-
-
-def _class_paths(module):
-    return {f"{cls.__module__}.{cls.__qualname__}" for cls in type(module).__mro__}
-
 
 def _is_fold_norm(module) -> bool:
-    return any(isinstance(module, t) for t in allowed_norms) or bool(
-        _class_paths(module) & _TRANSFORMERS_FOLD_NORM_PATHS
-    )
+    return isinstance(module, tuple(allowed_norms)) or isinstance(module, tuple(external_fold_types(_VENDORED_FOLD_NORMS)))
 
 
 def _is_fold_activation(module) -> bool:
-    return any(isinstance(module, t) for t in allowed_act_fns) or bool(
-        _class_paths(module) & _TRANSFORMERS_FOLD_ACTIVATION_PATHS
-    )
+    if isinstance(module, tuple(allowed_act_fns)):
+        return True
+    external = external_fold_types(_VENDORED_FOLD_ACTIVATIONS, (GELUActivation, NewGELUActivation, GELUTanh))
+    return isinstance(module, tuple(external))
 
 
 def is_foldable_source(prev_op: nn.Module) -> bool:

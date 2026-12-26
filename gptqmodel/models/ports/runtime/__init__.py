@@ -299,7 +299,6 @@ from .import_utils import (
     is_vision_available,
     requires,
     requires_backends,
-    transformers_version,
 )
 from .io import safe_load_json_file
 from .kwargs import FlashAttentionKwargs, TransformersKwargs, Unpack, accepts_precomputed_kwargs
@@ -658,7 +657,6 @@ __all__ = [
     "requires",
     "requires_backends",
     "config_format_version",
-    "transformers_version",
     "safe_load_json_file",
     "to_py_obj",
     "to_numpy",

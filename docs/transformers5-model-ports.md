@@ -1,6 +1,6 @@
 # GPT-QModel Transformers 5 model ports
 
-GPT-QModel requires Python 3.11+ and targets the Transformers 5.26 ABI when Transformers is installed. Transformers is a test-only dependency (`requirements/test.txt`), not a runtime requirement. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components. The only remaining Transformers imports are the two guarded seams described under [Runtime Transformers dependency](#runtime-transformers-dependency).
+GPT-QModel requires Python 3.11+ and targets the Transformers 5.26 ABI when Transformers is installed. Transformers is a test-only dependency (`requirements/test.txt`), not a runtime requirement. The code under `ports/native` tracks the Transformers 5.26.0 sources. Independent ports under `ports/<family>` implement published architectures using GPT-QModel runtime components.
 When updating the source release for the existing generated bundle, refresh it and its local patches with
 `scripts/vendor_transformers_ports.py --refresh`, regenerate the parity fixtures,
 and run the native parity, auto-registry and definition-loading tests.
@@ -12,25 +12,58 @@ Transformers is not a runtime dependency. `requirements.txt` does not list it;
 and parity checks, and `requirements/tenstorrent-py312.txt` pins
 `transformers==5.26.0` as the Tenstorrent validation-suite parity oracle.
 
-Only two runtime seams import Transformers, and both are no-ops when it is
-absent:
+Package import, quantization, checkpoint reload and generation use the package
+runtime even when Transformers is installed. Serialized configurations target
+the 5.26.0 format independently of installed packages. Compatibility checks for
+external objects can read classes already loaded by the application.
 
-- `gptqmodel/_accelerate_isolation.py` scopes Accelerate isolation around
-  GPT-QModel entry points. Without Transformers, `install()` is a no-op and
-  `is_installed()` remains false.
-- `gptqmodel/utils/torch.py` wraps Transformers' model-global-state construction
-  windows (`local_torch_dtype`, `get_init_context`, `_from_config`,
-  `no_tie_weights` and `apply_patches`) with the package reader/writer lock.
-  Without Transformers, its installers return without importing or patching it.
+### Running both frameworks in one process
 
-`tests/test_transformers_dependency_inventory.py` pins these two files as the
-only runtime Transformers imports; no `transformers.models.*` imports remain in
-`gptqmodel` or `gptqmodel_torch` outside the vendored native ports.
-`tests/test_optional_transformers_import.py`,
-`tests/test_no_transformers_model_load.py`, and
-`tests/test_optional_transformers_guards.py` verify `import gptqmodel`, the
-no-op guard seams, package-owned model load/forward, and RTN quantize/save/reload
-with Transformers blocked.
+Applications that also construct Transformers models concurrently should enable
+the shared construction lock **before starting workers**. Without this step,
+foreign construction can change the global dtype or disable weight tying while
+a GPT-QModel load is running.
+
+```python
+import transformers
+from gptqmodel import hf_compat
+
+hf_compat.enable(transformers)
+```
+
+This process-wide opt-in also scopes Accelerate isolation to GPT-QModel calls
+and makes package tokenizers pass Transformers base-class checks. Repeated calls
+are safe. Standalone applications need no setup.
+
+The dependency inventory checks all runtime sources, including native ports.
+The optional-import tests exercise CPU quantization, save, reload, forward and
+generation in fresh processes with Transformers installed and with imports
+blocked. Both cases reject even attempted imports.
+
+| Decision | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Startup | `gptqmodel/__init__.py:41` installed isolation automatically | `gptqmodel/hf_compat.py:19` requires an explicit call |
+| Configuration | `models/auto.py:58` queried the host version | `gptqmodel_torch/runtime/import_utils.py:52` fixes the format |
+| LocateAnything adapters | `modeling_locateanything.py:25` imported PEFT | `_AdaptedModel` attaches native low-rank projections |
+
+```mermaid
+flowchart TD
+    A["import gptqmodel"] --> B{"Caller enables hf_compat?"}
+    B -->|No| C["GPTQModel.load"]
+    B -->|Yes| D["hf_compat.enable(transformers)"]
+    D --> E["Register tokenizer base and install scoped Accelerate and construction guards"]
+    D -->|Incompatible framework API| F["Propagate setup error"]
+    E --> C
+    C --> G{"LocateAnything with LoRA enabled?"}
+    G -->|Yes| H["_AdaptedModel wraps selected linear layers"]
+    H --> I["Load checkpoint tensors"]
+    G -->|No| I
+    I --> J["Forward or generate"]
+    I --> K["Quantize, save and reload"]
+    K --> J
+    classDef error fill:#fdd,color:#700
+    class F error
+```
 
 ## GigaChat 3.5 cache and FP8 checkpoint loading
 

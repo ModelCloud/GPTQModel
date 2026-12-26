@@ -1,12 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Keep the remaining Transformers dependency surface monotonic.
-
-The repository is removing its Hugging Face Transformers dependency in small
-PRs. This inventory pins every remaining ``transformers`` import outside the
-vendored native ports so a change cannot quietly add a new one, and so every
-removal must update the allowlist in the same commit.
-"""
+"""Enforce zero Transformers imports across both runtimes and native ports."""
 
 import ast
 from pathlib import Path
@@ -15,21 +9,7 @@ from packaging.requirements import Requirement
 
 
 _ROOTS = ("gptqmodel", "gptqmodel_torch", "gptqmodel_nfx")
-_NATIVE_PREFIX = "gptqmodel/models/ports/native/"
 _NATIVE_REGISTRY = Path("gptqmodel/models/ports/native/auto/_registry.py")
-
-_REMAINING_IMPORTS = {
-    "gptqmodel/_accelerate_isolation.py": {
-        "transformers.generation.utils",
-        "transformers.modeling_utils",
-        "transformers.utils",
-        "transformers.utils.import_utils",
-    },
-    "gptqmodel/utils/torch.py": {
-        "transformers",
-    },
-}
-
 
 def _is_transformers_module(name):
     return isinstance(name, str) and (name == "transformers" or name.startswith("transformers."))
@@ -103,56 +83,14 @@ def _transformers_imports():
     for root in _ROOTS:
         for path in sorted(Path(root).rglob("*.py")):
             relative = path.as_posix()
-            if relative.startswith(_NATIVE_PREFIX):
-                continue
             modules = _transformers_imports_from_source(path.read_text())
             if modules:
                 found[relative] = modules
     return found
 
 
-def test_transformers_imports_match_the_removal_inventory():
-    found = _transformers_imports()
-    added = {path: sorted(mods - _REMAINING_IMPORTS.get(path, set())) for path, mods in found.items()}
-    added = {path: mods for path, mods in added.items() if mods}
-    stale = {
-        path: sorted(mods - found.get(path, set()))
-        for path, mods in _REMAINING_IMPORTS.items()
-        if mods - found.get(path, set())
-    }
-    assert not added, f"New Transformers imports outside the vendored ports: {added}"
-    assert not stale, f"Stale inventory entries; remove them from _REMAINING_IMPORTS: {stale}"
-
-
-def test_only_the_two_runtime_seams_import_transformers():
-    expected = {
-        "gptqmodel/_accelerate_isolation.py",
-        "gptqmodel/utils/torch.py",
-    }
-    assert set(_REMAINING_IMPORTS) == expected
-    found = _transformers_imports()
-    assert set(found) == expected
-    for path, modules in found.items():
-        assert not any(
-            module == "transformers.models" or module.startswith("transformers.models.")
-            for module in modules
-        ), (path, sorted(modules))
-
-
-def test_no_model_family_transformer_imports_outside_vendored_ports():
-    offenders = []
-    for root in ("gptqmodel", "gptqmodel_torch"):
-        for path in sorted(Path(root).rglob("*.py")):
-            relative = path.as_posix()
-            if relative.startswith(_NATIVE_PREFIX) or relative.startswith(
-                "gptqmodel_torch/defusing/"
-            ):
-                continue
-            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-                stripped = line.lstrip()
-                if stripped.startswith(("import transformers.models", "from transformers.models")):
-                    offenders.append(f"{relative}:{number}")
-    assert not offenders, f"Transformers model-family imports found: {offenders}"
+def test_runtime_does_not_import_transformers():
+    assert not _transformers_imports()
 
 
 def test_transformers_import_detector_catches_static_and_dynamic_forms():

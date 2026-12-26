@@ -205,3 +205,23 @@ def test_awq_quantize_save_reload(tmp_path, variant):
     with torch.inference_mode():
         logits = reloaded.model(input_ids=torch.tensor([[1, 4, 6, 9, 11]])).logits
     assert torch.isfinite(logits).all()
+
+
+def test_native_lora_checkpoint_round_trip(tmp_path):
+    config = tiny_config()
+    config.use_backbone_lora = config.use_llm_lora = 2
+    model = LocateAnythingForConditionalGeneration(config).eval()
+    for branch in (model.language_model, model.vision_model):
+        adapters = [m for m in branch.modules() if hasattr(m, "lora_B")]
+        assert adapters
+        layer = adapters[0]
+        x = torch.randn(2, layer.base_layer.in_features)
+        with torch.no_grad():
+            layer.lora_B.default.weight.fill_(0.1)
+        expected = layer.base_layer(x) + 2 * layer.lora_B.default(layer.lora_A.default(x))
+        torch.testing.assert_close(layer(x), expected)
+        assert any(k.startswith("base_model.model.") and k.endswith(".lora_B.default.weight") for k in branch.state_dict())
+    logits = _tokens(model, [1, 2])
+    model.save_pretrained(tmp_path)
+    restored = LocateAnythingQModel.loader.from_pretrained(tmp_path, dtype=torch.float32).eval()
+    torch.testing.assert_close(_tokens(restored, [1, 2]), logits)

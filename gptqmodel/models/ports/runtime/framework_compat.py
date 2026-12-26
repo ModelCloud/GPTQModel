@@ -20,8 +20,9 @@ Transformers, so this bridge uses only class metadata and ``sys.modules``:
 
 from __future__ import annotations
 
-import sys
 from typing import ClassVar
+
+from gptqmodel_torch.framework_compat import loaded_namespace
 
 
 def _is_framework_class(candidate, package_cls) -> bool:
@@ -55,10 +56,7 @@ class FrameworkCompat:
         framework_module = getattr(runtime_class, "__framework_module__", None)
         if framework_module is None:
             return runtime_class
-        module = sys.modules.get(framework_module)
-        if module is None:
-            return runtime_class
-        return vars(module).get(runtime_class.__name__, runtime_class)
+        return loaded_namespace(framework_module).get(runtime_class.__name__, runtime_class)
 
 
 __all__ = ["FrameworkCompat", "FrameworkCompatMeta"]

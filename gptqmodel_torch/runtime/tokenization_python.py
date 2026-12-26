@@ -28,7 +28,6 @@ from .tokenization_base import (
     PreTokenizedInput,
     PreTrainedTokenizerBase,
     TextInput,
-    ensure_framework_tokenizer_base,
 )
 
 
@@ -416,13 +415,11 @@ class _PythonBackendMeta(type(PreTrainedTokenizerBase)):
     """
 
     def __instancecheck__(cls, instance):
-        ensure_framework_tokenizer_base()
         return type.__instancecheck__(cls, instance) or (
             _is_python_backend_base(cls) and _is_framework_python_backend(type(instance))
         )
 
     def __subclasscheck__(cls, subclass):
-        ensure_framework_tokenizer_base()
         return type.__subclasscheck__(cls, subclass) or (
             _is_python_backend_base(cls) and _is_framework_python_backend(subclass)
         )

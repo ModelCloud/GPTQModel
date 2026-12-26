@@ -48,8 +48,6 @@ def test_accelerate_isolation_is_noop_without_transformers():
         from gptqmodel import _accelerate_isolation as isolation
 
         assert not isolation.is_installed()
-        isolation.install()
-        isolation.install()
         assert not isolation.is_installed()
         assert not any(
             type(finder).__name__ == "_TransformersImportFinder"
@@ -84,18 +82,10 @@ def test_construction_guards_are_noop_without_transformers():
         import sys
 
         import gptqmodel
-        from gptqmodel.utils import torch as torch_utils
+        from gptqmodel import hf_compat
 
-        assert not torch_utils.model_global_state_dtype_guard_installed()
-        assert not torch_utils.model_global_state_init_context_guard_installed()
-
-        torch_utils.install_model_global_state_dtype_guard()
-        torch_utils._install_local_torch_dtype_guard()
-        torch_utils._install_init_context_guard()
-        torch_utils._install_class_wide_patch_guards()
-
-        assert not torch_utils.model_global_state_dtype_guard_installed()
-        assert not torch_utils.model_global_state_init_context_guard_installed()
+        assert not hf_compat.model_global_state_dtype_guard_installed()
+        assert not hf_compat.model_global_state_init_context_guard_installed()
         assert not any(
             name == "transformers" or name.startswith("transformers.")
             for name in sys.modules

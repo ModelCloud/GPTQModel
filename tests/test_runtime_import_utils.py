@@ -111,10 +111,11 @@ def test_general_interface_matches_the_framework():
     assert local["registered"]() == "ok"
 
 
-def test_transformers_version_matches_the_installed_package():
-    import transformers
+def test_config_format_is_independent_of_installed_versions(monkeypatch):
+    from gptqmodel_torch.runtime import import_utils as leaf
 
-    assert import_utils.transformers_version() == transformers.__version__
+    monkeypatch.setattr(leaf, "_package_version", lambda name: "99.0.0")
+    assert import_utils.config_format_version() == "5.26.0"
 
 
 def test_torch_and_numpy_type_helpers():

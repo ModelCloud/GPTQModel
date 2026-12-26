@@ -45,32 +45,13 @@ def _package_version(name: str) -> str | None:
             return None
 
 
-@lru_cache
-def transformers_version() -> str:
-    """Return the installed Transformers version for config-format cutoffs."""
-
-    version = _package_version("transformers")
-    if version is None:
-        raise RuntimeError("Transformers is not installed")
-    return version
-
-
-#: Config-format ABI this package targets when Transformers is absent.
+# The checkpoint schema follows the package ports, independent of installed libraries.
 SUPPORTED_TRANSFORMERS_VERSION = "5.26.0"
 
 
-@lru_cache
 def config_format_version() -> str:
-    """Transformers version used to select versioned checkpoint config files.
-
-    Package-owned config loading works without Transformers installed, so it
-    falls back to the Transformers ABI the package targets.
-    """
-
-    try:
-        return transformers_version()
-    except RuntimeError:
-        return SUPPORTED_TRANSFORMERS_VERSION
+    """Select and serialize configs using the same ABI on every host."""
+    return SUPPORTED_TRANSFORMERS_VERSION
 
 
 @lru_cache
@@ -553,7 +534,6 @@ __all__ = [
     "is_torchvision_v2_available",
     "is_yt_dlp_available",
     "config_format_version",
-    "transformers_version",
     "is_vision_available",
     "requires",
     "requires_backends",
