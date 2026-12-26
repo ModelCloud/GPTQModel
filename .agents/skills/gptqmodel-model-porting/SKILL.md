@@ -204,11 +204,12 @@ forward-path hits that discover model geometry or select a module.
      the JSON). For a renamed slot, also load a released-key sentinel. For a
      grouped config, construct the consuming layer from non-default flat
      fields. See the [released checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
-   - **Checkpoint initialization.** When changing a port's initializer or
-     its base class, reload both a saved non-default value and a missing key.
-     Check the port's initializer only owns the missing slot. When changing
-     constructor arguments, verify that a meta load reconstructs the values
-     of non-persistent buffers that depend on them. See the
+   - **Checkpoint initialization.** List the destinations of each initializer,
+     including child parameters. Guard writes so supplied slots retain their
+     checkpoint values. Test a missing child with its parent fully loaded
+     and a missing parent slot with its child fully loaded. For a meta load,
+     verify that missing non-persistent buffers are rebuilt from the
+     resolved constructor arguments or loaded dependencies. See the
      [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
    - **Half-precision loads and optional RoPE:** when replacing a backbone,
      check its protected checkpoint values on a half-precision load and retain

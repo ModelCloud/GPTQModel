@@ -102,7 +102,8 @@ and link any corresponding repository issues.
   preserves the caller's cache identity.
 - For [tied heads](../gptqmodel-regression-test-design/SKILL.md#tied-embeddings-and-independent-heads),
   trace storage and the resolved snapshot through the split, rollback,
-  looper and writer. Look for two distinct parameters sharing bytes.
+  looper and writer. Check whether casting before comparison can erase a
+  checkpoint difference. Look for two distinct parameters sharing bytes.
 - For [inherited quantizer options](../gptqmodel-regression-test-design/references/configuration-and-replay.md#inherited-quantizer-options),
   check whether a layer override bypasses global validation and how the
   loader handles previously serialized values.
@@ -141,8 +142,10 @@ and link any corresponding repository issues.
   proposing a fix. A bad output can originate in an earlier stage.
 - For [packed checkpoint validation](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation),
   trace incoming fields through each concrete loader and check peak decode
-  storage. Can the test distinguish two legal code streams at the same scale
-  when only one overflows? Check the first failing intermediate and its dtype.
+  storage. Check that equal-size layout changes refresh derived offsets
+  and that scale validation reads the encoded floating values. Use two
+  legal code streams at the same scale where only one overflows, and
+  check the first failing intermediate and its dtype.
 - For [meta construction](../gptqmodel-regression-test-design/SKILL.md#cold-kernel-discovery-and-meta-templates),
   check which import first populates the registry and inspect the persistent
   tensors before any device move. A successful selection can still leave
@@ -173,10 +176,11 @@ and link any corresponding repository issues.
   concrete checkpoint parameter or buffer. Check that the test names that
   slot independently. Iterating the rewritten class's declarations can make
   every assertion disappear with the declaration. For initializer changes,
-  check which slots still need initialization after a partial load and which
-  already hold checkpoint values. For non-persistent buffers, trace the
-  first read back to the constructor or initializer that supplies the
-  values when template reconstruction fails. See the
+  compare the tensors used to skip each callback with every tensor it writes.
+  Check whether a fully loaded parent hides a missing child or a parent
+  with no direct parameters overwrites a supplied child. For non-persistent
+  buffers, trace the first read to the constructor or initializer that
+  supplies their values when template reconstruction fails. See the
   [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:

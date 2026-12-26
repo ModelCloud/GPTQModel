@@ -105,6 +105,21 @@ Omit both keys and check that the load report names both. For a
 meta placeholder an explicitly empty tie snapshot. Check that the looper
 allows head quantization. Meta pointers cannot establish sharing.
 
+When both keys are stored for a declared tie, clone the FP32 tables and
+vary just the last head entry. Pair an embedding value of 1 with 1,
+`1 + 2**-12` and 1.5. Prove the middle pair differs on disk but agrees
+after an FP16 or BF16 cast. Only the equal checkpoint pair should share
+a parameter. Compare eager, strict in-place and disk loads at the same
+requested dtype. Check each value against its own cast source and inspect
+the bindings separately. For a missing third alias, point it at each
+source in turn and verify its binding and the first dispatched forward.
+See the [duplicate-copy fixtures](../../../tests/test_weight_loader.py).
+
+Repeat the empty-snapshot eligibility check with materialized weights.
+Sharing the same parameter or wrapping the same bytes must block head
+quantization. An equal independent clone must allow it. This catches a
+guard that always trusts the snapshot or always trusts object identity.
+
 For a transform that unties a materialized head, stamp the tie with
 `snapshot_tied_weights_keys`. Run once with the same parameter. On a
 fresh model, wrap the embedding weight as `nn.Parameter(weight.detach())`
@@ -308,14 +323,29 @@ offload path, check the value after first materialization and after save/reload.
 See the [Falcon-H1 load](../../../tests/test_awq_falcon_h1_parallel_branch_4741.py)
 and [router buffer round trip](../../../tests/test_offload_fp32_router_bias_5203.py).
 
-**Checkpoint-aware initialization.** Load two tiny local checkpoints through
-the port's normal pretrained loader. In one, give the target slot a sentinel
-distinct from its initializer (e.g. a constant audio position table). In the
-other, omit that key. Assert the sentinel survives exactly and the missing
-slot receives its reference initializer. For Nemotron-H, check `A_log`
-against the log of the one-based head indices. For a random time step, check
-the configured range after `softplus(dt_bias)`. If a parent initializes
-multiple slots, omit one and keep a sentinel in a sibling on the same load.
+**Checkpoint-aware initialization.** Give each affected parameter and
+persistent buffer a distinct non-default value. Clone the expected tensors
+before loading through the port's pretrained loader. Start with a complete
+checkpoint, then omit one key at a time. Check every supplied value exactly
+and the missing slot against its reference initializer. For Nemotron-H,
+check `A_log` against the log of the one-based head indices and check the
+configured range after `softplus(dt_bias)`.
+
+When a parent initializes a child, omit **only the child** with every
+direct parent slot loaded. Then omit a parent slot too. The second omission
+can force a skipped callback to run. For the [FalconMamba mixer](../../../tests/test_falcon_mamba_support.py),
+drop `dt_proj.weight` and `dt_proj.bias` separately, each with and without
+`A_log`. For a missing weight, check the constant scheme first. Generic
+linear defaults can fall inside the random scheme's bounds. For a missing
+bias, check the effective time-step range after `softplus`. Reverse the
+omission to check a supplied child with a missing parent slot. A parent
+with no direct tensors can rewrite children even on a complete load.
+
+For a derived buffer, load a non-default dependency and omit one dependent
+key. Compute the expected value from the saved dependency independently.
+For example, compare MiniMax decay and fixed-token logits with a complete
+checkpoint built from the same slope. See the [runtime fixtures](../../../tests/test_runtime_initialization.py).
+
 A round trip using only constructor defaults can pass even if the initializer
 overwrites every saved value. See the [Whisper position table](../../../tests/test_minicpm_o_local_port.py)
 and [Nemotron-H mixer parameters](../../../tests/test_nemotron_h_local_port.py).
@@ -378,6 +408,21 @@ checkpoint, corrupt one stored factor, and load it into a fresh instance through
 the production initialization path. Passing an invalid argument to the packer
 only exercises the writer. Calling a private validator directly can also pass
 when the loader never calls it.
+
+**Derived layout and encoded scales.** Use two legal layouts with the same
+payload length and different decoded outputs. For [variable-rate FTQ](../../../tests/test_ftq.py),
+swap row rates `[24, 40]` and `[40, 24]`. Prove the outputs differ on a
+separate control so the destination stays [unlocked](../../../contracts/kernel/forward-dtype.md).
+Load with copy and `assign=True` on fresh targets. Compare the first
+identity-input forward and decoded weights with the source before re-saving.
+A fresh constructor can repair stale row offsets and hide the failure.
+
+For an INT32 buffer carrying FP32 scale bits, write a NaN or negative
+value through `scales.view(torch.float32)` while preserving shape and
+storage dtype. Exercise direct state loading and the [FTQ model loader](../../../tests/models/test_ftq_real_model.py)
+with single-file and indexed shards. Require the scale diagnostic and
+keep zero and positive controls. For a rejected direct load, compare all
+buffers with pre-load clones and retry a valid state on that target.
 
 **Finite fields can overflow together.** Keep shapes, dtypes and individual
 fields legal. Change only the selected codes at a fixed extreme scale.
