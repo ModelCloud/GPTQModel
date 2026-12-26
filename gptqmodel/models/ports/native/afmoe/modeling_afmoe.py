@@ -92,6 +92,8 @@ class AfmoeAttention(nn.Module):
 
 
 class AfmoeTokenChoiceRouter(nn.Module):
+    _init_target_attrs = ("gate.weight",)
+
     def __init__(self, config):
         super().__init__()
         self.num_experts = config.experts

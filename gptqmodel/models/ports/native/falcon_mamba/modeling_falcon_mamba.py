@@ -112,6 +112,10 @@ def mamba_scan_forward(module, signal, dt, b, c, gate, cache=None):
     return scanned * F.silu(gate)
 
 
+class FalconMambaTimeStepProj(nn.Linear):
+    """Time-step projection initialized by :class:`FalconMambaPreTrainedModel`."""
+
+
 class FalconMambaMixer(nn.Module):
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -130,7 +134,7 @@ class FalconMambaMixer(nn.Module):
         self.act = ACT2FN[self.activation]
         self.in_proj = nn.Linear(config.hidden_size, w * 2, bias=config.use_bias)
         self.x_proj = nn.Linear(w, r + config.state_size * 2, bias=False)
-        self.dt_proj = nn.Linear(r, w)
+        self.dt_proj = FalconMambaTimeStepProj(r, w)
         self.out_proj = nn.Linear(w, config.hidden_size, bias=config.use_bias)
         self.dt_layernorm = FalconMambaWeightlessRMSNorm(w, config.mixer_rms_eps)
         self.b_layernorm = FalconMambaWeightlessRMSNorm(config.state_size, config.mixer_rms_eps)
@@ -174,23 +178,30 @@ class FalconMambaPreTrainedModel(NativePreTrainedModel):
     }
 
     def _init_weights(self, module):
+        if isinstance(module, FalconMambaTimeStepProj):
+            with torch.no_grad():
+                if module.bias is not None and not getattr(module.bias, "_is_hf_initialized", False):
+                    dt = (
+                        torch.empty_like(module.bias)
+                        .uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))
+                        .exp_()
+                        .clamp_min_(self.config.time_step_floor)
+                    )
+                    init.copy_(module.bias, dt + (-dt).expm1().neg().log())
+                scale = self.config.time_step_scale * self.config.time_step_rank**-0.5
+                if self.config.time_step_init_scheme == "constant":
+                    init.constant_(module.weight, scale)
+                else:
+                    init.uniform_(module.weight, -scale, scale)
+            return
         super()._init_weights(module)
         if isinstance(module, FalconMambaMixer):
             init.ones_(module.D)
             with torch.no_grad():
-                init.copy_(module.A_log,torch.arange(1, module.ssm_state_size + 1, device=module.A_log.device).float().log())
-                dt = (
-                    torch.empty_like(module.dt_proj.bias)
-                    .uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))
-                    .exp_()
-                    .clamp_min_(self.config.time_step_floor)
+                init.copy_(
+                    module.A_log,
+                    torch.arange(1, module.ssm_state_size + 1, device=module.A_log.device).float().log(),
                 )
-                init.copy_(module.dt_proj.bias,dt + (-dt).expm1().neg().log())
-                scale = self.config.time_step_scale * self.config.time_step_rank**-0.5
-                if self.config.time_step_init_scheme == "constant":
-                    init.constant_(module.dt_proj.weight, scale)
-                else:
-                    init.uniform_(module.dt_proj.weight, -scale, scale)
         if isinstance(module, FalconMambaWeightlessRMSNorm):
             init.ones_(module.weight)
 

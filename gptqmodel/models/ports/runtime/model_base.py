@@ -454,15 +454,29 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             owner._apply_initializers(child)
         owner._initialize_weights(module)
 
+    def _init_target_tensors(self, module: nn.Module) -> list[torch.Tensor]:
+        """Collect destination parameters and buffers owned by ``module``'s initializer."""
+        targets: list[torch.Tensor] = list(module.parameters(recurse=False))
+        targets.extend(buffer for buffer in module.buffers(recurse=False) if buffer is not None)
+        for attr_path in getattr(module, "_init_target_attrs", ()):
+            target = module
+            for part in attr_path.split("."):
+                target = getattr(target, part, None)
+                if target is None:
+                    break
+            if isinstance(target, torch.Tensor):
+                targets.append(target)
+            elif isinstance(target, nn.Module):
+                targets.extend(target.parameters(recurse=False))
+                targets.extend(buffer for buffer in target.buffers(recurse=False) if buffer is not None)
+        return targets
+
     def _initialize_weights(self, module: nn.Module, is_custom_code: bool = True) -> None:
         if getattr(module, "_is_hf_initialized", False):
             return
-        direct_parameters = list(module.parameters(recurse=False))
-        direct_buffers = [buffer for buffer in module.buffers(recurse=False) if buffer is not None]
-        if is_custom_code and (direct_parameters or direct_buffers) and all(
-            getattr(param, "_is_hf_initialized", False) for param in direct_parameters
-        ) and all(
-            getattr(buffer, "_is_hf_initialized", False) for buffer in direct_buffers
+        targets = self._init_target_tensors(module)
+        if is_custom_code and targets and all(
+            getattr(tensor, "_is_hf_initialized", False) for tensor in targets
         ):
             module._is_hf_initialized = True
             return

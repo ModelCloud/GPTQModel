@@ -116,6 +116,7 @@ class SiglipEncoder(CLIPEncoder):
 
 
 class SiglipMultiheadAttentionPoolingHead(nn.Module):
+    _init_target_attrs = ("self_attn.in_proj_weight",)
     mlp_type = SiglipMLP
 
     def __init__(self, config):

@@ -15,6 +15,8 @@ from .configuration_pi05 import PI05Config
 
 
 class PI05AdaptiveNorm(nn.Module):
+    _init_target_attrs = ("dense",)
+
     def __init__(self, config):
         super().__init__()
         self.dense = nn.Linear(config.hidden_size, 3 * config.hidden_size)
