@@ -892,7 +892,7 @@ def test_tiny_quantize_save_reload_generate(tmp_path, method, device):
         assert isinstance(layer.post_attention_layernorm.weight, torch.nn.Parameter)
 
     destination = tmp_path / "quantized"
-    wrapper.save_quantized(str(destination))
+    wrapper.save(str(destination))
     for name in ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"):
         if (source / name).exists():
             (destination / name).write_bytes((source / name).read_bytes())

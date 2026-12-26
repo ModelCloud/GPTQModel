@@ -168,7 +168,7 @@ def test_internlm_generation_cache_save_reload_and_causality(tmp_path, implement
         model.save_pretrained(tmp_path)
         assert list(tmp_path.glob("*.safetensors"))
         assert not list(tmp_path.glob("*.bin"))
-        reloaded = InternLMQModel.loader.from_pretrained(tmp_path, attn_implementation=implementation)
+        reloaded = InternLMQModel.loader.load(tmp_path, attn_implementation=implementation)
         torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, atol=2e-7, rtol=1e-5)
         assert set(reloaded.state_dict()) == set(model.state_dict())
         assert not list(tmp_path.glob("*.py"))
@@ -298,7 +298,7 @@ def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, 
         expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors"))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 14

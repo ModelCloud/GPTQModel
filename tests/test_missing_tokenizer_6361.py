@@ -185,7 +185,7 @@ def test_failed_load_does_not_mutate_pad_ids(checkpoints, monkeypatch):
         raise AssertionError("model was constructed despite the missing tokenizer")
 
     monkeypatch.setattr(
-        loader_module, "_hf_loader_from_pretrained_with_dynamic_module_retry", _no_model
+        loader_module, "_load_dense_model", _no_model
     )
     with pytest.raises(ValueError, match="Tokenizer files are missing"):
         GPTQModel.load(
@@ -231,8 +231,10 @@ def test_load_does_not_forward_an_absent_tokenizer(checkpoints, monkeypatch):
 
     # Both funnels forward the caller's options to the definition; intercept
     # whichever one this checkpoint resolves to.
-    monkeypatch.setattr(GPTQModel, "from_quantized", _capture)
-    monkeypatch.setattr(GPTQModel, "from_pretrained", _capture)
+    from types import SimpleNamespace
+
+    definition = SimpleNamespace(_load_source=_capture, _load_quantized=_capture)
+    monkeypatch.setattr("gptqmodel.models.auto.check_and_get_model_definition", lambda *a, **kw: definition)
 
     with pytest.raises(_Stop):
         GPTQModel.load(str(checkpoints.reference), backend=BACKEND.TORCH)

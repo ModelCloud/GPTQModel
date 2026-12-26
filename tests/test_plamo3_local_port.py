@@ -886,7 +886,7 @@ def test_local_loader_released_checkpoint_save_reload_and_gptqmodel_load(work_di
     source, _config = _fixture_source(work_dir)
     expected = load_file(FIXTURE / "1-expected.safetensors")
 
-    loaded = Plamo3QModel.loader.from_pretrained(
+    loaded = Plamo3QModel.loader.load(
         source, dtype=torch.float32, attn_implementation="eager"
     ).eval()
     with torch.no_grad():
@@ -916,7 +916,7 @@ def test_local_loader_released_checkpoint_save_reload_and_gptqmodel_load(work_di
         assert ".post_mlp_norm." not in key
         assert "gate_up_proj" not in key and "down_proj" not in key
 
-    reloaded = Plamo3QModel.loader.from_pretrained(
+    reloaded = Plamo3QModel.loader.load(
         saved, dtype=torch.float32, attn_implementation="eager"
     ).eval()
     for name, value in loaded.state_dict().items():

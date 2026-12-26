@@ -812,8 +812,7 @@ class BitblasBaseQuantLinear(GroupedQuantLinear):
                 raise RuntimeError(
                     f"{self.__class__.__name__} rewrites packed tensors into a "
                     "kernel-private BitBLAS runtime layout; the original checkpoint "
-                    "tensors cannot be reconstructed. Use `GPTQModel.save()`/"
-                    "`save_quantized()` for a loadable checkpoint, or reload the "
+                    "tensors cannot be reconstructed. Use `model.save()` for a loadable checkpoint, or reload the "
                     "original checkpoint."
                 )
         super()._save_to_state_dict(destination, prefix, keep_vars)

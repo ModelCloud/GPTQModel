@@ -44,7 +44,7 @@ def test_no_exact_native_mapping_and_all_registry_aliases():
 @pytest.mark.parametrize("method", ["gptq", "awq"])
 def test_real_plan_covers_every_decoder_weight_and_concrete_consumer(architecture, kv_heads, method):
     with torch.device("meta"):
-        model = LocateAnythingQModel.loader.from_config(tiny_config(architecture=architecture, kv_heads=kv_heads))
+        model = LocateAnythingQModel.loader.build(tiny_config(architecture=architecture, kv_heads=kv_heads))
     _convert_model_with_defuser(LocateAnythingQModel, model, cleanup_original=False)
     config = QuantizeConfig(method=method, group_size=16)
     tree = LocateAnythingQModel._resolve_effective_module_tree(model, config)
@@ -112,7 +112,7 @@ def test_capture_stages_the_decoder_modules_executed_before_layer_zero(monkeypat
     from gptqmodel.utils.model import get_module_name
 
     with torch.device("meta"):
-        model = LocateAnythingQModel.loader.from_config(tiny_config())
+        model = LocateAnythingQModel.loader.build(tiny_config())
     wrapper = LocateAnythingQModel(
         model=model,
         quantized=False,

@@ -620,7 +620,7 @@ def test_checkpoint_ingress_rejections(tmp_path):
 def test_save_quantized_requires_quantization(tmp_path, loaded_model):
     wrapper = GPTQModel.load(str(FIXTURES / "2"), device="cpu", backend="torch")
     with pytest.raises(ValueError):
-        wrapper.save_quantized(str(tmp_path / "quantized"))
+        wrapper.save(str(tmp_path / "quantized"))
 
     destination = tmp_path / "occupied"
     destination.mkdir()
@@ -887,7 +887,7 @@ def test_definition_rejections():
             allow_remote_adapter=True,
         )
     with pytest.raises(ValueError, match="default load profile"):
-        Ernie5_5QModel.from_pretrained(
+        Ernie5_5QModel._load_source(
             str(FIXTURES / "1"), profile=PROFILE.FAST
         )
 
@@ -935,7 +935,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
     logits = wrapper.model(input_ids=ids, use_cache=False).logits
     assert torch.isfinite(logits).all()
     destination = tmp_path / "grouped"
-    wrapper.save_quantized(str(destination))
+    wrapper.save(str(destination))
     reloaded = GPTQModel.load(
         str(destination), device="cpu", backend="torch"
     ).model.eval()

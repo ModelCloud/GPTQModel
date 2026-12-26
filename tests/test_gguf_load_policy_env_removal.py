@@ -269,14 +269,14 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
 
     class _Inner:
         @staticmethod
-        def from_pretrained(path, config=None, **kwargs):
+        def load(path, config=None, **kwargs):
             dense_calls.append({"path": path, "kwargs": kwargs})
             return _Model(config)
 
     DummyQModel.loader = _Inner
 
     def _normalize(_model_id_or_path, kwargs, *, api_name):
-        assert api_name == "DummyQModel.from_pretrained"
+        assert api_name == "DummyQModel._load_source"
         kwargs[INTERNAL_HF_GGUF_FILE_KWARG] = "qwen3-q8_0.gguf"
         return model_dir
 
@@ -290,17 +290,17 @@ def test_public_load_uses_the_kernel_policy_to_choose_the_gguf_parser(tmp_path, 
     monkeypatch.setattr(loader, "load_model_config", lambda *_a, **_k: _Config())
     monkeypatch.setattr(
         DummyQModel,
-        "from_quantized",
+        "_load_quantized",
         classmethod(lambda cls, model_id_or_path, **kwargs: redirected.append(kwargs) or "redirected"),
     )
 
     # AUTO on a Q8_0 checkpoint redirects to the native quantized loader.
-    assert DummyQModel.from_pretrained(checkpoint, quantize_config=None) == "redirected"
+    assert DummyQModel._load_source(checkpoint, quantize_config=None) == "redirected"
     assert len(redirected) == 1
 
     # An explicit opt-out resolves the dense import instead -- with the retired
     # environment variable still set to "0", which cannot force either path.
-    result = DummyQModel.from_pretrained(
+    result = DummyQModel._load_source(
         checkpoint,
         quantize_config=None,
         kernel=KernelConfig(gguf_native_quantized_loader=False),

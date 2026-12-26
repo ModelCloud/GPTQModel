@@ -25,7 +25,7 @@ from tests.test_qwen4_released_ports import multimodal_config, text_config
 def test_plan_covers_checkpoint_state_after_defusion(definition, config_factory):
     config = config_factory()
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     if definition in (Qwen4MoeQModel, Qwen4MoeTextQModel):
         assert _convert_model_with_defuser(definition, model, cleanup_original=False)
     plan = ModulePlan.from_tree(definition.module_tree)

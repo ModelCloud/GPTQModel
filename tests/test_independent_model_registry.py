@@ -32,7 +32,7 @@ def test_independent_audio_checkpoint_dispatch(tmp_path, monkeypatch):
     waveform = torch.linspace(-1, 1, 41).reshape(1, 1, -1)
     with torch.inference_mode():
         for loader in (auto.AutoModel, auto.NativeForAudioTokenization):
-            actual = loader.from_pretrained(tmp_path, trust_remote_code=True)
+            actual = loader.load(tmp_path, trust_remote_code=True)
             assert type(actual) is WavTokenizerModel
             torch.testing.assert_close(actual(waveform).audio_values, expected(waveform).audio_values)
     with pytest.raises(ValueError, match="causal LM"):

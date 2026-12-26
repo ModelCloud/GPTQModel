@@ -531,7 +531,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     config_payload = json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))
     source = tmp_path / "source"
     _write_checkpoint(source, config_payload, fixture_tensors("weights.safetensors"))
-    loaded, info = definition.loader.from_pretrained(
+    loaded, info = definition.loader.load(
         str(source), dtype=torch.float32, output_loading_info=True
     )
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
@@ -570,7 +570,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     saved_state = load_file(saved / "model.safetensors")
     assert set(saved_state) == set(state)
     assert not any("q_proj" in key or "down_proj" in key or "patch_embed." in key for key in saved_state)
-    reloaded, reload_info = definition.loader.from_pretrained(
+    reloaded, reload_info = definition.loader.load(
         str(saved), dtype=torch.float32, output_loading_info=True
     )
     assert not reload_info["missing_keys"] and not reload_info["unexpected_keys"]
@@ -586,7 +586,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     weights["model.visual.blocks.0.attn.qkv.weight"][0].fill_(-2.25)
     sentinel = tmp_path / "sentinel"
     _write_checkpoint(sentinel, config_payload, weights)
-    sentinel_model = definition.loader.from_pretrained(str(sentinel), dtype=torch.float32)
+    sentinel_model = definition.loader.load(str(sentinel), dtype=torch.float32)
     torch.testing.assert_close(
         sentinel_model.lm_head.weight[7], torch.full((32,), 12.5), atol=0, rtol=0
     )
@@ -622,7 +622,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     missing_weights.pop(gate_key)
     missing = tmp_path / "missing"
     _write_checkpoint(missing, config_payload, missing_weights)
-    partial, partial_info = definition.loader.from_pretrained(
+    partial, partial_info = definition.loader.load(
         str(missing), dtype=torch.float32, output_loading_info=True
     )
     assert set(partial_info["missing_keys"]) == {missing_key, gate_key}
@@ -642,7 +642,7 @@ def test_checkpoint_loading_sentinels_roundtrip_and_initialization(tmp_path):
     _write_checkpoint(hostile, hostile_payload, fixture_tensors("weights.safetensors"))
     (hostile / "evil.py").write_text("raise AssertionError('checkpoint code ran')\n", encoding="utf-8")
     for trust_remote_code in (False, True):
-        model = definition.loader.from_pretrained(
+        model = definition.loader.load(
             str(hostile), dtype=torch.float32, trust_remote_code=trust_remote_code
         )
         assert type(model) is InternS2MobiusForConditionalGeneration
@@ -666,7 +666,7 @@ def test_text_only_config_causal_lm_and_loader(tmp_path, tiny_model):
     payload = json.loads((FIXTURES / "tiny.json").read_text(encoding="utf-8"))["text_config"]
     source = tmp_path / "text_only"
     _write_checkpoint(source, payload, text_state)
-    loaded, info = definition.loader.from_pretrained(
+    loaded, info = definition.loader.load(
         str(source), dtype=torch.float32, output_loading_info=True
     )
     assert not info["missing_keys"] and not info["unexpected_keys"]
@@ -697,7 +697,7 @@ def test_text_only_config_causal_lm_and_loader(tmp_path, tiny_model):
 
     saved = tmp_path / "text_saved"
     loaded.save_pretrained(saved, safe_serialization=True)
-    restored, restore_info = definition.loader.from_pretrained(
+    restored, restore_info = definition.loader.load(
         str(saved), dtype=torch.float32, output_loading_info=True
     )
     assert not restore_info["missing_keys"] and not restore_info["unexpected_keys"]
@@ -740,7 +740,7 @@ def test_tied_text_checkpoint_uses_direct_embedding_owner(tmp_path):
     with torch.no_grad():
         embedding[9].fill_(0.25)
     model.save_pretrained(tmp_path)
-    restored = MODEL_MAP["interns2_mobius"].loader.from_pretrained(tmp_path, dtype=torch.float32)
+    restored = MODEL_MAP["interns2_mobius"].loader.load(tmp_path, dtype=torch.float32)
     assert restored.lm_head.weight is restored.get_input_embeddings().weight
     torch.testing.assert_close(restored.lm_head.weight[9], torch.full((config.hidden_size,), 0.25))
 
@@ -1061,7 +1061,7 @@ def test_text_only_composite_config_and_vision_omission(tmp_path, tiny_model):
     }
     source = tmp_path / "composite_text_only"
     _write_checkpoint(source, payload, state)
-    loaded, info = definition.loader.from_pretrained(
+    loaded, info = definition.loader.load(
         str(source), dtype=torch.float32, output_loading_info=True
     )
     assert not info["missing_keys"] and not info["unexpected_keys"]

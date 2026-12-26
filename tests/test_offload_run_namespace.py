@@ -317,7 +317,7 @@ def test_base_model_save_keeps_private_run_dir_for_in_session_use(tmp_path):
         def _warn_fused_unit_dynamic_overrides(self):
             return None
 
-        def save_quantized(self, **_kwargs):
+        def _save_quantized(self, **_kwargs):
             return None
 
     shared = _shared_config(tmp_path)

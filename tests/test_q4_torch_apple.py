@@ -32,7 +32,7 @@ class TestsQ4Torch(ModelTest):
 
         revision = "desc_act_true"
 
-        model_q = GPTQModel.from_quantized(
+        model_q = GPTQModel.load(
             self.model_id,
             revision=revision,
             device=device,
@@ -57,7 +57,7 @@ class TestsQ4Torch(ModelTest):
         if sys.platform != "darwin":
             self.skipTest("This test is macOS only")
 
-        model_q = GPTQModel.from_quantized(
+        model_q = GPTQModel.load(
             self.model_id,
             device=device,
             backend=BACKEND.TORCH,

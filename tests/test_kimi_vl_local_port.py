@@ -135,7 +135,7 @@ def _load_fixture_model(checkpoint: Path, dtype=torch.float32):
     from gptqmodel.models.auto import MODEL_MAP
 
     definition = MODEL_MAP["kimi_vl"]
-    model = definition.loader.from_pretrained(
+    model = definition.loader.load(
         str(checkpoint),
         local_files_only=True,
         attn_implementation="eager",
@@ -874,7 +874,7 @@ def test_model_and_processor_import_without_transformers(work_root):
         checkpoint = sys.argv[1]
         vocab_file = sys.argv[2]
         config = KimiVLConfig.from_pretrained(checkpoint)
-        model = MODEL_MAP["kimi_vl"].loader.from_pretrained(
+        model = MODEL_MAP["kimi_vl"].loader.load(
             checkpoint,
             local_files_only=True,
             attn_implementation="eager",

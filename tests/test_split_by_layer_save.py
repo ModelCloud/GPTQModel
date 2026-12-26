@@ -63,7 +63,7 @@ class _DummyQuantizeConfig:
     def to_dict(self):
         return {"meta": dict(self._meta)}
 
-    def save_pretrained(self, save_dir):
+    def save(self, save_dir):
         with open(os.path.join(save_dir, "quantize_config.json"), "w", encoding="utf-8") as handle:
             json.dump({"meta": dict(self._meta)}, handle)
 
@@ -118,6 +118,8 @@ class _TinySplitModel(nn.Module):
 
 def _build_writer(tmp_path):
     class _Base:
+        lm_head = "lm_head"
+
         @classmethod
         def extract_layers_node(cls):
             return ["model.layers"]
@@ -150,7 +152,7 @@ def test_save_quantized_split_by_layer_writes_per_layer_dirs(tmp_path, monkeypat
     _patch_writer_env(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
+    writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
 
     assert (save_dir / "model.layers.0" / "layer.safetensors").exists()
     assert (save_dir / "model.layers.1" / "layer.safetensors").exists()
@@ -177,7 +179,7 @@ def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, m
     writer = _build_writer(tmp_path)
     _patch_writer_env(monkeypatch)
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
+    writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
     previous = {
         path.relative_to(save_dir): path.read_bytes()
         for path in save_dir.rglob("*")
@@ -197,7 +199,7 @@ def test_save_quantized_split_by_layer_rejects_escaping_tensor_group(tmp_path, m
     )
 
     with pytest.raises(CheckpointPathError, match="Unsafe split_by='layer' group"):
-        writer.save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
+        writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=None)
 
     assert not escaped_dir.exists()
     assert {
@@ -212,7 +214,7 @@ def test_save_quantized_split_by_layer_still_shards_large_layer(tmp_path, monkey
     _patch_writer_env(monkeypatch)
 
     save_dir = tmp_path / "save"
-    writer.save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=64)
+    writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=64)
 
     layer0_dir = save_dir / "model.layers.0"
     layer0_shards = sorted(path.name for path in layer0_dir.glob("*.safetensors"))
@@ -237,7 +239,7 @@ def test_split_by_layer_index_loads_nested_layer_shards(tmp_path, monkeypatch):
     save_dir = tmp_path / "save"
     expected_state = {name: tensor.clone() for name, tensor in writer.model.state_dict().items()}
 
-    writer.save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=64)
+    writer._save_quantized(save_dir=str(save_dir), split_by="layer", max_shard_size=64)
 
     reloaded = _TinySplitModel()
     with torch.no_grad():
@@ -275,7 +277,7 @@ def test_save_quantized_split_by_layer_warns_once(tmp_path, monkeypatch):
     writer = _build_writer(tmp_path)
     _patch_writer_env(monkeypatch)
 
-    writer.save_quantized(save_dir=str(tmp_path / "save"), split_by="layer", max_shard_size=None)
+    writer._save_quantized(save_dir=str(tmp_path / "save"), split_by="layer", max_shard_size=None)
 
     warnings = [message for message in recorder.warnings if "split_by='layer'" in message]
     assert len(warnings) == 1

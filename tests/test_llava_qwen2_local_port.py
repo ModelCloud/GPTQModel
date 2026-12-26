@@ -229,7 +229,7 @@ def test_image_cache_generation_and_safetensors_round_trip(tmp_path, tower, impl
                                    atol=tolerance, rtol=tolerance)
         model.save_pretrained(tmp_path)
         assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-        reloaded = LlavaQwen2QModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation=implementation)
+        reloaded = LlavaQwen2QModel.loader.load(tmp_path, dtype=dtype, attn_implementation=implementation)
         assert set(reloaded.state_dict()) == set(model.state_dict())
         for key, value in reloaded.state_dict().items():
             torch.testing.assert_close(value, model.state_dict()[key], atol=0, rtol=0)
@@ -526,7 +526,7 @@ def test_public_awq_image_calibration_pack_infer_and_safetensors_reload(tmp_path
         expected = wrapper.model(**batch, use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert {name for name, module in reloaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == expected_names

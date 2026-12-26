@@ -131,7 +131,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
         expected = wrapper.model(ids).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 14
     with torch.inference_mode():

@@ -40,7 +40,7 @@ class TestsParameterCount(ModelTest):
             file_path = hf_hub_download(model_id, filename="model.safetensors")
             config_path = hf_hub_download(model_id, filename="config.json")
         safetensors_obj = load_file(file_path)
-        quantize_config = QuantizeConfig.from_pretrained(os.path.dirname(config_path))
+        quantize_config = QuantizeConfig.load(os.path.dirname(config_path))
 
         total_params = 0
 

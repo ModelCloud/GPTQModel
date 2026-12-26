@@ -100,7 +100,7 @@ def _write_fixture_checkpoint(
 def _load_fixture_checkpoint(path: Path, *, dtype=torch.float32, **kwargs):
     loader = StepRoboticsQModel.loader
     config = loader.load_config(str(path))
-    model, info = loader.from_pretrained(
+    model, info = loader.load(
         str(path),
         config=config,
         dtype=dtype,

@@ -231,9 +231,9 @@ def test_dense_two_cycles_assignment_failure_repair_retry(tmp_path, dtype, assig
             contents = payload.read_bytes()
             payload.write_bytes(b"corrupt")
             with pytest.raises(UnsafeCheckpointError, match="[Hh]eader|[Ss]afetensor|[Dd]eserializ"):
-                QwenDriveQModel.loader.from_pretrained(directory, dtype=dtype)
+                QwenDriveQModel.loader.load(directory, dtype=dtype)
             payload.write_bytes(contents)
-        copied = QwenDriveQModel.loader.from_pretrained(directory, dtype=dtype).eval()
+        copied = QwenDriveQModel.loader.load(directory, dtype=dtype).eval()
         assert not hasattr(copied, "planning_expert")
         for name, value in original.state_dict().items():
             torch.testing.assert_close(copied.state_dict()[name], value, rtol=0, atol=0)
@@ -247,7 +247,7 @@ def test_root_generation_policy_load_save_and_consumer(tmp_path):
     GenerationConfig(bos_token_id=2, eos_token_id=[3, 9], pad_token_id=0, max_new_tokens=2,
                      do_sample=False, return_dict_in_generate=True, output_scores=True).save_pretrained(tmp_path)
     for index in range(2):
-        model = QwenDriveQModel.loader.from_pretrained(tmp_path).eval()
+        model = QwenDriveQModel.loader.load(tmp_path).eval()
         assert model.generation_config.eos_token_id == [3, 9]
         assert model.generation_config.bos_token_id == 2
         with torch.inference_mode():

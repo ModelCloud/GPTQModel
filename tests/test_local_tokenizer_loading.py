@@ -420,7 +420,7 @@ def test_quantized_reload_retains_once_normalized_wrapper(tmp_path, monkeypatch,
         expected = loaded.model(**sample, use_cache=False).logits
     for cycle in range(2):
         saved = tmp_path / f"quantized-{cycle}"
-        loaded.save_quantized(str(saved))
+        loaded.save(str(saved))
         normalized.clear()
         loaded = GPTQModel.load(
             str(saved),

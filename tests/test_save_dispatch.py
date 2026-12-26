@@ -1,14 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""``save()`` and ``save_pretrained()`` must dispatch on the same model state.
-
-``save_pretrained()`` used to redirect unconditionally to ``save_quantized()``:
-a dense wrapper raised ``ValueError: Save aborted as model is not quantized``,
-and a loaded checkpoint with requantized module replacements wrote the dense
-``model.token_embedding.weight`` instead of the packed
-``qweight``/``qzeros``/``scales`` payload. ``save()`` already selected the
-writer by state; the two public names must agree.
-"""
+"""Verify save dispatch and round trips for each checkpoint layout."""
 
 from pathlib import Path
 
@@ -71,12 +63,13 @@ def tiny_dense(tmp_path: Path) -> Path:
 def _stub(*, quantized: bool, replacement_only: bool = False) -> BaseQModel:
     model = object.__new__(BaseQModel)
     torch.nn.Module.__init__(model)
+    model._warn_fused_unit_dynamic_overrides = lambda: None
     model.quantized = quantized
     model._model_free_weight_only_replacements_only = replacement_only
     return model
 
 
-def test_save_pretrained_dense_delegates_to_transformers_saver(tmp_path):
+def test_save_dense_delegates_to_transformers_saver(tmp_path):
     """A dense wrapper has no quantized writer; the HF model owns the save."""
 
     model = _stub(quantized=False)
@@ -89,11 +82,11 @@ def test_save_pretrained_dense_delegates_to_transformers_saver(tmp_path):
             return "native-result"
 
     model.model = _NativeModel()
-    model.save_quantized = lambda **_kwargs: pytest.fail(
+    model._save_quantized = lambda **_kwargs: pytest.fail(
         "a dense model must not be routed to save_quantized"
     )
 
-    result = model.save_pretrained(str(tmp_path / "dense"), max_shard_size="1MB")
+    result = model.save(str(tmp_path / "dense"), max_shard_size="1MB")
 
     assert result == "native-result"
     assert calls == {
@@ -102,49 +95,44 @@ def test_save_pretrained_dense_delegates_to_transformers_saver(tmp_path):
     }
 
 
-def test_save_pretrained_replacement_uses_module_replacement_writer(tmp_path):
+def test_save_replacement_uses_module_replacement_writer(tmp_path):
     """A weight-only replacement must keep its packed endpoint payload."""
 
     model = _stub(quantized=True, replacement_only=True)
     captured = {}
-    model.save_quantized_embeddings = lambda **kwargs: captured.update(kwargs) or "replacement-result"
-    model.save_quantized = lambda **_kwargs: pytest.fail(
+    model._save_module_replacements = lambda **kwargs: captured.update(kwargs) or "replacement-result"
+    model._save_quantized = lambda **_kwargs: pytest.fail(
         "a module-replacement checkpoint must not be routed to save_quantized"
     )
 
-    result = model.save_pretrained(
+    model.save(
         str(tmp_path / "replacement"), meta_quantizer="test-quantizer:1.0"
     )
 
-    assert result == "replacement-result"
-    assert captured == {
-        "save_dir": str(tmp_path / "replacement"),
-        "meta_quantizer": "test-quantizer:1.0",
-    }
+    assert captured["save_dir"] == str(tmp_path / "replacement")
+    assert captured["meta_quantizer"] == "test-quantizer:1.0"
 
 
-def test_save_pretrained_ordinary_quantized_redirects_to_save_quantized(tmp_path):
+def test_save_ordinary_quantized_redirects_to_save_quantized(tmp_path):
     """The existing quantized redirect is unchanged."""
 
     model = _stub(quantized=True)
     captured = {}
-    model.save_quantized = lambda **kwargs: captured.update(kwargs) or "quantized-result"
-    model.save_quantized_embeddings = lambda **_kwargs: pytest.fail(
+    model._save_quantized = lambda **kwargs: captured.update(kwargs) or "quantized-result"
+    model._save_module_replacements = lambda **_kwargs: pytest.fail(
         "an ordinary quantized model must not use the module-replacement writer"
     )
 
-    model.save_pretrained(str(tmp_path / "quantized"), max_shard_size="2MB")
+    model.save(str(tmp_path / "quantized"), max_shard_size="2MB")
 
-    assert captured == {
-        "save_dir": str(tmp_path / "quantized"),
-        "max_shard_size": "2MB",
-    }
+    assert captured["save_dir"] == str(tmp_path / "quantized")
+    assert captured["max_shard_size"] == "2MB"
 
 
-def test_dense_save_and_save_pretrained_match_the_native_transformers_saver(
+def test_dense_save_match_the_native_transformers_saver(
     tiny_dense: Path, tmp_path: Path
 ):
-    """Both public names write the same dense layout as the wrapped model."""
+    """The wrapper writes the same dense layout as the wrapped model."""
 
     wrapper = GPTQModel.load(str(tiny_dense), device="cpu", placement="cpu")
     assert wrapper.quantized is False
@@ -158,19 +146,18 @@ def test_dense_save_and_save_pretrained_match_the_native_transformers_saver(
     with torch.inference_mode():
         expected = wrapper.model(input_ids=ids).logits
 
-    for name, save in (("save", wrapper.save), ("save_pretrained", wrapper.save_pretrained)):
-        output = tmp_path / name
-        save(str(output))
+    output = tmp_path / "saved"
+    wrapper.save(str(output))
 
-        assert _saved_tensor_keys(output) == native_keys
-        reloaded = LlamaForCausalLM.from_pretrained(str(output))
-        for key, tensor in native_state.items():
-            torch.testing.assert_close(reloaded.state_dict()[key], tensor, rtol=0, atol=0)
-        with torch.inference_mode():
-            torch.testing.assert_close(reloaded(input_ids=ids).logits, expected, rtol=0, atol=0)
+    assert _saved_tensor_keys(output) == native_keys
+    reloaded = LlamaForCausalLM.from_pretrained(str(output))
+    for key, tensor in native_state.items():
+        torch.testing.assert_close(reloaded.state_dict()[key], tensor, rtol=0, atol=0)
+    with torch.inference_mode():
+        torch.testing.assert_close(reloaded(input_ids=ids).logits, expected, rtol=0, atol=0)
 
 
-def test_requantized_input_embedding_keeps_packed_layout_through_both_save_names(
+def test_requantized_input_embedding_keeps_packed_layout_through_save(
     tiny_dense: Path, tmp_path: Path
 ):
     """A requantized embedding must not fall back to the dense tensor."""
@@ -210,26 +197,25 @@ def test_requantized_input_embedding_keeps_packed_layout_through_both_save_names
     with torch.inference_mode():
         expected = model.model(input_ids=ids).logits
 
-    for name, save in (("save", model.save), ("save_pretrained", model.save_pretrained)):
-        output = tmp_path / f"replacement-{name}"
-        save(str(output))
+    output = tmp_path / "replacement"
+    model.save(str(output))
 
-        keys = _saved_tensor_keys(output)
-        for suffix in ("g_idx", "qweight", "qzeros", "scales"):
-            assert f"model.token_embedding.{suffix}" in keys
-        assert "model.token_embedding.weight" not in keys
+    keys = _saved_tensor_keys(output)
+    for suffix in ("g_idx", "qweight", "qzeros", "scales"):
+        assert f"model.token_embedding.{suffix}" in keys
+    assert "model.token_embedding.weight" not in keys
 
-        saved_tensors = _saved_tensors(output)
-        for key, tensor in non_embedding_tensors.items():
-            assert key in saved_tensors
-            torch.testing.assert_close(saved_tensors[key], tensor, rtol=0, atol=0)
+    saved_tensors = _saved_tensors(output)
+    for key, tensor in non_embedding_tensors.items():
+        assert key in saved_tensors
+        torch.testing.assert_close(saved_tensors[key], tensor, rtol=0, atol=0)
 
-        reloaded = GPTQModel.load(str(output), device="cpu")
-        assert isinstance(reloaded.get_input_embeddings(), TorchQuantEmbeddings)
-        with torch.inference_mode():
-            torch.testing.assert_close(
-                reloaded.model(input_ids=ids).logits,
-                expected,
-                rtol=0,
-                atol=2e-3,
-            )
+    reloaded = GPTQModel.load(str(output), device="cpu")
+    assert isinstance(reloaded.get_input_embeddings(), TorchQuantEmbeddings)
+    with torch.inference_mode():
+        torch.testing.assert_close(
+            reloaded.model(input_ids=ids).logits,
+            expected,
+            rtol=0,
+            atol=2e-3,
+        )

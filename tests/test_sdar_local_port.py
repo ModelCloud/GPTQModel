@@ -199,7 +199,7 @@ def test_released_inventory_digest_and_shapes():
 
 def test_strict_load_canonical_roundtrip_and_sentinels(tmp_path):
     source = prepare_checkpoint(tmp_path / "source")
-    model, info = SDARQModel.loader.from_pretrained(str(source), output_loading_info=True)
+    model, info = SDARQModel.loader.load(str(source), output_loading_info=True)
     assert type(model) is SDARForCausalLM
     assert not info["missing_keys"]
     assert not info["unexpected_keys"]
@@ -225,7 +225,7 @@ def test_strict_load_canonical_roundtrip_and_sentinels(tmp_path):
     for forbidden in ("model.norm.", "embed_tokens", "q_proj", "k_proj", "v_proj", "o_proj",
                       "gate_proj", "up_proj", "down_proj"):
         assert not any(forbidden in key for key in exported_keys), forbidden
-    reloaded, info = SDARQModel.loader.from_pretrained(str(exported), output_loading_info=True)
+    reloaded, info = SDARQModel.loader.load(str(exported), output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     for name, tensor in model.state_dict().items():
         assert torch.equal(reloaded.state_dict()[name], tensor), name
@@ -993,7 +993,7 @@ def test_frozen_fixture_replay_cuda_bf16(tmp_path):
     try:
         device = torch.device("cuda")
         source = prepare_checkpoint(tmp_path / "fixture")
-        model, info = SDARQModel.loader.from_pretrained(
+        model, info = SDARQModel.loader.load(
             str(source), dtype=torch.bfloat16, output_loading_info=True
         )
         assert not info["missing_keys"] and not info["unexpected_keys"]

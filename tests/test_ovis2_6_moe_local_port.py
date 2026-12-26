@@ -84,7 +84,7 @@ def build(definition, config_class, *, dtype=torch.float32, implementation="eage
     torch.manual_seed(51)
     config = tiny_config(config_class, **kwargs)
     config._attn_implementation = implementation
-    model = definition.loader.from_config(config, dtype=dtype).eval()
+    model = definition.loader.build(config, dtype=dtype).eval()
     if convert:
         _convert_model_with_defuser(definition, model, cleanup_original=False)
     return model
@@ -147,7 +147,7 @@ def test_released_generation_policy_is_pinned_for_both_variants():
 def test_ovis26_next_bfloat16_initializes_finite_log_decay():
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(380)
-        model = Ovis2_6_NextQModel.loader.from_config(tiny_config(Ovis2_6_Next_Config), dtype=torch.bfloat16)
+        model = Ovis2_6_NextQModel.loader.build(tiny_config(Ovis2_6_Next_Config), dtype=torch.bfloat16)
     decay = model.llm.model.layers[0].linear_attn.A_log
     assert decay.dtype == torch.bfloat16
     assert torch.isfinite(decay).all()
@@ -392,7 +392,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_two_reloads(definition, c
     image = Image.fromarray(np.arange(48, dtype=np.uint8).reshape(4, 4, 3))
     messages = [{"role": "user", "content": [{"type": "image", "image": image}, {"type": "text", "text": "a b a b"}]}]
     calibration = [loaded.processor(messages, min_pixels=16, max_pixels=16) for _ in range(2)]
-    reference = definition.loader.from_pretrained(source, dtype=torch.float16, attn_implementation="eager").eval()
+    reference = definition.loader.load(source, dtype=torch.float16, attn_implementation="eager").eval()
     _convert_model_with_defuser(definition, reference, cleanup_original=True)
     dense = {key: tensor.clone() for key, tensor in reference.state_dict().items()}
     with torch.inference_mode():
@@ -577,7 +577,7 @@ def test_safetensors_two_cycles_and_assignment(definition, config_class, dtype, 
         for cycle in range(2):
             path = tmp_path / str(cycle)
             model.save_pretrained(path, safe_serialization=True)
-            model = definition.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager").eval()
+            model = definition.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
             _convert_model_with_defuser(definition, model, cleanup_original=True)
             assert model.state_dict().keys() == original.keys()
             for key, tensor in model.state_dict().items():

@@ -123,7 +123,7 @@ def test_fp32_global_scales_serialize_without_bf16_rounding(tmp_path):
                             activation={"mode": "w4a_nvfp4",
                                         "global_scales": {"model.layers.0.input": value}})
     config.save_pretrained(str(tmp_path))
-    restored = QuantizeConfig.from_pretrained(str(tmp_path))
+    restored = QuantizeConfig.load(str(tmp_path))
     assert restored.activation_global_scales == {"model.layers.0.input": value}
     quantizer = NVFP4BoundaryQuantizer("model.layers.0.input", "cpu", value).bfloat16()
     assert quantizer.global_scale.item() == value
@@ -977,8 +977,8 @@ def test_producer_calibration_uses_each_boundary_recipe_and_round_trips(tmp_path
         assert row["recipe"] == effective
     for name, value in core.state_dict().items():
         torch.testing.assert_close(value, weights[name], rtol=0, atol=0)
-    qcfg.save_pretrained(str(tmp_path))
-    restored_config = QuantizeConfig.from_pretrained(str(tmp_path))
+    qcfg.save(str(tmp_path))
+    restored_config = QuantizeConfig.load(str(tmp_path))
     restored = _tiny_packed_nvfp4(dtype=dtype)
     install_w4a_llama_stream(
         restored, restored_config.activation_mode, restored_config.activation_recipe,

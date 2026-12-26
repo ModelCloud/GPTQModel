@@ -140,7 +140,6 @@ def test_loader_exposes_the_kernel_argument():
     from gptqmodel.models.auto import GPTQModel
 
     assert "kernel" in inspect.signature(GPTQModel.load).parameters
-    assert "kernel" in inspect.signature(GPTQModel.from_quantized).parameters
 
     # ``ModelLoader(cls)`` decorates the model class in place, so the module
     # global is a factory rather than a class. The loader entry point must

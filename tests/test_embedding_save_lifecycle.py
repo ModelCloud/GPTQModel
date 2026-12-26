@@ -291,8 +291,8 @@ def test_model_save_routes_embedding_only_lifecycle_with_metadata(tmp_path):
     model.quant_region_timer = None
     model.quantize_config = SimpleNamespace(dynamic=None)
     captured = {}
-    model.save_quantized_embeddings = lambda **kwargs: captured.update(kwargs)
-    model.save_quantized = lambda **_kwargs: (_ for _ in ()).throw(
+    model._save_module_replacements = lambda **kwargs: captured.update(kwargs)
+    model._save_quantized = lambda **_kwargs: (_ for _ in ()).throw(
         AssertionError("embedding-only lifecycle must not use the full save path")
     )
 

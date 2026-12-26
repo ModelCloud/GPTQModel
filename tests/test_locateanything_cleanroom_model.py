@@ -26,7 +26,7 @@ def _tokens(model, ids):
 @pytest.mark.parametrize("variant", ["qwen2_gqa", "qwen2_mqa_tied", "qwen3_bias"])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_save_reload_is_exact_and_safetensors_only(tmp_path, variant, dtype):
-    model = LocateAnythingQModel.loader.from_pretrained(FIXTURES / variant, dtype=dtype, attn_implementation="eager")
+    model = LocateAnythingQModel.loader.load(FIXTURES / variant, dtype=dtype, attn_implementation="eager")
     tied = model.config.text_config.tie_word_embeddings
     lm = model.language_model
     assert (lm.lm_head.weight is lm.model.token_embedding.weight) is tied
@@ -39,7 +39,7 @@ def test_save_reload_is_exact_and_safetensors_only(tmp_path, variant, dtype):
         model.save_pretrained(out)
         files = sorted(p.name for p in out.iterdir())
         assert "model.safetensors" in files and not any(name.endswith((".bin", ".pt", ".pth")) for name in files)
-        model = LocateAnythingQModel.loader.from_pretrained(out, dtype=dtype, attn_implementation="eager").eval()
+        model = LocateAnythingQModel.loader.load(out, dtype=dtype, attn_implementation="eager").eval()
         lm = model.language_model
         assert (lm.lm_head.weight is lm.model.token_embedding.weight) is tied
         states.append({k: v.clone() for k, v in model.state_dict().items()})
@@ -75,11 +75,11 @@ def test_config_types_and_validation():
 
 
 def test_model_attention_policy():
-    model = LocateAnythingQModel.loader.from_pretrained(FIXTURES / "qwen2_gqa", attn_implementation="magi")
+    model = LocateAnythingQModel.loader.load(FIXTURES / "qwen2_gqa", attn_implementation="magi")
     assert model.config._attn_implementation == "sdpa"
     assert model.config.text_config._attn_implementation == "sdpa"
     with pytest.raises(ValueError, match="supports eager or sdpa"):
-        LocateAnythingQModel.loader.from_pretrained(FIXTURES / "qwen2_gqa", attn_implementation="flash_attention_2")
+        LocateAnythingQModel.loader.load(FIXTURES / "qwen2_gqa", attn_implementation="flash_attention_2")
 
 
 @torch.no_grad()
@@ -160,7 +160,7 @@ def test_awq_quantize_save_reload(tmp_path, variant):
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
 
     target, _marker = _checkpoint_with_hostile_code(tmp_path, variant)
-    dense = LocateAnythingQModel.loader.from_pretrained(target, dtype=torch.float16)
+    dense = LocateAnythingQModel.loader.load(target, dtype=torch.float16)
     kept = {
         name: tensor.clone()
         for name, tensor in dense.state_dict().items()
@@ -223,5 +223,5 @@ def test_native_lora_checkpoint_round_trip(tmp_path):
         assert any(k.startswith("base_model.model.") and k.endswith(".lora_B.default.weight") for k in branch.state_dict())
     logits = _tokens(model, [1, 2])
     model.save_pretrained(tmp_path)
-    restored = LocateAnythingQModel.loader.from_pretrained(tmp_path, dtype=torch.float32).eval()
+    restored = LocateAnythingQModel.loader.load(tmp_path, dtype=torch.float32).eval()
     torch.testing.assert_close(_tokens(restored, [1, 2]), logits)

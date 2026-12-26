@@ -142,7 +142,7 @@ def test_safetensors_round_trip_restores_cold_rope(tmp_path, tied, implementatio
     assert (tmp_path / "model.safetensors").exists() and not list(tmp_path.glob("*.bin"))
     saved = json.loads((tmp_path / "config.json").read_text())
     assert "rope_scaling" not in saved and saved["rope_theta"] == 5000.0
-    restored = InstellaQModel.loader.from_pretrained(tmp_path, attn_implementation=implementation).eval()
+    restored = InstellaQModel.loader.load(tmp_path, attn_implementation=implementation).eval()
     assert (restored.lm_head.weight is restored.model.token_embedding.weight) is tied
     assert set(restored.state_dict()) == set(model.state_dict())
     for layer in restored.model.layers:
@@ -168,9 +168,9 @@ def test_missing_weights_raise_and_retry_succeeds(tmp_path):
     model = tiny_model()
     model.config.save_pretrained(tmp_path)
     with pytest.raises(OSError):
-        InstellaQModel.loader.from_pretrained(tmp_path)
+        InstellaQModel.loader.load(tmp_path)
     model.save_pretrained(tmp_path)
-    restored = InstellaQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    restored = InstellaQModel.loader.load(tmp_path, attn_implementation="eager").eval()
     with torch.no_grad():
         torch.testing.assert_close(restored(IDS).logits, model(IDS).logits, atol=0, rtol=0)
 
@@ -263,7 +263,7 @@ def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path):
     )
     assert resolve_trust_remote_code(str(tmp_path), trust_remote_code=True) is False
     assert type(load_model_config(tmp_path, trust_remote_code=True)) is InstellaConfig
-    restored = InstellaQModel.loader.from_pretrained(tmp_path, trust_remote_code=True, attn_implementation="eager")
+    restored = InstellaQModel.loader.load(tmp_path, trust_remote_code=True, attn_implementation="eager")
     assert type(restored) is InstellaForCausalLM and not marker.exists()
     with torch.no_grad():
         torch.testing.assert_close(restored.eval()(IDS).logits, model(IDS).logits, atol=0, rtol=0)

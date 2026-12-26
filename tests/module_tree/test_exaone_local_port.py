@@ -144,7 +144,7 @@ def test_awq_scale_search_quantizes_packs_every_linear_and_round_trips(tmp_path,
     expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     restored = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in restored.model.modules()) == 14

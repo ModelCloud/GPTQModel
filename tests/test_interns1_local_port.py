@@ -70,10 +70,10 @@ def test_selected_configuration_never_executes_checkpoint_code(tmp_path, monkeyp
     assert type(selected) is InternS1Config
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     with torch.device("meta"):
-        model = InternS1QModel.loader.from_config(selected, trust_remote_code=trust)
+        model = InternS1QModel.loader.build(selected, trust_remote_code=trust)
     assert type(model) is InternS1ForConditionalGeneration
     assert model.model.language_model.layers[0].self_attn.q.weight.device.type == "meta"
-    loaded = InternS1QModel.loader.from_pretrained(tmp_path, trust_remote_code=trust, code_revision="never").eval()
+    loaded = InternS1QModel.loader.load(tmp_path, trust_remote_code=trust, code_revision="never").eval()
     assert type(loaded) is InternS1ForConditionalGeneration
     ids = torch.tensor([[1, 17, 18, 19]])
     with torch.inference_mode():
@@ -88,7 +88,7 @@ def test_partially_missing_modules_keep_loaded_tensors_and_attention_is_settable
     missing = ["model.multi_modal_projector.linear_1.bias", "model.vision_tower.encoder.layer.0.mlp.up.bias"]
     state = load_file(tmp_path / "model.safetensors")
     save_file({k: v for k, v in state.items() if k not in missing}, tmp_path / "model.safetensors", {"format": "pt"})
-    loaded, info = InternS1QModel.loader.from_pretrained(tmp_path, output_loading_info=True)
+    loaded, info = InternS1QModel.loader.load(tmp_path, output_loading_info=True)
     assert sorted(info["missing_keys"]) == sorted(missing)
     # TF5 only initializes what was not loaded; sibling tensors of a partially loaded module are kept.
     for key in missing:
@@ -198,13 +198,13 @@ def test_native_text_logits_cache_generation_and_safetensors(tmp_path, moe, dtyp
         torch.testing.assert_close(generated, static)
         model.save_pretrained(tmp_path, safe_serialization=True)
         assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-        restored = InternS1QModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+        restored = InternS1QModel.loader.load(tmp_path, dtype=dtype).eval()
         assert restored.state_dict().keys() == model.state_dict().keys()
         for key, value in model.state_dict().items():
             torch.testing.assert_close(restored.state_dict()[key], value, rtol=0, atol=0)
         torch.testing.assert_close(restored(ids, attention_mask=mask).logits, output.logits, rtol=1e-5, atol=1e-6)
         restored.save_pretrained(tmp_path / "again", safe_serialization=True)
-        again = InternS1QModel.loader.from_pretrained(tmp_path / "again", dtype=dtype).eval()
+        again = InternS1QModel.loader.load(tmp_path / "again", dtype=dtype).eval()
         torch.testing.assert_close(again(ids, attention_mask=mask).logits, output.logits, rtol=1e-5, atol=1e-6)
 
 
@@ -438,7 +438,7 @@ def test_per_expert_moe_checkpoint_reloads_with_no_missing_or_unexpected_keys(tm
     original.config.save_pretrained(tmp_path)
     save_file(state, tmp_path / "model.safetensors", {"format": "pt"})
 
-    loaded, info = InternS1QModel.loader.from_pretrained(tmp_path, output_loading_info=True)
+    loaded, info = InternS1QModel.loader.load(tmp_path, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
     assert loaded.state_dict().keys() == state.keys()
     for key, value in state.items():

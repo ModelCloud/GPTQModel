@@ -58,7 +58,7 @@ def test_public_loader_strict_and_canonical_roundtrip(tmp_path, case):
         for index in range(config.num_hidden_layers)
     ]
 
-    model, info = loader.from_pretrained(
+    model, info = loader.load(
         str(source),
         dtype=torch.float32,
         output_loading_info=True,
@@ -88,7 +88,7 @@ def test_public_loader_strict_and_canonical_roundtrip(tmp_path, case):
     assert saved_keys == set(state)
     assert not any(fragment in key for key in saved_keys for fragment in RELEASED_FRAGMENTS)
 
-    reloaded, reload_info = loader.from_pretrained(
+    reloaded, reload_info = loader.load(
         str(destination),
         dtype=torch.float32,
         output_loading_info=True,
@@ -117,7 +117,7 @@ def test_hostile_auto_map_is_ignored(tmp_path):
     loader = MODEL_MAP["minicpm_sala"].loader
     config = loader.load_config(str(source))
     assert isinstance(config, MiniCPMSALAConfig)
-    model, info = loader.from_pretrained(
+    model, info = loader.load(
         str(source),
         dtype=torch.float32,
         output_loading_info=True,
@@ -171,7 +171,7 @@ def test_public_load_and_forward_without_transformers(tmp_path):
 
         loader = MODEL_MAP["minicpm_sala"].loader
         assert "gptqmodel.models.ports.minicpm_sala.modeling_minicpm_sala" not in sys.modules
-        model, info = loader.from_pretrained(
+        model, info = loader.load(
             sys.argv[1], dtype=torch.float32, output_loading_info=True
         )
         assert not info["missing_keys"] and not info["unexpected_keys"]

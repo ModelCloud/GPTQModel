@@ -501,7 +501,7 @@ def _model_checks(model_path: str, trust_remote_code: bool = False) -> List[Chec
         try:
             from ..quantization.config import QuantizeConfig
 
-            qcfg = QuantizeConfig.from_pretrained(model_path)
+            qcfg = QuantizeConfig.load(model_path)
         except Exception as exc:  # noqa: BLE001 - the loader fails on this too
             checks.append(
                 Check(

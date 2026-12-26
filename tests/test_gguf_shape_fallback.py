@@ -215,7 +215,7 @@ def test_default_save_records_the_fallback_override(tmp_path: Path):
     assert r"^model\.layers\.0\.mlp\.down$" not in dynamic
     assert payload["shape_fallback"] is True
 
-    reloaded_config = QuantizeConfig.from_pretrained(str(save_dir))
+    reloaded_config = QuantizeConfig.load(str(save_dir))
     assert reloaded_config.to_dict() == payload
 
     reloaded = QuantizeConfig.from_quant_config(payload)
@@ -315,7 +315,7 @@ def test_saved_fallback_rule_does_not_shadow_prefix_neighbor(tmp_path: Path):
 
     _record_gguf_block_fallbacks(owner, config)
     config.save_pretrained(str(tmp_path))
-    reloaded = QuantizeConfig.from_pretrained(str(tmp_path))
+    reloaded = QuantizeConfig.load(str(tmp_path))
 
     assert reloaded.dynamic[NAME] == {"bits": 4, "format": "q_k_m", "mse": 0.0}
     assert clone_weight_only_config_for_module(reloaded, neighbor_name).runtime_bits.to_string() == "q4_k_m"

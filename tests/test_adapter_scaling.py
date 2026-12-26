@@ -220,7 +220,7 @@ def test_eora_export_alpha_pattern_matches_peft_module_scale(tmp_path):
 
     from peft import LoraConfig as PeftLoraConfig
 
-    peft_config = PeftLoraConfig.from_pretrained(str(tmp_path))
+    peft_config = PeftLoraConfig.load(str(tmp_path))
     assert (
         peft_config.alpha_pattern["model.layers.1.*"]
         / peft_config.rank_pattern["model.layers.1.*"]
@@ -389,7 +389,7 @@ def test_eora_export_rank_pattern_reproduces_first_match_dynamic(tmp_path):
     }
     writer.eora_save(save_dir=str(tmp_path), model_save_dir=str(tmp_path / "base"))
 
-    gptq_config = GptqLoraConfig.from_pretrained(
+    gptq_config = GptqLoraConfig.load(
         str(tmp_path), "adapter_config.json",
     )
     assert set(gptq_config.rank_pattern) == {

@@ -1880,7 +1880,7 @@ def _load_norm_teacher(path, *, dtype: torch.dtype, trust_remote_code: bool) -> 
     # GPT-QModel-owned construction shares the load lock with model loading.
     # Weight I/O remains outside the process-wide framework construction window.
     with model_load_lock():
-        return loader.from_pretrained(path, config=config, dtype=dtype, trust_remote_code=teacher_trust)
+        return loader.load(path, config=config, dtype=dtype, trust_remote_code=teacher_trust)
 
 
 class _UnavailableAutoLoader:
@@ -1894,10 +1894,10 @@ class _UnavailableAutoLoader:
     def __init__(self, message: str):
         self._message = message
 
-    def from_pretrained(self, *args, **kwargs):
+    def load(self, *args, **kwargs):
         raise ImportError(self._message)
 
-    def from_config(self, *args, **kwargs):
+    def build(self, *args, **kwargs):
         raise ImportError(self._message)
 
     def load_processor(self, *args, **kwargs):
@@ -3522,7 +3522,7 @@ class BaseQModel(nn.Module):
         loader = _require_package_model_loader(
             model_config, api_name="Loading a reference checkpoint"
         )
-        model = loader.from_pretrained(reference, config=model_config, dtype=torch.bfloat16)
+        model = loader.load(reference, config=model_config, dtype=torch.bfloat16)
         return model.to(target)
 
     @torch.compiler.disable
@@ -5953,14 +5953,14 @@ class BaseQModel(nn.Module):
                             "(module-replacement) checkpoint; only `save_dir`, "
                             "`safetensors_metadata` and `meta_quantizer` apply."
                         )
-                    self.save_quantized_embeddings(
+                    self._save_module_replacements(
                         save_dir=save_dir,
                         safetensors_metadata=safetensors_metadata,
                         max_shard_size=max_shard_size,
                         meta_quantizer=meta_quantizer,
                     )
                 else:
-                    self.save_quantized(
+                    self._save_quantized(
                         save_dir=save_dir,
                         safetensors_metadata=safetensors_metadata,
                         max_shard_size=max_shard_size,
@@ -5968,7 +5968,7 @@ class BaseQModel(nn.Module):
                         eora_path=eora_path,
                         split_by=split_by)
             else:
-                self.save_pretrained(save_dir=save_dir, **kwargs)
+                return self.model.save_pretrained(save_dir, max_shard_size=max_shard_size, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
             # modules stay on meta with an offload hook that reads them, so an
@@ -6199,7 +6199,7 @@ class BaseQModel(nn.Module):
 
     @classmethod
     def _load_quantized_checkpoint_config(cls, checkpoint_dir, config, **kwargs):
-        return QuantizeConfig.from_pretrained(checkpoint_dir, **kwargs)
+        return QuantizeConfig.load(checkpoint_dir, **kwargs)
 
     def _resolve_processor(self, model_local_path: str):
         """Load the declared processor, degrading only when none is declared.
@@ -10108,6 +10108,10 @@ class BaseQModel(nn.Module):
         )
 
     def __getattr__(self, item):
+        # Never expose the wrapped network's checkpoint API on the quantization wrapper.
+        if item in {"from_pretrained", "from_quantized", "from_config", "save_pretrained",
+                    "save_quantized", "save_quantized_embeddings"}:
+            raise AttributeError(item)
         try:
             return super().__getattr__(item)
         except Exception as exc:  # torch Modules raise AttributeError here

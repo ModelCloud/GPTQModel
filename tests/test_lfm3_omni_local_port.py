@@ -303,7 +303,7 @@ def test_multimodal_forward_and_safetensors_roundtrip(tmp_path):
         changed = {**inputs, "input_features": inputs["input_features"] + 2}
         assert not torch.equal(model(**changed).logits, baseline)
         model.save_pretrained(tmp_path)
-        reloaded, info = LFM3OmniQModel.loader.from_pretrained(
+        reloaded, info = LFM3OmniQModel.loader.load(
             tmp_path, output_loading_info=True, attn_implementation="eager")
         assert not any(info.values()), info
         torch.testing.assert_close(reloaded(**inputs).logits, baseline, atol=1e-6, rtol=1e-5)
@@ -513,7 +513,7 @@ def test_public_awq_scales_and_quantizes_only_text_linears_and_reloads(tmp_path,
         expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 19

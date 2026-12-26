@@ -180,7 +180,7 @@ def test_qwen3_omni_native_thinker_load_reassembles_expert_down_weights(tmp_path
         config_class="gptqmodel.models.ports.native.qwen3_omni_moe.configuration_qwen3_omni_moe.Qwen3OmniMoeThinkerConfig",
         model_class=f"gptqmodel.models.ports.native.qwen3_omni_moe.thinker.{model_class.__name__}",
     )
-    restored, info = loader.from_pretrained(tmp_path, output_loading_info=True)
+    restored, info = loader.load(tmp_path, output_loading_info=True)
     assert not info["missing_keys"]
     assert not info["unexpected_keys"]
     prefix = "model." if with_head else ""

@@ -229,7 +229,7 @@ def test_multimodal_native_decoder_cache_and_safetensors(tmp_path, dtype, heads,
         torch.testing.assert_close(no_mask.logits, actual[:, -2:], atol=tolerance, rtol=tolerance)
         model.save_pretrained(tmp_path)
         assert list(tmp_path.glob("*.safetensors"))
-        restored = MageVLQModel.loader.from_pretrained(tmp_path, dtype=dtype)
+        restored = MageVLQModel.loader.load(tmp_path, dtype=dtype)
         torch.testing.assert_close(restored(**inputs).logits, actual, atol=tolerance, rtol=tolerance)
         assert restored.state_dict().keys() == model.state_dict().keys()
         for key, tensor in model.state_dict().items():
@@ -558,7 +558,7 @@ def test_awq_scaled_decoder_linears_pack_and_two_safetensors_roundtrips(tmp_path
     packed = {k: v.clone() for k, v in wrapper.model.state_dict().items()}
     for iteration in range(2):
         path = tmp_path / f"quantized-{iteration}"
-        wrapper.save_quantized(str(path))
+        wrapper.save(str(path))
         wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14

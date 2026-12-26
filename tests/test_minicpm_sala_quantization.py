@@ -186,7 +186,7 @@ def test_plain_quantization_round_trip_and_generate(tmp_path, quantizer):
         name: value.detach().clone() for name, value in state.items()
     }
     destination = tmp_path / f"{quantizer}-quantized"
-    model.save_quantized(str(destination))
+    model.save(str(destination))
     assert (destination / "model.safetensors").is_file()
     assert (destination / "chat_template.jinja").is_file()
     assert not list(destination.rglob("*.py"))

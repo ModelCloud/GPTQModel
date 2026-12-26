@@ -404,7 +404,7 @@ class AwqMarlinLinear(AWQuantLinear):
                 raise RuntimeError(
                     "AWQ Marlin rewrites `qweight`/`qzeros` into its runtime layout; the "
                     "original checkpoint tensors cannot be reconstructed. Use "
-                    "`GPTQModel.save()`/`save_quantized()` for a loadable checkpoint, or "
+                    "`model.save()` for a loadable checkpoint, or "
                     "reload the original checkpoint."
                 )
         super()._save_to_state_dict(destination, prefix, keep_vars)

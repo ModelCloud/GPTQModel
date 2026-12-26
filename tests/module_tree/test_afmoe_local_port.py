@@ -201,7 +201,7 @@ def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypat
     with torch.inference_mode():
         expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
-    wrapper.save_quantized(str(tmp_path / "quantized"))
+    wrapper.save(str(tmp_path / "quantized"))
     reloaded = GPTQModel.load(str(tmp_path / "quantized"), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == linears
     with torch.inference_mode():

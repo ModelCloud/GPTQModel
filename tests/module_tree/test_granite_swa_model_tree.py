@@ -68,7 +68,7 @@ def case(request):
     definition = MODEL_MAP[model_type]
 
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
 
     wrapper = definition(model=model, quantized=False, quantize_config=None)

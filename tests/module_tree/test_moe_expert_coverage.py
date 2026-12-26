@@ -167,7 +167,7 @@ def _build_defused_model(model_type):
 
     definition = select_model_definition(model_type, config)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     # Run the loader's own conversion path, not bare ``defuser.convert_model``:
     # Defuser gates on its model registry, so definitions that set

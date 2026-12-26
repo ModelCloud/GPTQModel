@@ -1742,7 +1742,7 @@ def build_shell_model(
     pb = log.spinner(title="Model loading...", interval=0.1)
     try:
         with init_empty_weights(include_buffers=True):
-            shell = loader.from_config(
+            shell = loader.build(
                 config,
                 trust_remote_code=trust_remote_code,
                 **init_kwargs,

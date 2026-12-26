@@ -83,7 +83,7 @@ def test_real_image_generation_and_checkpoint_layout(tmp_path, original):
         torch.manual_seed(13)
         ref = RefModel(tiny_config()).eval()
         ref.save_pretrained(tmp_path, save_original_format=original)
-        local, status = AriaQModel.loader.from_pretrained(
+        local, status = AriaQModel.loader.load(
             tmp_path, output_loading_info=True, attn_implementation="eager"
         )
         assert not any(status.values())

@@ -140,7 +140,7 @@ def test_norm_teacher_load_takes_the_model_load_lock(monkeypatch):
 
     class _RecordingAutoModel:
         @staticmethod
-        def from_pretrained(path, **kwargs):
+        def load(path, **kwargs):
             seen["path"] = path
             seen["lock_depth"] = lock.depth
             return torch.nn.Linear(4, 4)

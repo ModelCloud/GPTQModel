@@ -103,11 +103,9 @@ def test_shared_runtime_and_backend_options_are_composed_without_global_mutation
     assert get_kernel_config() is previous
 
 
-@pytest.mark.parametrize("entry", [GPTQModel.load, GPTQModel.from_pretrained, GPTQModel.from_quantized])
-def test_conflicting_policies_fail_before_checkpoint_access(entry):
-    kwargs = {"quantize_config": QuantizeConfig()} if entry.__name__ == "from_pretrained" else {}
+def test_conflicting_policies_fail_before_checkpoint_access():
     with pytest.raises(ValueError, match="cannot be supplied together"):
-        entry("does-not-exist", backend=MarlinConfig(), kernel=KernelConfig(), **kwargs)
+        GPTQModel.load("does-not-exist", backend=MarlinConfig(), kernel=KernelConfig())
 
 
 def test_legacy_policy_and_shared_runtime_reject_ambiguity():
@@ -400,8 +398,8 @@ def test_quantization_rejects_a_caller_legacy_policy_even_after_a_typed_load():
         resolve_quantize_backend(BACKEND.AUTO, qcfg, inherit=True)
 
 
-@pytest.mark.parametrize("entry", ["load", "from_pretrained", "from_quantized"])
-def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, entry):
+@pytest.mark.parametrize("source", [False, True])
+def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, source):
     from gptqmodel.models import auto
 
     captured = {}
@@ -412,19 +410,19 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, entr
         captured.update(kwargs)
         return result
 
-    definition = SimpleNamespace(from_quantized=receive, from_pretrained=receive)
+    definition = SimpleNamespace(_load_quantized=receive, _load_source=receive)
     monkeypatch.setattr(auto, "check_and_get_model_definition", lambda *args, **kwargs: definition)
     monkeypatch.setattr(auto, "resolve_trust_remote_code", lambda *args, **kwargs: False)
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_kick_quantize_prewarms", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_prebuild_device_thread_pool", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: SimpleNamespace())
-    monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: entry != "from_pretrained")
+    monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: not source)
     kwargs = {"backend": MarlinConfig(fp32=False)}
-    if entry == "from_pretrained":
+    if source:
         kwargs["quantize_config"] = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
-    assert getattr(GPTQModel, entry)(str(tmp_path), **kwargs) is result
-    if entry == "from_pretrained":
+    assert GPTQModel.load(str(tmp_path), **kwargs) is result
+    if source:
         # The model definition re-resolves the caller's own arguments against
         # the same config, so it receives them unchanged.
         qcfg = captured["quantize_config"]

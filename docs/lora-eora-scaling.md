@@ -19,7 +19,7 @@ token count. This gives every calibration token the same weight.
 
 ```mermaid
 flowchart TD
-    A["Lora.post_init(weight_key, device)"] --> B["LoraConfig.from_pretrained"]
+    A["Lora.post_init(weight_key, device)"] --> B["LoraConfig.load"]
     B --> C["_extract_lora clones lora_B"]
     C --> D["dynamic_rank_override(lora_cfg, weight_key)"]
     D --> E["dynamic_alpha_override(lora_cfg, weight_key)"]

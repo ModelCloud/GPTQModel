@@ -12,7 +12,7 @@ def test_recurrent_and_attention_checkpoint_continuation(tmp_path):
                                   block_types=["recurrent", "attention"], attention_window_size=4)
     oracle = AutoModelForCausalLM.from_config(config).eval()
     oracle.save_pretrained(tmp_path)
-    local = RecurrentGemmaQModel.loader.from_pretrained(tmp_path).eval()
+    local = RecurrentGemmaQModel.loader.load(tmp_path).eval()
     tokens = torch.tensor([[2, 5, 6, 4], [2, 7, 3, 9]])
     with torch.inference_mode():
         actual = local(tokens)

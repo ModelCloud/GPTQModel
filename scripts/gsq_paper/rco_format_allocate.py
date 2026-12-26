@@ -370,7 +370,7 @@ def quantize(args):
     wrapper.quantize(CalibrationConfig(dataset=load_calibration(args.calibration)), backend=backend)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    wrapper.save_quantized(str(out))
+    wrapper.save(str(out))
     print(f"saved {out} achieved={plan.achieved_bits:.4f} counts={plan.counts}", flush=True)
 
 

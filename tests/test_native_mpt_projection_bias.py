@@ -29,7 +29,7 @@ def test_native_mpt_projection_biases_load_with_checkpoint_config(tmp_path, no_b
                 setattr(parent, name, reference)
         expected = model(ids, use_cache=False).logits
     model.save_pretrained(tmp_path)
-    loaded = MptQModel.loader.from_pretrained(tmp_path).eval()
+    loaded = MptQModel.loader.load(tmp_path).eval()
     with torch.inference_mode():
         actual = loaded(ids, use_cache=False).logits
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)

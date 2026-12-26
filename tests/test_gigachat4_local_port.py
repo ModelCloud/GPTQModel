@@ -1027,7 +1027,7 @@ def test_package_selection_ignores_checkpoint_python(
         trust_remote_code=trust,
         _fast_init=True,
     )
-    model = GigaChat4QModel.loader.from_config(config, trust_remote_code=trust)
+    model = GigaChat4QModel.loader.build(config, trust_remote_code=trust)
     assert type(config).__module__.startswith("gptqmodel.models.ports.gigachat4.")
     assert type(model).__module__.startswith("gptqmodel.models.ports.gigachat4.")
     assert type(shell) is type(model)

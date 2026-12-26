@@ -80,7 +80,7 @@ def _dummy_qmodel(*, declare_flag: bool | None):
 
     class _FakeInnerLoader:
         @staticmethod
-        def from_pretrained(_path, config=None, **_kwargs):
+        def load(_path, config=None, **_kwargs):
             raise AssertionError("the inner loader must not run for this harness")
 
     class _DummyQModel:
@@ -121,7 +121,7 @@ def _run_load(monkeypatch, tmp_path, *, declare_flag):
         base_config=_FakeConfig(),
     )
     definition = _dummy_qmodel(declare_flag=declare_flag)
-    definition.from_pretrained(
+    definition._load_source(
         str(source_dir),
         quantize_config=QuantizeConfig(bits=4, group_size=128),
         trust_remote_code=False,

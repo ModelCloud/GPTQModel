@@ -774,7 +774,7 @@ def test_safetensors_save_reload_and_expert_conversion(tmp_path, q_rank, defused
     path = tmp_path / "first"
     save_checkpoint(path, original, malicious=True)
     assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-    loaded, info = DeepSeekV2QModel.loader.from_pretrained(path, output_loading_info=True)
+    loaded, info = DeepSeekV2QModel.loader.load(path, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     loaded.eval()
     _convert_model_with_defuser(DeepSeekV2QModel, loaded, cleanup_original=True)
@@ -784,7 +784,7 @@ def test_safetensors_save_reload_and_expert_conversion(tmp_path, q_rank, defused
         torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
     torch.testing.assert_close(loaded(ids).logits, expected, rtol=2e-5, atol=2e-6)
     save_checkpoint(tmp_path / "second", loaded)
-    again = DeepSeekV2QModel.loader.from_pretrained(tmp_path / "second").eval()
+    again = DeepSeekV2QModel.loader.load(tmp_path / "second").eval()
     torch.testing.assert_close(again(ids).logits, expected, rtol=2e-5, atol=2e-6)
 
 
@@ -819,10 +819,10 @@ def test_failed_checkpoint_load_then_corrected_retry(tmp_path):
     weights["model.layers.0.self_attn.q_b_proj.weight"] = good[:1]
     save_file(weights, path / "model.safetensors")
     with pytest.raises((ValueError, RuntimeError), match="(?i)(size|shape|mismatch)"):
-        DeepSeekV2QModel.loader.from_pretrained(path)
+        DeepSeekV2QModel.loader.load(path)
     weights["model.layers.0.self_attn.q_b_proj.weight"] = good
     save_file(weights, path / "model.safetensors")
-    retry = DeepSeekV2QModel.loader.from_pretrained(path).eval()
+    retry = DeepSeekV2QModel.loader.load(path).eval()
     ids = torch.tensor([[1, 3, 9]])
     torch.testing.assert_close(retry(ids).logits, original(ids).logits, rtol=0, atol=0)
 
@@ -875,7 +875,7 @@ def test_legacy_yarn_metadata_and_native_cache_roundtrip(tmp_path, q_rank):
     assert selected.rope_parameters["rope_type"] == "yarn"
     assert selected.rope_parameters["factor"] == 40.0
     assert selected.rope_parameters["mscale_all_dim"] == 0.707
-    loaded = DeepSeekV2QModel.loader.from_pretrained(tmp_path).eval()
+    loaded = DeepSeekV2QModel.loader.load(tmp_path).eval()
     ids = torch.tensor([[1, 9, 5, 6, 7, 8]])
     expected = hf_model(ids, use_cache=False).logits
     torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)

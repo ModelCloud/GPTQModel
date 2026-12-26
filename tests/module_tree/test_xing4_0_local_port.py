@@ -29,7 +29,7 @@ def test_full_pinned_release_header_inventory_exact_meta():
     assert len(executed) == 8095
     assert sum(entry["dtype"] == "F32" for entry in released.values()) == 39
     with torch.device("meta"):
-        model = Xing4_0QModel.loader.from_config(config, dtype=torch.bfloat16)
+        model = Xing4_0QModel.loader.build(config, dtype=torch.bfloat16)
     assert type(model) is Xing4_0ForCausalLM
     assert {key: list(value.shape) for key, value in model.state_dict().items()} == {
         canonicalize_checkpoint_key(key): entry["shape"] for key, entry in executed.items()}
@@ -46,7 +46,7 @@ def test_full_pinned_release_header_inventory_exact_meta():
 @pytest.mark.parametrize("qlora,bias,dense,hc", [(8, False, 1, 3), (None, True, 0, 1), (8, True, 2, 4)])
 def test_real_live_decoder_plan_every_weight_owner_and_exclusion(device, qlora, bias, dense, hc):
     with torch.device(device):
-        model = Xing4_0QModel.loader.from_config(tiny_config(q_lora_rank=qlora, attention_bias=bias,
+        model = Xing4_0QModel.loader.build(tiny_config(q_lora_rank=qlora, attention_bias=bias,
                                                            first_k_dense_replace=dense, hc_mult=hc))
     _convert_model_with_defuser(Xing4_0QModel, model, cleanup_original=False)
     wrapper = Xing4_0QModel(model=model, quantized=False, quantize_config=None)

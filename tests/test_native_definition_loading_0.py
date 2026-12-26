@@ -166,7 +166,7 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     config_class = CONFIG_MAPPING[model_type]
     assert config_class.__module__.startswith("gptqmodel.models.ports.native.")
     # The vendored config class builds the same composite tree through the loader.
-    assert type(loader.from_config(config_class.from_dict(payload))).__module__.startswith(
+    assert type(loader.build(config_class.from_dict(payload))).__module__.startswith(
         "gptqmodel.models.ports.native."
     )
 
@@ -181,7 +181,7 @@ def test_definition_loader_builds_vendored_classes(model_type, tmp_path):
     # dots3_note's causal-LM shell is the text-only model, which saves its text config.
     assert type(loaded_config) is CONFIG_MAPPING[loaded_config.model_type]
     assert type(loaded_config).__module__.startswith("gptqmodel.models.ports.native.")
-    model = loader.from_pretrained(tmp_path, config=loaded_config, attn_implementation="eager").eval()
+    model = loader.load(tmp_path, config=loaded_config, attn_implementation="eager").eval()
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.")
     foreign = sorted({
         f"{type(module).__module__}.{type(module).__name__}"

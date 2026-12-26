@@ -106,7 +106,7 @@ def test_released_tensor_inventory_and_decoder_plan(variant, digest):
     granite = variant.startswith("granite")
     owner = GraniteDoclingQModel if granite else LlavaOnevision15QModel
     with torch.device("meta"):
-        model = owner.loader.from_config(c)
+        model = owner.loader.build(c)
     weights = {}
     for key, value in model.state_dict().items():
         if variant == "granite-500m" and key == "lm_head.weight":

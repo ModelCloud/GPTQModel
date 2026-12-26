@@ -225,7 +225,7 @@ def test_moss_generation_and_two_safetensors_roundtrips(tmp_path, dtype, beams):
         saved = tmp_path / str(index)
         model.save_pretrained(saved)
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-        model = MossQModel.loader.from_pretrained(saved, dtype=dtype)
+        model = MossQModel.loader.load(saved, dtype=dtype)
         assert set(model.state_dict()) == set(original)
         for key, tensor in model.state_dict().items():
             assert torch.equal(tensor, original[key]), key

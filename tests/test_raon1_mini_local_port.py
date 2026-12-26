@@ -295,7 +295,7 @@ def test_dense_two_safetensors_cycles_preserve_every_tensor_and_fp32_policy(tmp_
             path = tmp_path / str(cycle)
             model.save_pretrained(path)
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-            model = Raon1MiniQModel.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager")
+            model = Raon1MiniQModel.loader.load(path, dtype=dtype, attn_implementation="eager")
             _assert_tensors(model.state_dict(), state)
             torch.testing.assert_close(model(ids, use_cache=False).logits, expected)
             for name, value in model.named_parameters():
@@ -791,7 +791,7 @@ def test_saved_generation_sampling_presence_and_multiple_eos_policies(tmp_path):
         for cycle in range(2):
             path = tmp_path / str(cycle)
             model.save_pretrained(path)
-            model = Raon1MiniQModel.loader.from_pretrained(path, attn_implementation="eager")
+            model = Raon1MiniQModel.loader.load(path, attn_implementation="eager")
             assert model.generation_config.presence_penalty == 1.5
             torch.manual_seed(317)
             assert torch.equal(model.generate(ids), generated.sequences)

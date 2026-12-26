@@ -264,7 +264,7 @@ def test_openvla_cache_generation_safetensors_and_assignment(tmp_path, fused, dt
             path = tmp_path / str(cycle)
             model.save_pretrained(path, max_shard_size="1MB")
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
-            loaded = OpenVLAQModel.loader.from_pretrained(path, dtype=dtype, attn_implementation=implementation)
+            loaded = OpenVLAQModel.loader.load(path, dtype=dtype, attn_implementation=implementation)
             for key, value in model.state_dict().items():
                 assert torch.equal(value, loaded.state_dict()[key]), key
             torch.testing.assert_close(loaded(ids, pixel_values=pixels).logits, expected, atol=0, rtol=0)

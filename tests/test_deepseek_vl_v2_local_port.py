@@ -155,7 +155,7 @@ def test_cache_generation_and_safetensors_roundtrip(tmp_path, mla, q_lora, metho
         beam = model.generate(ids[:1], attention_mask=mask[:1], max_new_tokens=2, num_beams=2)
         assert beam.shape[0] == 1
         model.save_pretrained(tmp_path)
-        restored = DeepSeekVLV2QModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+        restored = DeepSeekVLV2QModel.loader.load(tmp_path, dtype=dtype).eval()
         assert set(restored.state_dict()) == set(model.state_dict())
         for key, value in restored.state_dict().items():
             torch.testing.assert_close(value, model.state_dict()[key], atol=0, rtol=0)
@@ -196,7 +196,7 @@ def test_poisoned_checkpoint_cannot_replace_packaged_components(tmp_path, monkey
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is DeepseekVLV2Config
-    loaded = DeepSeekVLV2QModel.loader.from_pretrained(tmp_path, trust_remote_code=trust).eval()
+    loaded = DeepSeekVLV2QModel.loader.load(tmp_path, trust_remote_code=trust).eval()
     assert type(loaded) is DeepseekVLV2ForCausalLM
     processor = DeepSeekVLV2QModel.loader.load_processor(
         tmp_path, config=config, tokenizer=tokenizer, trust_remote_code=trust
@@ -550,7 +550,7 @@ def test_dense_only_tied_biased_config_outputs_and_save(tmp_path, mla):
     assert len(output.hidden_states) == 3
     assert model.language.lm_head.weight is model.language.model.token_embedding.weight
     model.save_pretrained(tmp_path)
-    restored = DeepSeekVLV2QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    restored = DeepSeekVLV2QModel.loader.load(tmp_path, attn_implementation="eager").eval()
     assert restored.language.lm_head.weight is restored.language.model.token_embedding.weight
     with torch.no_grad():
         torch.testing.assert_close(restored(ids, use_cache=False).logits, output.logits, atol=0, rtol=0)

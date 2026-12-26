@@ -162,13 +162,13 @@ def test_quantized_loader_meta_izes_fused_experts_before_defuser(tmp_path, monke
         lambda *args, **kwargs: (False, str(checkpoint / "model.safetensors"), "model"),
     )
     class _ShellLoader(type(OlmoeQModel.loader)):
-        def from_config(self, config, **kwargs):
+        def build(self, config, **kwargs):
             return model
 
     monkeypatch.setattr(OlmoeQModel, "loader", _ShellLoader(**dataclasses.asdict(OlmoeQModel.loader)))
 
     with pytest.raises(_StopLoad):
-        loader_module.ModelLoader(OlmoeQModel).from_quantized(
+        loader_module.ModelLoader(OlmoeQModel)._load_quantized(
             str(checkpoint),
             device="cpu",
         )

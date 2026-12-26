@@ -529,7 +529,7 @@ def test_public_image_calibrated_scaled_awq_pack_infer_and_two_exact_reload_cycl
     assert torch.isfinite(expected).all()
     for index in range(2):
         saved = tmp_path / f"quantized-{index}"
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
         wrapper = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert sum(isinstance(module, AwqTorchLinear) for module in wrapper.model.modules()) == 14
@@ -572,7 +572,7 @@ def test_quantized_load_accepts_multimodal_max_length_override(tmp_path):
         backend=BACKEND.TORCH,
     )
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert json.loads((saved / "config.json").read_text())["multimodal_max_length"] == 256
 
     reloaded = GPTQModel.load(

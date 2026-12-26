@@ -241,7 +241,7 @@ def test_definition_loader_builds_vendored_classes_matching_transformers(model_t
 
     loaded_config = loader.load_config(str(checkpoint))
     assert type(loaded_config) is type(config)
-    loaded = loader.from_pretrained(str(checkpoint), config=loaded_config, dtype=torch.float32).eval()
+    loaded = loader.load(str(checkpoint), config=loaded_config, dtype=torch.float32).eval()
 
     assert type(loaded) is _vendored(family, modeling, class_name)
     foreign = sorted({type(m).__module__ for m in loaded.modules() if not type(m).__module__.startswith(NATIVE)})

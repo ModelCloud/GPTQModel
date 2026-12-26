@@ -310,12 +310,12 @@ def _tiny_mllama_text_config():
 def test_mllama_text_config_resolves_to_causal_lm():
     # Transformers' causal-LM table has no mllama_text_model entry; the
     # definition binds the vendored MllamaForCausalLM directly.
-    model = MLlamaTextQModel.loader.from_config(_tiny_mllama_text_config())
+    model = MLlamaTextQModel.loader.build(_tiny_mllama_text_config())
     assert isinstance(model, MllamaForCausalLM)
 
 
 def test_mllama_text_layout_resolves_to_inner_decoder():
-    model = MLlamaTextQModel.loader.from_config(_tiny_mllama_text_config())
+    model = MLlamaTextQModel.loader.build(_tiny_mllama_text_config())
 
     language_model = MLlamaTextQModel._resolve_language_model(model)
 

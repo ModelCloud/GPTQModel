@@ -38,7 +38,7 @@ path of the same public call.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load / from_pretrained<br/>resolve_quantize_backend → KernelConfig"] --> B["_resolve_native_quantized_gguf_checkpoint<br/>policy=kernel"]
+    A["GPTQModel.load<br/>resolve_quantize_backend → KernelConfig"] --> B["_resolve_native_quantized_gguf_checkpoint<br/>policy=kernel"]
     B --> C{"gguf_native_quantized_loader?"}
     C -- "false" --> D["inspect_quantized_checkpoint not consulted<br/>dense Transformers import"]
     C -- "true" --> E["inspect_quantized_checkpoint<br/>single qwen3 linear layout?"]

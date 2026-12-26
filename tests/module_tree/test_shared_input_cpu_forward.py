@@ -509,7 +509,7 @@ def _build(name):
     elif isinstance(cfg, ModelingConfig):
         # Vendored configs describe the canonical runtime (`mlp.down`); the
         # stock Transformers classes still use the released `down_proj`.
-        model = qmodel_cls.loader.from_config(cfg).eval()
+        model = qmodel_cls.loader.build(cfg).eval()
         _convert_model_with_defuser(qmodel_cls, model, cleanup_original=False)
     else:
         model = transformers.AutoModelForCausalLM.from_config(cfg).eval()
@@ -529,7 +529,7 @@ def _build_partial(name):
         model = transformers.AutoModelForCausalLM.from_config(cfg).eval()
         convert_model(model, cleanup_original=False)
     else:
-        model = qmodel_cls.loader.from_config(cfg).eval()
+        model = qmodel_cls.loader.build(cfg).eval()
         _convert_model_with_defuser(qmodel_cls, model, cleanup_original=False)
     layers = model
     for part in qmodel_cls.extract_layers_node()[0].split("."):

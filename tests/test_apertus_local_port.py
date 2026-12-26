@@ -156,8 +156,8 @@ def test_checkpoint_code_never_replaces_definition(tmp_path, monkeypatch, kind, 
     selected_trust = resolve_trust_remote_code(tmp_path, trust_remote_code=trust)
     assert selected_trust is False
     loader = MODEL_MAP[kind].loader
-    instantiated = loader.from_config(config, trust_remote_code=selected_trust)
-    restored = loader.from_pretrained(tmp_path, trust_remote_code=selected_trust)
+    instantiated = loader.build(config, trust_remote_code=selected_trust)
+    restored = loader.load(tmp_path, trust_remote_code=selected_trust)
     assert type(instantiated) is type(restored) is type(original)
     assert restored.state_dict().keys() == original.state_dict().keys()
     assert not marker.exists()
@@ -295,8 +295,8 @@ def test_vocab_validation_and_checkpoint_failure_retry(tmp_path):
     config = copy.deepcopy(model.config)
     config.hidden_size = 32
     with pytest.raises(RuntimeError, match="ignore_mismatched_sizes"):
-        MODEL_MAP["apertus1p5_text"].loader.from_pretrained(tmp_path, config=config)
-    restored = MODEL_MAP["apertus1p5_text"].loader.from_pretrained(tmp_path)
+        MODEL_MAP["apertus1p5_text"].loader.load(tmp_path, config=config)
+    restored = MODEL_MAP["apertus1p5_text"].loader.load(tmp_path)
     assert restored.lm_head.weight.shape == model.lm_head.weight.shape
     assert not marker.exists()
 
@@ -400,7 +400,7 @@ def test_public_load_rejects_tied_pruned_head_and_retries(tmp_path, monkeypatch,
 def test_supported_head_tying_width_loss_and_safetensors_roundtrip(tmp_path, kind, outer_tied, inner_tied, width):
     config = head_config(kind, outer_tied, inner_tied, width)
     config = type(config).from_dict(config.to_dict())
-    model = MODEL_MAP[kind].loader.from_config(config).eval()
+    model = MODEL_MAP[kind].loader.build(config).eval()
     expected_width = width or 96
     ids = torch.tensor([[1, 12, 13, 14], [1, 21, 22, 23]])
 

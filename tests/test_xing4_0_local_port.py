@@ -256,10 +256,10 @@ def test_safetensors_assignment_retry_generation_and_optional_outputs(tmp_path, 
     original = payload.read_bytes()
     payload.write_bytes(b"bad header")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|[Dd]eserializ"):
-            Xing4_0QModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager")
+            Xing4_0QModel.loader.load(tmp_path, dtype=dtype, attn_implementation="eager")
     payload.write_bytes(original)
     for index in range(2):
-        restored = Xing4_0QModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager").eval()
+        restored = Xing4_0QModel.loader.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
         with torch.no_grad():
             torch.testing.assert_close(restored(ids, use_cache=False).logits, reference.logits, rtol=0, atol=0)
         for name, value in model.state_dict().items():
@@ -352,7 +352,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     state = {name: value.clone() for name, value in wrapper.model.state_dict().items()}
     for index in range(2):
         destination = tmp_path / f"quantized-{index}"
-        wrapper.save_quantized(str(destination))
+        wrapper.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.rglob("*.bin"))
         saved = {key: value for shard in destination.glob("*.safetensors") for key, value in load_file(shard).items()}
         for key, value in extra.items():
@@ -519,7 +519,7 @@ def test_fp8_release_quantization_metadata_keeps_the_dense_architecture():
     assert config.rope_parameters["rope_type"] == "yarn"
     dense = read_port_json(ASSETS / "inventory.json")
     with torch.device("meta"):
-        model = Xing4_0QModel.loader.from_config(config)
+        model = Xing4_0QModel.loader.build(config)
     assert type(model) is Xing4_0ForCausalLM
     assert {key: list(value.shape) for key, value in model.state_dict().items()} == {
         canonicalize_checkpoint_key(key): value["shape"] for key, value in dense.items() if not key.startswith("model.layers.40.")}

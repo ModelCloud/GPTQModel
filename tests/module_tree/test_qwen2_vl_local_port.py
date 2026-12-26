@@ -52,7 +52,7 @@ def test_pinned_checkpoint_shapes_and_live_plan_ownership(text):
     config_class = Qwen2VLTextConfig if text else Qwen2VLConfig
     config = config_class.from_pretrained(FIXTURES / ("released_text_config.json" if text else "released_config.json"))
     with torch.device("meta"):
-        model = Qwen2VLQModel.loader.from_config(config)
+        model = Qwen2VLQModel.loader.build(config)
     actual = {key: list(value.shape) for key, value in model.state_dict().items()}
     if not text:
         expected = {}
@@ -110,7 +110,7 @@ def test_text_layout_and_tagged_bias_owners(kv_heads, device):
         rope_parameters={"mrope_section": [1, 1, 2]},
     )
     with torch.device(device):
-        model = Qwen2VLQModel.loader.from_config(config)
+        model = Qwen2VLQModel.loader.build(config)
     tree = Qwen2VLTextQModel._resolve_effective_module_tree(model, None)
     plan = ModulePlan.from_tree(tree)
     assert Qwen2VLTextQModel.build_layer_modules(tree, include_capture_only=True) == BLOCKS

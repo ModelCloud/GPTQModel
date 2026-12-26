@@ -184,7 +184,7 @@ def test_checkpoint_conversion_and_loader_roundtrip(tmp_path):
     loader = MODEL_MAP["mistral_large4"].loader
     for weights_name in ("weights.safetensors", "original.safetensors"):
         directory = _make_fixture_dir(tmp_path, weights_name)
-        model = loader.from_pretrained(directory)
+        model = loader.load(directory)
         assert set(model.state_dict()) == set(canonical)
         for key, expected in canonical.items():
             assert torch.equal(model.state_dict()[key], expected), key
@@ -194,7 +194,7 @@ def test_checkpoint_conversion_and_loader_roundtrip(tmp_path):
         assert set(saved_state) == set(canonical)
         for key, expected in canonical.items():
             assert torch.equal(saved_state[key], expected), key
-        reloaded = loader.from_pretrained(saved)
+        reloaded = loader.load(saved)
         for key, expected in canonical.items():
             assert torch.equal(reloaded.state_dict()[key], expected), key
 

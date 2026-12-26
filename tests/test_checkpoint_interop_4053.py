@@ -263,7 +263,7 @@ def _build_gptq_v1_checkpoint(path, tiny_model=None):
     save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
     config.architectures = [type(model).__name__]
     config.save_pretrained(path)
-    qcfg.save_pretrained(path)
+    qcfg.save(path)
     _save_tokenizer(path)
     return state
 
@@ -1122,7 +1122,7 @@ def _build_gptq_v2_checkpoint(path):
     save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(path)
-    qcfg.save_pretrained(path)
+    qcfg.save(path)
     _save_tokenizer(path)
     return state
 

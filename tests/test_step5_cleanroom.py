@@ -95,7 +95,7 @@ def _load_case(case, directory):
     _write_released_checkpoint(case, directory, config)
     model_type = config["model_type"]
     loader = MODEL_MAP[model_type].loader
-    model = loader.from_pretrained(
+    model = loader.load(
         directory,
         dtype=torch.bfloat16,
         attn_implementation="eager",

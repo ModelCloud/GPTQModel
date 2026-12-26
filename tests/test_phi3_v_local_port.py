@@ -78,7 +78,7 @@ def test_published_vision_names(tmp_path):
     for idx, key in enumerate(keys, 1):
         state[key] = state.pop(checkpoint_key_for_load(key)).fill_(idx)
     save_file(state, tmp_path / "model.safetensors")
-    loaded = Phi3VQModel.loader.from_pretrained(tmp_path)
+    loaded = Phi3VQModel.loader.load(tmp_path)
     for idx, name in enumerate(("vision_tower.vision_model.encoder.layers.0.self_attn.k.weight",
                                 "vision_tower.projector.0.weight", "vision_tower.image_separator",
                                 "model.layers.0.self_attn.fused_qkv.weight"), 1):

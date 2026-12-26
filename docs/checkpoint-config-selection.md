@@ -37,10 +37,10 @@ and remains valid.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load / from_pretrained / from_quantized"] --> B["normalize_model_id_or_path_for_hf_gguf"]
+    A["GPTQModel.load"] --> B["normalize_model_id_or_path_for_hf_gguf"]
     B --> C["get_config_selection_kwargs + get_hf_gguf_load_kwargs"]
     C --> D["get_model_local_path: local source or resolved snapshot"]
-    D --> E["from_pretrained / from_quantized: normal policy and model loading"]
+    D --> E["source or packed checkpoint: normal policy and model loading"]
     E --> F["BaseQModel.__init__: deepcopy config_load_kwargs"]
     F --> G["BaseQModel._config_load_kwargs + model_local_path"]
     G --> H["save_quantized: loaded quantized model needs an export shell"]
@@ -55,8 +55,7 @@ flowchart TD
     class X failure
 ```
 
-The two ordinary `from_pretrained` constructor paths and both
-`from_quantized` constructor paths receive the record. It does not depend on
+Both source and packed paths receive the record. It does not depend on
 HF model implementation attributes, tokenizer/processor state, or a later
 inspection of caller-owned model-init kwargs. Copying the record also isolates
 nested dictionaries such as proxy settings from later caller mutation.
@@ -103,7 +102,7 @@ The public regression
 uses real tiny Llama models and the CPU GPTQ Torch backend. Both root and nested
 selection perform `quantize -> pack -> forward -> save -> load -> forward ->
 re-save -> reload -> forward -> re-save -> reload -> forward`. The reloads
-exercise both public `GPTQModel.load` and `GPTQModel.from_quantized`.
+exercise `GPTQModel.load`.
 
 It compares the entire saved tensor-key set, every storage dtype and tensor
 payload byte, including packed projections, dense embeddings, norms and biases.
@@ -112,7 +111,7 @@ asserted to lack `_model_init_kwargs`. Corrupting the selected config must raise
 without publishing safetensors or mutating live tensors; restoring that file
 must allow the same model instance to forward and retry the same save directory.
 
-Additional tests cover `load`/`from_pretrained` constructor records and the
+Additional tests cover `load` constructor records and the
 actual GGUF metadata reader reaching both writer policy/config consumers,
 including requested trust false/true and caller-record mutation. The existing
 GGUF public loader policy test checks capture of its normalized filename and

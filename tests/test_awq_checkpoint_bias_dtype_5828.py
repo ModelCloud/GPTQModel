@@ -36,7 +36,7 @@ def _build_awq_checkpoint(path: Path) -> None:
         attention_bias=True,
     )
     torch.manual_seed(1)
-    model = LlamaQModel.loader.from_config(config, dtype=torch.float16)
+    model = LlamaQModel.loader.build(config, dtype=torch.float16)
     qcfg = AWQConfig(bits=4, group_size=32, sym=False, offload_to_disk=False)
     qcfg.meta["quantizer"] = ["gptqmodel:7.11.6"]
     for name, linear in list(model.named_modules()):
@@ -72,7 +72,7 @@ def _build_awq_checkpoint(path: Path) -> None:
     }
     config.quantization_config = qcfg.to_dict()
     config.save_pretrained(path)
-    qcfg.save_pretrained(path)
+    qcfg.save(path)
     save_file(state, str(path / "model.safetensors"), metadata={"format": "pt"})
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
     TokenizersBackend(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(path)

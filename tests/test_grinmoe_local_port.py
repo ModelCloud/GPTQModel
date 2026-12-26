@@ -83,7 +83,7 @@ def test_definition_owned_selection_ignores_checkpoint_code(tmp_path, monkeypatc
     assert type(config) is GRINMoEConfig
     assert check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is GrinMoeQModel
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    loaded = GrinMoeQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust, code_revision="ignored")
+    loaded = GrinMoeQModel.loader.load(tmp_path, trust_remote_code=trust, code_revision="ignored")
     assert type(loaded) is GRINMoEForCausalLM
     assert not marker.exists()
     ids = torch.tensor([[1, 4, 9, 7]])
@@ -323,7 +323,7 @@ def test_safetensors_reload_resave_and_initialized_state_dict_load(tmp_path, tie
         model.save_pretrained(path)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin")) and not list(path.glob("*.pt"))
-        model = GrinMoeQModel.loader.from_pretrained(path)
+        model = GrinMoeQModel.loader.load(path)
         torch.testing.assert_close(model(ids).logits, reference, atol=0, rtol=0)
     for assign in (False, True):
         target = tiny_model(tie_word_embeddings=tied)
@@ -454,7 +454,7 @@ def test_released_gate_router_loads_into_canonical_router(tmp_path):
     assert "model.layers.0.block_sparse_moe.router.weight" not in released
     save_file(released, payload, metadata={"format": "pt"})
 
-    loaded = GrinMoeQModel.loader.from_pretrained(tmp_path).eval()
+    loaded = GrinMoeQModel.loader.load(tmp_path).eval()
     for original, restored in zip(source.model.layers, loaded.model.layers, strict=True):
         torch.testing.assert_close(
             restored.mlp.router.weight,

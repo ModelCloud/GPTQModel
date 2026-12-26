@@ -21,7 +21,7 @@ def test_every_weight_has_a_module_plan_owner(tmp_path, family, device):
     AutoConfig.for_model(family, **dimensions(family)).save_pretrained(tmp_path)
     config = definition.loader.load_config(tmp_path)
     with torch.device(device):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
         _convert_model_with_defuser(definition, model, cleanup_original=False)
     plan = ModulePlan.from_tree(definition.module_tree)
     quantized = {
@@ -41,7 +41,7 @@ def test_minicpm5_midtrain_checkpoint_shapes(tmp_path):
     definition = MODEL_MAP["minicpm5_moe"]
     AutoConfig.for_model("minicpm5_moe").save_pretrained(tmp_path)
     with torch.device("meta"):
-        model = definition.loader.from_config(definition.loader.load_config(tmp_path))
+        model = definition.loader.build(definition.loader.load_config(tmp_path))
         _convert_model_with_defuser(definition, model, cleanup_original=False)
     physical = {
         name.replace(".self_attn.q_gate_proj.", ".self_attn.q."): list(weight.shape)

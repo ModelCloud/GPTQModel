@@ -22,7 +22,7 @@ log = setup_logger()
 SUPPORTED_PEFT_TYPES = frozenset({"LORA"})
 
 # PEFT config keys that this runtime does not implement and whose values change the
-# adapter math. `from_pretrained` must reject these instead of dropping them: a
+# adapter math. `load` must reject these instead of dropping them: a
 # DoRA/aLoRA/QALoRA/CORDA/trainable-token checkpoint loaded as plain LoRA still runs, but produces
 # silently wrong outputs. Keys that only carry metadata (for example `peft_version`
 # or `inference_mode`) are warned about instead, because rejecting them would make
@@ -248,7 +248,7 @@ class LoraConfig():
                 "these two functions being from Megatron."
                 "You need to specify this parameter when you want to apply LoRA to the ColumnParallelLinear and "
                 "RowParallelLinear layers of megatron."
-                "It should be noted that we may not be able to use the `save_pretrained` and `from_pretrained` "
+                "It should be noted that we may not be able to use the `save` and `load` "
                 "functions, because TransformerConfig may not necessarily be serialized."
                 "But when using megatron, we can use `get_peft_model_state_dict` function and "
                 "megatron's framework, they can also save and load models and configurations."
@@ -355,7 +355,7 @@ class LoraConfig():
 
         return kv
 
-    def save_pretrained(self, save_dir: str):
+    def save(self, save_dir: str):
         """Writes the LoRA config in PEFT-compatible JSON form."""
 
         from ..adapter.adapter import HF_ADAPTER_CONFIG_FILE_NAME
@@ -424,7 +424,7 @@ class LoraConfig():
 
         # Using post training conversion of modified base weights to restore their initial values (PiSSA, OLoRA) cannot
         # be correctly done when using rslora + rank_pattern/alpha_pattern. We can't really know if the user intends
-        # this when they'll eventually call save_pretrained (i.e. if they'll pass
+        # this when they'll eventually call save (i.e. if they'll pass
         # path_initial_model_for_weight_conversionl). Therefore, we only warn but don't raise an error here.
         if (
             self.use_rslora
@@ -437,7 +437,7 @@ class LoraConfig():
             raise ValueError("Adapter: RSLora is not supported")
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         path: str,
         filename: str,

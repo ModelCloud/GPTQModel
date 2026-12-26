@@ -66,14 +66,14 @@ def test_definition_loader_ignores_hostile_checkpoint_and_retry(tmp_path, monkey
     assert isinstance(loaded, InternLM2Config), "InternLM2 must select package config without checkpoint code"
     loader = InternLM2QModel.loader
     with pytest.raises(OSError):
-        loader.from_pretrained(tmp_path, trust_remote_code=trust, local_files_only=True)
+        loader.load(tmp_path, trust_remote_code=trust, local_files_only=True)
     assert not marker.exists()
     original = InternLM2ForCausalLM(loaded).eval()
     original.save_pretrained(tmp_path)
     marker = hostile_checkpoint(tmp_path, loaded)
-    restored = loader.from_pretrained(tmp_path, trust_remote_code=trust, code_revision="evil", local_files_only=True)
+    restored = loader.load(tmp_path, trust_remote_code=trust, code_revision="evil", local_files_only=True)
     assert type(restored) is InternLM2ForCausalLM
-    assert type(loader.from_config(loaded, trust_remote_code=trust)) is InternLM2ForCausalLM
+    assert type(loader.build(loaded, trust_remote_code=trust)) is InternLM2ForCausalLM
     ids = torch.tensor([[1, 5, 7, 9]])
     torch.testing.assert_close(restored(ids, use_cache=False).logits, original(ids, use_cache=False).logits)
     assert not marker.exists()
@@ -225,7 +225,7 @@ def test_safetensors_save_reload_resave_equivalence(tmp_path, dtype, tied):
         with safe_open(path / "model.safetensors", framework="pt") as f:
             assert "model.layers.0.self_attn.fused_qkv.weight" in f.keys()
             assert not any("inv_freq" in key for key in f.keys())
-        model = InternLM2QModel.loader.from_pretrained(path, dtype=dtype).eval()
+        model = InternLM2QModel.loader.load(path, dtype=dtype).eval()
         assert all(p.dtype == dtype and not p.is_meta for p in model.parameters())
         assert (model.output.weight is model.model.token_embedding.weight) is tied
         for key, value in model.state_dict().items():
@@ -322,7 +322,7 @@ def test_public_awq_scales_quantizes_packs_and_reloads(tmp_path, heads, bias):
         expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     from safetensors.torch import load_file
 

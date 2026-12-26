@@ -64,7 +64,7 @@ def test_every_released_safetensors_header_shape_matches_meta(size, case):
     definition, config_class = case
     config = config_class(**json.loads((FIXTURES / f"{size}_config.json").read_text()))
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
         _convert_model_with_defuser(definition, model, cleanup_original=True)
     expected = read_port_json(PORT_FIXTURES / f"{size}_shapes.json")
     actual = {key: list(value.shape) for key, value in model.state_dict().items()}

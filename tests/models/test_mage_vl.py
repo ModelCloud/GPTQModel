@@ -133,7 +133,7 @@ def test_mage_vl_native_shell_matches_definition_tree():
 
     config = MageVLQModel.loader.load_config(MODEL_PATH)
     with init_empty_weights(include_buffers=True):
-        shell = MageVLQModel.loader.from_config(config)
+        shell = MageVLQModel.loader.build(config)
 
     layer = shell.model.language_model.layers[0]
 

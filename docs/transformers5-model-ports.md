@@ -185,7 +185,7 @@ flowchart TD
 
 | Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Direct `JevForDecision.from_pretrained` or `LocalModelLoader.from_pretrained` with a legacy sidecar | The port loader left `proj` randomly initialized | `_fill_checkpoint_sidecar` restores missing `proj` tensors from the selected file |
+| Direct `JevForDecision.from_pretrained` or `LocalModelLoader._load_source` with a legacy sidecar | The port loader left `proj` randomly initialized | `_fill_checkpoint_sidecar` restores missing `proj` tensors from the selected file |
 | Materialized `GPTQModel.load` with a legacy sidecar | `JevQModel.after_model_load` read the file only when `proj.weight.is_meta` | The port loader restores the materialized head before `after_model_load` |
 | Both legacy filenames are present | The first eager implementation merged the sidecar dictionaries | The legacy decision settings select one filename and its tensor paths |
 | Primary checkpoint provides the head | The first eager implementation opened stale sidecars before checking keys | The resolved primary paths satisfy the load without opening a sidecar |

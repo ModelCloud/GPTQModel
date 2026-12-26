@@ -216,7 +216,7 @@ def test_published_padded_a_log_first_load_and_two_safetensors_roundtrips(tmp_pa
         expected[name] = published[:96].clone()
     save_file(state, payload_path, metadata={"format": "pt"})
     loader = KimiLinearQModel.loader if kind == "attnres" else KimiK3QModel.loader
-    restored = loader.from_pretrained(tmp_path, local_files_only=True, dtype=dtype)
+    restored = loader.load(tmp_path, local_files_only=True, dtype=dtype)
     ids = torch.tensor([[1, 4, 7]])
     for iteration in range(2):
         actual = restored.state_dict()
@@ -236,7 +236,7 @@ def test_published_padded_a_log_first_load_and_two_safetensors_roundtrips(tmp_pa
         for name in keys:
             assert saved_state[name].shape == (96,)
             torch.testing.assert_close(saved_state[name], expected[name], rtol=0, atol=0)
-        restored = loader.from_pretrained(saved, local_files_only=True, dtype=dtype)
+        restored = loader.load(saved, local_files_only=True, dtype=dtype)
     assert not list(tmp_path.rglob("*.bin"))
 
 
@@ -266,7 +266,7 @@ def test_released_routed_expert_names_load_into_canonical_modules(tmp_path):
     assert any(".block_sparse_moe.gate." in name for name in released)
     save_file(released, payload, metadata={"format": "pt"})
 
-    restored = KimiLinearQModel.loader.from_pretrained(tmp_path, local_files_only=True).eval()
+    restored = KimiLinearQModel.loader.load(tmp_path, local_files_only=True).eval()
     canonical = restored.state_dict()
     for name, tensor in state.items():
         torch.testing.assert_close(canonical[name], tensor, rtol=0, atol=0)
@@ -359,10 +359,10 @@ def test_a_log_invalid_padding_fails_even_ignore_mismatch_then_retries(tmp_path,
         state[key][-1] = -0.0
     save_file(state, file, metadata={"format": "pt"})
     with pytest.raises(ValueError, match="A_log padding"):
-        KimiLinearQModel.loader.from_pretrained(tmp_path, local_files_only=True, ignore_mismatched_sizes=True)
+        KimiLinearQModel.loader.load(tmp_path, local_files_only=True, ignore_mismatched_sizes=True)
     state[key] = original
     save_file(state, file, metadata={"format": "pt"})
-    restored = KimiLinearQModel.loader.from_pretrained(tmp_path, local_files_only=True)
+    restored = KimiLinearQModel.loader.load(tmp_path, local_files_only=True)
     torch.testing.assert_close(restored.state_dict()[key], original, rtol=0, atol=0)
     torch.testing.assert_close(restored(torch.tensor([[1, 4, 7]])).logits, model(torch.tensor([[1, 4, 7]])).logits)
 
@@ -395,7 +395,7 @@ def test_padded_a_log_disk_offload_restore_and_resave(tmp_path, kind):
     state[key] = torch.cat((expected, torch.zeros(32)))
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
     loader = KimiLinearQModel.loader if kind == "attnres" else KimiK3QModel.loader
-    restored = loader.from_pretrained(tmp_path, local_files_only=True).eval()
+    restored = loader.load(tmp_path, local_files_only=True).eval()
     torch.testing.assert_close(restored.get_parameter(key), expected, rtol=0, atol=0)
 
     offload = tmp_path / "offload"
@@ -420,7 +420,7 @@ def test_padded_a_log_disk_offload_restore_and_resave(tmp_path, kind):
         assert all(param.device.type == "cpu" for param in attention.parameters())
         restored.save_pretrained(saved)
     assert all(param.device.type == "meta" for param in attention.parameters())
-    reloaded = loader.from_pretrained(saved, local_files_only=True)
+    reloaded = loader.load(saved, local_files_only=True)
     torch.testing.assert_close(reloaded.state_dict()[key], expected, rtol=0, atol=0)
     with torch.no_grad():
         torch.testing.assert_close(reloaded(ids, use_cache=False).logits, model(ids, use_cache=False).logits)
@@ -744,12 +744,12 @@ def test_public_dispatch_and_checkpoint_retry(tmp_path, monkeypatch, kind, trust
     assert (tmp_path / "config.json").read_text() == raw and not marker.exists()
     loader = KimiK3QModel.loader if kind == "k3" else KimiLinearQModel.loader
     with pytest.raises(OSError):
-        loader.from_pretrained(tmp_path, trust_remote_code=trust, local_files_only=True)
-    original = loader.from_config(loaded, trust_remote_code=trust).eval()
+        loader.load(tmp_path, trust_remote_code=trust, local_files_only=True)
+    original = loader.build(loaded, trust_remote_code=trust).eval()
     assert type(original) is expected
     original.save_pretrained(tmp_path)
     marker = hostile_checkpoint(tmp_path, loaded)
-    restored = loader.from_pretrained(tmp_path, trust_remote_code=trust, code_revision="evil", local_files_only=True)
+    restored = loader.load(tmp_path, trust_remote_code=trust, code_revision="evil", local_files_only=True)
     assert type(restored) is expected
     ids = torch.tensor([[1, 5, 7, 9]])
     torch.testing.assert_close(restored(ids, use_cache=False).logits, original(ids, use_cache=False).logits)
@@ -1044,7 +1044,7 @@ def test_processor_real_pixels_multimodal_forward_cache_and_safetensors(tmp_path
         )
         assert beams.shape == (1, 5)
     model.save_pretrained(tmp_path)
-    restored = KimiK3QModel.loader.from_pretrained(tmp_path, local_files_only=True)
+    restored = KimiK3QModel.loader.load(tmp_path, local_files_only=True)
     torch.testing.assert_close(restored(ids, **media, use_cache=False).logits, oracle)
     assert not marker.exists()
 
@@ -1135,7 +1135,7 @@ def test_delta_attention_gate_layouts_are_checkpoint_exact_and_roundtrip(tmp_pat
     cache = model(ids[:, :2], use_cache=True).past_key_values
     torch.testing.assert_close(model(ids[:, 2:], past_key_values=cache).logits, full[:, 2:], rtol=2e-5, atol=2e-6)
     model.save_pretrained(tmp_path)
-    loaded = KimiLinearQModel.loader.from_pretrained(tmp_path, local_files_only=True)
+    loaded = KimiLinearQModel.loader.load(tmp_path, local_files_only=True)
     torch.testing.assert_close(loaded(ids, use_cache=False).logits, full)
 
 
@@ -1212,7 +1212,7 @@ def test_missing_checkpoint_tensors_use_tf5_init_and_loaded_tensors_are_kept(tmp
     for name in missing:
         state.pop(name)
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    restored = KimiK3QModel.loader.from_pretrained(tmp_path, local_files_only=True).state_dict()
+    restored = KimiK3QModel.loader.load(tmp_path, local_files_only=True).state_dict()
     for name, value in state.items():
         torch.testing.assert_close(restored[name], value, rtol=0, atol=0)
     for name, fill in missing.items():
@@ -1222,7 +1222,7 @@ def test_missing_checkpoint_tensors_use_tf5_init_and_loaded_tensors_are_kept(tmp
     a_log = restored[prefix + "0.self_attn.A_log"]
     assert bool(((a_log >= 0) & (a_log <= math.log(16))).all())
     # Non-persistent vision buffers are rebuilt by _init_weights after meta-device loading.
-    reloaded = KimiK3QModel.loader.from_pretrained(tmp_path, local_files_only=True)
+    reloaded = KimiK3QModel.loader.load(tmp_path, local_files_only=True)
     torch.testing.assert_close(
         reloaded.vision_tower.patch_embed.pos_emb.time_weight,
         model.vision_tower.patch_embed.pos_emb.time_weight,
@@ -1284,7 +1284,7 @@ def test_plain_kimi_linear_dispatch_matches_transformers_numerics():
 
     torch.manual_seed(23)
     config = native_config()
-    model = KimiLinearQModel.loader.from_config(config).eval()
+    model = KimiLinearQModel.loader.build(config).eval()
     assert type(model) is NativeModel
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.kimi_linear.")
     oracle = transformers_kimi.KimiLinearForCausalLM(transformers_kimi.KimiLinearConfig.from_dict(config.to_dict())).eval()

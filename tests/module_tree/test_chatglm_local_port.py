@@ -44,7 +44,7 @@ def test_chatglm_pinned_checkpoint_exact_weight_contract(checkpoint):
     reference = contracts[checkpoint]
     config = ChatGLMConfig.from_dict(reference["config"])
     with torch.device("meta"):
-        model = ChatGLMQModel.loader.from_config(config)
+        model = ChatGLMQModel.loader.build(config)
     # Digest of the sorted released safetensors key inventory at the pinned
     # revision. The runtime registers canonical slots, so map each key back to
     # its published spelling and verify the rename is lossless.

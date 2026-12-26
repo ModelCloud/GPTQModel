@@ -114,7 +114,7 @@ def _build_tiny_ported_model(
     payload["dtype"] = str(dtype).removeprefix("torch.")
     config = _local_class(loader.config_class).from_dict(payload)
     config._attn_implementation = "eager"
-    model = loader.from_config(config).to(dtype=dtype).eval()
+    model = loader.build(config).to(dtype=dtype).eval()
     model.save_pretrained(target)
     build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save_pretrained(target)
     return target

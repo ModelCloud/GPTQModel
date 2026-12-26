@@ -93,7 +93,7 @@ def test_flat_config_preserves_architecture_without_remote_code(tmp_path, alias)
     assert config.vision_config.intermediate_size == 24
     assert config.image_token_id == 40
     with torch.device("meta"):
-        model = Ernie4_5_VLMoeQModel.loader.from_config(config)
+        model = Ernie4_5_VLMoeQModel.loader.build(config)
     assert type(model) is Ernie4_5_VLMoeForConditionalGeneration
     assert model.model.language_model.layers[1].mlp.text_moe.experts.gate_up_proj.shape == (2, 16, 16)
 
@@ -129,12 +129,12 @@ def poison(path, alias):
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_native_loading_ignores_hostile_automap(tmp_path, monkeypatch, alias, trust, bypass):
-    model = Ernie4_5_VLMoeQModel.loader.from_config(tiny_config()).eval()
+    model = Ernie4_5_VLMoeQModel.loader.build(tiny_config()).eval()
     model.save_pretrained(tmp_path, safe_serialization=True)
     marker = poison(tmp_path, alias)
     monkeypatch.setenv(BYPASS_ENV, "1") if bypass else monkeypatch.delenv(BYPASS_ENV, raising=False)
     config = load_model_config(str(tmp_path), trust_remote_code=trust)
-    loaded, info = Ernie4_5_VLMoeQModel.loader.from_pretrained(
+    loaded, info = Ernie4_5_VLMoeQModel.loader.load(
         str(tmp_path), config=config, trust_remote_code=trust, code_revision="untrusted", output_loading_info=True,
     )
     assert type(loaded) is Ernie4_5_VLMoeForConditionalGeneration
@@ -152,7 +152,7 @@ def test_native_forward_cache_generation_and_reload(tmp_path, attention):
     torch.manual_seed(19)
     config = tiny_config()
     config._attn_implementation = attention
-    model = Ernie4_5_VLMoeQModel.loader.from_config(config).eval()
+    model = Ernie4_5_VLMoeQModel.loader.build(config).eval()
     ids = torch.tensor([[3, 5, 8, 12, 7]])
     with torch.no_grad():
         complete = model(ids, use_cache=False).logits
@@ -164,7 +164,7 @@ def test_native_forward_cache_generation_and_reload(tmp_path, attention):
         assert tokens.shape == (1, 6)
         assert torch.isfinite(complete).all()
         model.save_pretrained(tmp_path, safe_serialization=True)
-        loaded = Ernie4_5_VLMoeQModel.loader.from_pretrained(str(tmp_path), attn_implementation=attention)
+        loaded = Ernie4_5_VLMoeQModel.loader.load(str(tmp_path), attn_implementation=attention)
         torch.testing.assert_close(loaded(ids).logits, complete, atol=0, rtol=0)
         assert torch.equal(loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False), tokens)
 
@@ -237,7 +237,7 @@ def test_public_gptqmodel_dispatch_and_processor_reuse(public_bundle, tmp_path, 
     from gptqmodel import GPTQModel
 
     config = tiny_config()
-    original = Ernie4_5_VLMoeQModel.loader.from_config(config).eval()
+    original = Ernie4_5_VLMoeQModel.loader.build(config).eval()
     original.save_pretrained(tmp_path, safe_serialization=True)
     for source in public_bundle.iterdir():
         if source.name not in {"config.json", "model.safetensors.index.json"}:
@@ -278,8 +278,8 @@ def test_pinned_checkpoint_key_inventory_and_real_meta_layout(public_bundle):
     assert config.vision_config.intermediate_size == 5120
     assert config.text_config.rope_parameters["mrope_section"] == [22, 22, 20]
     with torch.device("meta"):
-        full = Ernie4_5_VLMoeQModel.loader.from_config(config)
-        tiny = Ernie4_5_VLMoeQModel.loader.from_config(tiny_config())
+        full = Ernie4_5_VLMoeQModel.loader.build(config)
+        tiny = Ernie4_5_VLMoeQModel.loader.build(tiny_config())
     assert len(full.model.language_model.layers) == 28
     assert full.lm_head.weight is full.model.language_model.token_embedding.weight
     checkpoint = json.loads((public_bundle / "model.safetensors.index.json").read_text())["weight_map"]
@@ -338,7 +338,7 @@ def test_pinned_checkpoint_key_inventory_and_real_meta_layout(public_bundle):
 @pytest.mark.parametrize("kind", ["image", "video"])
 def test_native_real_media_forward_and_cache(kind):
     torch.manual_seed(79)
-    model = Ernie4_5_VLMoeQModel.loader.from_config(tiny_config()).eval()
+    model = Ernie4_5_VLMoeQModel.loader.build(tiny_config()).eval()
     if kind == "image":
         ids = torch.tensor([[41, 40, 42, 3]])
         media = {"pixel_values": torch.randn(4, 12), "image_grid_thw": torch.tensor([[1, 2, 2]])}
@@ -364,7 +364,7 @@ def test_vendored_port_matches_transformers_numerics(attention):
     torch.manual_seed(7)
     config = tiny_config()
     config._attn_implementation = attention
-    model = Ernie4_5_VLMoeQModel.loader.from_config(config).eval()
+    model = Ernie4_5_VLMoeQModel.loader.build(config).eval()
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.ernie4_5_vl_moe.")
     oracle_config = transformers_ernie_vl.Ernie4_5_VLMoeConfig.from_dict(config.to_dict())
     oracle_config._attn_implementation = attention

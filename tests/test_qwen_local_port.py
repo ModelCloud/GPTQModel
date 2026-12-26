@@ -251,9 +251,9 @@ def test_two_safetensors_cycles_corrupt_load_repair_and_assign(tmp_path, dtype, 
         data = weight.read_bytes()
         weight.write_bytes(b"broken")
         with pytest.raises(UnsafeCheckpointError):
-            QwenQModel.loader.from_pretrained(dst, dtype=dtype)
+            QwenQModel.loader.load(dst, dtype=dtype)
         weight.write_bytes(data)
-        loaded = QwenQModel.loader.from_pretrained(dst, dtype=dtype, attn_implementation="eager").eval()
+        loaded = QwenQModel.loader.load(dst, dtype=dtype, attn_implementation="eager").eval()
         for key, value in model.state_dict().items():
             torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
         with torch.inference_mode():

@@ -110,7 +110,7 @@ def test_minicpm_attention_and_mlp_folds_preserve_layer_output(model_type):
     config._attn_implementation = "eager"
     torch.manual_seed(7)
     definition = MODEL_MAP[model_type]
-    model = definition.loader.from_config(config).eval()
+    model = definition.loader.build(config).eval()
     ids = torch.randint(2, 60, (1, 8))
 
     def forward():
@@ -236,7 +236,7 @@ def _ported_diffusion_gemma_model():
     config._attn_implementation = "eager"
     config.text_config._attn_implementation = "eager"
     torch.manual_seed(11)
-    model = definition.loader.from_config(config, dtype=torch.float32).eval()
+    model = definition.loader.build(config, dtype=torch.float32).eval()
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     with torch.no_grad():
         # Random init leaves every norm gain at one; move them so a fold
@@ -415,7 +415,7 @@ def _tiny_granitemoehybrid_attention():
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    return MODEL_MAP["granitemoehybrid"].loader.from_config(config).eval()
+    return MODEL_MAP["granitemoehybrid"].loader.build(config).eval()
 
 
 def test_granitemoehybrid_attention_norm_still_folds():
@@ -456,7 +456,7 @@ def _tiny_lfm2_attention():
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    return MODEL_MAP["lfm2"].loader.from_config(config).eval()
+    return MODEL_MAP["lfm2"].loader.build(config).eval()
 
 
 def test_lfm2_attention_norm_still_folds():
@@ -509,7 +509,7 @@ def _tiny_nemotron_h_mixers():
     )
     config._attn_implementation = "eager"
     torch.manual_seed(7)
-    return MODEL_MAP["nemotron_h"].loader.from_config(config).eval()
+    return MODEL_MAP["nemotron_h"].loader.build(config).eval()
 
 
 def test_generic_planner_keeps_nemotron_h_mixer_norm_folds():
@@ -574,7 +574,7 @@ def test_bailing_moe_awq_folds_are_neutral_on_production_config(layout):
     from tests.test_bailing_moe_local_port import tiny_config
 
     torch.manual_seed(7)
-    model = BailingMoeQModel.loader.from_config(tiny_config(layout)).eval()
+    model = BailingMoeQModel.loader.build(tiny_config(layout)).eval()
     # The removed override was keyed on this exact type, so a duck-typed
     # `SimpleNamespace(model_type="bailing_moe")` cannot reproduce the
     # regression this test guards.

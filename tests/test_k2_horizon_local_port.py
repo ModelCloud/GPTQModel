@@ -102,7 +102,7 @@ def test_forward_cache_generation_and_safetensors_roundtrip(tmp_path, variant, b
     assert not list(tmp_path.glob("*.bin"))
     snapshot = {name: tensor.clone() for name, tensor in model.state_dict().items()}
     for _ in range(2):
-        model = K2HorizonQModel.loader.from_pretrained(tmp_path, dtype=torch.float32, attn_implementation=backend).eval()
+        model = K2HorizonQModel.loader.load(tmp_path, dtype=torch.float32, attn_implementation=backend).eval()
         assert set(model.state_dict()) == set(snapshot)
         for name, tensor in model.state_dict().items():
             torch.testing.assert_close(tensor, snapshot[name], rtol=0, atol=0)
@@ -129,11 +129,11 @@ def test_saved_weights_ignore_malicious_auto_map_on_retry(tmp_path, monkeypatch,
         expected = model(torch.tensor([[1, 3, 8]]), use_cache=False).logits
     (tmp_path / "model.safetensors").rename(tmp_path / "missing.safetensors")
     with pytest.raises(OSError):
-        K2HorizonQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust)
+        K2HorizonQModel.loader.load(tmp_path, trust_remote_code=trust)
     (tmp_path / "missing.safetensors").rename(tmp_path / "model.safetensors")
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is K2HorizonConfig
-    loaded = K2HorizonQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust, dtype=torch.float32).eval()
+    loaded = K2HorizonQModel.loader.load(tmp_path, trust_remote_code=trust, dtype=torch.float32).eval()
     with torch.no_grad():
         # Security/retry is the point here; the reload may select a different attention kernel.
         torch.testing.assert_close(
@@ -319,7 +319,7 @@ def test_low_precision_cache_and_checkpoint_dtype(tmp_path, dtype, variant):
         assert expected.dtype is dtype
         torch.testing.assert_close(actual, expected[:, 2:], rtol=0.02, atol=0.002)
     model.save_pretrained(tmp_path)
-    loaded = K2HorizonQModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+    loaded = K2HorizonQModel.loader.load(tmp_path, dtype=dtype).eval()
     assert all(t.dtype is dtype for t in loaded.parameters())
     with torch.no_grad():
         torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)
@@ -416,7 +416,7 @@ def test_public_awq_scaled_native_pack_save_reload(tmp_path, variant):
         expected = wrapper.model(**calibration[0], use_cache=False).logits
         assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors"))
     assert not list(saved.glob("*.bin"))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)

@@ -445,7 +445,7 @@ def test_public_awq_packs_and_reloads_actual_decoder_weights(tmp_path, architect
         expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert type(reloaded.model) is InternVLChatModel
@@ -530,7 +530,7 @@ def test_real_decoder_multimodal_oracle_cache_generation_and_reload(architecture
         for i in range(2):
             for leaf in ("gate_up_proj", "down"):
                 assert f"language_model.model.layers.{i}.mlp.experts.{leaf}" in saved
-    restored, info = InternVLChatQModel.loader.from_pretrained(tmp_path, output_loading_info=True, dtype=torch.float32)
+    restored, info = InternVLChatQModel.loader.load(tmp_path, output_loading_info=True, dtype=torch.float32)
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
     restored.eval().img_context_token_id = 3
     with torch.no_grad():
@@ -544,7 +544,7 @@ def test_tied_embedding_checkpoint_aliases_reload_without_renaming(architecture,
     ids = torch.tensor([[7, 8, 9]])
     expected = model(input_ids=ids).logits
     model.save_pretrained(tmp_path, safe_serialization=True)
-    restored, info = InternVLChatQModel.loader.from_pretrained(tmp_path, output_loading_info=True, dtype=torch.float32)
+    restored, info = InternVLChatQModel.loader.load(tmp_path, output_loading_info=True, dtype=torch.float32)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     assert restored.get_input_embeddings().weight is restored.get_output_embeddings().weight
     torch.testing.assert_close(restored(input_ids=ids).logits, expected, atol=0, rtol=0)
@@ -565,7 +565,7 @@ def test_local_selection_ignores_malicious_automap_and_trust(tmp_path, monkeypat
     config = loader.load_config(tmp_path, trust_remote_code=trust, code_revision="bad")
     assert type(config) is InternVLChatConfig
     with torch.device("meta"):
-        model = loader.from_config(config, trust_remote_code=trust, code_revision="bad")
+        model = loader.build(config, trust_remote_code=trust, code_revision="bad")
     assert type(model) is InternVLChatModel
     assert not InternVLChatQModel.require_trust_remote_code
 

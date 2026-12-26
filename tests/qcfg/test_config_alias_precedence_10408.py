@@ -56,7 +56,7 @@ def test_canonical_field_wins_over_legacy_alias_regardless_of_key_order(
 
     sidecar = tmp_path / "quantize_config.json"
     sidecar.write_text(json.dumps(values, indent=2), encoding="utf-8")
-    loaded = QuantizeConfig.from_pretrained(str(tmp_path))
+    loaded = QuantizeConfig.load(str(tmp_path))
     assert isinstance(loaded, config_cls)
     assert getattr(loaded, canonical_key) == canonical_value
 
@@ -84,6 +84,6 @@ def test_legacy_alias_only_sidecar_still_loads(
 
     sidecar = tmp_path / "quantize_config.json"
     sidecar.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    loaded = QuantizeConfig.from_pretrained(str(tmp_path))
+    loaded = QuantizeConfig.load(str(tmp_path))
     assert isinstance(loaded, config_cls)
     assert getattr(loaded, canonical_key) == alias_value

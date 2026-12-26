@@ -38,7 +38,7 @@ def test_packaged_selection_over_malicious_auto_map(tmp_path, monkeypatch, model
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config).__module__ == "gptqmodel.models.ports.dream.configuration_dream"
     with torch.device("meta"):
-        model = DreamQModel.loader.from_config(config, trust_remote_code=trust)
+        model = DreamQModel.loader.build(config, trust_remote_code=trust)
     assert type(model).__module__ == "gptqmodel.models.ports.dream.modeling_dream"
     assert next(model.parameters()).device.type == "meta"
     assert not marker.exists()
@@ -371,7 +371,7 @@ def test_safetensors_round_trip_and_direct_reload_equivalence(tmp_path, tied):
             del config_payload["head_dim"]
         config_payload["auto_map"] = {"AutoConfig": "evil.Config", "AutoModel": "evil.Model"}
         (tmp_path / "config.json").write_text(json.dumps(config_payload))
-        model = DreamQModel.loader.from_pretrained(tmp_path, trust_remote_code=True).eval()
+        model = DreamQModel.loader.load(tmp_path, trust_remote_code=True).eval()
         assert model.config.head_dim == expected_head_dim
         torch.testing.assert_close(model(ids).logits, expected, atol=0, rtol=0)
         assert (model.lm_head.weight is model.model.token_embedding.weight) is tied
@@ -454,7 +454,7 @@ def test_native_init_rebuilds_rope_buffers_after_load_and_checkpointing_matches(
     dim = model.config.hidden_size // model.config.num_attention_heads
     expected = 1.0 / (10000.0 ** (torch.arange(0, dim, 2).float() / dim)) / 2.0
     model.save_pretrained(tmp_path)
-    loaded = DreamQModel.loader.from_pretrained(tmp_path)
+    loaded = DreamQModel.loader.load(tmp_path)
     rotaries = [loaded.model.rotary_emb, *(layer.self_attn.rotary_emb for layer in loaded.model.layers)]
     for rotary in rotaries:
         torch.testing.assert_close(rotary.inv_freq, expected, rtol=0, atol=0)

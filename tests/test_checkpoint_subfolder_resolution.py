@@ -26,7 +26,7 @@ from gptqmodel.utils.hf import resolve_checkpoint_subfolder
 def _write_nested_quantize_config(root: Path, bits: int = 4) -> Path:
     nested = root / "nested"
     nested.mkdir()
-    QuantizeConfig(bits=bits).save_pretrained(nested)
+    QuantizeConfig(bits=bits).save(nested)
     return nested
 
 
@@ -40,7 +40,7 @@ def test_quantize_config_from_pretrained_honors_subfolder(tmp_path, filename):
 
     # The repository root has no config, so success proves the subfolder was used.
     assert not (tmp_path / filename).exists()
-    config = QuantizeConfig.from_pretrained(str(tmp_path), subfolder="nested")
+    config = QuantizeConfig.load(str(tmp_path), subfolder="nested")
 
     assert config.bits == 8
     assert config.group_size == 64
@@ -50,11 +50,11 @@ def test_quantize_config_from_pretrained_rejects_escaping_subfolder(tmp_path):
     (tmp_path / "checkpoint").mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    QuantizeConfig(bits=4).save_pretrained(outside)
+    QuantizeConfig(bits=4).save(outside)
 
     for subfolder in ("../outside", "nested/../../outside", "/etc", "C:\\checkpoint", "nested\\..\\.."):
         with pytest.raises(ValueError, match="subfolder"):
-            QuantizeConfig.from_pretrained(str(tmp_path / "checkpoint"), subfolder=subfolder)
+            QuantizeConfig.load(str(tmp_path / "checkpoint"), subfolder=subfolder)
 
 
 def test_quantize_config_from_pretrained_rejects_symlinked_subfolder(tmp_path):
@@ -62,19 +62,19 @@ def test_quantize_config_from_pretrained_rejects_symlinked_subfolder(tmp_path):
     checkpoint.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    QuantizeConfig(bits=4).save_pretrained(outside)
+    QuantizeConfig(bits=4).save(outside)
     (checkpoint / "nested").symlink_to(outside, target_is_directory=True)
 
     with pytest.raises(ValueError, match="inside the checkpoint"):
-        QuantizeConfig.from_pretrained(str(checkpoint), subfolder="nested")
+        QuantizeConfig.load(str(checkpoint), subfolder="nested")
 
 
 def test_quantize_config_from_pretrained_without_subfolder_is_unchanged(tmp_path):
     nested = _write_nested_quantize_config(tmp_path, bits=3)
 
-    assert QuantizeConfig.from_pretrained(str(nested)).bits == 3
-    assert QuantizeConfig.from_pretrained(str(nested), subfolder="").bits == 3
-    assert QuantizeConfig.from_pretrained(str(nested), subfolder=".").bits == 3
+    assert QuantizeConfig.load(str(nested)).bits == 3
+    assert QuantizeConfig.load(str(nested), subfolder="").bits == 3
+    assert QuantizeConfig.load(str(nested), subfolder=".").bits == 3
 
 
 def test_get_checkpoints_resolves_local_subfolder(tmp_path):
@@ -202,7 +202,7 @@ def test_loader_resolves_adapter_manifest_under_subfolder(tmp_path, monkeypatch)
     monkeypatch.setattr(loader_module, "resolve_checkpoint_adapter_path", fake_resolve)
 
     with pytest.raises(_Stop):
-        BaseQModel.from_quantized(str(tmp_path), subfolder="nested", device="cpu")
+        BaseQModel._load_quantized(str(tmp_path), subfolder="nested", device="cpu")
 
     assert seen == {"path": "adapter", "checkpoint": str(nested)}
 
@@ -258,8 +258,7 @@ def test_tokenizer_load_kwargs_forward_subfolder_and_revision():
     assert loader_module._get_tokenizer_load_kwargs({}) == {}
 
 
-@pytest.mark.parametrize("entry_point", ["from_quantized", "load"])
-def test_public_dispatch_resolves_a_nested_checkpoint_config(tmp_path, entry_point):
+def test_public_dispatch_resolves_a_nested_checkpoint_config(tmp_path):
     """The reported failure: public dispatch dropped ``subfolder`` before the loader.
 
     With only ``nested/config.json`` present, dispatch raised
@@ -274,7 +273,7 @@ def test_public_dispatch_resolves_a_nested_checkpoint_config(tmp_path, entry_poi
     assert not (tmp_path / "config.json").exists()
 
     try:
-        getattr(GPTQModel, entry_point)(str(tmp_path), subfolder="nested", device="cpu")
+        GPTQModel.load(str(tmp_path), subfolder="nested", device="cpu")
     except Exception as exc:  # noqa: BLE001 - the message is the assertion
         assert "Unrecognized model" not in str(exc), exc
 
@@ -296,7 +295,7 @@ def test_loader_forwards_subfolder_and_revision_to_the_tokenizer(tmp_path, monke
     monkeypatch.setattr(loader_module, "load_hf_tokenizer", fake_tokenizer)
 
     with pytest.raises(_Stop):
-        BaseQModel.from_quantized(str(tmp_path), subfolder="nested", revision="abc123", device="cpu")
+        BaseQModel._load_quantized(str(tmp_path), subfolder="nested", revision="abc123", device="cpu")
 
     assert seen["path"] == str(tmp_path)
     assert seen["kwargs"]["subfolder"] == "nested"
@@ -317,9 +316,8 @@ def test_public_dispatch_rejects_an_escaping_subfolder(tmp_path):
     )
 
     for subfolder in ("../outside", "/etc", "C:\\checkpoint", "nested\\..\\.."):
-        for entry_point in ("from_quantized", "load"):
-            with pytest.raises(ValueError, match="subfolder"):
-                getattr(GPTQModel, entry_point)(str(checkpoint), subfolder=subfolder, device="cpu")
+        with pytest.raises(ValueError, match="subfolder"):
+            GPTQModel.load(str(checkpoint), subfolder=subfolder, device="cpu")
 
 
 def test_normalize_checkpoint_subfolder_canonicalizes_without_touching_the_root():
@@ -382,7 +380,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
     assert "model.norm.weight" in expected
 
     for generation in range(2):
-        load = GPTQModel.load if generation == 0 else GPTQModel.from_quantized
+        load = GPTQModel.load
         model = load(
             str(first_root), subfolder=subfolder, backend=BACKEND.GPTQ_TORCH, device="cpu", dtype=torch.bfloat16
         )
@@ -430,8 +428,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
 
 
 @pytest.mark.cpu
-@pytest.mark.parametrize("entry", ["load", "from_pretrained"])
-def test_public_source_retains_config_selection_without_model_init_state(tmp_path, entry):
+def test_public_source_retains_config_selection_without_model_init_state(tmp_path):
     import torch
     from test_resave_preserves_checkpoint_dtypes_4379 import _tiny_source
 
@@ -440,7 +437,7 @@ def test_public_source_retains_config_selection_without_model_init_state(tmp_pat
     source = tmp_path / "source"
     selected = _selection_checkpoint_dir(source, "nested")
     _tiny_source(selected)
-    model = getattr(GPTQModel, entry)(
+    model = GPTQModel.load(
         str(source),
         subfolder="nested",
         revision="pinned-source",
@@ -512,7 +509,7 @@ def test_writer_reads_retained_gguf_metadata_from_pinned_source(tmp_path, monkey
 
     monkeypatch.setattr(writer, "resolve_trust_remote_code", observed_resolve)
     monkeypatch.setattr(writer, "load_model_config", observed_config)
-    monkeypatch.setattr(wrapped.loader, "from_config", stop_at_model)
+    monkeypatch.setattr(wrapped.loader, "build", stop_at_model)
     with pytest.raises(ConfigReached):
         wrapped.get_model_with_quantize(QuantizeConfig(bits=4, group_size=32), str(source))
     assert len(calls) == 2
@@ -522,7 +519,7 @@ def test_writer_reads_retained_gguf_metadata_from_pinned_source(tmp_path, monkey
 
 def test_quantize_config_from_pretrained_reports_missing_config(tmp_path):
     with pytest.raises(ValueError) as exc:
-        QuantizeConfig.from_pretrained(str(tmp_path))
+        QuantizeConfig.load(str(tmp_path))
 
     message = str(exc.value)
     assert str(tmp_path) in message
@@ -534,7 +531,7 @@ def test_quantize_config_from_pretrained_keeps_parse_errors(tmp_path):
     (tmp_path / "config.json").write_text("{not json", encoding="utf-8")
 
     with pytest.raises(json.JSONDecodeError):
-        QuantizeConfig.from_pretrained(str(tmp_path))
+        QuantizeConfig.load(str(tmp_path))
 
 
 # --------------------------------------------------------------------------- #
@@ -892,8 +889,10 @@ def test_legacy_sidecar_dispatch_follows_the_selected_checkpoint(tmp_path, monke
         calls["dense"].append(kwargs)
         return _Loaded()
 
-    monkeypatch.setattr(GPTQModel, "from_quantized", staticmethod(_quantized))
-    monkeypatch.setattr(GPTQModel, "from_pretrained", staticmethod(_dense))
+    from types import SimpleNamespace
+
+    definition = SimpleNamespace(_load_source=_dense, _load_quantized=_quantized)
+    monkeypatch.setattr("gptqmodel.models.auto.check_and_get_model_definition", lambda *a, **kw: definition)
 
     GPTQModel.load(str(root_sidecar), subfolder="dense", device="cpu")
     assert calls["quantized"] == []
@@ -927,7 +926,7 @@ def test_quantized_weight_reader_receives_the_selected_directory(tmp_path, monke
     monkeypatch.setattr(loader_module, "load_hf_tokenizer", lambda *_a, **_k: object())
 
     with pytest.raises(_Stop):
-        BaseQModel.from_quantized(
+        BaseQModel._load_quantized(
             str(root),
             subfolder="nested",
             backend=BACKEND.GPTQ_TORCH,

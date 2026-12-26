@@ -455,7 +455,7 @@ def test_canonical_format_wins_legacy_version_regardless_of_key_order(
     with open(tmp_path / "quantize_config.json", "w", encoding="utf-8") as handle:
         json.dump(payload, handle, sort_keys=True)
 
-    cfg = QuantizeConfig.from_pretrained(str(tmp_path))
+    cfg = QuantizeConfig.load(str(tmp_path))
     assert isinstance(cfg, expected_config_type)
     assert cfg.method == expected_method
     assert cfg.format == expected_format
@@ -706,11 +706,11 @@ def test_third_party_subclass_round_trips_like_its_parent(parent, tmp_path, monk
     assert original.to_dict() == expected
 
     payload = json.loads(json.dumps(original.to_dict(), indent=2))
-    original.save_pretrained(str(tmp_path))
+    original.save(str(tmp_path))
     parent_warnings = _capture_warnings(monkeypatch, parent.__name__)
-    parent.from_pretrained(str(tmp_path))
+    parent.load(str(tmp_path))
     sub_warnings = _capture_warnings(monkeypatch, sub.__name__)
-    loaded = [sub.from_quant_config(payload), sub.from_pretrained(str(tmp_path))]
+    loaded = [sub.from_quant_config(payload), sub.load(str(tmp_path))]
 
     for cfg in loaded:
         assert type(cfg) is sub

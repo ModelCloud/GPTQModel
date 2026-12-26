@@ -97,7 +97,7 @@ def test_checkpoint_python_cannot_select_config_or_model(tmp_path, monkeypatch, 
     original, marker = hostile_checkpoint(tmp_path)
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is LLaDA2MoeConfig
-    loaded = LLaDA2MoeQModel.loader.from_pretrained(
+    loaded = LLaDA2MoeQModel.loader.load(
         tmp_path,
         config=config,
         trust_remote_code=trust,
@@ -547,14 +547,14 @@ def test_safetensors_dtype_roundtrip_and_failed_retry(tmp_path, version, dtype):
     model = tiny_model(version)
     # Check strict FP32 on load, not on .to(dtype), which intentionally casts all buffers.
     model.save_pretrained(tmp_path, safe_serialization=True)
-    first = LLaDA2MoeQModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+    first = LLaDA2MoeQModel.loader.load(tmp_path, dtype=dtype).eval()
     assert first.model.layers[1].mlp.router.expert_bias.dtype == torch.float32
     ids = torch.tensor([[2, 3, 5, 6]])
     expected = first(ids).logits
     assert torch.isfinite(expected).all()
     destination = tmp_path / "roundtrip"
     first.save_pretrained(destination, safe_serialization=True)
-    second = LLaDA2MoeQModel.loader.from_pretrained(destination, dtype=dtype).eval()
+    second = LLaDA2MoeQModel.loader.load(destination, dtype=dtype).eval()
     assert first.state_dict().keys() == second.state_dict().keys()
     for key, value in first.state_dict().items():
         torch.testing.assert_close(second.state_dict()[key], value, rtol=0, atol=0)
@@ -566,9 +566,9 @@ def test_safetensors_dtype_roundtrip_and_failed_retry(tmp_path, version, dtype):
     bad["model.layers.1.self_attn.fused_qkv.weight"] = torch.ones(1, 1)
     save_file(bad, destination / "model.safetensors")
     with pytest.raises((RuntimeError, ValueError)):
-        LLaDA2MoeQModel.loader.from_pretrained(destination, dtype=dtype)
+        LLaDA2MoeQModel.loader.load(destination, dtype=dtype)
     save_file(weights, destination / "model.safetensors")
-    retried = LLaDA2MoeQModel.loader.from_pretrained(destination, dtype=dtype).eval()
+    retried = LLaDA2MoeQModel.loader.load(destination, dtype=dtype).eval()
     torch.testing.assert_close(retried(ids).logits, expected, rtol=0, atol=0)
 
 
@@ -677,7 +677,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
     source_state = {name: value.clone() for name, value in wrapper.model.state_dict().items()}
     for cycle in range(2):
         output = tmp_path / f"quantized{cycle}"
-        wrapper.save_quantized(str(output))
+        wrapper.save(str(output))
         assert list(output.glob("*.safetensors"))
         assert not list(output.glob("*.bin"))
         assert json.loads((output / "config.json").read_text())["llada_version"] == version
@@ -718,7 +718,7 @@ def test_ambiguous_metadata_and_unsupported_overrides_fail_closed_then_retry(tmp
     signature = tiny_config("2.2")
     signature.save_pretrained(tmp_path / "signature")
     with pytest.raises(ValueError, match="metadata requires"):
-        LLaDA2MoeQModel.loader.from_config(
+        LLaDA2MoeQModel.loader.build(
             LLaDA2MoeQModel.loader.load_config(tmp_path / "signature", llada_version="2.1")
         )
 

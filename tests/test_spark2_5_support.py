@@ -69,7 +69,7 @@ def test_spark2_5_current_native_masks_and_hybrid_cache_repeated_load(tmp_path, 
     model.save_pretrained(tmp_path)
     tokens = torch.tensor([[3, 4, 5, 6, 7, 8]])
     for _ in range(2):
-        loaded = Spark2_5QModel.loader.from_pretrained(tmp_path, attn_implementation=implementation).eval()
+        loaded = Spark2_5QModel.loader.load(tmp_path, attn_implementation=implementation).eval()
         assert type(loaded) is Spark2_5ForCausalLM
         with torch.inference_mode():
             expected = loaded(tokens, use_cache=False).logits

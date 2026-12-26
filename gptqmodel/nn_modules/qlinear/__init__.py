@@ -1818,7 +1818,7 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
                     raise RuntimeError(
                         f"{self.__class__.__name__} rewrites packed tensors into a "
                         "kernel-private runtime layout; the original checkpoint tensors "
-                        "cannot be reconstructed. Use `GPTQModel.save()`/`save_quantized()` "
+                        "cannot be reconstructed. Use `model.save()` "
                         "for a loadable checkpoint, or reload the original checkpoint."
                     )
             super()._save_to_state_dict(destination, prefix, keep_vars)
@@ -1902,7 +1902,7 @@ class PackedGroupedQuantLinear(GroupedQuantLinear):
                         f"{self.__class__.__name__} received a state dict that records a "
                         "kernel-private runtime layout (qzeros_format=0). That payload is not "
                         "a checkpoint and cannot be loaded. Reload the original checkpoint, "
-                        "or use `GPTQModel.save()`/`save_quantized()` to write a loadable one."
+                        "or use `model.save()` to write a loadable one."
                     )
 
         super()._load_from_state_dict(*args, **kwargs)

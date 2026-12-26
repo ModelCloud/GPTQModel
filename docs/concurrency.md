@@ -253,7 +253,7 @@ assertion escaped and aborted a forward that raced another thread's
 
 ## 4. Model loads are serialized
 
-`ModelLoader.from_pretrained` and `ModelLoader.from_quantized` are wrapped with
+`ModelLoader._load_source` and `ModelLoader._load_quantized` are wrapped with
 `_serialized_model_load` (`gptqmodel/models/loader.py`), which holds
 `_MODEL_LOAD_LOCK` (an `RLock`) for the whole construction. The native loader
 saves and restores the process default dtype around model construction.

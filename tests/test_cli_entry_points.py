@@ -65,8 +65,6 @@ _KNOWN_BROKEN = {
 # the resolver would check ``model.<method>`` against the factory class.
 _FACTORY_RETURN_TYPES = {
     ("gptqmodel.models.auto", "GPTQModel", "load"): "gptqmodel.models.base.BaseQModel",
-    ("gptqmodel.models.auto", "GPTQModel", "from_pretrained"): "gptqmodel.models.base.BaseQModel",
-    ("gptqmodel.models.auto", "GPTQModel", "from_quantized"): "gptqmodel.models.base.BaseQModel",
 }
 
 _OPTIONAL_DEPENDENCY_RE = pcre.compile(r"No module named '([^']+)'")

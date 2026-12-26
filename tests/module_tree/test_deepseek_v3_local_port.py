@@ -26,7 +26,7 @@ def test_every_checkpoint_owner_is_declared_and_experts_survive_conversion(tmp_p
     poison_checkpoint(tmp_path, tiny_payload(model_type, q_lora_rank))
     config = load_model_config(tmp_path)
     with torch.device("meta"):
-        model = DeepSeekV3QModel.loader.from_config(config)
+        model = DeepSeekV3QModel.loader.build(config)
     assert isinstance(model, DeepseekV3ForCausalLM)
     expected_keys = set(checkpoint_state_dict(model))
     assert _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)
@@ -80,7 +80,7 @@ def test_featureless_awq_quantizes_and_packs_every_real_projection(
     ))
     config = load_model_config(tmp_path)
     config._attn_implementation = "eager"
-    model = DeepSeekV3QModel.loader.from_config(config).eval().half()
+    model = DeepSeekV3QModel.loader.build(config).eval().half()
     _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)
     wrapper = DeepSeekV3QModel(model=model, quantized=False, quantize_config=None)
     # The upcoming release plans this type from its declarations; the
@@ -149,7 +149,7 @@ def test_awq_scale_folds_preserve_real_mla_dense_and_moe_layers(tmp_path, model_
     config = load_model_config(tmp_path)
     config._attn_implementation = "eager"
     torch.manual_seed(3)
-    model = DeepSeekV3QModel.loader.from_config(config).eval()
+    model = DeepSeekV3QModel.loader.build(config).eval()
     assert _convert_model_with_defuser(DeepSeekV3QModel, model, cleanup_original=True)
     ids = torch.randint(3, 30, (1, 8))
 

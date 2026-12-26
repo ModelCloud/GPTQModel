@@ -453,7 +453,7 @@ def test_pretraining_tp_source_slices_and_bias_semantics(tiny_config, tmp_path, 
     torch.testing.assert_close(model(ids[:, 2:], past_key_values=prefix.past_key_values).logits,
                                expected[:, 2:], atol=2e-6, rtol=2e-5)
     model.save_pretrained(tmp_path)
-    reloaded = MobileLLMQModel.loader.from_pretrained(tmp_path, attn_implementation=implementation)
+    reloaded = MobileLLMQModel.loader.load(tmp_path, attn_implementation=implementation)
     torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, atol=2e-6, rtol=2e-5)
 
 
@@ -515,7 +515,7 @@ def test_optional_standard_embedding_tie_safetensors(tiny_config, tmp_path, shar
     ids = torch.tensor([[1, 4, 9]])
     expected = model(ids, use_cache=False).logits
     model.save_pretrained(tmp_path)
-    reloaded = MobileLLMQModel.loader.from_pretrained(tmp_path)
+    reloaded = MobileLLMQModel.loader.load(tmp_path)
     assert reloaded.get_output_embeddings().weight is reloaded.model.token_embedding.weight
     assert set(reloaded.state_dict()) == set(model.state_dict())
     torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)
@@ -530,7 +530,7 @@ def test_partial_checkpoint_keeps_loaded_weights_of_partially_missing_module(tin
     state = load_file(tmp_path / "model.safetensors")
     missing = state.pop("model.layers.0.self_attn.q.bias")
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    reloaded = MobileLLMQModel.loader.from_pretrained(tmp_path)
+    reloaded = MobileLLMQModel.loader.load(tmp_path)
     attention = reloaded.model.layers[0].self_attn
     torch.testing.assert_close(attention.q.weight, state["model.layers.0.self_attn.q.weight"], rtol=0, atol=0)
     assert torch.count_nonzero(attention.q.bias) == 0 and missing.shape == attention.q.bias.shape
@@ -547,7 +547,7 @@ def test_low_precision_rotary_frequency_stays_fp32_after_move_and_reload(tiny_co
     ids = torch.tensor([[1, 4, 8, 9, 13, 2]])
     logits = model(ids).logits
     model.save_pretrained(tmp_path)
-    reloaded = MobileLLMQModel.loader.from_pretrained(tmp_path, dtype=dtype)
+    reloaded = MobileLLMQModel.loader.load(tmp_path, dtype=dtype)
     for layer in reloaded.model.layers:
         assert layer.self_attn.rotary_emb.inv_freq.dtype == torch.float32
         torch.testing.assert_close(layer.self_attn.rotary_emb.inv_freq, expected, rtol=0, atol=0)

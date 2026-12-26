@@ -22,7 +22,7 @@ HIDDEN = {"atol": 1e-4, "rtol": 1e-5}
 
 def _load(name, implementation, dtype=torch.float32):
     loader = MODEL_MAP["mobilellm"].loader
-    return loader.from_pretrained(ROOT / name, attn_implementation=implementation, dtype=dtype).eval()
+    return loader.load(ROOT / name, attn_implementation=implementation, dtype=dtype).eval()
 
 
 def _close(actual, expected, **tolerance):

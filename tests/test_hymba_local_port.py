@@ -87,10 +87,10 @@ def test_actual_loader_ignores_malicious_auto_map(tmp_path, monkeypatch, trust, 
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is HymbaConfig
     with torch.device("meta"):
-        shell = HymbaQModel.loader.from_config(config, trust_remote_code=trust, code_revision="checkpoint-code")
+        shell = HymbaQModel.loader.build(config, trust_remote_code=trust, code_revision="checkpoint-code")
     assert type(shell) is HymbaForCausalLM
     assert all(param.device.type == "meta" for param in shell.parameters())
-    loaded = HymbaQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust, code_revision="checkpoint-code")
+    loaded = HymbaQModel.loader.load(tmp_path, trust_remote_code=trust, code_revision="checkpoint-code")
     assert type(loaded) is HymbaForCausalLM
     ids = torch.tensor([[1, 8, 12, 9, 15]])
     torch.testing.assert_close(loaded(ids, use_cache=False).logits, tiny_model()(ids, use_cache=False).logits,
@@ -391,7 +391,7 @@ def test_safetensors_save_reload_resave_equivalence(tmp_path, tied):
         model.save_pretrained(destination, max_shard_size="5KB")
         assert list(destination.glob("*.safetensors"))
         assert not list(destination.glob("*.bin")) and not list(destination.glob("*.pt"))
-        loaded = HymbaQModel.loader.from_pretrained(destination)
+        loaded = HymbaQModel.loader.load(destination)
         for key, value in model.state_dict().items():
             torch.testing.assert_close(loaded.state_dict()[key], value, rtol=0, atol=0)
         torch.testing.assert_close(loaded(ids, use_cache=False).logits, expected, rtol=0, atol=0)

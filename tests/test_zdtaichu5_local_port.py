@@ -506,9 +506,9 @@ def test_assignment_failure_repair_and_cache_preservation(tmp_path, assign):
     payload = (tmp_path / "model.safetensors").read_bytes()
     (tmp_path / "model.safetensors").write_bytes(b"corrupt")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor|[Dd]eserializ"):
-        ZDTaichu5QModel.loader.from_pretrained(tmp_path)
+        ZDTaichu5QModel.loader.load(tmp_path)
     (tmp_path / "model.safetensors").write_bytes(payload)
-    repaired = ZDTaichu5QModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
+    repaired = ZDTaichu5QModel.loader.load(tmp_path, attn_implementation="eager")
     torch.testing.assert_close(repaired(**data, use_cache=False).logits, expected, atol=0, rtol=0)
 
 
@@ -548,7 +548,7 @@ def test_released_generation_policy_eos_sampling_and_two_cycles(tmp_path):
     for cycle in range(2):
         path = tmp_path / str(cycle)
         model.save_pretrained(path)
-        model = ZDTaichu5QModel.loader.from_pretrained(path, attn_implementation="eager")
+        model = ZDTaichu5QModel.loader.load(path, attn_implementation="eager")
         assert model.generation_config.to_dict() == policy_before
         torch.manual_seed(24)
         actual = model.generate(**data, max_new_tokens=3, return_dict_in_generate=True, output_scores=True)

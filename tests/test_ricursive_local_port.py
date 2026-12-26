@@ -227,7 +227,7 @@ def test_generation_diagnostics_embeddings_and_two_safetensors_cycles(tmp_path, 
         model.save_pretrained(path)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         assert not list(path.glob("*.py"))
-        model = RicursiveQModel.loader.from_pretrained(path, trust_remote_code=True)
+        model = RicursiveQModel.loader.load(path, trust_remote_code=True)
         assert "auto_map" not in model.config.to_dict()
         assert model.config.mlp_chunk_size == 3
         for key, value in model.state_dict().items():
@@ -255,9 +255,9 @@ def test_assignment_chunk_budget_and_failed_checkpoint_repair(tmp_path, assign, 
     original = tensor_file.read_bytes()
     tensor_file.write_bytes(b"broken header")
     with pytest.raises(Exception, match="[Hh]eader|[Ss]afetensor"):
-        RicursiveQModel.loader.from_pretrained(tmp_path)
+        RicursiveQModel.loader.load(tmp_path)
     tensor_file.write_bytes(original)
-    repaired = RicursiveQModel.loader.from_pretrained(tmp_path, dtype=dtype)
+    repaired = RicursiveQModel.loader.load(tmp_path, dtype=dtype)
     torch.testing.assert_close(repaired(ids, use_cache=False).logits, expected)
 
 
@@ -445,7 +445,7 @@ def test_public_awq_every_linear_dense_owner_and_two_reloads(tmp_path, offload, 
         torch.testing.assert_close(state[key], value, atol=0, rtol=0)
     for cycle in range(2):
         target = tmp_path / f"awq{cycle}"
-        wrapper.save_quantized(str(target))
+        wrapper.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
         wrapper = GPTQModel.load(str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         reloaded = wrapper.model.state_dict()

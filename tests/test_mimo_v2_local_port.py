@@ -569,7 +569,7 @@ def test_public_awq_packs_every_decoder_linear_and_two_roundtrips(tmp_path, layo
     assert torch.isfinite(expected).all()
     for index in range(2):
         saved = tmp_path / ("quantized" + str(index))
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
         reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float16, backend=BACKEND.TORCH)
         assert {name for name, module in reloaded.model.named_modules() if isinstance(module, AwqTorchLinear)} == packed

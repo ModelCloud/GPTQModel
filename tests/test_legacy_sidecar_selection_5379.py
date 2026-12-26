@@ -55,8 +55,10 @@ def _capture_dispatch(monkeypatch):
         calls["dense"].append(kwargs)
         return _Loaded()
 
-    monkeypatch.setattr(GPTQModel, "from_quantized", staticmethod(_quantized))
-    monkeypatch.setattr(GPTQModel, "from_pretrained", staticmethod(_dense))
+    from types import SimpleNamespace
+
+    definition = SimpleNamespace(_load_source=_dense, _load_quantized=_quantized)
+    monkeypatch.setattr("gptqmodel.models.auto.check_and_get_model_definition", lambda *a, **kw: definition)
     return calls
 
 

@@ -208,9 +208,9 @@ def test_local_selection_ignores_malicious_auto_map_and_security_toggles(tmp_pat
     assert isinstance(loader, LocalModelLoader)
     config = load_model_config(tmp_path, trust_remote_code=trust, local_files_only=True)
     assert type(config) is BaichuanConfig
-    shell = loader.from_config(config, trust_remote_code=trust, code_revision="untrusted")
+    shell = loader.build(config, trust_remote_code=trust, code_revision="untrusted")
     assert type(shell) is BaichuanForCausalLM
-    loaded = loader.from_pretrained(tmp_path, trust_remote_code=trust, local_files_only=True)
+    loaded = loader.load(tmp_path, trust_remote_code=trust, local_files_only=True)
     assert type(loaded) is BaichuanForCausalLM
     ids = torch.tensor([[1, 4, 5]])
     with torch.no_grad():
@@ -237,7 +237,7 @@ def test_safetensors_roundtrip_exact_ownership_and_failed_load_retry(tmp_path, p
     bad["vocab_size"] += 1
     config_path.write_text(json.dumps(bad))
     with pytest.raises(RuntimeError):
-        BaiChuanQModel.loader.from_pretrained(tmp_path, local_files_only=True)
+        BaiChuanQModel.loader.load(tmp_path, local_files_only=True)
     config_path.write_text(original)
     loaded, info = BaichuanForCausalLM.from_pretrained(tmp_path, local_files_only=True, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]

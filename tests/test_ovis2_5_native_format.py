@@ -40,7 +40,7 @@ def test_native_checkpoint_forward_and_generation(source, tmp_path, kind):
     media = {"pixel_values" if kind == "image" else "pixel_values_videos": patches, f"{kind}_grid_thw": grid}
     base = AutoModel.from_pretrained(tmp_path)
     native = NativeForImageTextToText.from_pretrained(tmp_path)
-    original_layout = Ovis2_5QModel.loader.from_pretrained(tmp_path)
+    original_layout = Ovis2_5QModel.loader.load(tmp_path)
     assert set(source.state_dict()) == set(native.state_dict())
     for name, weights in source.state_dict().items():
         torch.testing.assert_close(native.state_dict()[name], weights, atol=0, rtol=0)

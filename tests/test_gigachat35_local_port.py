@@ -148,7 +148,7 @@ def test_package_selection_ignores_checkpoint_python(tmp_path, monkeypatch, trus
     shell = build_shell_model(
         GigaChat35QModel.loader, config=config, trust_remote_code=trust, _fast_init=True
     )
-    model = GigaChat35QModel.loader.from_config(config, trust_remote_code=trust)
+    model = GigaChat35QModel.loader.build(config, trust_remote_code=trust)
     assert type(config).__module__.startswith("gptqmodel.models.ports.gigachat35.")
     assert type(model).__module__.startswith("gptqmodel.models.ports.gigachat35.")
     assert type(shell) is type(model)

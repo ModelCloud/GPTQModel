@@ -48,7 +48,7 @@ class InferenceSpeed(unittest.TestCase):
         if device == "cuda" and torch.cuda.is_available():
             device = f"cuda:{torch.cuda.current_device()}"
 
-        model = GPTQModel.from_quantized(
+        model = GPTQModel.load(
             model_path,
             backend=backend,
             device=device,

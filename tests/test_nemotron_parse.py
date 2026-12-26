@@ -60,7 +60,7 @@ def test_release_keys(tmp_path):
     for i, key in enumerate(keys, 1):
         state[key] = state.pop(checkpoint_key_for_load(key)).fill_(i)
     safetensors_save_file(state, str(tmp_path / "model.safetensors"))
-    loaded = NemotronParseQModel.loader.from_pretrained(tmp_path)
+    loaded = NemotronParseQModel.loader.load(tmp_path)
     for i, key in enumerate(keys, 1):
         assert loaded.state_dict()[checkpoint_key_for_load(key)].eq(i).all()
 

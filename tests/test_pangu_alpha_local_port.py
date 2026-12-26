@@ -90,7 +90,7 @@ def single_thread():
 
 def test_definition_owns_config_and_model():
     config = tiny_config()
-    model = PanguAlphaQModel.loader.from_config(config)
+    model = PanguAlphaQModel.loader.build(config)
     assert type(model) is GPTPanguForCausalLM
     assert not PanguAlphaQModel.require_trust_remote_code
     assert model.transformer.wqe.weight.shape == (32, 32)
@@ -477,7 +477,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
 def _pangu_awq_model():
     """Real port model plus the effective tree production plans against."""
 
-    model = PanguAlphaQModel.loader.from_config(tiny_config()).eval()
+    model = PanguAlphaQModel.loader.build(tiny_config()).eval()
     _convert_model_with_defuser(PanguAlphaQModel, model, cleanup_original=False)
     tree = PanguAlphaQModel._resolve_effective_module_tree(model, None)
     ids = torch.tensor([[1, 3, 8, 5, 2, 7]])

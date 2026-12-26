@@ -299,7 +299,7 @@ def test_released_composite_dispatch_ignores_checkpoint_python(moe, definition, 
     (tmp_path / "config.json").write_text(json.dumps(payload))
     assert check_and_get_model_definition(str(tmp_path)) is definition
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     keys = model.state_dict()
     assert "model.visual.patch_embed.proj.weight" in keys
     assert "model.language_model.layers.2.self_attn.indexer.index_qk_proj.weight" in keys
@@ -313,7 +313,7 @@ def test_public_35b_checkpoint_manifest(tmp_path):
     assert definition is Qwen4MoeQModel
     config = definition.loader.load_config(tmp_path)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     shapes = {upstream_name(name): list(tensor.shape) for name, tensor in model.state_dict().items()}
     assert len(shapes) == 1308
     assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == release["runtime_shapes_sha256"]

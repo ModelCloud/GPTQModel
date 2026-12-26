@@ -17,7 +17,7 @@ model keeps the default token path, byte for byte.
 
 ```mermaid
 flowchart TD
-    L["BaseQModel.from_pretrained<br/>BaseQModel.from_quantized"] --> T{"cls.require_load_tokenizer"}
+    L["BaseQModel._load_source<br/>BaseQModel._load_quantized"] --> T{"cls.require_load_tokenizer"}
     T -->|"True (default)"| H["load_hf_tokenizer(...)"]
     T -->|"False: DecisionTransformerQModel"| N["tokenizer = None"]
     H --> C["BaseQModel.quantize(CalibrationConfig)"]

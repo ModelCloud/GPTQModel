@@ -133,7 +133,7 @@ def test_native_model_config_remains_four_partition_after_generation_and_save(tm
     saved = json.loads((tmp_path / "config.json").read_text())
     assert "head_dim" not in saved
     assert "qkv_layout" not in saved
-    restored = CodeGenQModel.loader.from_pretrained(tmp_path).eval()
+    restored = CodeGenQModel.loader.load(tmp_path).eval()
     assert restored.config.qkv_partitions == 4
     ids = torch.tensor([[1, 4, 9, 3]])
     with torch.inference_mode():
@@ -153,9 +153,9 @@ def test_explicit_migration_overrides_legacy_metadata_and_validates_api_updates(
     config = tiny_config()
     config.qkv_layout = "ambiguous"
     with pytest.raises(ValueError, match="qkv_layout"):
-        CodeGenQModel.loader.from_config(config)
+        CodeGenQModel.loader.build(config)
     config.qkv_layout = "qvk_8"
-    assert CodeGenQModel.loader.from_config(config)(torch.tensor([[1, 3, 4]])).logits.isfinite().all()
+    assert CodeGenQModel.loader.build(config)(torch.tensor([[1, 3, 4]])).logits.isfinite().all()
 
 
 @pytest.mark.parametrize("width_key,heads_key", [("n_embd", "n_head"), ("hidden_size", "num_attention_heads")])
@@ -196,9 +196,9 @@ def test_invalid_metadata_fails_before_weights_and_retry_recovers(tmp_path, over
     payload.update(overrides)
     (tmp_path / "config.json").write_text(json.dumps(payload))
     with pytest.raises(ValueError, match=match):
-        CodeGenQModel.loader.from_pretrained(tmp_path)
+        CodeGenQModel.loader.load(tmp_path)
     tiny_config().save_pretrained(tmp_path)
-    model = CodeGenQModel.loader.from_config(CodeGenQModel.loader.load_config(tmp_path))
+    model = CodeGenQModel.loader.build(CodeGenQModel.loader.load_config(tmp_path))
     assert model(torch.tensor([[1, 3, 5]]), use_cache=False).logits.isfinite().all()
 
 
@@ -255,11 +255,11 @@ def test_cache_generation_and_safetensors_roundtrips(tmp_path, partitions, dtype
         published = published_key(key)
         assert stored[published].dtype == dtype
         torch.testing.assert_close(stored[published], tensor, rtol=0, atol=0)
-    restored = CodeGenQModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+    restored = CodeGenQModel.loader.load(tmp_path, dtype=dtype).eval()
     with torch.inference_mode():
         torch.testing.assert_close(restored(ids, use_cache=False).logits, full, rtol=0, atol=0)
     restored.save_pretrained(tmp_path / "second")
-    again = CodeGenQModel.loader.from_pretrained(tmp_path / "second", dtype=dtype).eval()
+    again = CodeGenQModel.loader.load(tmp_path / "second", dtype=dtype).eval()
     with torch.inference_mode():
         torch.testing.assert_close(again(ids, use_cache=False).logits, full, rtol=0, atol=0)
 
@@ -297,7 +297,7 @@ def test_postconstruction_cast_save_public_reload_and_cast_back(tmp_path, partit
         before = model(ids, position_ids=positions, use_cache=False).logits
         tokens = model.generate(ids, position_ids=positions, max_new_tokens=3, do_sample=False)
     _, marker = write_checkpoint(tmp_path, partitions, model)
-    restored = CodeGenQModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+    restored = CodeGenQModel.loader.load(tmp_path, dtype=dtype).eval()
     # Equal checkpoint weights must imply equal execution, including the
     # nonpersistent FP32 positional state regenerated during reload.
     for name, tensor in restored.state_dict().items():
@@ -328,7 +328,7 @@ def test_postconstruction_cast_save_public_reload_and_cast_back(tmp_path, partit
     with torch.inference_mode():
         torch.testing.assert_close(model(ids, position_ids=positions, use_cache=False).logits, before, rtol=0, atol=0)
     model.save_pretrained(tmp_path / "second")
-    again = CodeGenQModel.loader.from_pretrained(tmp_path / "second", dtype=dtype).eval()
+    again = CodeGenQModel.loader.load(tmp_path / "second", dtype=dtype).eval()
     with torch.inference_mode():
         torch.testing.assert_close(again(ids, position_ids=positions, use_cache=False).logits, before, rtol=0, atol=0)
     assert not list(tmp_path.rglob("*.bin"))

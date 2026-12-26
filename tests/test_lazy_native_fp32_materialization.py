@@ -22,7 +22,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
         vocab_size=128, hidden_size=32, intermediate_size=32, moe_intermediate_size=32,
         num_hidden_layers=2, num_experts_per_tok=3, mlp_only_layers=[0], max_position_embeddings=256,
     )
-    source = KlearQModel.loader.from_config(config, dtype=dtype).eval()
+    source = KlearQModel.loader.build(config, dtype=dtype).eval()
     bias_name = "model.layers.1.mlp.expert_bias"
     bias = torch.tensor([0.00391319, -0.002332191, 0.001397211], dtype=torch.float32)
     assert not torch.equal(bias, bias.to(dtype).float())

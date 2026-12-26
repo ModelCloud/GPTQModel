@@ -201,7 +201,7 @@ def test_native_task_mapping_is_not_a_causal_alias():
     for build in (AutoModelForCausalLM.from_config, NativeForImageTextToText._from_config):
         with pytest.raises(ValueError, match="no vendored"):
             build(cfg)
-    assert type(Qwen2VLQModel.loader.from_config(cfg)) is Qwen2VLTextModel
+    assert type(Qwen2VLQModel.loader.build(cfg)) is Qwen2VLTextModel
 
 
 @pytest.mark.parametrize("text", [False, True])
@@ -209,7 +209,7 @@ def test_native_task_mapping_is_not_a_causal_alias():
 def test_vendored_classes_match_transformers_oracle(text, implementation):
     torch.manual_seed(5)
     cfg = tiny_config(text, kv_heads=2)
-    model = Qwen2VLQModel.loader.from_config(copy.deepcopy(cfg), attn_implementation=implementation).eval()
+    model = Qwen2VLQModel.loader.build(copy.deepcopy(cfg), attn_implementation=implementation).eval()
     oracle_config = (OracleQwen2VLTextConfig if text else OracleQwen2VLConfig)(**cfg.to_dict())
     oracle_class = oracle_modeling.Qwen2VLTextModel if text else oracle_modeling.Qwen2VLForConditionalGeneration
     oracle = oracle_class._from_config(oracle_config, attn_implementation=implementation).eval()
@@ -267,7 +267,7 @@ def test_selected_native_classes_and_public_security(tmp_path, monkeypatch, text
 def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads, dtype, implementation):
     torch.manual_seed(123)
     cfg = tiny_config(text, kv_heads, tied=kv_heads == 1)
-    model = Qwen2VLQModel.loader.from_config(cfg, dtype=dtype, attn_implementation=implementation).eval()
+    model = Qwen2VLQModel.loader.build(cfg, dtype=dtype, attn_implementation=implementation).eval()
     reference = type(model)._from_config(copy.deepcopy(cfg), dtype=dtype, attn_implementation=implementation).eval()
     reference.load_state_dict(model.state_dict())
     ids = torch.tensor([[1, 7, 4, 17, 8, 12]])
@@ -297,7 +297,7 @@ def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads,
             model.save_pretrained(path, safe_serialization=True)
             assert not list(path.glob("*.bin"))
             config = Qwen2VLQModel.loader.load_config(path)
-            model = Qwen2VLQModel.loader.from_pretrained(
+            model = Qwen2VLQModel.loader.load(
                 path, config=config, dtype=dtype, attn_implementation=implementation
             ).eval()
             for key, value in state.items():
@@ -316,7 +316,7 @@ def test_failed_config_load_then_same_path_repair(tmp_path):
     with pytest.raises(ValueError, match="Unsupported Qwen2-VL"):
         Qwen2VLQModel.loader.load_config(path)
     config_path.write_text(valid)
-    reloaded = Qwen2VLQModel.loader.from_pretrained(path)
+    reloaded = Qwen2VLQModel.loader.load(path)
     ids = torch.tensor([[1, 4, 6]])
     torch.testing.assert_close(output_tensor(reloaded, ids), output_tensor(reference, ids))
 
@@ -326,7 +326,7 @@ def test_failed_config_load_then_same_path_repair(tmp_path):
 def test_direct_assignment_and_subfolder_public_reload(tmp_path, text, assign):
     path = tmp_path / "checkpoint" / "nested"
     expected = save_fixture(path, text)
-    model = Qwen2VLQModel.loader.from_config(copy.deepcopy(expected.config))
+    model = Qwen2VLQModel.loader.build(copy.deepcopy(expected.config))
     model.load_state_dict(expected.state_dict(), strict=True, assign=assign)
     ids = torch.tensor([[1, 4, 19, 8]])
     torch.testing.assert_close(output_tensor(model, ids), output_tensor(expected, ids))
@@ -361,7 +361,7 @@ def test_foreign_config_rejected_without_initializing_wrong_model():
     from gptqmodel.models.ports.native.qwen2.configuration_qwen2 import Qwen2Config
 
     with pytest.raises(ValueError, match="exact native"):
-        Qwen2VLQModel.loader.from_config(Qwen2Config(vocab_size=64, hidden_size=32))
+        Qwen2VLQModel.loader.build(Qwen2Config(vocab_size=64, hidden_size=32))
 
 
 @pytest.mark.parametrize("dtype,implementation", [(torch.float32, "eager"), (torch.bfloat16, "sdpa")])
@@ -408,7 +408,7 @@ def test_independent_decoder_equations_and_3axis_rope(kv_heads, implementation):
 
     torch.manual_seed(219)
     cfg = tiny_config(True, kv_heads)
-    model = Qwen2VLQModel.loader.from_config(cfg, attn_implementation=implementation).double().eval()
+    model = Qwen2VLQModel.loader.build(cfg, attn_implementation=implementation).double().eval()
     # Nonzero Q/K/V biases prevent a projection-order or bias omission from hiding.
     with torch.no_grad():
         for name, parameter in model.named_parameters():

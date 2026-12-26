@@ -37,7 +37,7 @@ def models_for(c, backend, dtype=torch.float32):
     definition, oracle, reference = ((DoryQModel, ReferenceDory, ReferenceDoryConfig) if c.model_type == "dory"
                                      else (ErgoQModel, ReferenceErgo, ReferenceErgoConfig))
     original = oracle._from_config(reference.from_dict(c.to_dict()), attn_implementation=backend, dtype=dtype).eval()
-    candidate = definition.loader.from_config(c, attn_implementation=backend, dtype=dtype).eval()
+    candidate = definition.loader.build(c, attn_implementation=backend, dtype=dtype).eval()
     # Exercise trained, per-channel scaling (constant initializers conceal wrong RoPE/scale order).
     with torch.no_grad():
         for name, weight in original.named_parameters():
@@ -122,7 +122,7 @@ def test_release_schema_and_two_roundtrips(tmp_path, family, definition):
     }
     folder = tmp_path / "source"
     for i in range(2):
-        model, info = definition.loader.from_pretrained(
+        model, info = definition.loader.load(
             folder, attn_implementation="eager", output_loading_info=True
         )
         model = model.eval()
@@ -218,7 +218,7 @@ def test_sparse_outputs_and_public_mxfp4_checkpoint(tmp_path):
 
     torch.manual_seed(408)
     c = config("ergo", expert_format="mxfp4")
-    packed = ErgoQModel.loader.from_config(c, attn_implementation="eager").eval()
+    packed = ErgoQModel.loader.build(c, attn_implementation="eager").eval()
     experts = packed.model.layers[1].mlp.experts
     for direction in ("up", "down"):
         getattr(experts, direction).random_(0, 256)
@@ -231,7 +231,7 @@ def test_sparse_outputs_and_public_mxfp4_checkpoint(tmp_path):
     cfg.pop("expert_format")
     cfg["quantization_config"] = {"quant_method": "mxfp4"}
     (tmp_path / "config.json").write_text(json.dumps(cfg))
-    restored = ErgoQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    restored = ErgoQModel.loader.load(tmp_path, attn_implementation="eager").eval()
     # Compare against a float model after expanding the original block representation
     # with a scalar E2M1 lookup, independently of the port's per-expert reader.
     ref = ReferenceErgo(ReferenceErgoConfig.from_dict(config("ergo").to_dict(), attn_implementation="eager")).eval()
@@ -263,7 +263,7 @@ def test_dory_publisher_layout_matches_meta_weight_inventory():
                      layer_types=[x for i in range(36)
                                   for x in ("full_attention" if i % 4 == 3 else "sliding_attention", "mlp")])
     with torch.device("meta"):
-        model = DoryQModel.loader.from_config(cfg)
+        model = DoryQModel.loader.build(cfg)
     mapping = release_names(cfg)
     names = {mapping.get(name, name): tuple(value.shape) for name, value in model.state_dict().items()}
     assert names["backbone.layers.16.mixer.q_proj.weight"] == (4096, 2560)

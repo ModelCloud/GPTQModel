@@ -84,7 +84,7 @@ def test_native_weight_formats_real_checkpoint_paths_and_defused_experts(tmp_pat
             assert "model.layers.0.hc_attn_layer.hc_pre.hc_fn" in raw
             assert "model.hc_head.hc_head_scale" in raw
             save_file(raw, file)
-        model, info = HYV4VLQModel.loader.from_pretrained(
+        model, info = HYV4VLQModel.loader.load(
             tmp_path, attn_implementation="eager", output_loading_info=True
         )
         assert not any(info.values())
@@ -108,7 +108,7 @@ def test_image_video_text_oracle_prefill_decode_and_generation(modality):
     with torch.random.fork_rng(), torch.inference_mode():
         torch.manual_seed(52)
         reference = ReferenceModel(ReferenceConfig(**tiny_config())).eval()
-        model = HYV4VLQModel.loader.from_config(HYV4VLConfig(**tiny_config()), attn_implementation="eager").eval()
+        model = HYV4VLQModel.loader.build(HYV4VLConfig(**tiny_config()), attn_implementation="eager").eval()
         model.load_state_dict(_runtime_state(model, reference), strict=True)
         inputs = {"input_ids": torch.tensor([[1, 4, 7, 9, 8]])}
         if modality != "text":
@@ -180,7 +180,7 @@ def test_bfloat16_checkpoint_preserves_fp32_controls_and_head(tmp_path):
         torch.manual_seed(156)
         ReferenceModel(ReferenceConfig(**tiny_config())).save_pretrained(tmp_path)
         options = {"dtype": torch.bfloat16, "attn_implementation": "eager"}
-        model = HYV4VLQModel.loader.from_pretrained(tmp_path, **options)
+        model = HYV4VLQModel.loader.load(tmp_path, **options)
         reference = ReferenceModel.from_pretrained(tmp_path, **options)
         reference_params = dict(reference.named_parameters())
         mapping = native_checkpoint_key_mapping(
@@ -209,11 +209,11 @@ def test_loaded_checkpoint_saves_and_reloads_without_anchor_leaks(tmp_path, orig
                 for name, value in load_file(file).items()
             }
             save_file(raw, file)
-        model = HYV4VLQModel.loader.from_pretrained(source, attn_implementation="eager").eval()
+        model = HYV4VLQModel.loader.load(source, attn_implementation="eager").eval()
         saved = tmp_path / "saved"
         model.save_pretrained(saved)
         assert not any(name.endswith("$") for name in load_file(saved / "model.safetensors"))
-        reloaded, info = HYV4VLQModel.loader.from_pretrained(
+        reloaded, info = HYV4VLQModel.loader.load(
             saved, output_loading_info=True, attn_implementation="eager"
         )
         assert not any(info.values())

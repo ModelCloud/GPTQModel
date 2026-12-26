@@ -381,7 +381,7 @@ def _tiny_model(model_type, config=None):
     with TemporaryDirectory() as directory:
         config.save_pretrained(directory)
         config = qmodel_cls.loader.load_config(directory)
-    hf_model = qmodel_cls.loader.from_config(config).eval()
+    hf_model = qmodel_cls.loader.build(config).eval()
     try:
         from gptqmodel.models.loader import _convert_model_with_defuser
 

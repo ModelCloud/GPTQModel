@@ -179,7 +179,7 @@ def assert_released_state_matches(source, runtime):
 
 def test_definition_owns_exact_native_qwen3():
     assert isinstance(Qwen3QModel.loader, LocalModelLoader)
-    model = Qwen3QModel.loader.from_config(VendoredQwen3Config.from_dict(tiny_config().to_dict()))
+    model = Qwen3QModel.loader.build(VendoredQwen3Config.from_dict(tiny_config().to_dict()))
     assert type(model) is VendoredQwen3ForCausalLM
     assert type(model.config) is VendoredQwen3Config
     assert not Qwen3QModel.require_trust_remote_code
@@ -356,7 +356,7 @@ def test_public_awq_scaling_pack_infer_two_exact_reloads(tmp_path, family, offlo
         assert torch.isfinite(expected).all()
     for cycle in range(2):
         target = tmp_path / f"quantized-{cycle}"
-        loaded.save_quantized(str(target))
+        loaded.save(str(target))
         loaded = GPTQModel.load(
             str(target), device="cpu", backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
         )
@@ -456,7 +456,7 @@ def test_independent_qk_norm_rotary_decoder_oracle(kv_heads, bias, llama3_rope, 
             "high_freq_factor": 4.0,
             "original_max_position_embeddings": 16,
         }
-    model = Qwen3QModel.loader.from_config(tiny_config(**options)).eval()
+    model = Qwen3QModel.loader.build(tiny_config(**options)).eval()
     with torch.no_grad(), torch.random.fork_rng(devices=[]):
         torch.manual_seed(40)
         for name, parameter in model.named_parameters():
@@ -481,7 +481,7 @@ def test_independent_qk_norm_rotary_decoder_oracle(kv_heads, bias, llama3_rope, 
 def test_native_cache_continuation_assignment_and_safetensors_cycles(tmp_path, dtype, implementation, sliding):
     config = tiny_config(use_sliding_window=sliding, sliding_window=3, max_window_layers=1)
     config._attn_implementation = implementation
-    model = Qwen3QModel.loader.from_config(config, dtype=dtype).eval()
+    model = Qwen3QModel.loader.build(config, dtype=dtype).eval()
     ids = torch.tensor([[5, 9, 4, 21, 7, 6], [19, 4, 10, 8, 17, 20]])
     tolerance = {torch.float32: 2e-6, torch.float16: 4e-4, torch.bfloat16: 4e-3}[dtype]
     with torch.inference_mode():
@@ -498,14 +498,14 @@ def test_native_cache_continuation_assignment_and_safetensors_cycles(tmp_path, d
         torch.testing.assert_close(model(changed).logits[:, :-1], full[:, :-1], rtol=0, atol=0)
     original = copy.deepcopy(model.state_dict())
     for assign in [False, True]:
-        fresh = Qwen3QModel.loader.from_config(copy.deepcopy(config), dtype=dtype).eval()
+        fresh = Qwen3QModel.loader.build(copy.deepcopy(config), dtype=dtype).eval()
         fresh.load_state_dict(original, assign=assign)
         with torch.inference_mode():
             torch.testing.assert_close(fresh(ids, use_cache=False).logits, full, rtol=0, atol=0)
     for cycle in range(2):
         target = tmp_path / str(cycle)
         model.save_pretrained(target, safe_serialization=True)
-        model = Qwen3QModel.loader.from_pretrained(target, dtype=dtype, attn_implementation=implementation).eval()
+        model = Qwen3QModel.loader.load(target, dtype=dtype, attn_implementation=implementation).eval()
         assert type(model) is VendoredQwen3ForCausalLM
         for key, value in original.items():
             assert model.state_dict()[key].dtype == value.dtype

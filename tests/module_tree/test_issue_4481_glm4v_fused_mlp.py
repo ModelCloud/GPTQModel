@@ -6,7 +6,7 @@
 Transformers 5.22 builds `Glm4vTextMLP` with one fused `gate_up_proj` linear,
 while `Glm4vGPTQ` declares `gate_proj`/`up_proj`. Defuser replaces the class
 when it can patch it before construction, but a model built with
-`loader.from_config()` (and the module-plan registry sweep) never gets that
+`loader.build()` (and the module-plan registry sweep) never gets that
 patch, so the fused weight survives conversion and strict resolution raises on
 `mlp.gate_proj` before the first MLP projection is quantized.
 """
@@ -55,7 +55,7 @@ def _tiny_config():
 
 def test_glm4v_fused_mlp_is_split_and_owned_by_the_plan():
     config = _tiny_config()
-    model = Glm4vGPTQ.loader.from_config(config)
+    model = Glm4vGPTQ.loader.build(config)
     layer = model.model.language_model.layers[0]
     mlp = layer.mlp
     assert mlp.__class__.__name__ == "Glm4vTextMLP"

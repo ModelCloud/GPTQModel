@@ -201,11 +201,11 @@ def _attach_glm5_next_mtp(model: nn.Module) -> nn.Module:
 class Glm5NextQuantizationLoader(LocalModelLoader):
     """Vendored-class loader that exposes checkpoint-only MTP layer 45 to CheckpointSource."""
 
-    def from_config(self, config, **kwargs):
-        return _attach_glm5_next_mtp(super().from_config(config, **kwargs))
+    def build(self, config, **kwargs):
+        return _attach_glm5_next_mtp(super().build(config, **kwargs))
 
-    def from_pretrained(self, model_local_path, **kwargs):
-        return _attach_glm5_next_mtp(super().from_pretrained(model_local_path, **kwargs))
+    def load(self, model_local_path, **kwargs):
+        return _attach_glm5_next_mtp(super().load(model_local_path, **kwargs))
 
 
 class Glm5NextQModel(GlmSharedIndexerAwqReplayMixin, BaseQModel):

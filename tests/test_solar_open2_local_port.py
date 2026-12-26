@@ -63,7 +63,7 @@ def test_package_selection_ignores_checkpoint_python(tmp_path, monkeypatch, trus
         trust_remote_code=trust,
         _fast_init=True,
     )
-    model = SolarOpen2QModel.loader.from_config(config, trust_remote_code=trust)
+    model = SolarOpen2QModel.loader.build(config, trust_remote_code=trust)
     assert type(config).__module__.startswith("gptqmodel.models.ports.solar_open2.")
     assert type(model).__module__.startswith("gptqmodel.models.ports.solar_open2.")
     assert type(shell) is type(model)
@@ -309,9 +309,9 @@ def test_dense_safetensors_two_cycles_assignment_and_repair(tmp_path, dtype, ass
         original = tensors.read_bytes()
         tensors.write_bytes(b"broken tensor header")
         with pytest.raises(Exception, match="[Hh]eader|safetensors|deserializ"):
-            SolarOpen2QModel.loader.from_pretrained(path, dtype=dtype)
+            SolarOpen2QModel.loader.load(path, dtype=dtype)
         tensors.write_bytes(original)
-        clone = SolarOpen2QModel.loader.from_pretrained(path, dtype=dtype).eval()
+        clone = SolarOpen2QModel.loader.load(path, dtype=dtype).eval()
         assert clone.model.layers[0].mlp.router.e_score_correction_bias.dtype == torch.float32
         assert set(clone.state_dict()) == set(source.state_dict())
         for key, value in source.state_dict().items():

@@ -221,7 +221,7 @@ def test_quantized_projection_fixture(tmp_path):
     assert source["weight_block_size"] == [128, 128]
 
     destination = tmp_path / "quantized"
-    wrapper.save_quantized(str(destination))
+    wrapper.save(str(destination))
     saved_config = json.loads((destination / "config.json").read_text(encoding="utf-8"))
     assert "auto_map" not in saved_config
     assert saved_config["gptqmodel_ernie_projections"] == projections
@@ -269,7 +269,7 @@ def test_quantized_projection_fixture(tmp_path):
     _assert_tensor(legacy_logits, expected["reload"], atol=FP32_ATOL, rtol=FP32_RTOL, label="quant.legacy")
 
     resaved = tmp_path / "resaved"
-    legacy.save_quantized(resaved)
+    legacy.save(resaved)
     resaved_index = json.loads((resaved / index_path.name).read_text(encoding="utf-8"))["weight_map"]
     resaved_heads = {key for key in resaved_index if key.startswith(prefix)}
     assert resaved_heads == {key for key in weights if key.startswith(prefix)}
@@ -301,7 +301,7 @@ def test_accelerator_projection_gptq_round_trip(tmp_path):
     before = wrapper.model(input_ids=inputs, use_cache=False).logits
     assert torch.isfinite(before).all()
     destination = tmp_path / "packed"
-    wrapper.save_quantized(destination)
+    wrapper.save(destination)
     reloaded = GPTQModel.load(destination, device=device, backend="torch").model
     after = reloaded(input_ids=inputs, use_cache=False).logits
     torch.testing.assert_close(after, before, atol=0, rtol=0)

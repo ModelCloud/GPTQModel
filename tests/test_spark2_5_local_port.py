@@ -322,9 +322,9 @@ def test_state_assignment_safetensors_and_failed_load_repair_retry(tmp_path, dty
         payload = tensor_file.read_bytes()
         tensor_file.write_bytes(b"truncated")
         with pytest.raises(Exception, match="header|Header"):
-            Spark2_5QModel.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager")
+            Spark2_5QModel.loader.load(path, dtype=dtype, attn_implementation="eager")
         tensor_file.write_bytes(payload)
-        fresh = Spark2_5QModel.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager").eval()
+        fresh = Spark2_5QModel.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
         for key, value in fresh.state_dict().items():
             torch.testing.assert_close(value, reference[key], atol=0, rtol=0)
         assert fresh.lm_head.weight is fresh.model.embedding.weight
@@ -433,7 +433,7 @@ def test_real_public_awq_scaled_all_linears_and_two_exact_reloads(tmp_path, gate
     assert logits.isfinite().all()
     for cycle in range(2):
         destination = tmp_path / f"packed{cycle}"
-        loaded.save_quantized(str(destination))
+        loaded.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         loaded = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert {
@@ -508,7 +508,7 @@ def test_generation_eos_sampling_overrides_and_policy_immutability(tmp_path):
     model.generation_config.do_sample = False
     model.save_pretrained(tmp_path)
     for cycle in range(3):
-        fresh = Spark2_5QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+        fresh = Spark2_5QModel.loader.load(tmp_path, attn_implementation="eager").eval()
         original = copy.deepcopy(fresh.generation_config.to_dict())
         with torch.inference_mode():
             assert fresh.generate(ids, max_new_tokens=4).shape[1] == ids.shape[1] + 1

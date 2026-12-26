@@ -17,7 +17,7 @@ It never registers checkpoint classes globally with Transformers.
 
 ```mermaid
 flowchart TD
-    A["GPTQModel.load / from_pretrained / from_quantized"] --> B["load_model_config: read config data"]
+    A["GPTQModel.load"] --> B["load_model_config: read config data"]
     B --> Q["local_model_loader_for_config: explicit type or declared legacy architecture"]
     Q --> C{"Definition loader is LocalModelLoader?"}
     Q --> M["Conflicting/ambiguous package architectures: ValueError before checkpoint code"]

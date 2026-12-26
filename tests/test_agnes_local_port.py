@@ -255,13 +255,13 @@ def test_malicious_checkpoint_never_selects_python(tmp_path, monkeypatch, trust,
     # Authored sentinel code, deliberately inspected here; no external Python runs.
     (tmp_path / "poison.py").write_text("raise AssertionError('checkpoint Python executed')\n")
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
-    loaded = AgnesQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust)
+    loaded = AgnesQModel.loader.load(tmp_path, trust_remote_code=trust)
     assert type(loaded) is AgnesForConditionalGeneration
     assert type(loaded.config) is AgnesConfig
     local_config = AgnesQModel.loader.load_config(tmp_path, trust_remote_code=trust)
     assert type(local_config) is AgnesConfig
     with torch.device("meta"):
-        shell = AgnesQModel.loader.from_config(local_config, trust_remote_code=trust)
+        shell = AgnesQModel.loader.build(local_config, trust_remote_code=trust)
     assert type(shell) is AgnesForConditionalGeneration
     assert shell.model.visual.patch_embed.proj.weight.is_meta
     ids = torch.tensor([[1, 4, 7]])

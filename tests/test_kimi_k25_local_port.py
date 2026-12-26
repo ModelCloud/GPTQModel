@@ -105,7 +105,7 @@ def oracle_config(**overrides):
 def test_definition_constructs_exact_native_multimodal_task():
     config = tiny_config()
     with torch.device("meta"):
-        model = KimiK25QModel.loader.from_config(config)
+        model = KimiK25QModel.loader.build(config)
     assert type(model) is PackagedKimi
     assert PackagedKimi.forward is Kimi_K25ForConditionalGeneration.forward
     assert config.text_config.model_type == "deepseek_v3"
@@ -252,7 +252,7 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, trust, byp
     assert check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is KimiK25QModel
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
     assert type(load_model_config(tmp_path, trust_remote_code=trust)) is Kimi_K25Config
-    shell = KimiK25QModel.loader.from_config(load_model_config(tmp_path), trust_remote_code=trust)
+    shell = KimiK25QModel.loader.build(load_model_config(tmp_path), trust_remote_code=trust)
     assert type(shell) is PackagedKimi
     loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert type(loaded) is KimiK25QModel
@@ -351,7 +351,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
         assert torch.isfinite(expected).all()
     for attempt in range(2):
         saved = tmp_path / f"quantized-{attempt}"
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin")) and not list(saved.glob("*.pt"))
         saved_tokenizer = TikTokenTokenizer.from_pretrained(saved)
         assert_shared_tokenizer_contract(saved_tokenizer, reference)
@@ -570,7 +570,7 @@ def test_unsupported_legacy_media_policy_fails_closed_then_retries(tmp_path, fie
 @pytest.mark.parametrize("media", ["image", "video"])
 def test_real_processor_media_forward_cache_and_failed_placeholder_retry(tmp_path, media):
     reference, marker = write_checkpoint(tmp_path, released=True)
-    model = KimiK25QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    model = KimiK25QModel.loader.load(tmp_path, attn_implementation="eager").eval()
     processor = KimiK25QModel.loader.load_processor(
         tmp_path, config=model.config, tokenizer=save_processor(tmp_path).tokenizer, trust_remote_code=True,
     )
@@ -628,10 +628,10 @@ def test_bad_expert_payload_fails_then_same_path_retry_is_clean(tmp_path):
     broken["language_model.model.layers.1.mlp.experts.2.gate_proj.weight"] = torch.ones(3, 3)
     save_file(broken, tmp_path / "model.safetensors", metadata={"format": "pt"})
     with pytest.raises((RuntimeError, ValueError), match="automatic conversion of the weights"):
-        KimiK25QModel.loader.from_pretrained(tmp_path, trust_remote_code=True)
+        KimiK25QModel.loader.load(tmp_path, trust_remote_code=True)
     assert not marker.exists()
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    loaded = KimiK25QModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    loaded = KimiK25QModel.loader.load(tmp_path, attn_implementation="eager").eval()
     with torch.inference_mode():
         ids = torch.tensor([[1, 4, 9]])
         torch.testing.assert_close(loaded(ids).logits, reference(ids).logits, rtol=1e-5, atol=1e-6)
@@ -642,7 +642,7 @@ def test_bad_expert_payload_fails_then_same_path_retry_is_clean(tmp_path):
 @pytest.mark.parametrize("q_lora_rank", [None, 8], ids=["dense_q", "split_q"])
 def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, q_lora_rank):
     reference, marker = write_checkpoint(tmp_path, released=released, q_lora_rank=q_lora_rank)
-    model, info = KimiK25QModel.loader.from_pretrained(
+    model, info = KimiK25QModel.loader.load(
         tmp_path, output_loading_info=True, attn_implementation="eager", trust_remote_code=True,
     )
     model.eval()
@@ -672,7 +672,7 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
         model.save_pretrained(output, safe_serialization=True)
         assert (output / "model.safetensors").exists()
         assert not list(output.glob("*.bin")) and not list(output.glob("*.pt"))
-        model = KimiK25QModel.loader.from_pretrained(output, attn_implementation="eager").eval()
+        model = KimiK25QModel.loader.load(output, attn_implementation="eager").eval()
         with torch.inference_mode():
             torch.testing.assert_close(model(ids).logits, expected, rtol=1e-5, atol=1e-6)
     assert not marker.exists()

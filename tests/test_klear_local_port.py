@@ -59,7 +59,7 @@ def test_definition_loading_ignores_checkpoint_python(tmp_path, monkeypatch, mod
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is KlearConfig
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
-    restored = KlearQModel.loader.from_pretrained(
+    restored = KlearQModel.loader.load(
         tmp_path, config=config, trust_remote_code=trust, code_revision="not-a-real-revision", dtype=torch.float32,
         attn_implementation="eager",
     ).eval()
@@ -204,7 +204,7 @@ def test_cached_continuation_generation_padding_and_causality(implementation, kv
 def test_safetensors_roundtrip_outputs_and_direct_state_replacement(tmp_path, dtype, tied):
     torch.manual_seed(13)
     config = tiny_config(tie_word_embeddings=tied)
-    model = KlearQModel.loader.from_config(config, dtype=dtype).eval()
+    model = KlearQModel.loader.build(config, dtype=dtype).eval()
     ids = torch.tensor([[1, 3, 8, 9]])
     with torch.inference_mode():
         reference = model(ids, output_attentions=True, output_hidden_states=True, output_router_logits=True)
@@ -221,14 +221,14 @@ def test_safetensors_roundtrip_outputs_and_direct_state_replacement(tmp_path, dt
         model.save_pretrained(path, safe_serialization=True)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin")) and not list(path.glob("*.pt"))
-        restored = KlearQModel.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager").eval()
+        restored = KlearQModel.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
         for name, tensor in model.state_dict().items():
             torch.testing.assert_close(tensor, restored.state_dict()[name], rtol=0, atol=0)
         with torch.inference_mode():
             torch.testing.assert_close(reference.logits, restored(ids).logits, rtol=0, atol=0)
         model = restored
     for assign in (False, True):
-        destination = KlearQModel.loader.from_config(config, dtype=dtype).eval()
+        destination = KlearQModel.loader.build(config, dtype=dtype).eval()
         with torch.inference_mode():
             destination(ids)  # Replace weights in an already used model, not only a shell.
         destination.load_state_dict(model.state_dict(), assign=assign)
@@ -244,10 +244,10 @@ def test_invalid_inputs_and_failed_load_do_not_poison_retry(tmp_path, monkeypatc
     held = tmp_path / "held.safetensors"
     tensor_file.rename(held)
     with pytest.raises(OSError, match="safetensors"):
-        loader.from_pretrained(tmp_path, trust_remote_code=True)
+        loader.load(tmp_path, trust_remote_code=True)
     held.rename(tensor_file)
     monkeypatch.delenv(BYPASS_ENV)
-    restored = loader.from_pretrained(tmp_path, trust_remote_code=False, attn_implementation="eager").eval()
+    restored = loader.load(tmp_path, trust_remote_code=False, attn_implementation="eager").eval()
     ids = torch.tensor([[1, 5, 7]])
     with torch.inference_mode():
         cache = restored(ids[:, :2], use_cache=True).past_key_values
@@ -334,7 +334,7 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
         num_hidden_layers=2 if layout == "mixed" else 1, num_experts_per_tok=3,
         max_position_embeddings=256, **variants[layout],
     )
-    source = KlearQModel.loader.from_config(config, dtype=torch.float16).eval()
+    source = KlearQModel.loader.build(config, dtype=torch.float16).eval()
     with torch.no_grad():
         for layer in source.model.layers:
             if hasattr(layer.mlp, "expert_bias"):

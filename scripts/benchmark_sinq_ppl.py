@@ -156,7 +156,7 @@ def quantize(name, args, calibration, output_dir):
         else {}
     )
     saved = output_dir / name
-    model.save_quantized(str(saved))
+    model.save(str(saved))
     del model
     gc.collect()
     torch.cuda.empty_cache()

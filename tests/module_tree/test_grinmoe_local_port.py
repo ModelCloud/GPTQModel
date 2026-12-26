@@ -23,7 +23,7 @@ def test_actual_checkpoint_owners_plan_roles_lifecycle_and_looper(device, bias, 
     config = tiny_config(attention_bias=bias, lm_head_bias=bias, num_key_value_heads=kv_heads,
                          num_local_experts=experts)
     with torch.device(device):
-        model = GrinMoeQModel.loader.from_config(config)
+        model = GrinMoeQModel.loader.build(config)
     _convert_model_with_defuser(GrinMoeQModel, model, cleanup_original=False)
     qcfg = QuantizeConfig(group_size=8, offload_to_disk=False)
     wrapper = GrinMoeQModel(model=model, quantized=False, quantize_config=qcfg)
@@ -107,7 +107,7 @@ def test_exact_published_checkpoint_key_inventory_on_real_meta_model():
         attention_bias=True, lm_head_bias=True,
     )
     with torch.device("meta"):
-        model = GrinMoeQModel.loader.from_config(config)
+        model = GrinMoeQModel.loader.build(config)
     # The runtime is canonical (``router`` / ``gate/up/down``); the published
     # checkpoint index keeps the released ``gate`` and ``w1/w3/w2`` spellings.
     state = {GrinMoeQModel.checkpoint_key_for_save(name): value for name, value in model.state_dict().items()}

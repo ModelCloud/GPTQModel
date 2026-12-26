@@ -3,7 +3,7 @@
 """``GPTQModel.load()`` must reject unknown keywords on the quantized path.
 
 ``from_quantized`` consumed its known options and let every other keyword reach
-``QuantizeConfig.from_pretrained``, which ignored it. A typo of a real option
+``QuantizeConfig.load``, which ignored it. A typo of a real option
 (``dtpye=``, ``attn_implmentation=``) or an option that does not apply
 (``bits=``) therefore "succeeded" and changed nothing, while the unquantized
 path raises from the HF constructor. A passed ``quantize_config`` was dropped
@@ -174,7 +174,7 @@ def test_new_load_options_are_accepted_from_the_signature_and_pops():
 
     class _FutureLoader:
         @classmethod
-        def from_quantized(cls, model_id_or_path, brand_new_option=None, **kwargs):
+        def _load_quantized(cls, model_id_or_path, brand_new_option=None, **kwargs):
             return None
 
     accepted = loader_module._accepted_quantized_load_kwargs(

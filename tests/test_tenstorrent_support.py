@@ -2707,7 +2707,7 @@ def test_public_export_keeps_the_save_contract(tmp_path):
     loaded.model.generation_config.max_new_tokens = 17
 
     second = str(tmp_path / "second")
-    loaded.save_quantized(
+    loaded.save(
         second,
         max_shard_size="1KB",
         safetensors_metadata={"review": "preserve-me"},

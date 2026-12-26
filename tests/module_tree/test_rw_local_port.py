@@ -84,12 +84,12 @@ def test_pinned_real_checkpoint_inventory_meta_and_source_layout(release):
     fixture = RELEASES[release]
     config = RWConfig(**fixture["config"])
     with torch.device("meta"):
-        model = RwgQModel.loader.from_config(config)
+        model = RwgQModel.loader.build(config)
     state = model.state_dict()
     # Independently retrieved current in-library release metadata must have
     # exactly the same physical geometry as the pinned historical config.
     with torch.device("meta"):
-        canonical = FalconQModel.loader.from_config(FalconConfig(**fixture["native_config"]))
+        canonical = FalconQModel.loader.build(FalconConfig(**fixture["native_config"]))
     assert {key: list(value.shape) for key, value in canonical.state_dict().items()} == {
         key: list(value.shape) for key, value in state.items()
     }
@@ -196,7 +196,7 @@ def test_awq_scale_folds_preserve_every_decoder_layer_output(definition, grouped
                           new_decoder_architecture=grouped, parallel_attn=parallel,
                           num_ln_in_parallel_attn=norms, bias=True, alibi=alibi)
     config._attn_implementation = "eager"
-    model = definition.loader.from_config(config).eval()
+    model = definition.loader.build(config).eval()
     with torch.no_grad():
         for name, value in model.named_parameters():
             if name.startswith("transformer.h.") and ("ln_" in name or "layernorm" in name):

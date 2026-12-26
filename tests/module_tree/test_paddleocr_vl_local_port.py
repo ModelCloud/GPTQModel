@@ -47,7 +47,7 @@ def test_only_owned_alias_and_unqualified_fusion():
 def test_real_decoder_plan_and_owner_coverage(method):
     config = tiny_config()
     with torch.device("meta"):
-        model = PaddleOCRVLQModel.loader.from_config(config)
+        model = PaddleOCRVLQModel.loader.build(config)
     _convert_model_with_defuser(PaddleOCRVLQModel, model, cleanup_original=False)
     quantize_config = QuantizeConfig(method=method, group_size=16)
     tree = PaddleOCRVLQModel._resolve_effective_module_tree(model, quantize_config)

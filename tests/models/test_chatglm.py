@@ -31,7 +31,7 @@ class TestChatGlm(ModelTest):
         config = self._checkpoint_config()
 
         with init_empty_weights(include_buffers=True):
-            model = ChatGLMQModel.loader.from_config(config)
+            model = ChatGLMQModel.loader.build(config)
 
         assert model.max_sequence_length == config.seq_length
         assert isinstance(model.all_tied_weights_keys, dict)
@@ -65,7 +65,7 @@ class TestChatGlm(ModelTest):
         config.seq_length = 32
         config.torch_dtype = "float32"
 
-        model = ChatGLMQModel.loader.from_config(config)
+        model = ChatGLMQModel.loader.build(config)
 
         assert model.max_sequence_length == 32
         assert model.generation_config.use_cache is True

@@ -138,7 +138,7 @@ def _build(key):
     native_config = NATIVE_CONFIG_MAPPING[config.model_type].from_dict(_sanitize_native_config(config.to_dict()))
     definition = MODEL_MAP[key]
     with torch.device("meta"):
-        model = definition.loader.from_config(native_config)
+        model = definition.loader.build(native_config)
     layers, names = get_layers_with_prefixes(model, definition.extract_layers_node())
     assert layers, f"No declared decoder layers for {key}"
     return model, layers, names

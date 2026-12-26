@@ -104,7 +104,7 @@ def test_native_binding_is_definition_owned_and_not_inherited_by_other_architect
     assert NemotronHQModel.require_trust_remote_code is False
     assert NemotronHQModel.require_monkeypatch is False
     assert isinstance(NemotronHQModel.loader, LocalModelLoader)
-    actual = NemotronHQModel.loader.from_config(config())
+    actual = NemotronHQModel.loader.build(config())
     assert type(actual) is NemotronHForCausalLM
     # Siblings now have their own qualified bindings; none may inherit the
     # native text-only loader descriptor or its architecture-specific policy.
@@ -132,7 +132,7 @@ def test_transformers_checkpoint_loads_bit_exactly_into_vendored_class(tmp_path,
         expected = oracle(ids).logits
         torch.testing.assert_close(actual(ids).logits, expected, atol=0, rtol=0)
         oracle.save_pretrained(tmp_path, safe_serialization=True)
-        loaded = NemotronHQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+        loaded = NemotronHQModel.loader.load(tmp_path, attn_implementation="eager").eval()
         assert type(loaded) is NemotronHForCausalLM
         torch.testing.assert_close(loaded(ids).logits, expected, atol=0, rtol=0)
         expected_keys = {
@@ -182,7 +182,7 @@ def test_missing_mixer_parameters_are_initialized_from_the_config(tmp_path):
         del state[name]
     save_file(state, str(state_path), metadata={"format": "pt"})
 
-    loaded = NemotronHQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    loaded = NemotronHQModel.loader.load(tmp_path, attn_implementation="eager").eval()
     parameters = dict(loaded.named_parameters())
     for checkpoint_name in removed:
         value = parameters[checkpoint_name.replace("backbone.", "model.", 1)]
@@ -249,7 +249,7 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path, mixed_pr
     model.config.save_pretrained(released)
     save_file(state, str(released / "model.safetensors"), metadata={"format": "pt"})
 
-    loaded, info = NemotronHQModel.loader.from_pretrained(
+    loaded, info = NemotronHQModel.loader.load(
         str(released), output_loading_info=True, attn_implementation="eager"
     )
     assert not info["missing_keys"], info["missing_keys"]
@@ -267,7 +267,7 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path, mixed_pr
         str(incomplete / "model.safetensors"),
         metadata={"format": "pt"},
     )
-    _, incomplete_info = NemotronHQModel.loader.from_pretrained(
+    _, incomplete_info = NemotronHQModel.loader.load(
         str(incomplete), output_loading_info=True, attn_implementation="eager"
     )
     assert "model.layers.3.mixer.experts.up" in incomplete_info["missing_keys"]
@@ -285,7 +285,7 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path, mixed_pr
     fused_dir = tmp_path / "fused"
     fused.config.save_pretrained(fused_dir)
     save_file(fused_state, str(fused_dir / "model.safetensors"), metadata={"format": "pt"})
-    fused_loaded, fused_info = NemotronHQModel.loader.from_pretrained(
+    fused_loaded, fused_info = NemotronHQModel.loader.load(
         str(fused_dir), output_loading_info=True, attn_implementation="eager"
     )
     assert not fused_info["missing_keys"], fused_info["missing_keys"]
@@ -450,9 +450,9 @@ def test_native_safetensors_two_roundtrips_assignment_and_failed_load_retry(tmp_
             original = payload.read_bytes()
             payload.write_bytes(b"incomplete safetensors")
             with pytest.raises(Exception, match="header|Header|safetensor"):
-                NemotronHQModel.loader.from_pretrained(path, dtype=dtype)
+                NemotronHQModel.loader.load(path, dtype=dtype)
             payload.write_bytes(original)
-            source = NemotronHQModel.loader.from_pretrained(path, dtype=dtype, attn_implementation="eager").eval()
+            source = NemotronHQModel.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
             torch.testing.assert_close(source(ids).logits, expected, atol=0, rtol=0)
             assert not list(path.glob("*.bin"))
             for key, value in source.state_dict().items():

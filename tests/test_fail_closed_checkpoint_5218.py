@@ -673,7 +673,7 @@ def mixed_exl3_checkpoint(tmp_path, request):
 
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(tmp_path)
-    qcfg.save_pretrained(str(tmp_path))
+    qcfg.save(str(tmp_path))
     build_wordlevel_tokenizer().save_pretrained(tmp_path)
 
     state = model.state_dict()

@@ -43,13 +43,13 @@ per-branch calibration added for
 ## Discovery flow
 
 `GPTQModel.load(..., module_tree="auto")` reaches
-`ModelLoader.from_pretrained`, which calls `_apply_requested_module_tree`
+`ModelLoader._load_source`, which calls `_apply_requested_module_tree`
 after the dense model is loaded and before `BaseQModel.__init__` resolves the
 tree.
 
 ```mermaid
 flowchart TD
-    L["GPTQModel.load(..., module_tree='auto')"] --> FP["ModelLoader.from_pretrained()"]
+    L["GPTQModel.load(..., module_tree='auto')"] --> FP["ModelLoader._load_source()"]
     FP --> ML["HF model loaded on CPU"]
     ML --> A["_apply_requested_module_tree()"]
     A --> D["BaseQModel._auto_detect_module_tree()"]

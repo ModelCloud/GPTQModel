@@ -180,7 +180,7 @@ def test_tiny_decision_transformer_quantizes_with_tensor_calibration(tmp_path):
     # reload without a tokenizer and still run. TorchLinear is fp16/bf16 only, so
     # reload in bfloat16 and cast the float calibration sample to match.
     quantized_dir = tmp_path / "quantized"
-    model.save_quantized(str(quantized_dir))
+    model.save(str(quantized_dir))
     reloaded = GPTQModel.load(
         str(quantized_dir),
         backend=BACKEND.TORCH,

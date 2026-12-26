@@ -357,7 +357,7 @@ class _ConvertibleCheckpointModel(nn.Module):
         cls.save_pretrained_calls = []
 
     @classmethod
-    def from_pretrained(cls, model_local_path: str, config=None, **kwargs):
+    def load(cls, model_local_path: str, config=None, **kwargs):
         cls.from_pretrained_calls.append(
             {
                 "model_local_path": str(model_local_path),
@@ -405,7 +405,7 @@ class _ConvertibleCheckpointModel(nn.Module):
 
 class _FailingConvertibleCheckpointModel(_ConvertibleCheckpointModel):
     @classmethod
-    def from_pretrained(cls, model_local_path: str, config=None, **kwargs):
+    def load(cls, model_local_path: str, config=None, **kwargs):
         cls.from_pretrained_calls.append(
             {
                 "model_local_path": str(model_local_path),
@@ -2122,7 +2122,7 @@ def test_gemma3_definition_hf_conversion_map_reversed_fixes_shell_vision_paths(t
 
 def test_ovis_owned_vision_shell_materializes_original_checkpoint_keys(tmp_path):
     with torch.device("meta"):
-        shell = OvisQModel.loader.from_config(tiny_ovis_config("partition-llama"))
+        shell = OvisQModel.loader.build(tiny_ovis_config("partition-llama"))
     module_path = "visual_tokenizer.backbone.vision_model.embeddings.patch_embedding"
     projection = shell.get_submodule(module_path)
     tensors = {

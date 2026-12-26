@@ -328,7 +328,7 @@ def test_extended_llama_config_consumes_real_qwen2_tree_and_parents():
     config = Qwen2Config(hidden_size=64, intermediate_size=128, num_hidden_layers=2,
                          num_attention_heads=4, num_key_value_heads=2, vocab_size=64)
     config._attn_implementation = "eager"
-    actual = Qwen2QModel.loader.from_config(config).half().eval()
+    actual = Qwen2QModel.loader.build(config).half().eval()
     for original, layer in zip(source.model.model.layers, actual.model.layers):
         for path in (spec.template for spec in source.module_plan().specs if spec.quantize and spec.roles):
             linear = layer.get_submodule(path)

@@ -238,7 +238,7 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     model.save_pretrained(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
     assert not list(tmp_path.glob("*.py"))
-    restored = ExaOneQModel.loader.from_pretrained(tmp_path, attn_implementation=implementation).eval()
+    restored = ExaOneQModel.loader.load(tmp_path, attn_implementation=implementation).eval()
     torch.testing.assert_close(restored(tokens).logits, baseline, atol=2e-7, rtol=1e-5)
     assert set(restored.state_dict()) == set(model.state_dict())
     assert (restored.lm_head.weight is restored.transformer.token_embedding.weight) is tied

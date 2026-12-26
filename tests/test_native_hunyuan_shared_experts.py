@@ -94,7 +94,7 @@ def test_native_hunyuan_loads_shared_experts_layouts(tmp_path, layout):
         disk_state = {name: tensor.contiguous().clone() for name, tensor in state.items()}
     save_file(disk_state, str(checkpoint_path / "model.safetensors"), metadata={"format": "pt"})
 
-    loaded, info = MODEL_MAP["hunyuan_v1_moe"].loader.from_pretrained(
+    loaded, info = MODEL_MAP["hunyuan_v1_moe"].loader.load(
         checkpoint_path,
         dtype=torch.float32,
         output_loading_info=True,

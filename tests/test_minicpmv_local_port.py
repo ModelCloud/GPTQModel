@@ -80,7 +80,7 @@ def media_fixture(processor, frames=1, temporal=False):
 def test_real_images_cache_generate_and_safetensors(tmp_path, version, implementation, dtype):
     torch.manual_seed(19)
     config = tiny_config(version, attn_implementation=implementation)
-    model = MiniCPMVQModel.loader.from_config(config, dtype=dtype).eval()
+    model = MiniCPMVQModel.loader.build(config, dtype=dtype).eval()
     processor = processor_fixture(config)
     inputs = media_fixture(processor)
     with torch.inference_mode():
@@ -102,7 +102,7 @@ def test_real_images_cache_generate_and_safetensors(tmp_path, version, implement
         assert (model(**changed).logits - full).abs().max() > 1e-5
     model.save_pretrained(tmp_path, safe_serialization=True)
     processor.save_pretrained(tmp_path)
-    restored = MiniCPMVQModel.loader.from_pretrained(tmp_path, attn_implementation=implementation, dtype=dtype).eval()
+    restored = MiniCPMVQModel.loader.load(tmp_path, attn_implementation=implementation, dtype=dtype).eval()
     reprocessor = MiniCPMVQModel.loader.load_processor(tmp_path, config=restored.config, tokenizer=processor.tokenizer)
     reinputs = media_fixture(reprocessor)
     with torch.inference_mode():
@@ -132,7 +132,7 @@ def test_minicpmv_config_ignores_checkpoint_dispatch(tmp_path):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_media_dtype_and_text_native_oracle(version, dtype):
     torch.manual_seed(11)
-    model = MiniCPMVQModel.loader.from_config(tiny_config(version), dtype=dtype).eval()
+    model = MiniCPMVQModel.loader.build(tiny_config(version), dtype=dtype).eval()
     inputs = media_fixture(processor_fixture(model.config))
     with torch.inference_mode():
         actual = model(**inputs).logits
@@ -431,7 +431,7 @@ def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, versio
     from gptqmodel.quantization.config import AWQConfig
 
     config = tiny_config(version, intermediate_size=128)
-    source = MiniCPMVQModel.loader.from_config(config, dtype=torch.float16).eval()
+    source = MiniCPMVQModel.loader.build(config, dtype=torch.float16).eval()
     path = tmp_path / "source"
     source.save_pretrained(path, safe_serialization=True)
     processor_fixture(config, path)

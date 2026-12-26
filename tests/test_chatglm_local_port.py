@@ -221,7 +221,7 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
     monkeypatch.setattr(Tokenicer, 'load', classmethod(counted_load))
     for index in range(2):
         saved = tmp_path / f'awq-{index}'
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob('*.safetensors')) and not list(saved.glob('*.bin'))
         assert hashlib.sha256((saved / 'tokenizer.model').read_bytes()).hexdigest() == contract['files']['tokenizer.model']
         calls.clear()
@@ -303,7 +303,7 @@ def test_chatglm_definition_owns_config_and_model(tmp_path, monkeypatch, trust, 
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config).__module__ == "gptqmodel.models.ports.chatglm.configuration_chatglm"
     with torch.device("meta"):
-        model = ChatGLMQModel.loader.from_config(config, trust_remote_code=trust)
+        model = ChatGLMQModel.loader.build(config, trust_remote_code=trust)
     assert type(model).__module__ == "gptqmodel.models.ports.chatglm.modeling_chatglm"
     assert model.transformer.encoder.layers[0].self_attn.fused_qkv.weight.is_meta
     assert not marker.exists()
@@ -413,7 +413,7 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
     assert not marker.exists()
     second = tmp_path / "second"
     loaded.save_pretrained(second)
-    again = ChatGLMQModel.loader.from_pretrained(second).eval()
+    again = ChatGLMQModel.loader.load(second).eval()
     with torch.no_grad():
         torch.testing.assert_close(again(ids).logits, expected, atol=0, rtol=0)
     assert again.config.vocab_size == again.config.padded_vocab_size == rows
@@ -513,7 +513,7 @@ def test_chatglm_public_load_fp32_residual_dtype_roundtrip(tmp_path, rope_ratio,
     loaded.zero_grad(set_to_none=True)
     second = tmp_path / "second"
     loaded.save_pretrained(second)
-    again = ChatGLMQModel.loader.from_pretrained(second, dtype=dtype).eval()
+    again = ChatGLMQModel.loader.load(second, dtype=dtype).eval()
     with torch.no_grad():
         torch.testing.assert_close(again(ids).logits, expected, atol=0, rtol=0)
     for name, value in loaded.state_dict().items():
@@ -571,14 +571,14 @@ def test_chatglm_generation_safetensors_roundtrip(tmp_path, rope_ratio, rmsnorm)
         torch.testing.assert_close(model(inputs_embeds=embeds).logits, expected)
     model.save_pretrained(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-    loaded = ChatGLMQModel.loader.from_pretrained(tmp_path).eval()
+    loaded = ChatGLMQModel.loader.load(tmp_path).eval()
     assert set(loaded.state_dict()) == set(model.state_dict())
     for name, value in model.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[name], value, rtol=0, atol=0)
     with torch.no_grad():
         torch.testing.assert_close(loaded(ids).logits, expected, rtol=0, atol=0)
     loaded.save_pretrained(tmp_path / "second")
-    again = ChatGLMQModel.loader.from_pretrained(tmp_path / "second").eval()
+    again = ChatGLMQModel.loader.load(tmp_path / "second").eval()
     with torch.no_grad():
         torch.testing.assert_close(again(ids).logits, expected, rtol=0, atol=0)
 
@@ -792,19 +792,17 @@ def test_chatglm_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, ro
         torch.testing.assert_close(loaded.model(ids).logits, model(ids).logits, atol=0, rtol=0)
 
 
-@pytest.mark.parametrize("entry", ["load", "from_pretrained", "from_quantized"])
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
 def test_chatglm1_public_load_rejects_incompatible_layout_without_remote_fallback(
-    tmp_path, monkeypatch, entry, trust, bypass,
+    tmp_path, monkeypatch, trust, bypass,
 ):
     from gptqmodel import GPTQModel
     marker = _poison(tmp_path, {"model_type": "chatglm", "position_encoding_2d": True,
                                "inner_hidden_size": 16384, "vocab_size": 130528})
     _bypass(monkeypatch, bypass)
-    kwargs = {"quantize_config": None} if entry == "from_pretrained" else {}
     with pytest.raises(ValueError, match="Original ChatGLM1"):
-        getattr(GPTQModel, entry)(str(tmp_path), trust_remote_code=trust, device="cpu", **kwargs)
+        GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu")
     assert not marker.exists()
 
 
@@ -860,7 +858,7 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
         expected = wrapper.model(**calibration[0], use_cache=False).logits
     assert torch.isfinite(expected).all()
     saved = tmp_path / "quantized"
-    wrapper.save_quantized(str(saved))
+    wrapper.save(str(saved))
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     reloaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in reloaded.model.modules()) == 8

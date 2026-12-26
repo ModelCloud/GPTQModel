@@ -8,7 +8,7 @@
 then saw a caller-supplied legacy kernel: typed backends and ``runtime=``
 raised "cannot be supplied together", and an enum selection inherited the
 previous typed settings. The tests drive ``GPTQModel.load`` with a model
-definition that re-resolves its arguments the way ``ModelLoader.from_pretrained``
+definition that re-resolves its arguments the way ``ModelLoader._load_source``
 does, and ``resolve_quantize_backend(..., inherit=True)`` exactly as
 ``BaseQModel.quantize`` calls it.
 """
@@ -37,8 +37,8 @@ def fake_load(monkeypatch, tmp_path):
 
     class _Definition:
         @staticmethod
-        def from_pretrained(**kwargs):
-            # Same resolution ModelLoader.from_pretrained performs.
+        def _load_source(**kwargs):
+            # Same resolution ModelLoader._load_source performs.
             selected, policy = resolve_quantize_backend(
                 kwargs["backend"], kwargs["quantize_config"], kwargs.get("kernel"), kwargs.get("runtime")
             )

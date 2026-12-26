@@ -118,7 +118,7 @@ def test_definition_selects_native_config_and_model_despite_auto_map(tmp_path, m
     assert check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is DeepSeekV3QModel
     assert not DeepSeekV3QModel.require_trust_remote_code
     with torch.device("meta"):
-        model = DeepSeekV3QModel.loader.from_config(config, trust_remote_code=trust, code_revision="untrusted")
+        model = DeepSeekV3QModel.loader.build(config, trust_remote_code=trust, code_revision="untrusted")
     assert isinstance(model, DeepseekV3ForCausalLM)
     assert type(model).forward is DeepseekV3ForCausalLM.forward
     assert next(model.parameters()).device.type == "meta"
@@ -132,7 +132,7 @@ def test_native_checkpoint_cache_generation_and_safetensors_roundtrip(tmp_path, 
     reference, marker = write_checkpoint(tmp_path, payload)
     config = load_model_config(tmp_path)
     config._attn_implementation = "eager"
-    model, info = DeepSeekV3QModel.loader.from_pretrained(
+    model, info = DeepSeekV3QModel.loader.load(
         tmp_path, config=config, output_loading_info=True, trust_remote_code=True,
     )
     model.eval()
@@ -167,7 +167,7 @@ def test_native_checkpoint_cache_generation_and_safetensors_roundtrip(tmp_path, 
     saved = tmp_path / "saved"
     model.save_pretrained(saved, safe_serialization=True)
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
-    reloaded = DeepSeekV3QModel.loader.from_pretrained(saved, attn_implementation="eager").eval()
+    reloaded = DeepSeekV3QModel.loader.load(saved, attn_implementation="eager").eval()
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids).logits, expected, rtol=1e-5, atol=1e-6)
     assert not marker.exists()
@@ -180,10 +180,10 @@ def test_failed_weight_load_can_retry_without_checkpoint_python(tmp_path, monkey
     broken = dict(state, **{"model.layers.1.mlp.experts.2.gate_proj.weight": torch.ones(3, 3)})
     save_file(broken, str(tmp_path / "model.safetensors"))
     with pytest.raises((RuntimeError, ValueError), match="automatic conversion of the weights"):
-        DeepSeekV3QModel.loader.from_pretrained(tmp_path, trust_remote_code=True)
+        DeepSeekV3QModel.loader.load(tmp_path, trust_remote_code=True)
     assert not marker.exists()
     save_file(state, str(tmp_path / "model.safetensors"))
-    model = DeepSeekV3QModel.loader.from_pretrained(tmp_path, trust_remote_code=False, attn_implementation="eager").eval()
+    model = DeepSeekV3QModel.loader.load(tmp_path, trust_remote_code=False, attn_implementation="eager").eval()
     with torch.inference_mode():
         ids = torch.tensor([[1, 7, 8]])
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, rtol=1e-5, atol=1e-6)
@@ -218,9 +218,9 @@ def test_mutated_kimi_config_is_revalidated_before_model_construction(tmp_path, 
     before = copy.deepcopy(config.to_dict())
     with pytest.raises(ValueError, match="Kimi-K2 partial-group routing"):
         if via == "from_pretrained":
-            DeepSeekV3QModel.loader.from_pretrained(tmp_path, config=config)
+            DeepSeekV3QModel.loader.load(tmp_path, config=config)
         elif via == "from_config":
-            DeepSeekV3QModel.loader.from_config(config)
+            DeepSeekV3QModel.loader.build(config)
         else:
             from gptqmodel.models.ports.deepseek_v3 import DeepseekV3ForCausalLM as PackagedModel
 
@@ -228,31 +228,29 @@ def test_mutated_kimi_config_is_revalidated_before_model_construction(tmp_path, 
     assert config.to_dict() == before
     config.topk_group = 2
     with torch.device("meta"):
-        assert isinstance(DeepSeekV3QModel.loader.from_config(config), DeepseekV3ForCausalLM)
+        assert isinstance(DeepSeekV3QModel.loader.build(config), DeepseekV3ForCausalLM)
 
 
 def test_native_deepseek_partial_group_layout_is_not_rejected(tmp_path):
     reference, _ = write_checkpoint(tmp_path, tiny_payload(n_group=2, topk_group=1))
     config = load_model_config(tmp_path)
     assert not hasattr(config, "source_model_type")
-    model = DeepSeekV3QModel.loader.from_pretrained(tmp_path, config=config, attn_implementation="eager").eval()
+    model = DeepSeekV3QModel.loader.load(tmp_path, config=config, attn_implementation="eager").eval()
     with torch.inference_mode():
         ids = torch.tensor([[1, 3, 8]])
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, rtol=1e-5, atol=1e-6)
 
 
-@pytest.mark.parametrize("entry", [GPTQModel.load, GPTQModel.from_pretrained, GPTQModel.from_quantized])
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [False, True])
-def test_public_entrypoints_reject_partial_group_kimi_before_weights_or_python(tmp_path, monkeypatch, entry, trust, bypass):
+def test_public_entrypoints_reject_partial_group_kimi_before_weights_or_python(tmp_path, monkeypatch, trust, bypass):
     marker = poison_checkpoint(tmp_path, tiny_payload("kimi_k2", n_group=2, topk_group=1))
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    kwargs = {"quantize_config": None} if entry.__name__ == "from_pretrained" else {}
     with pytest.raises(ValueError, match="Kimi-K2 partial-group routing"):
-        entry(str(tmp_path), trust_remote_code=trust, **kwargs)
+        GPTQModel.load(str(tmp_path), trust_remote_code=trust)
     assert not marker.exists()
 
 
@@ -285,7 +283,7 @@ def test_kimi_yarn_metadata_and_padded_cache_continuation(tmp_path, q_lora_rank)
     assert config.rope_parameters["factor"] == 32.0
     assert config.rope_parameters["rope_theta"] == 50000.0
     assert config.rope_parameters["beta_fast"] == config.rope_parameters["beta_slow"] == 1.0
-    model = DeepSeekV3QModel.loader.from_pretrained(tmp_path, config=config, attn_implementation="eager").eval()
+    model = DeepSeekV3QModel.loader.load(tmp_path, config=config, attn_implementation="eager").eval()
     ids = torch.tensor([[0, 1, 4, 6, 8], [1, 3, 5, 7, 9]])
     mask = (ids != 0).long()
     with torch.inference_mode():
@@ -301,7 +299,7 @@ def test_kimi_yarn_metadata_and_padded_cache_continuation(tmp_path, q_lora_rank)
 def test_kimi_full_group_routing_matches_published_score_rule(tmp_path, n_group):
     poison_checkpoint(tmp_path, tiny_payload("kimi_k2", n_group=n_group, topk_group=n_group))
     config = load_model_config(tmp_path)
-    model = DeepSeekV3QModel.loader.from_config(config).eval()
+    model = DeepSeekV3QModel.loader.build(config).eval()
     gate = model.model.layers[1].mlp.router
     x = torch.linspace(-1.2, 2.4, 3 * config.hidden_size).reshape(1, 3, -1)
     with torch.no_grad():
@@ -348,7 +346,7 @@ def test_published_non_decoder_mtp_tensors_survive_safetensors_writer(tmp_path, 
     _patch_basic_env(monkeypatch, state)
     _patch_streaming(monkeypatch)
     saved = tmp_path / "saved"
-    writer.save_quantized(save_dir=str(saved))
+    writer._save_quantized(save_dir=str(saved))
     with safe_open(saved / "model.safetensors", framework="pt", device="cpu") as handle:
         assert set(handle.keys()) == {*expected, packed_name}
         for name, value in expected.items():

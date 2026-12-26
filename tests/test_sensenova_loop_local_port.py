@@ -484,7 +484,7 @@ def test_bf16_load_keeps_routers_fp32_and_ignores_aux_tensors(tmp_path):
     state["model.language_model.loop_gate.logits"] = torch.zeros(2)
     state["mtp.fc.weight"] = torch.zeros(2, 2)
     save_file(state, payload, metadata={"format": "pt"})
-    loaded = SenseNovaLoopQModel.loader.from_pretrained(tmp_path, dtype=torch.bfloat16).eval()
+    loaded = SenseNovaLoopQModel.loader.load(tmp_path, dtype=torch.bfloat16).eval()
     assert type(loaded) is SenseNovaLoopForConditionalGeneration
     for name, parameter in loaded.named_parameters():
         assert parameter.dtype == (torch.float32 if ".mhc_" in name else torch.bfloat16), name

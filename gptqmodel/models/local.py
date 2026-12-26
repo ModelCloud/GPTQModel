@@ -128,12 +128,12 @@ class LocalModelLoader:
         self.validate_checkpoint(config)
         return config
 
-    def from_config(self, config, **kwargs):
+    def build(self, config, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         return _local_class(self.model_class)._from_config(config, **kwargs)
 
-    def from_pretrained(self, model_id_or_path, **kwargs):
+    def load(self, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if kwargs.get("config") is None:

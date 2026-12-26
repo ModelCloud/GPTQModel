@@ -194,7 +194,7 @@ def test_v41_public_load_uses_package_classes(v41_checkpoint, monkeypatch):
 def test_v41_load_accepts_an_explicit_tokenizer(v41_checkpoint):
     """#6403: the strict load-argument check must consume ``tokenizer=``.
 
-    ``DeepSeekV41FlashQModel.from_quantized`` rejects every kwarg it does not
+    ``DeepSeekV41FlashQModel._load_quantized`` rejects every kwarg it does not
     read, so the ``tokenizer=`` override added by #6361 has to be popped before
     that check. A supplied tokenizer replaces the checkpoint's own.
     """
@@ -241,7 +241,7 @@ def test_v41_load_reuses_the_public_checkpoint_selection(v41_checkpoint, tmp_pat
     selection = CheckpointSelection.from_selection_kwargs(
         str(parent), {"subfolder": "nested"},
     ).materialize(parent)
-    direct = DeepSeekV41FlashQModel.from_quantized(
+    direct = DeepSeekV41FlashQModel._load_quantized(
         str(parent), device="cpu", **{INTERNAL_CHECKPOINT_SELECTION_KWARG: selection},
     )
     assert direct.model_local_path == str(parent / "nested")
@@ -755,7 +755,7 @@ def test_v41_accepts_canonical_gptq_torch_backend_9492(monkeypatch):
 
     for backend in (BACKEND.TORCH, BACKEND.GPTQ_TORCH):
         with pytest.raises(_ReachedCheckpoint):
-            DeepSeekV41FlashQModel.from_quantized(".", backend=backend)
+            DeepSeekV41FlashQModel._load_quantized(".", backend=backend)
 
     assert observed == [BACKEND.TORCH, BACKEND.TORCH]
 

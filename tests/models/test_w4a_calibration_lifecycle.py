@@ -109,8 +109,8 @@ def test_public_api_updates_serializable_config_and_hf_metadata(monkeypatch, tmp
     }
     assert qcfg.activation_global_scales == core._w4a_stream_global_scales == report["global_scales"]
     assert core.config.quantization_config["activation"] == qcfg.activation
-    qcfg.save_pretrained(str(tmp_path))
-    loaded = QuantizeConfig.from_pretrained(str(tmp_path))
+    qcfg.save(str(tmp_path))
+    loaded = QuantizeConfig.load(str(tmp_path))
     assert loaded.activation_global_scales == report["global_scales"]
 
 

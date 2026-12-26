@@ -60,7 +60,7 @@ def test_quantized_save_accepts_its_own_parameters(tmp_path):
 
     stub = _quantized_stub()
     seen = {}
-    stub.save_quantized = lambda **call: seen.update(call)
+    stub._save_quantized = lambda **call: seen.update(call)
 
     BaseQModel.save(
         stub,

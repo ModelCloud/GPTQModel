@@ -72,7 +72,7 @@ def test_quant_log_columns(
         entry[QUANT_LOG_LOSS_KIND] = loss_kind
     writer.quant_log = [entry]
     output = tmp_path / "saved"
-    writer.save_quantized(str(output))
+    writer._save_quantized(str(output))
     with (output / "quant_log.csv").open(newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert rows == [

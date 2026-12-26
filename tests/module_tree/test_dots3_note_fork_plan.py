@@ -40,7 +40,7 @@ def _tiny_dots3_note(definition):
 
     config = CONFIG_MAPPING["dots3_note"].from_dict(dict(json.loads(FIXTURE.read_text())["config"]))
     torch.manual_seed(0)
-    return definition.loader.from_config(config, attn_implementation="eager").eval()
+    return definition.loader.build(config, attn_implementation="eager").eval()
 
 
 def test_dots3_note_routed_experts_split_into_declared_linears():

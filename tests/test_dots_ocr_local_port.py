@@ -70,7 +70,7 @@ def _load_fixture_model(attn_implementation="eager"):
     try:
         shutil.copy2(FIXTURES / "config.json", staged / "config.json")
         shutil.copy2(FIXTURES / "weights.safetensors", staged / "model.safetensors")
-        model, info = DotsOCRQModel.loader.from_pretrained(
+        model, info = DotsOCRQModel.loader.load(
             staged,
             attn_implementation=attn_implementation,
             dtype=torch.float32,
@@ -522,7 +522,7 @@ def test_checkpoint_keys_round_trip_and_sentinel_values():
         assert set(saved_weights) == set(state)
         for key, value in state.items():
             assert torch.equal(saved_weights[key], value), key
-        reloaded, info = DotsOCRQModel.loader.from_pretrained(
+        reloaded, info = DotsOCRQModel.loader.load(
             saved, attn_implementation="eager", dtype=torch.float32, output_loading_info=True
         )
         assert not any(info.values()), info
@@ -540,7 +540,7 @@ def test_partial_vision_checkpoint_preserves_loaded_conv_weight():
     with _artifact_dir("dots-ocr-partial") as path:
         shutil.copy2(FIXTURES / "config.json", path / "config.json")
         safetensors_save_file(source, str(path / "model.safetensors"))
-        model, info = DotsOCRQModel.loader.from_pretrained(
+        model, info = DotsOCRQModel.loader.load(
             path, attn_implementation="eager", dtype=torch.float32, output_loading_info=True
         )
     projection = model.vision_tower.patch_embedding.proj
@@ -558,7 +558,7 @@ def test_configured_tied_head_survives_canonical_save_and_reload():
         saved = load_file(str(path / "model.safetensors"))
         assert "lm_head.weight" not in saved
         assert torch.equal(saved["model.token_embedding.weight"], model.model.token_embedding.weight)
-        reloaded = DotsOCRQModel.loader.from_pretrained(path)
+        reloaded = DotsOCRQModel.loader.load(path)
     assert reloaded.lm_head.weight is reloaded.model.token_embedding.weight
     assert torch.equal(reloaded.lm_head.weight, model.lm_head.weight)
 
@@ -635,7 +635,7 @@ def test_text_only_quantizes_decoder_projections_and_round_trips(method):
             assert not isinstance(module, BaseQuantLinear), name
 
         saved = staged / "quantized"
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         saved_keys = {
             key
             for shard in saved.glob("*.safetensors")
@@ -719,7 +719,7 @@ sys.meta_path.insert(0, _BlockTransformers())
             from gptqmodel.models.definitions.dots_ocr import DotsOCRQModel
             from gptqmodel.models.ports.dots_ocr import DotsOCRForCausalLM
 
-            model, info = DotsOCRQModel.loader.from_pretrained(
+            model, info = DotsOCRQModel.loader.load(
                 sys.argv[1],
                 attn_implementation="eager",
                 dtype=torch.float32,
@@ -912,7 +912,7 @@ def test_hostile_auto_map_is_ignored_for_loader_and_public_load(monkeypatch):
             "transformers.dynamic_module_utils.get_class_from_dynamic_module",
             lambda *_args, **_kwargs: pytest.fail("checkpoint Python was imported"),
         )
-        model, info = DotsOCRQModel.loader.from_pretrained(
+        model, info = DotsOCRQModel.loader.load(
             target, attn_implementation="eager", dtype=torch.float32, output_loading_info=True
         )
         assert not any(info.values()), info

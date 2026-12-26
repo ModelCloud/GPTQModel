@@ -398,7 +398,7 @@ def _build_meta_model(model_type, tmp_path=None):
 
     definition = _definition_for(model_type, config)
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
@@ -541,7 +541,7 @@ def test_jev_decoder_plan_owns_backbone_leaves(backbone):
     config = JevConfig(text_config={"model_type": backbone, **({"text_config": text} if composite else text)})
     definition = MODEL_MAP["jev"]
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     quantize_config = SimpleNamespace(method="gptq", dynamic=None)
     tree = definition._resolve_effective_module_tree(model, quantize_config)

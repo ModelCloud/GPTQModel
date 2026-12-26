@@ -60,7 +60,7 @@ def _tiny_model():
     vision_config = Glm5NextVisionConfig(depth=1, hidden_size=16, intermediate_size=32, num_heads=2, out_hidden_size=32)
     torch.manual_seed(7)
     config = Glm5NextConfig(text_config=text_config, vision_config=vision_config)
-    model = Glm5NextQModel.loader.from_config(config).eval().double()
+    model = Glm5NextQModel.loader.build(config).eval().double()
     _convert_model_with_defuser(Glm5NextQModel, model, cleanup_original=True)
     with torch.no_grad():
         for name, parameter in model.named_parameters():

@@ -706,7 +706,7 @@ def test_actual_public_awq_image_capture_pack_infer_and_two_reloads(tmp_path, ve
     assert torch.isfinite(expected).all()
     for cycle in [1, 2]:
         saved = tmp_path / f"quantized-{cycle}"
-        wrapper.save_quantized(str(saved))
+        wrapper.save(str(saved))
         assert list(saved.glob("*.safetensors")) and not list(saved.rglob("*.bin"))
         restored = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert sum(isinstance(m, AwqTorchLinear) for m in restored.model.modules()) == 14

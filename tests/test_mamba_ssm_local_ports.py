@@ -20,7 +20,7 @@ def test_selective_decoder_checkpoint_prefill_and_cached_decode(tmp_path, model_
                                   num_hidden_layers=2, **parameters)
     oracle = AutoModelForCausalLM.from_config(config).eval()
     oracle.save_pretrained(tmp_path)
-    local = definition.loader.from_pretrained(tmp_path).eval()
+    local = definition.loader.load(tmp_path).eval()
     oracle_state = {canonicalize_checkpoint_key(name): value for name, value in oracle.state_dict().items()}
     assert set(local.state_dict()) == set(oracle_state)
     for name, value in local.state_dict().items():

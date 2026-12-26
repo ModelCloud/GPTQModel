@@ -29,7 +29,7 @@ def test_real_weight_ownership_and_plan_tags(alias, layout, bias):
     config.text_config.mlp_layer_types = layout
     config.text_config.use_bias = bias
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     plan = ModulePlan.from_tree(definition.module_tree)
     declared = {path.split(":")[0] for block in definition.simple_layer_modules(config, SimpleNamespace(dynamic=None))
@@ -75,7 +75,7 @@ def _mixed_modality_model(definition, *, kv_heads=1, seed=37):
     config = tiny_config()
     config.text_config.num_key_value_heads = kv_heads
     torch.manual_seed(seed)
-    model = definition.loader.from_config(config).eval()
+    model = definition.loader.build(config).eval()
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     text = model.model.language_model
     ids = torch.randint(1, 40, (2, 8))

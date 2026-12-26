@@ -60,7 +60,7 @@ def test_all_released_header_keys_and_shapes_equal_exact_native_meta(family, cou
 def test_native_layout_live_owners_and_alias_contract(kv_heads, bias, device, head_dim):
     config = tiny_config(num_key_value_heads=kv_heads, attention_bias=bias, head_dim=head_dim)
     with torch.device(device):
-        model = Qwen3QModel.loader.from_config(config)
+        model = Qwen3QModel.loader.build(config)
     plan = ModulePlan.from_tree(Qwen3QModel.module_tree)
     for layer in model.model.layers:
         for name in layer.state_dict():

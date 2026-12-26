@@ -92,7 +92,7 @@ def test_nf12_dense_export_matches_the_codec_weight(tmp_path, sharded):
 
     checkpoint = tmp_path / "checkpoint"
     save_kwargs = {"max_shard_size": "2KB"} if sharded else {}
-    model.save_quantized(str(checkpoint), **save_kwargs)
+    model.save(str(checkpoint), **save_kwargs)
     assert detect_format(checkpoint, json.loads((checkpoint / "config.json").read_text())) == "nf12"
 
     dense = tmp_path / "dense"
@@ -112,7 +112,7 @@ def test_nf12_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save_quantized(str(checkpoint), max_shard_size="2KB")
+    model.save(str(checkpoint), max_shard_size="2KB")
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float16, device="cpu")
 
@@ -141,7 +141,7 @@ def test_nf12_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
 def test_nf12_dense_export_resume_keeps_the_same_tensors(tmp_path):
     model = _quantize(_source(tmp_path))
     checkpoint = tmp_path / "checkpoint"
-    model.save_quantized(str(checkpoint))
+    model.save(str(checkpoint))
     dense = tmp_path / "dense"
 
     dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")

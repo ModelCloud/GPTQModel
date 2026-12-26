@@ -61,7 +61,7 @@ def test_registered_decoder_preserves_logits_across_page_boundaries(family):
         from gptqmodel.models.ports.native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM
 
         assert Qwen3MoeForCausalLM._can_set_experts_implementation()
-    model = loader.from_config(config, attn_implementation="eager").eval()
+    model = loader.build(config, attn_implementation="eager").eval()
     call = resolve_dispatch_model(model)
     if family == "glm4v_moe_text":
         assert type(model).__name__ == "Glm4vMoeTextModel"

@@ -407,7 +407,7 @@ def test_modern_cache_generation_causality_and_safetensors_roundtrip(tmp_path, m
             assert list(destination.glob("*.safetensors"))
             assert not list(destination.glob("*.bin"))
             assert not list(destination.glob("*.py"))
-            loaded = MiniCPMGPTQ.loader.from_pretrained(destination, dtype=dtype, attn_implementation=implementation)
+            loaded = MiniCPMGPTQ.loader.load(destination, dtype=dtype, attn_implementation=implementation)
             assert set(loaded.state_dict()) == set(model.state_dict())
             for key, tensor in model.state_dict().items():
                 torch.testing.assert_close(loaded.state_dict()[key], tensor, atol=0, rtol=0)

@@ -477,7 +477,7 @@ def test_public_image_awq_capture_all_linears_and_two_exact_roundtrips(tmp_path,
     tensors = {k: v.clone() for k, v in wrapper.model.state_dict().items()}
     for iteration in range(2):
         destination = tmp_path / f"quantized-{iteration}"
-        wrapper.save_quantized(str(destination))
+        wrapper.save(str(destination))
         wrapper = GPTQModel.load(str(destination), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         assert sum(isinstance(m, AwqTorchLinear) for m in wrapper.model.modules()) == 14

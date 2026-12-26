@@ -71,7 +71,7 @@ def test_actual_native_weight_owners_and_layout_isolation(text_only, kv_heads, d
     definition = Qwen2_5_VLTextQModel if text_only else Qwen2_5_VLQModel
     original_tree = copy.deepcopy(definition.module_tree)
     with torch.device(device):
-        model = definition.loader.from_config(config, attn_implementation="eager")
+        model = definition.loader.build(config, attn_implementation="eager")
     defuser.convert_model(model, cleanup_original=False)
     tree = definition._resolve_effective_module_tree(model, None)
     model.gptqmodel_effective_module_tree = tree
@@ -128,8 +128,8 @@ def test_pinned_released_checkpoint_all_shapes_and_text_extraction_schema():
     fixtures = Path(port.__file__).parent / "fixtures"
     config = Qwen2_5_VLConfig.from_dict(json.loads(read_port_asset(fixtures / "qwen3b_config.json")))
     with torch.device("meta"):
-        composite = Qwen2_5_VLQModel.loader.from_config(config)
-        text = Qwen2_5_VLQModel.loader.from_config(config.text_config)
+        composite = Qwen2_5_VLQModel.loader.build(config)
+        text = Qwen2_5_VLQModel.loader.build(config.text_config)
     released = read_port_json(fixtures / "qwen3b_shapes.json")
     assert len(released) == 824
     actual = {key: list(value.shape) for key, value in composite.state_dict().items()}
@@ -162,7 +162,7 @@ def test_independently_published_standalone_native_headless_schema():
     assert config.architectures == ["Qwen2_5_VLTextModel"]
     assert config.model_type == "qwen2_5_vl_text"
     with torch.device("meta"):
-        model = Qwen2_5_VLQModel.loader.from_config(config)
+        model = Qwen2_5_VLQModel.loader.build(config)
     expected = read_port_json(fixtures / "published_headless_shapes.json")
     assert len(expected) == 26
     assert {key: list(value.shape) for key, value in model.state_dict().items()} == {

@@ -26,14 +26,14 @@ def test_decision_logits_and_ranked_loss(labels, tmp_path):
     ref = ReferenceModel(ReferenceConfig(**config())).eval()
     source = tmp_path / "reference"
     ref.save_pretrained(source)
-    model = JevQModel.loader.from_pretrained(source)
+    model = JevQModel.loader.load(source)
     assert type(model.model).__module__.startswith("gptqmodel.models.ports.")
     kwargs = {"input_ids": torch.tensor([[3, 2, 5, 7]]), "marks": torch.tensor([[1, 4, 3]]),
                   "num_options": torch.tensor([[2, 3, 3]]), "question_type_ids": torch.tensor([[0, 2, 1]]), "labels": labels}
     expected = ref(**kwargs)
     canonical = tmp_path / "canonical"
     model.save_pretrained(canonical)
-    restored = JevQModel.loader.from_pretrained(canonical)
+    restored = JevQModel.loader.load(canonical)
     for candidate in [model, restored]:
         actual = candidate(**kwargs)
         torch.testing.assert_close(actual.logits, expected.logits)
@@ -62,7 +62,7 @@ def test_legacy_sidecars_keep_weights_and_calibration(tmp_path, primary_has_head
     (tmp_path / "calibration.json").write_text(json.dumps({"per_kind": {"score": 1.5}}))
     save_file(sidecar, tmp_path / "head.safetensors")
     save_file({"weight": original.proj.weight.detach() + 1}, tmp_path / "readout.safetensors")
-    restored = JevQModel.loader.from_pretrained(tmp_path, **load_kwargs)
+    restored = JevQModel.loader.load(tmp_path, **load_kwargs)
     for key, expected in original.state_dict().items():
         torch.testing.assert_close(restored.state_dict()[key], expected)
     assert restored.decision_config.temperature["score"] == 1.5
@@ -149,10 +149,10 @@ def test_legacy_readout_sidecar_direct_loader(tmp_path, readout_present):
     }))
     if not readout_present:
         with pytest.raises(OSError, match="readout.safetensors"):
-            JevQModel.loader.from_pretrained(tmp_path)
+            JevQModel.loader.load(tmp_path)
         return
     save_file({"weight": original.proj.weight.detach()}, tmp_path / "readout.safetensors")
-    restored = JevQModel.loader.from_pretrained(tmp_path)
+    restored = JevQModel.loader.load(tmp_path)
     for key, expected in original.model.state_dict().items():
         torch.testing.assert_close(restored.model.state_dict()[key], expected)
     torch.testing.assert_close(restored.proj.weight, original.proj.weight)
@@ -179,7 +179,7 @@ def test_main_checkpoint_head_wins_over_stale_sidecar(tmp_path, corrupt, legacy)
         sidecar.write_bytes(b"incomplete sidecar")
     else:
         save_file(stale, sidecar)
-    restored = JevQModel.loader.from_pretrained(tmp_path)
+    restored = JevQModel.loader.load(tmp_path)
     torch.testing.assert_close(restored.proj.weight, original.proj.weight)
     torch.testing.assert_close(restored.proj.bias, original.proj.bias)
 
@@ -191,6 +191,6 @@ def test_checkpoint_payload_cannot_declare_sidecar_files(tmp_path):
     payload["extra_files"] = ["intruder.safetensors"]
     (tmp_path / "config.json").write_text(json.dumps(payload))
     (tmp_path / "intruder.safetensors").write_bytes(b"not a safetensors file")
-    restored = JevQModel.loader.from_pretrained(tmp_path)
+    restored = JevQModel.loader.load(tmp_path)
     torch.testing.assert_close(restored.proj.weight, original.proj.weight)
     torch.testing.assert_close(restored.proj.bias, original.proj.bias)

@@ -28,7 +28,7 @@ class _SlowLoadLoader:
         self.window_opened = threading.Event()
         self.release_window = threading.Event()
 
-    def from_pretrained(self, path, **kwargs):
+    def load(self, path, **kwargs):
         config = kwargs.get("config")
         dtype = getattr(config, "dtype", None) or torch.float16
         # The load body before construction: no process-global state changes.
@@ -65,7 +65,7 @@ def test_dense_load_body_does_not_block_compiled_forwards(monkeypatch):
 
     def load():
         try:
-            loader_module._hf_loader_from_pretrained_with_dynamic_module_retry(
+            loader_module._load_dense_model(
                 loader,
                 "/tmp/model",
                 config=SimpleNamespace(dtype=expected_dtype),
@@ -108,7 +108,7 @@ def test_dense_load_window_still_excludes_compiled_forwards():
 
     def load():
         try:
-            loader_module._hf_loader_from_pretrained_with_dynamic_module_retry(
+            loader_module._load_dense_model(
                 loader,
                 "/tmp/model",
                 config=SimpleNamespace(dtype=torch.float16),
@@ -152,7 +152,7 @@ def test_dtype_window_guard_is_the_only_writer():
     lock = loader_module.model_global_state_lock()
 
     def load():
-        loader_module._hf_loader_from_pretrained_with_dynamic_module_retry(
+        loader_module._load_dense_model(
             loader, "/tmp/model", config=SimpleNamespace(dtype=torch.float16)
         )
 

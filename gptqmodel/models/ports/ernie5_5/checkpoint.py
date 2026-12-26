@@ -287,7 +287,7 @@ def load_checkpoint(checkpoint, *, selection, dtype, device, placement, backend,
 
     weight_map = _weight_map(json.loads(index_path.read_text(encoding="utf-8")))
     with torch.device("meta"):
-        model = loader.from_config(config, dtype=dtype)
+        model = loader.build(config, dtype=dtype)
         if specs:
             for path, spec in specs.items():
                 if not _quantizable_path(path):

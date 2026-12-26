@@ -85,7 +85,7 @@ def test_native_lfm2_loads_mlp_layouts_into_canonical_runtime_leaves(tmp_path, l
     checkpoint_path.mkdir()
     _write_checkpoint(checkpoint_path, source, layout)
 
-    loaded, info = MODEL_MAP["lfm2"].loader.from_pretrained(
+    loaded, info = MODEL_MAP["lfm2"].loader.load(
         checkpoint_path,
         dtype=torch.float32,
         output_loading_info=True,

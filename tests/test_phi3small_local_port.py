@@ -308,7 +308,7 @@ def test_released_checkpoint_roundtrip(work_dir):
     save_file(released, source / "model.safetensors")
     (source / "config.json").write_text(json.dumps(config.to_dict()))
 
-    loaded, info = Phi3SmallQModel.loader.from_pretrained(
+    loaded, info = Phi3SmallQModel.loader.load(
         source, attn_implementation="eager", output_loading_info=True
     )
     assert not info["missing_keys"], info["missing_keys"]
@@ -329,7 +329,7 @@ def test_released_checkpoint_roundtrip(work_dir):
     assert original_keys == {
         key for key in released if "rotary_emb.inv_freq" not in key
     }
-    reloaded, info = Phi3SmallQModel.loader.from_pretrained(
+    reloaded, info = Phi3SmallQModel.loader.load(
         saved, attn_implementation="eager", output_loading_info=True
     )
     assert not info["missing_keys"], info["missing_keys"]
@@ -861,7 +861,7 @@ def test_mlp_down_initialization_respects_depth_and_loaded_weights(work_dir):
     missing = "model.layers.1.mlp.down.weight"
     del tensors[missing]
     save_file(tensors, path, metadata={"format": "pt"})
-    loaded, info = Phi3SmallQModel.loader.from_pretrained(work_dir, output_loading_info=True)
+    loaded, info = Phi3SmallQModel.loader.load(work_dir, output_loading_info=True)
     assert set(info["missing_keys"]) == {missing}
     torch.testing.assert_close(loaded.model.layers[0].mlp.down.weight, model.model.layers[0].mlp.down.weight)
     expected_std = config.initializer_range / math.sqrt(2 * config.layers_hidden)

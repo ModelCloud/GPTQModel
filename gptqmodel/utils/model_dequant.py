@@ -541,7 +541,7 @@ def _discover_compressed_tensors_module_schemes(
         with init_empty_weights(include_buffers=True):
             try:
                 with model_load_lock():
-                    model = loader.from_config(
+                    model = loader.build(
                         config,
                         trust_remote_code=trust_remote_code,
                         dtype=torch.float32,
@@ -3363,7 +3363,7 @@ def dequantize_model(
     # Legacy GPTQModel checkpoints persist the quantization payload only in a
     # sidecar. The loader accepts `quantize_config.json` and its
     # `quant_config.json` alias, so read whichever exists (canonical first, like
-    # `QuantizeConfig.from_pretrained`). Fill in whichever fields config.json
+    # `QuantizeConfig.load`). Fill in whichever fields config.json
     # lacks so the converter sees bits/format/dynamic instead of silently using
     # defaults (#5413).
     legacy_quant_cfg = {}

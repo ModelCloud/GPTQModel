@@ -60,7 +60,7 @@ def _quantize_with_mask_recorders(tmp_path, monkeypatch):
         opt_validation_samples=1,
         opt_batch_size=1,
     )
-    model = branch_fixture.ParallelCalibrationQModel.from_pretrained(
+    model = branch_fixture.ParallelCalibrationQModel._load_source(
         str(tmp_path), quantize_config=qcfg, module_tree="auto"
     )
 

@@ -382,7 +382,7 @@ def test_model_dequant_imports_and_uses_local_loader_without_transformers():
         seen = []
 
         class FakeLocalLoader:
-            def from_config(self, config, **kwargs):
+            def build(self, config, **kwargs):
                 seen.append("local")
                 return torch.nn.Linear(2, 2)
 
@@ -848,9 +848,9 @@ def test_unsupported_model_and_processor_fail_without_importing_transformers():
 
         attempts.clear()
         for label, call in (
-            ("base loader", lambda: BaseQModel.loader.from_pretrained("unsupported")),
-            ("auto model", lambda: AutoModelForCausalLM.from_pretrained("unsupported")),
-            ("auto processor", lambda: AutoProcessor.from_pretrained("unsupported")),
+            ("base loader", lambda: BaseQModel.loader.load("unsupported")),
+            ("auto model", lambda: AutoModelForCausalLM.load("unsupported")),
+            ("auto processor", lambda: AutoProcessor.load("unsupported")),
             (
                 "required processor",
                 lambda: Unsupported._load_required_processor(owner, "unsupported"),

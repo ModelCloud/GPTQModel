@@ -65,7 +65,7 @@ class _DummyQuantizeConfig:
     def to_dict(self):
         return {"meta": dict(self._meta)}
 
-    def save_pretrained(self, _):  # pragma: no cover - not exercised in this test
+    def save(self, _):  # pragma: no cover - not exercised in this test
         return None
 
     def extract_adapter_rank_patterns(self):  # pragma: no cover - not exercised here
@@ -142,7 +142,7 @@ def test_save_quantized_strips_attention_before_serialization(tmp_path, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer.save_quantized(save_dir=str(tmp_path))
+        writer._save_quantized(save_dir=str(tmp_path))
 
     config_snapshot = tracker["config_snapshot"]
     generation_snapshot = tracker["generation_snapshot"]
@@ -187,7 +187,7 @@ def test_save_quantized_uses_live_generation_config_for_shell(tmp_path, monkeypa
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer.save_quantized(save_dir=str(tmp_path))
+        writer._save_quantized(save_dir=str(tmp_path))
 
     saved = tracker["generation_snapshot"]
     assert saved["do_sample"] is True
@@ -230,7 +230,7 @@ def test_save_quantized_writes_unambiguous_csv_and_no_exl3_ledger(tmp_path, monk
     )
 
     with pytest.raises(RuntimeError, match="stop after checks"):
-        writer.save_quantized(save_dir=str(tmp_path))
+        writer._save_quantized(save_dir=str(tmp_path))
 
     # The removed EXL3 error ledger and its manifest are no longer written.
     assert staged["names"] == ["quant_log.csv"]

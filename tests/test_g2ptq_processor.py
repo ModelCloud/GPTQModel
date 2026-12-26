@@ -1001,7 +1001,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
         expected = qm.model(input_ids=inputs, use_cache=False).logits.float()
 
     packed = tmp_path / "packed"
-    qm.save_quantized(str(packed))
+    qm.save(str(packed))
     assert list(packed.glob("*.safetensors"))
     assert not list(packed.glob("*.bin"))
 

@@ -82,9 +82,9 @@ def test_real_loader_ignores_auto_map_and_roundtrips_safetensors(tmp_path, monke
     loader = DbrxConvertedQModel.loader
     config = load_model_config(tmp_path, trust_remote_code=trust)
     with torch.device("meta"):
-        shell = loader.from_config(config, trust_remote_code=trust, code_revision="evil")
+        shell = loader.build(config, trust_remote_code=trust, code_revision="evil")
     assert all(t.device.type == "meta" for t in shell.state_dict().values())
-    restored, info = loader.from_pretrained(
+    restored, info = loader.load(
         tmp_path, trust_remote_code=trust, code_revision="evil", output_loading_info=True,
     )
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
@@ -442,7 +442,7 @@ def test_low_precision_forward_and_safetensors_reload(tmp_path, dtype):
         reference = reference_logits(model, ids)
         torch.testing.assert_close(result.logits, reference, rtol=0.02, atol=0.02)
         model.save_pretrained(tmp_path, safe_serialization=True)
-        loaded = DbrxConvertedQModel.loader.from_pretrained(tmp_path, dtype=dtype)
+        loaded = DbrxConvertedQModel.loader.load(tmp_path, dtype=dtype)
         torch.testing.assert_close(loaded(ids).logits, result.logits, rtol=0, atol=0)
 
 
@@ -486,7 +486,7 @@ def test_awq_public_quantization_and_packed_reload(tmp_path):
         expected = wrapped.model(**calibration[0], use_cache=False).logits
         generated = wrapped.generate(**calibration[0], max_new_tokens=3, do_sample=False)
     saved = tmp_path / "quantized"
-    wrapped.save_quantized(str(saved))
+    wrapped._save_quantized(str(saved))
     assert list(saved.glob("*.safetensors"))
     assert not list(saved.glob("*.bin")) and not list(saved.glob("*.pt"))
     loaded = GPTQModel.load(str(saved), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)

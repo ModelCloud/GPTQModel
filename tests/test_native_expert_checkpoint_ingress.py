@@ -89,10 +89,10 @@ def test_fused_expert_bank_uses_its_canonical_slot(tmp_path):
     save_file(dict(weights), str(tmp_path / "model.safetensors"))
 
     loader = local_model_loader("cohere2_moe")
-    baseline = loader.from_pretrained(tmp_path).eval()
+    baseline = loader.load(tmp_path).eval()
     torch.testing.assert_close(baseline.state_dict()[canonical], bank, rtol=0, atol=0)
 
     weights[canonical + "_proj"] = weights.pop(canonical)
     save_file(dict(weights), str(tmp_path / "model.safetensors"))
-    loaded = loader.from_pretrained(tmp_path).eval()
+    loaded = loader.load(tmp_path).eval()
     torch.testing.assert_close(loaded.state_dict()[canonical], bank, rtol=0, atol=0)

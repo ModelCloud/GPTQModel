@@ -90,7 +90,7 @@ def test_released_hybrid_checkpoint_keys_use_shared_canonical_mapping(tmp_path, 
     loader = MODEL_MAP[family].loader
     port_config = loader.load_config(source)
     with torch.device("meta"):
-        runtime = loader.from_config(port_config)
+        runtime = loader.build(port_config)
     runtime_keys = set(runtime.state_dict())
     pairs = _pairs(family, runtime_keys, oracle.state_dict())
     released = [released_key for _, released_key in pairs]
@@ -102,7 +102,7 @@ def test_released_hybrid_checkpoint_keys_use_shared_canonical_mapping(tmp_path, 
 @pytest.mark.parametrize("family", sorted(DECODERS))
 def test_released_hybrid_checkpoint_loads_without_key_mismatch(tmp_path, family):
     oracle, source = _oracle(tmp_path, family)
-    model, info = MODEL_MAP[family].loader.from_pretrained(
+    model, info = MODEL_MAP[family].loader.load(
         source,
         dtype=torch.float16,
         attn_implementation="eager",
@@ -141,7 +141,7 @@ def test_released_reformer_loads_with_legacy_attention_mask_buffers(tmp_path):
     weights[unknown_key] = torch.tensor(-1e9)
     save_file(weights, source / "model.safetensors")
 
-    model, info = MODEL_MAP["reformer"].loader.from_pretrained(
+    model, info = MODEL_MAP["reformer"].loader.load(
         source, dtype=torch.float16, attn_implementation="eager", output_loading_info=True,
     )
     assert info["missing_keys"] == set()
@@ -173,7 +173,7 @@ def test_reformer_preserves_checkpoint_decoder_bias(tmp_path, bias_layout, lazy)
         assert model.lm_head.decoder.bias.is_meta
         wrapper.shell_module_materialize(model.lm_head, device=torch.device("cpu"), module_path="lm_head")
     else:
-        model, info = MODEL_MAP["reformer"].loader.from_pretrained(
+        model, info = MODEL_MAP["reformer"].loader.load(
             source, dtype=torch.float16, attn_implementation="eager", output_loading_info=True,
         )
         assert info["missing_keys"] == set()
@@ -183,7 +183,7 @@ def test_reformer_preserves_checkpoint_decoder_bias(tmp_path, bias_layout, lazy)
     if not lazy and bias_layout == "legacy":
         exported = tmp_path / "exported"
         model.save_pretrained(exported, save_original_format=False)
-        restored = MODEL_MAP["reformer"].loader.from_pretrained(exported, dtype=torch.float16)
+        restored = MODEL_MAP["reformer"].loader.load(exported, dtype=torch.float16)
         assert legacy_key not in restored.state_dict()
         torch.testing.assert_close(restored.lm_head.decoder.bias, bias, rtol=0, atol=0)
 

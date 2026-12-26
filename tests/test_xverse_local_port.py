@@ -285,7 +285,7 @@ def test_source_rotary_policy_independent_oracle_and_reload(tmp_path, variant):
         expected, _, _ = oracle(model, ids)
         torch.testing.assert_close(model(ids).logits.double(), expected, rtol=3e-5, atol=3e-7)
     model.save_pretrained(tmp_path)
-    loaded = XverseQModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
+    loaded = XverseQModel.loader.load(tmp_path, attn_implementation="eager")
     assert loaded.config.xverse_rope_type == model.config.xverse_rope_type
     assert loaded.config.rope_parameters == model.config.rope_parameters
     # Dynamic MoE frequency state intentionally retains its source's warm-cache base.
@@ -395,7 +395,7 @@ def test_cache_continuation_greedy_beam_and_two_safetensors_cycles(tmp_path, moe
         num_experts=4 if moe else 0, moe_top_k=2, num_shared_experts=1 if moe else None, num_key_value_heads=2
     )
     model = (
-        XverseQModel.loader.from_config(model.config, dtype=dtype, attn_implementation=implementation).eval().to(dtype)
+        XverseQModel.loader.build(model.config, dtype=dtype, attn_implementation=implementation).eval().to(dtype)
     )
     if moe:
         for layer in model.model.layers:
@@ -435,7 +435,7 @@ def test_cache_continuation_greedy_beam_and_two_safetensors_cycles(tmp_path, moe
             model.save_pretrained(saved)
             assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
             state = {k: v.clone() for k, v in model.state_dict().items()}
-            model = XverseQModel.loader.from_pretrained(saved, dtype=dtype, attn_implementation=implementation).eval()
+            model = XverseQModel.loader.load(saved, dtype=dtype, attn_implementation=implementation).eval()
             for key, value in state.items():
                 assert value.dtype == model.state_dict()[key].dtype
                 torch.testing.assert_close(model.state_dict()[key], value, rtol=0, atol=0)
@@ -638,9 +638,9 @@ def test_failed_safetensor_load_repair_state_assignment_and_subfolder(tmp_path, 
     saved = payload.read_bytes()
     payload.write_bytes(b"not a safetensor")
     with pytest.raises(UnsafeCheckpointError, match="header|Header|safetensor"):
-        XverseQModel.loader.from_pretrained(tmp_path, subfolder="nested")
+        XverseQModel.loader.load(tmp_path, subfolder="nested")
     payload.write_bytes(saved)
-    loaded = XverseQModel.loader.from_pretrained(tmp_path, subfolder="nested", attn_implementation="eager").eval()
+    loaded = XverseQModel.loader.load(tmp_path, subfolder="nested", attn_implementation="eager").eval()
     destination = tiny_model(num_experts=4 if moe else 0, moe_top_k=2, num_shared_experts=1 if moe else None)
     with torch.no_grad():
         destination.model.token_embedding.weight.add_(0.217)
@@ -677,7 +677,7 @@ def test_subfolder_released_projection_keys_use_the_direct_loader_mapping(tmp_pa
         released[key] = value
     save_file(released, nested / "model.safetensors", metadata={"format": "pt"})
 
-    loaded, info = XverseQModel.loader.from_pretrained(
+    loaded, info = XverseQModel.loader.load(
         tmp_path,
         subfolder="nested",
         output_loading_info=True,
@@ -712,7 +712,7 @@ def test_generation_policy_is_loaded_saved_and_effective(tmp_path):
     for cycle in range(2):
         saved = tmp_path / str(cycle)
         model.save_pretrained(saved)
-        model = XverseQModel.loader.from_pretrained(saved).eval()
+        model = XverseQModel.loader.load(saved).eval()
         assert model.generation_config.eos_token_id == [eos, 3]
         assert model.generation_config.top_p == 0.83
         assert model.generate(ids, do_sample=False, max_new_tokens=4).shape[-1] == ids.shape[-1] + 1
@@ -738,10 +738,10 @@ def test_released_index_metadata_preserves_exported_rope_without_loading_pickle(
     loaded = load_model_config(tmp_path, subfolder=subfolder)
     assert loaded.xverse_rope_persistent is persistent
     assert loaded._attn_implementation is None
-    model = XverseQModel.loader.from_config(loaded)
+    model = XverseQModel.loader.build(loaded)
     assert ("model.layers.0.self_attn.rotary_emb.inv_freq" in model.state_dict()) is persistent
     assert model.config._attn_implementation == "sdpa"
-    assert XverseQModel.loader.from_config(loaded, attn_implementation="eager").config._attn_implementation == "eager"
+    assert XverseQModel.loader.build(loaded, attn_implementation="eager").config._attn_implementation == "eager"
     loaded.save_pretrained(tmp_path / "roundtrip")
     assert XverseQModel.loader.load_config(tmp_path / "roundtrip").xverse_rope_persistent is persistent
 

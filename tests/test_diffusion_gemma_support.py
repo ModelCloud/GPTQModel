@@ -236,7 +236,7 @@ def test_diffusion_gemma_lazy_source_maps_tied_encoder_and_fused_experts_to_deco
     checkpoint = str(diffusion_gemma_checkpoint)
     config = DiffusionGemmaQModel.loader.load_config(checkpoint)
     with init_empty_weights(include_buffers=True):
-        shell = DiffusionGemmaQModel.loader.from_config(config)
+        shell = DiffusionGemmaQModel.loader.build(config)
     _convert_model_with_defuser(DiffusionGemmaQModel, shell, cleanup_original=False)
     DiffusionGemmaQModel.after_defuser_conversion(shell)
 
@@ -525,7 +525,7 @@ def test_diffusion_gemma_specialized_generation_config_is_preserved():
 
 def test_diffusion_gemma_tied_checkpoint_loads_shared_layer_weights(diffusion_gemma_checkpoint):
     oracle = AutoModelForMultimodalLM.from_pretrained(diffusion_gemma_checkpoint, dtype=torch.float32).eval()
-    port = DiffusionGemmaQModel.loader.from_pretrained(str(diffusion_gemma_checkpoint), dtype=torch.float32).eval()
+    port = DiffusionGemmaQModel.loader.load(str(diffusion_gemma_checkpoint), dtype=torch.float32).eval()
     encoder, decoder = port.model.encoder.language_model, port.model.decoder
     for native, expected in zip(decoder.layers, oracle.model.decoder.layers, strict=True):
         torch.testing.assert_close(native.self_attn.q.weight, expected.self_attn.q_proj.weight, atol=0, rtol=0)

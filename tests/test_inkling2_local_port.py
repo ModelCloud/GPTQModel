@@ -52,7 +52,7 @@ def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_i
         torch.manual_seed(14)
         reference = ReferenceModel(ReferenceConfig(**tiny_config(), attn_implementation="eager")).eval()
         config = Inkling2Config(**tiny_config())
-        model = Inkling2QModel.loader.from_config(config, attn_implementation="eager").eval()
+        model = Inkling2QModel.loader.build(config, attn_implementation="eager").eval()
         load_oracle_state(model, reference.state_dict())
         assert isinstance(config.text_config, Inkling2TextConfig)
         assert isinstance(config.vision_config, Inkling2VisionConfig)
@@ -72,7 +72,7 @@ def test_small_matches_checkpoint_shape_logits_cache_and_reload(tmp_path, with_i
             expected_logits = reference(next_id, cache=expected.cache, use_cache=True).logits
             torch.testing.assert_close(next_logits, expected_logits, atol=3e-6, rtol=2e-5)
             model.save_pretrained(tmp_path)
-            restored = Inkling2QModel.loader.from_pretrained(tmp_path, attn_implementation="eager")
+            restored = Inkling2QModel.loader.load(tmp_path, attn_implementation="eager")
             # The reload must preserve every tensor bit for bit. The forward is
             # a fresh CPU matmul graph, so compare its logits with the same
             # rounding tolerance used for the oracle above.
@@ -100,7 +100,7 @@ def test_loop_reloads_both_public_weight_layouts(tmp_path, original):
         # Nonzero queries make the four independent residual controllers observable.
         reference.model.language_model.message_input.query.normal_(std=0.08)
         reference.save_pretrained(tmp_path, save_original_format=original)
-        model = Inkling2LoopQModel.loader.from_pretrained(tmp_path, attn_implementation="eager").eval()
+        model = Inkling2LoopQModel.loader.load(tmp_path, attn_implementation="eager").eval()
         assert model.config.text_config.fused_message_queries == (not original)
         ids = torch.tensor([[1, 4, 6, 7, 3]])
         torch.testing.assert_close(model(ids).logits, reference(ids).logits, atol=3e-6, rtol=2e-5)

@@ -166,7 +166,7 @@ def _write_checkpoint(path, fmt, sharded=False):
         save_file(state, os.path.join(path, "model.safetensors"), metadata={"format": "pt"})
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(path)
-    qcfg.save_pretrained(path)
+    qcfg.save(path)
     _save_tokenizer(path)
     return state
 

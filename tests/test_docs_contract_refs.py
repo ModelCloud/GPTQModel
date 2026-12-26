@@ -624,19 +624,16 @@ def test_eora_generation_saves_where_the_readme_loads():
 
 # Accelerate's placement keywords, removed from GPT-QModel's loaders in #6473.
 REMOVED_LOADER_KWARGS = ("device_map", "max_memory", "offload_folder", "offload_state_dict", "offload_buffers")
-GPTQMODEL_LOADERS = ("load", "from_pretrained", "from_quantized")
 
 
-@pytest.mark.parametrize("api", GPTQMODEL_LOADERS)
 @pytest.mark.parametrize("kwarg", REMOVED_LOADER_KWARGS)
-def test_gptqmodel_loaders_reject_accelerate_placement_kwargs(api, kwarg):
+def test_gptqmodel_loaders_reject_accelerate_placement_kwargs(kwarg):
     """The keyword the docs guard below forbids really is rejected (#6507)."""
 
     from gptqmodel import GPTQModel
 
-    extra = {"quantize_config": QuantizeConfig()} if api == "from_pretrained" else {}
     with pytest.raises(TypeError, match=rf"`{kwarg}`.*placement"):
-        getattr(GPTQModel, api)("/nonexistent/checkpoint", **extra, **{kwarg: "auto"})
+        GPTQModel.load("/nonexistent/checkpoint", **{kwarg: "auto"})
 
 
 def test_doc_loader_examples_use_placement_not_device_map():
@@ -658,7 +655,7 @@ def test_doc_loader_examples_use_placement_not_device_map():
                 if not (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
-                    and node.func.attr in GPTQMODEL_LOADERS
+                    and node.func.attr == "load"
                     and isinstance(node.func.value, ast.Name)
                     and node.func.value.id == "GPTQModel"
                 ):

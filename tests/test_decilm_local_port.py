@@ -86,7 +86,7 @@ def test_public_config_ignores_checkpoint_code(tmp_path, monkeypatch, alias, tru
     assert config.model_type == alias
     assert DeciLMQModel.require_trust_remote_code is False
     with torch.device("meta"):
-        model = DeciLMQModel.loader.from_config(config, trust_remote_code=trust)
+        model = DeciLMQModel.loader.build(config, trust_remote_code=trust)
     assert type(model).__module__ == "gptqmodel.models.ports.decilm.modeling_decilm"
     assert next(model.parameters()).device.type == "meta"
     assert not marker.exists()
@@ -279,7 +279,7 @@ def test_safetensors_reload_owns_all_weights_and_ignores_remote(tmp_path, monkey
         monkeypatch.setenv(BYPASS_ENV, "1")
     else:
         monkeypatch.delenv(BYPASS_ENV, raising=False)
-    loaded = DeciLMQModel.loader.from_pretrained(tmp_path, trust_remote_code=trust)
+    loaded = DeciLMQModel.loader.load(tmp_path, trust_remote_code=trust)
     assert loaded.config.model_type == alias
     assert loaded.state_dict().keys() == model.state_dict().keys()
     for name, value in model.state_dict().items():
@@ -294,7 +294,7 @@ def test_safetensors_reload_owns_all_weights_and_ignores_remote(tmp_path, monkey
     assert isinstance(public, DeciLMQModel) and public.trust_remote_code is False
     torch.testing.assert_close(model(ids).logits, public.model(ids).logits, rtol=0, atol=0)
     loaded.save_pretrained(tmp_path / "again")
-    twice = DeciLMQModel.loader.from_pretrained(tmp_path / "again")
+    twice = DeciLMQModel.loader.load(tmp_path / "again")
     torch.testing.assert_close(model(ids).logits, twice(ids).logits, rtol=0, atol=0)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.rglob("*.bin"))
     assert not marker.exists()
@@ -517,7 +517,7 @@ def test_invalid_architecture_fails_then_corrected_checkpoint_loads(tmp_path):
     (tmp_path / "config.json").write_text(json.dumps(payload))
     cfg = load_model_config(tmp_path)
     assert isinstance(cfg, DeciLMConfig)
-    model = DeciLMQModel.loader.from_config(cfg)
+    model = DeciLMQModel.loader.build(cfg)
     assert torch.isfinite(model(torch.tensor([[1, 3]])).logits).all()
     with pytest.raises(ValueError, match="dynamic heterogeneous"):
         model.generate(torch.tensor([[1, 3]]), max_new_tokens=1, cache_implementation="static")
@@ -558,7 +558,7 @@ def test_awq_scaled_policy_quantizes_and_packs_every_linear(tmp_path, alias, fal
         expected_logits = loaded.model(**calibration[0], use_cache=False).logits
         assert torch.isfinite(expected_logits).all()
     packed = tmp_path / "packed"
-    loaded.save_quantized(str(packed))
+    loaded.save(str(packed))
     assert list(packed.glob("*.safetensors")) and not list(packed.glob("*.bin"))
     restored = GPTQModel.load(str(packed), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
     assert sum(isinstance(module, AwqTorchLinear) for module in restored.model.modules()) == expected

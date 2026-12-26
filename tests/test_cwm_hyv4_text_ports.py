@@ -42,7 +42,7 @@ def test_public_checkpoint_reload_and_cached_decode(tmp_path, family, original):
             }
             assert "model.layers.0.hc_attn_layer.hc_pre.hc_fn" in released
             save_file(released, path)
-        local, status = definition.loader.from_pretrained(tmp_path, output_loading_info=True, attn_implementation="eager")
+        local, status = definition.loader.load(tmp_path, output_loading_info=True, attn_implementation="eager")
         assert not any(status.values())
         mapping = native_checkpoint_key_mapping(set(local.state_dict()), ref.state_dict().keys())
         assert set(local.state_dict()) == {mapping.get(name, name) for name in ref.state_dict()}
@@ -64,7 +64,7 @@ def test_text_hy_bfloat16_checkpoint_matches_release_precision(tmp_path):
         torch.manual_seed(41)
         RefHYModel(RefHYConfig(**data)).save_pretrained(tmp_path)
         ref = RefHYModel.from_pretrained(tmp_path, **opts)
-        local = HYV4QModel.loader.from_pretrained(tmp_path, **opts)
+        local = HYV4QModel.loader.load(tmp_path, **opts)
         ref_params = {name: parameter.dtype for name, parameter in ref.named_parameters()}
         mapping = native_checkpoint_key_mapping({name for name, _ in local.named_parameters()}, ref_params)
         assert {mapping.get(name, name): dtype for name, dtype in ref_params.items()} == {

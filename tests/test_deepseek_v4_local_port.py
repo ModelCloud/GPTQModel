@@ -182,7 +182,7 @@ def test_v4_uses_exact_native_mapping_without_inherited_v3_trust():
     assert isinstance(DeepSeekV4QModel.loader, LocalModelLoader)
     assert CONFIG_MAPPING["deepseek_v4"] is DeepseekV4Config
     assert MODEL_FOR_CAUSAL_LM_MAPPING["deepseek_v4"] is DeepseekV4ForCausalLM
-    assert isinstance(DeepSeekV4QModel.loader.from_config(tiny_config()), DeepseekV4ForCausalLM)
+    assert isinstance(DeepSeekV4QModel.loader.build(tiny_config()), DeepseekV4ForCausalLM)
 
 
 @pytest.mark.parametrize("trust", [False, True])
@@ -238,7 +238,7 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
     source.mkdir()
     reference.config.save_pretrained(source)
     save_file(source_checkpoint(reference), source / "model.safetensors", metadata={"format": "pt"})
-    converted, info = DeepSeekV4QModel.loader.from_pretrained(source, output_loading_info=True)
+    converted, info = DeepSeekV4QModel.loader.load(source, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     assert converted.state_dict().keys() == reference.state_dict().keys()
     for key, value in reference.state_dict().items():
@@ -272,14 +272,14 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
     reference.save_pretrained(tmp_path, safe_serialization=True)
     assert (tmp_path / "model.safetensors").is_file()
     assert not list(tmp_path.glob("*.bin")) and not list(tmp_path.glob("*.pt"))
-    reloaded, info = DeepSeekV4QModel.loader.from_pretrained(tmp_path, output_loading_info=True)
+    reloaded, info = DeepSeekV4QModel.loader.load(tmp_path, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     reloaded.eval()
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
     second = tmp_path / "again"
     converted.save_pretrained(second, safe_serialization=True, save_original_format=True)
-    final, info = DeepSeekV4QModel.loader.from_pretrained(second, output_loading_info=True)
+    final, info = DeepSeekV4QModel.loader.load(second, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     final.eval()
     for key, value in reference.state_dict().items():
@@ -358,7 +358,7 @@ def test_mixed_native_layers_and_grouped_head_variant(tmp_path, dtype):
         num_attention_heads=4, o_groups=1, q_lora_rank=12,
     )
     reference.save_pretrained(tmp_path, safe_serialization=True)
-    model = DeepSeekV4QModel.loader.from_pretrained(tmp_path, dtype=dtype).eval()
+    model = DeepSeekV4QModel.loader.load(tmp_path, dtype=dtype).eval()
     owner = object.__new__(DeepSeekV4QModel)
     owner.after_model_load(model)
     ids = torch.tensor([[2, 4, 6, 9, 5, 8, 7, 12]])

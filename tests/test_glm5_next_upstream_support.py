@@ -213,7 +213,7 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
     source.save_pretrained(tmp_path)
 
     with torch.device("meta"):
-        shell = Glm5NextQModel.loader.from_config(config).eval()
+        shell = Glm5NextQModel.loader.build(config).eval()
     assert _convert_model_with_defuser(Glm5NextQModel, shell, cleanup_original=False) is True
 
     turtle = CheckpointSource.from_checkpoint(

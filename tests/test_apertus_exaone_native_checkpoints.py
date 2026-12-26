@@ -28,7 +28,7 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
     reference = factory.from_config(config, attn_implementation="eager").eval()
     reference.save_pretrained(tmp_path, save_original_format=not native_format)
     definition = MODEL_MAP[family]
-    local, report = definition.loader.from_pretrained(tmp_path, output_loading_info=True, attn_implementation="eager")
+    local, report = definition.loader.load(tmp_path, output_loading_info=True, attn_implementation="eager")
     assert not any(report.values()), report
     pixels = torch.randn(1, 3, 8, 8)
     audio = torch.randn(1, 1, 17)
@@ -57,7 +57,7 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
     if family == "exaone":
         # The lazy quantization shell must resolve every key just as the eager loader does.
         with torch.device("meta"):
-            shell = definition.loader.from_config(local.config)
+            shell = definition.loader.build(local.config)
         source = CheckpointSource.from_checkpoint(
             model_local_path=str(tmp_path),
             config=local.config,
@@ -103,7 +103,7 @@ def test_released_safetensors_key_and_shape_inventory(family, count, sha):
     loader = MODEL_MAP[family].loader
     path = Path(__file__).parent / "fixtures" / "ports" / "apertus_exaone_schema" / f"{family}.json"
     with torch.device("meta"):
-        model = loader.from_config(loader.load_config(path))
+        model = loader.build(loader.load_config(path))
     physical = {key: list(tensor.shape) for key, tensor in model.state_dict().items()}
     if family == "exaone":
         assert model.lm_head.weight is model.transformer.token_embedding.weight

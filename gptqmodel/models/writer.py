@@ -2402,30 +2402,6 @@ def _correct_legacy_int3_shell_qzeros(model: torch.nn.Module) -> int:
 
 
 def ModelWriter(cls):
-    def save_pretrained(
-            self,
-            save_dir: str,
-            **kwargs,
-    ):
-        # Both public save names dispatch on the same model state (#5359). A
-        # dense wrapper has no quantized checkpoint to write, so the wrapped
-        # Transformers model owns config, tied weights and sharding. A
-        # weight-only module replacement must use the writer that preserves
-        # its packed endpoints; `save_quantized()` would rebuild the dense
-        # tensor and drop them.
-        if not self.quantized:
-            return self.model.save_pretrained(save_dir, **kwargs)
-        if getattr(self, "_model_free_weight_only_replacements_only", False):
-            log.warn(
-                "You are using save_pretrained on a weight-only replacement checkpoint; "
-                "re-directing to the module-replacement writer."
-            )
-            return self.save_quantized_embeddings(save_dir=save_dir, **kwargs)
-        log.warn("You are using save_pretrained, which will re-direct to save_quantized.")
-        return self.save_quantized(save_dir=save_dir, **kwargs)
-
-    cls.save_pretrained = save_pretrained
-
     def _eora_save(self, save_dir: str, model_save_dir: str = None):
         assert isinstance(self.quantize_config.adapter, Lora)
 
@@ -2489,7 +2465,7 @@ def ModelWriter(cls):
                                   target_modules=list(target_modules),
                                   rank_pattern=rank_pattern,
                                   alpha_pattern=alpha_pattern)
-            lora_cfg.save_pretrained(save_dir=save_dir)
+            lora_cfg.save(save_dir=save_dir)
 
             log.info(f"Adapter: Saving EoRA weights to -> `{save_dir}`")
 
@@ -2497,7 +2473,7 @@ def ModelWriter(cls):
 
     cls.eora_save = _eora_save
 
-    def save_quantized_embeddings(
+    def _save_module_replacements(
             self,
             save_dir: str,
             safetensors_metadata: Optional[Dict[str, str]] = None,
@@ -2603,7 +2579,7 @@ def ModelWriter(cls):
             model=getattr(self, "model", None),
         ):
             log.warn(f"Model: {compat_warning}")
-        serialized_config.save_pretrained(save_dir)
+        serialized_config.save(save_dir)
         model_config = source_config if source_config is not None else _read_json_object(join(save_dir, "config.json"))
         model_config["quantization_config"] = _read_json_object(
             os.path.join(save_dir, "quantize_config.json")
@@ -2640,9 +2616,9 @@ def ModelWriter(cls):
         # dropped unless the live config is serialized here (#5387).
         _save_live_generation_config(self.model, save_dir, require_can_generate=False)
 
-    cls.save_quantized_embeddings = save_quantized_embeddings
+    cls._save_module_replacements = _save_module_replacements
 
-    def save_quantized(
+    def _save_quantized(
             self,
             save_dir: str,
             safetensors_metadata: Optional[Dict[str, str]] = None,
@@ -3075,7 +3051,7 @@ def ModelWriter(cls):
             resolve_excluded_modules = getattr(quantize_config, "resolve_excluded_modules", None)
             if callable(resolve_excluded_modules):
                 resolve_excluded_modules(model_for_save)
-            quantize_config.save_pretrained(stage)
+            quantize_config.save(stage)
 
             if quantize_config.dynamic:
                 # Transformers sorts nested keys, but dynamic rules use first-match order.
@@ -3201,7 +3177,7 @@ def ModelWriter(cls):
                         json.dump(saved_tokenizer_config, f, indent=2, ensure_ascii=False)
 
 
-    cls.save_quantized = save_quantized
+    cls._save_quantized = _save_quantized
 
     def get_model_with_quantize(self, qcfg, model_id_or_path):
 
@@ -3239,7 +3215,7 @@ def ModelWriter(cls):
             # process-global default dtype, and that window holds the writer
             # itself (#5304); compiled forwards may overlap the rest of the
             # shell rebuild (#5268).
-            model = self.loader.from_config(
+            model = self.loader.build(
                 config, dtype=model_dtype, trust_remote_code=trust_remote_code
             )
 

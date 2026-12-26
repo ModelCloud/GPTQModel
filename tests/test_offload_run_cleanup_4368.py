@@ -142,14 +142,14 @@ def test_failed_save_keeps_run_directory_for_retry(tmp_path):
     def _boom(**_kwargs):
         raise RuntimeError("disk full")
 
-    original = writer.save_quantized
-    writer.save_quantized = _boom
+    original = writer._save_quantized
+    writer._save_quantized = _boom
     with pytest.raises(RuntimeError, match="disk full"):
         writer.save(str(tmp_path / "saved"))
     assert os.path.isdir(run_root)
 
     # The retry after the transient failure still resolves the bundles.
-    writer.save_quantized = original
+    writer._save_quantized = original
     writer.save(str(tmp_path / "saved"))
     torch.testing.assert_close(
         _saved_tensor(tmp_path / "saved", "proj.qweight"),

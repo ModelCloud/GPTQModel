@@ -267,9 +267,9 @@ def test_safetensors_roundtrip_and_failed_load_retry(tmp_path, dtype, tied):
     contents = tensor_file.read_bytes()
     tensor_file.write_bytes(b"corrupt safetensors")
     with pytest.raises(UnsafeCheckpointError, match="header|Header|safetensor"):
-        MimoQModel.loader.from_pretrained(tmp_path, dtype=dtype)
+        MimoQModel.loader.load(tmp_path, dtype=dtype)
     tensor_file.write_bytes(contents)
-    loaded = MimoQModel.loader.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager").eval()
+    loaded = MimoQModel.loader.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
     assert set(loaded.state_dict()) == set(expected.state_dict())
     for name, value in expected.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[name], value, rtol=0, atol=0)

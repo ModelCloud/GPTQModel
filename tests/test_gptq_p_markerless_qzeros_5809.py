@@ -240,7 +240,7 @@ def _write_tiny_model_checkpoint(directory) -> dict:
     save_file(state, os.path.join(directory, "model.safetensors"), metadata={"format": "pt"})
     config.architectures = ["LlamaForCausalLM"]
     config.save_pretrained(directory)
-    qcfg.save_pretrained(directory)
+    qcfg.save(directory)
     _save_tokenizer(directory)
     return state
 

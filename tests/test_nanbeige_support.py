@@ -37,7 +37,7 @@ def test_nanbeige_model_type_selects_owned_definition_and_constructor(tmp_path, 
     definition = auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=trust)
     assert definition is NanbeigeQModel
     selected = definition.loader.load_config(str(tmp_path), trust_remote_code=trust)
-    constructed = definition.loader.from_config(selected, trust_remote_code=trust, code_revision="absent")
+    constructed = definition.loader.build(selected, trust_remote_code=trust, code_revision="absent")
     assert type(selected) is NanbeigeConfig
     assert type(constructed) is NanbeigeForCausalLM
     assert len(constructed.model.layers) == 2

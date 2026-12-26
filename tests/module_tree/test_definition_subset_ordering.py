@@ -130,7 +130,7 @@ def test_axk2_declares_every_called_linear():
 
     definition = MODEL_MAP["axk2"]
     config = _tiny_axk2_config()
-    model = definition.loader.from_config(config)
+    model = definition.loader.build(config)
     _convert_model_with_defuser(definition, model, cleanup_original=False)
     layers, _ = get_layers_with_prefixes(model, definition.extract_layers_node())
     assert layers

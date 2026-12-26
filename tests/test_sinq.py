@@ -2732,7 +2732,7 @@ def test_sinq_quantize_save_reload_round_trip(
         before = model.model(input_ids).logits.clone()
 
     output_dir = tmp_path / "quantized"
-    model.save_quantized(str(output_dir))
+    model.save(str(output_dir))
     payload = json.loads((output_dir / "config.json").read_text())
     quantization = payload["quantization_config"]
     assert quantization["quant_method"] == SINQ_EXPORT_QUANT_METHOD

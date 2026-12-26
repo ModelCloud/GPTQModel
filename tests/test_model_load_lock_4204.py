@@ -89,7 +89,7 @@ def test_save_shell_build_enters_model_load_lock(tmp_path, monkeypatch):
     observed = []
 
     class _Loader:
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             observed.append(lock.held())
             raise _Stop
 
@@ -116,7 +116,7 @@ def test_dequant_from_config_enters_model_load_lock(monkeypatch):
     class _Loader:
         __name__ = "FakeAutoModel"
 
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             observed.append(lock.held())
             return SimpleNamespace()
 
@@ -181,7 +181,7 @@ def test_concurrent_from_config_cannot_change_default_dtype(tmp_path):
     builds = []
 
     class _Loader:
-        def from_config(self, *_args, **_kwargs):
+        def build(self, *_args, **_kwargs):
             # Mimic transformers' local_torch_dtype: set the process-global
             # default dtype, construct, then restore it.
             builds.append(True)

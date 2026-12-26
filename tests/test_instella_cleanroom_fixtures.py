@@ -47,7 +47,7 @@ def _expected(variant):
 def _load(variant, backend):
     with warnings.catch_warnings():
         warnings.simplefilter("error", FutureWarning)
-        model = MODEL_MAP["instella"].loader.from_pretrained(str(FIXTURES / variant), attn_implementation=backend)
+        model = MODEL_MAP["instella"].loader.load(str(FIXTURES / variant), attn_implementation=backend)
     assert type(model).__module__ == "gptqmodel.models.ports.instella.modeling_instella"
     return model.eval()
 

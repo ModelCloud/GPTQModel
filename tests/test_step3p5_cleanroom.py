@@ -109,7 +109,7 @@ def _write_checkpoint(
 
 def _load(directory: Path, *, dtype=torch.float32, attn_implementation="eager"):
     loader = MODEL_MAP["step3p5"].loader
-    return loader.from_pretrained(
+    return loader.load(
         directory, dtype=dtype, attn_implementation=attn_implementation
     ).eval()
 

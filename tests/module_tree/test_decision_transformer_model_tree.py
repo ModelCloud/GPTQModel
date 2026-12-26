@@ -92,7 +92,7 @@ def case():
     )
 
     with torch.device("meta"):
-        model = definition.loader.from_config(config)
+        model = definition.loader.build(config)
 
     layers, layer_names = get_layers_with_prefixes(model, definition.extract_layers_node())
     specs = tuple(

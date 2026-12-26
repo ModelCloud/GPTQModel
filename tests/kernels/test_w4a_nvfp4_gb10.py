@@ -43,7 +43,7 @@ def test_legacy_recipe_names_load_and_export_expanded_names(tmp_path, legacy, ca
     saved = json.loads(path.read_text())
     saved["activation"]["recipe"] = legacy
     path.write_text(json.dumps(saved))
-    loaded = QuantizeConfig.from_pretrained(str(tmp_path))
+    loaded = QuantizeConfig.load(str(tmp_path))
     assert loaded.activation_recipe == canonical
     loaded.save_pretrained(str(tmp_path))
     assert json.loads(path.read_text())["activation"]["recipe"] == canonical
@@ -247,7 +247,7 @@ def test_nvfp4_config_and_exact_weight_planes(tmp_path):
         activation="w4a_nvfp4", offload_to_disk=False,
     )
     config.save_pretrained(str(tmp_path))
-    loaded = QuantizeConfig.from_pretrained(str(tmp_path))
+    loaded = QuantizeConfig.load(str(tmp_path))
     assert loaded.activation == {"mode": "w4a_nvfp4", "recipe": "least_squares"}
     assert loaded.activation_recipe == "least_squares"
     legacy = QuantizeConfig(
@@ -610,5 +610,5 @@ def test_nvfp4_config_rejects_legacy_version_field(tmp_path):
     cfg = QuantizeConfig(bits=4, group_size=128, rotation="hadamard",
                          activation={"mode": "w4a_nvfp4", "recipe": "least_squares"})
     cfg.save_pretrained(str(tmp_path))
-    assert QuantizeConfig.from_pretrained(str(tmp_path)).activation == {
+    assert QuantizeConfig.load(str(tmp_path)).activation == {
         "mode": "w4a_nvfp4", "recipe": "least_squares"}
