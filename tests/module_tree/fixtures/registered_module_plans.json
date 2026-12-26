@@ -256,6 +256,7 @@
     "paddleocr_vl": "PaddleOCRVLQModel",
     "phi": "PhiQModel",
     "phi3": "Phi3QModel",
+    "phi3_v": "Phi3VQModel",
     "phi3small": "Phi3SmallQModel",
     "phi4mm": "Phi4MMGPTQ",
     "phimoe": "PhiMoEGPTQForCausalLM",
@@ -2929,6 +2930,17 @@
       ]
     },
     "Phi3QModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Phi3VQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
         ["input_layernorm:!"],

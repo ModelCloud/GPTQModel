@@ -198,6 +198,7 @@ def patch_glm_ocr_runtime(model, max_layers: int | None = None, filter_rules=Non
 
 
 @register_model_patch("phi3")
+@register_model_patch("phi3_v")
 def patch_phi3_runtime(model, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_split_gate_up_mlps(
         model,
@@ -245,7 +246,7 @@ def patch_dbrx_runtime(model, max_layers: int | None = None, filter_rules=None) 
 def _patch_parallel_runtime(model, class_paths, *, max_layers: int | None = None, filter_rules=None) -> list[str]:
     return _patch_modules_by_class(
         model,
-        {class_path: patch_parallel_experts for class_path in class_paths},
+        dict.fromkeys(class_paths, patch_parallel_experts),
         max_layers=max_layers,
         filter_rules=filter_rules,
     )

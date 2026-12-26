@@ -143,7 +143,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Param-2 MoE | `param2moe` |
 | Pegasus | `pegasus` |
 | Persimmon | `persimmon` |
-| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
+| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3_v`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
 | ProphetNet | `prophetnet` |
 | Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`, `qwen4_dense_text`, `qwen4moe`, `qwen4dense`, `qwen4_exp`, `qwen4_exp_text` |
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
@@ -357,3 +357,20 @@ quantize_config = GPTQConfig(
 
 This option quantizes the thinker's text head; the talker and audio decoder
 retain their original weights. Tied output-head weights must be untied first.
+
+### YuE2 audio codec
+
+The standalone PyTorch codec accepts a local copy of the standard
+`m-a-p/YuE2-Vae` release. Its convolutional layers run in floating point
+outside the GPTQ and AWQ model registry.
+
+```python
+from gptqmodel.models.ports.yue2_vae.modeling import YuE2VAE
+
+codec = YuE2VAE.from_pretrained("/models/YuE2-Vae")
+latents = codec.encode(audio)  # 48 kHz stereo input with shape [batch, 2, samples]
+reconstructed = codec.decode(latents)
+```
+
+Strided convolutions can shorten the reconstructed waveform. Check the
+returned sample count before aligning it with the input.

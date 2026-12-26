@@ -3704,6 +3704,10 @@
       "definition": "Phi3QModel",
       "reason": "No compatible native projection forward: projections already combined, conditional, or preprocessed."
     },
+    "phi3_v": {
+      "definition": "Phi3VQModel",
+      "reason": "No compatible native projection forward: projections already combined, conditional, or preprocessed."
+    },
     "phi3small": {
       "definition": "Phi3SmallQModel",
       "reason": "Per-KV-group QKV layout and interleaved gate/up activation are not qualified for the projection fusion executor."

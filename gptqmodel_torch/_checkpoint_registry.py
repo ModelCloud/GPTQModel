@@ -249,6 +249,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.interns1.configuration_interns1.InternS1Config": [
         "interns1"
     ],
+    "gptqmodel.models.ports.interns2_mobius.configuration_interns2_mobius.InternS2MobiusConfig": [
+        "interns2_mobius"
+    ],
     "gptqmodel.models.ports.internvl_chat.configuration_internvl_chat.InternVLChatConfig": [
         "internvl_chat"
     ],
@@ -586,7 +589,10 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.persimmon.PersimmonConfig": [
         "persimmon"
     ],
-    "gptqmodel.models.ports.phi3small.Phi3SmallConfig": [
+    "gptqmodel.models.ports.phi3_v.modeling.Phi3VConfig": [
+        "phi3_v"
+    ],
+    "gptqmodel.models.ports.phi3small.configuration_phi3small.Phi3SmallConfig": [
         "phi3small"
     ],
     "gptqmodel.models.ports.phi4.configuration_phi4.Phi4MMConfig": [
@@ -680,10 +686,13 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.step3p5.configuration_step3p5.Step3p5Config": [
         "step3p5"
     ],
-    "gptqmodel.models.ports.step5.Step5Config": [
+    "gptqmodel.models.ports.step3p7.configuration_step3p7.Step3p7Config": [
+        "step3p7"
+    ],
+    "gptqmodel.models.ports.step5.configuration_step5.Step5Config": [
         "step5_vl"
     ],
-    "gptqmodel.models.ports.step5.Step5TextConfig": [
+    "gptqmodel.models.ports.step5.configuration_step5.Step5TextConfig": [
         "step5"
     ],
     "gptqmodel.models.ports.step_robotics.configuration_step_robotics.StepRoboticsConfig": [
@@ -728,6 +737,9 @@ LEGACY_ARCHITECTURES = {
     ],
     "CpmAntForCausalLM": [
         "cpmant"
+    ],
+    "Ernie5_5_MoeForCausalLM": [
+        "ernie5_5_moe"
     ],
     "LongcatCausalLM": [
         "longcat_flash"
