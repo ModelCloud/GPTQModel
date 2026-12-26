@@ -56,7 +56,7 @@ from ..utils.p2p import safe_move_to
 from ..utils.python import is_free_threading_build
 from ..utils.quant_metrics import relative_error_from_energies
 from ..utils.rocm import IS_ROCM
-from .device_order import device_reduction_key as _device_reduction_key
+from ._gram import GramCapture
 
 
 log = setup_logger()
@@ -956,6 +956,7 @@ class Macaq:
         self.fallback = getattr(self.qcfg, "fallback", None)
         self.expected_nsamples: Optional[float] = None
         self.lock = threading.Lock()
+        self._gram = GramCapture()
         self.H2: Optional[torch.Tensor] = None
         self._device_hessian_partials: Dict[torch.device, torch.Tensor] = {}
         self._device_sample_counts: Dict[torch.device, int] = {}
@@ -967,6 +968,7 @@ class Macaq:
             self.H2 = None
             self.nsamples = 0
             self._materialized_samples = 0
+            self._gram = GramCapture()
             self._device_hessian_partials.clear()
             self._device_sample_counts.clear()
 
@@ -987,6 +989,7 @@ class Macaq:
         inp = inp.to(dtype=_HESSIAN_DTYPE)
 
         with self.lock:
+            self._gram.check()
             self.fwd_counter += 1
             partial = self._device_hessian_partials.get(device)
             if partial is None:
@@ -1003,50 +1006,14 @@ class Macaq:
             return self._materialize_hessian_locked(target_device)
 
     def _materialize_hessian_locked(self, target_device: Optional[torch.device]) -> torch.Tensor:
-        if target_device is None:
-            target_device = self.dev
-        target_device = torch.device(target_device)
-        if not self._device_hessian_partials:
-            # A repeat materialization with no new batches returns the existing
-            # Hessian unchanged.  ``adopt_hessian_from`` installs an adopted
-            # Hessian here so ``quantize`` consumes it instead of zeroes.
-            self._device_sample_counts.clear()
-            if self.H2 is not None:
-                if self.H2.device == target_device and self.H2.dtype == _HESSIAN_DTYPE:
-                    return self.H2
-                return safe_move_to(self.H2, target_device, dtype=_HESSIAN_DTYPE)
-            self._materialized_samples = 0
-            self.nsamples = 0
-            self.H2 = torch.zeros(
-                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device
-            )
-            return self.H2
-
-        pending_samples = sum(self._device_sample_counts.values())
-        if self.H2 is None:
-            self._materialized_samples = 0
-            merged = torch.zeros(
-                (self.columns, self.columns), dtype=_HESSIAN_DTYPE, device=target_device
-            )
-        else:
-            # Copy the cached Hessian so callers holding a prior snapshot do
-            # not observe in-place updates when later batches are folded in.
-            merged = safe_move_to(self.H2, target_device, dtype=_HESSIAN_DTYPE, copy=True)
-
-        for device in sorted(self._device_hessian_partials, key=_device_reduction_key):
-            partial = self._device_hessian_partials.pop(device)
-            if partial.device == target_device and partial.dtype == _HESSIAN_DTYPE:
-                merged.add_(partial)
-            else:
-                merged.add_(safe_move_to(partial, target_device, dtype=_HESSIAN_DTYPE))
-            del partial
-
-        total_samples = self._materialized_samples + pending_samples
+        target = torch.device(self.dev if target_device is None else target_device)
+        total = self._materialized_samples + sum(self._device_sample_counts.values())
+        merged = self._gram.merge(self.H2, self._device_hessian_partials, self.columns, target)
         self.H2 = merged
-        self._materialized_samples = total_samples
-        self.nsamples = total_samples
+        self._materialized_samples = total
+        self.nsamples = total
         self._device_sample_counts.clear()
-        return self.H2
+        return merged
 
     def adopt_hessian_from(self, leader: "Macaq") -> None:
         """Replace this task's Hessian with a private copy of ``leader``'s.
@@ -1088,6 +1055,7 @@ class Macaq:
             self.nsamples = nsamples
             self._materialized_samples = materialized_samples
             self.fwd_counter = fwd_counter
+            self._gram = GramCapture()
             self._device_hessian_partials.clear()
             self._device_sample_counts.clear()
 
