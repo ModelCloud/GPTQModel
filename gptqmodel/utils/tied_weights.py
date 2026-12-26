@@ -223,6 +223,12 @@ def snapshot_tied_weights_keys(
         checkpoint_has_tensor=checkpoint_has_tensor,
         checkpoint_tensors_equal=checkpoint_tensors_equal,
     )
+    return stamp_tied_weights_keys(model, resolved)
+
+
+def stamp_tied_weights_keys(model, resolved: Dict[str, str]) -> Dict[str, str]:
+    """Record the resolved parameter aliases used by quantization and export."""
+
     setattr(model, TIED_WEIGHTS_SNAPSHOT_ATTR, resolved)
     # Keep transformers' own bookkeeping consistent: `tie_weights(
     # recompute_mapping=False)` and the save-time duplicate filter read this.

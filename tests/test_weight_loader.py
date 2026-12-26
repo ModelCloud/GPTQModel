@@ -2098,3 +2098,17 @@ def test_integral_dtype_mismatch_is_rejected(tmp_path, in_place):
             WeightLoader(Placement.single("cpu")).load(model, str(tmp_path))
 
     assert model.qweight.dtype is torch.int32
+
+
+def test_partial_reload_snapshot_does_not_invent_tied_head(tmp_path):
+    from gptqmodel.utils.tied_weights import tied_weights_keys
+
+    model = _DeclaredTiedModel(tie=False)
+    model.config.tie_word_embeddings = True
+    save_file(
+        {"lm_head.weight": torch.ones_like(model.lm_head.weight)},
+        str(tmp_path / "model.safetensors"),
+    )
+    WeightLoader(Placement({"": "cpu"}), strict=True).load(model, tmp_path, modules=["lm_head"])
+    assert model.lm_head.weight is not model.embed.weight
+    assert tied_weights_keys(model) == {}

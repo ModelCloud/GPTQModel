@@ -846,7 +846,9 @@ def _retie_loaded_groups(
 
     from ..utils.tied_weights import (
         _declared_tied_weights_keys,
-        snapshot_tied_weights_keys,
+        _get_parameter_or_buffer,
+        resolve_tied_weights_keys,
+        stamp_tied_weights_keys,
     )
 
     pair_cache: Dict[Tuple[str, str], Optional[bool]] = {}
@@ -871,7 +873,7 @@ def _retie_loaded_groups(
                 return None
             return _compare_tied_pair(model, target, source, runtime_sources, cache=pair_cache)
 
-        resolved = snapshot_tied_weights_keys(
+        resolved = resolve_tied_weights_keys(
             model,
             checkpoint_has_tensor=_has_tensor,
             checkpoint_tensors_equal=_tensors_equal,
@@ -917,6 +919,17 @@ def _retie_loaded_groups(
                 _retie(model, [[source_name, name]], {source_name})
 
     _retie(model, retie, loaded)
+
+    if resolved is not None:
+        # Scoped reads and in-place loads can leave independent slots even
+        # when the checkpoint provides no evidence against a declared tie.
+        # Record only aliases actually established by the load.
+        shared = {}
+        for target, source in resolved.items():
+            target_value = _get_parameter_or_buffer(model, target)
+            if target_value is not None and target_value is _get_parameter_or_buffer(model, source):
+                shared[target] = source
+        stamp_tied_weights_keys(model, shared)
 
 
 def _subtree_targets(model: nn.Module, placement: Placement) -> Dict[str, Target]:
