@@ -41,3 +41,50 @@ class MusicgenMelodyQModel(MusicgenQModel):
     )
     module_tree = ["model", "decoder", "layers", "#",
                    {k: v for k, v in MusicgenQModel.block_modules.items() if not k.startswith("cross_attn")}]
+
+
+def composite_checkpoint_key(name):
+    from ..ports.musicgen.composite import checkpoint_key
+
+    return checkpoint_key(name)
+
+
+def _composite_loader(family):
+    prefix = "gptqmodel.models.ports.musicgen."
+    return LocalModelLoader(
+        config_class=prefix + "composite." + family + "Config",
+        model_class=prefix + "composite." + family + "ForConditionalGeneration",
+        processor_class=prefix + "processing.MusicgenProcessor",
+        checkpoint_key_for_load=composite_checkpoint_key,
+    )
+
+
+class MusicgenCompositeQModel(MusicgenQModel):
+    loader = _composite_loader("Musicgen")
+    checkpoint_key_for_load = staticmethod(composite_checkpoint_key)
+    checkpoint_key_for_lazy_load = composite_checkpoint_key
+    require_load_tokenizer = True
+    require_load_processor = True
+    lm_head = "decoder.lm_heads"
+    pre_lm_head_norm_module = "decoder.model.decoder.layer_norm"
+    calibration_device_modules = ("text_encoder", "enc_to_dec_proj", "decoder.model.decoder.token_embedding")
+    module_tree = ["decoder", *MusicgenQModel.module_tree]
+
+    @classmethod
+    def get_base_modules(cls, model):
+        return [*super().get_base_modules(model), "text_encoder", "enc_to_dec_proj", "audio_encoder"]
+
+    def _resolve_processor(self, model_local_path):
+        if model_local_path is None:
+            return None
+        return super()._resolve_processor(model_local_path)
+
+
+class MusicgenMelodyCompositeQModel(MusicgenCompositeQModel):
+    loader = _composite_loader("MusicgenMelody")
+    calibration_device_modules = (*MusicgenCompositeQModel.calibration_device_modules, "audio_enc_to_dec_proj")
+    module_tree = ["decoder", *MusicgenMelodyQModel.module_tree]
+
+    @classmethod
+    def get_base_modules(cls, model):
+        return [*super().get_base_modules(model), "audio_enc_to_dec_proj"]

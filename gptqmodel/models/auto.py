@@ -364,7 +364,12 @@ from .definitions.mellum import MellumQModel  # noqa: E402
 from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E402
 from .definitions.moshi import MoshiQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
-from .definitions.musicgen import MusicgenMelodyQModel, MusicgenQModel  # noqa: E402
+from .definitions.musicgen import (  # noqa: E402
+    MusicgenCompositeQModel,
+    MusicgenMelodyCompositeQModel,
+    MusicgenMelodyQModel,
+    MusicgenQModel,
+)
 from .definitions.nanochat import NanoChatQModel  # noqa: E402
 from .definitions.native_media_decoders import GotOcr2QModel, Phi4MultimodalQModel  # noqa: E402
 from .definitions.openai_gpt import OpenAIGPTQModel  # noqa: E402
@@ -476,6 +481,8 @@ MODEL_MAP = {
     "modernbert-decoder": ModernBertDecoderQModel,
     "moshi": MoshiQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
+    "musicgen": MusicgenCompositeQModel,
+    "musicgen_melody": MusicgenMelodyCompositeQModel,
     "musicgen_decoder": MusicgenQModel,
     "musicgen_melody_decoder": MusicgenMelodyQModel,
     "mvp": MvpQModel,

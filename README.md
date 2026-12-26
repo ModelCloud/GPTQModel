@@ -437,7 +437,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
-| MusicGen / MusicGen Melody audio decoders | `musicgen_decoder`, `musicgen_melody_decoder` |
+| MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
 | MVP | `mvp` |
 | Nanbeige 4.2 | `nanbeige` |
 | NanoChat | `nanochat` |

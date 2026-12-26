@@ -5,6 +5,8 @@
     "xlnet": "XLNetDecoderQModel",
     "reformer": "ReformerQModel",
     "musicgen_melody_decoder": "MusicgenMelodyQModel",
+    "musicgen": "MusicgenCompositeQModel",
+    "musicgen_melody": "MusicgenMelodyCompositeQModel",
     "musicgen_decoder": "MusicgenQModel",
     "aria": "AriaQModel",
     "xlm": "XLMDecoderQModel",
@@ -1085,6 +1087,31 @@
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "MusicgenCompositeQModel/gptq": {
+      "layers": ["decoder.model.decoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q", "cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["final_layernorm:!"],
+        ["up"],
+        ["down"]
+      ]
+    },
+    "MusicgenMelodyCompositeQModel/gptq": {
+      "layers": ["decoder.model.decoder.layers"],
+      "blocks": [
+        ["self_attn_layer_norm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["final_layernorm:!"],
+        ["up"],
+        ["down"]
       ]
     },
     "MusicgenQModel/gptq": {
