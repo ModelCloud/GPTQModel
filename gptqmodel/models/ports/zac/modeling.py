@@ -64,6 +64,7 @@ class LocalAttention(nn.Module):
         super().__init__()
         self.dim = cfg["head_dim"]
         self.window = window
+        self.lookahead = cfg.get("lookahead", 0)
         self.theta = cfg["rope_parameters"]["rope_theta"]
         for name in ("q", "k", "v", "out"):
             setattr(self, name, nn.Linear(width, width, bias=cfg["attention_bias"]))
@@ -82,16 +83,17 @@ class LocalAttention(nn.Module):
             return h * angle.cos().to(h) + torch.cat((-b, a), -1) * angle.sin().to(h)
 
         q, k, v = rotate(heads(self.q(x))), rotate(heads(self.k(x))), heads(self.v(x))
-        if length <= self.window:
+        if length <= self.window and not self.lookahead:
             context = F.scaled_dot_product_attention(q, k, v, is_causal=True)
             return self.out(context.transpose(1, 2).reshape_as(x))
         chunks = []
         for start in range(0, length, self.window):
             end = min(length, start + self.window)
             left = max(0, start - self.window + 1)
-            distance = steps[start:end, None] - steps[left:end]
-            mask = (distance >= 0) & (distance < self.window)
-            chunks.append(F.scaled_dot_product_attention(q[:, :, start:end], k[:, :, left:end], v[:, :, left:end], mask))
+            right = min(length, end + self.lookahead)
+            distance = steps[start:end, None] - steps[left:right]
+            mask = (distance >= -self.lookahead) & (distance < self.window)
+            chunks.append(F.scaled_dot_product_attention(q[:, :, start:end], k[:, :, left:right], v[:, :, left:right], mask))
         return self.out(torch.cat(chunks, dim=2).transpose(1, 2).reshape_as(x))
 
 

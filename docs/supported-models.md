@@ -432,3 +432,32 @@ with torch.no_grad():
 
 The backbone accepts precomputed speaker embeddings. The separate speaker
 encoder, automatic text normalization and GPTQ/AWQ packing are unsupported.
+
+### ZONOS3-Small speech and text inference
+
+The standalone loader reads the indexed 95-shard checkpoint. It keeps the
+backbone resident in memory. Allow room for approximately 123 GB of weights,
+plus the FP32 audio encoder, activations and cache. This path supports one
+prompt at a time and uses floating-point weights.
+
+```python
+from gptqmodel.models.ports.zonos3_small.modeling import Zonos3Small
+
+path = "/models/ZONOS3-Small"
+model = Zonos3Small.from_pretrained(path)
+tokenizer = model.load_tokenizer(path)
+
+# Transcribe one mono 44.1 kHz waveform shaped [1, samples].
+prompt = model.audio_prompt(waveform, tokenizer, task="asr")
+tokens = model.generate_text(prompt, audio_values=waveform)
+transcript = tokenizer.decode(tokens[0].tolist(), skip_special_tokens=True)
+
+# Generate aligned codes for the standalone ZAC-1 decoder.
+prompt = model.prompt("Hello there.", tokenizer, task="tts")
+frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+codes = model.align_frames(frames)
+```
+
+The text and audio heads were compared with a reduced reference model.
+The waveform encoder and audio tower were also checked with released weights.
+Full-checkpoint generation and GPTQ/AWQ packing remain unverified.
