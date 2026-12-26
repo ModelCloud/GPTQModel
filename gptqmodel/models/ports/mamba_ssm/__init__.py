@@ -46,6 +46,8 @@ class Mamba2Config(MambaConfig):
 
 
 class MambaMixer(nn.Module):
+    _init_target_attrs = ("dt_proj.bias",)
+
     def __init__(self, config, index):
         super().__init__()
         self.layer_idx = index
@@ -127,9 +129,10 @@ class MambaModel(FalconMambaPreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, (MambaMixer, Mamba2Mixer)):
             bias = module.dt_proj.bias if isinstance(module, MambaMixer) else module.dt_bias
-            dt = torch.empty_like(bias).uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))
-            dt = dt.exp().clamp_min(self.config.time_step_floor)
-            init.copy_(bias, dt + (-dt).expm1().neg().log())
+            if not getattr(bias, "_is_hf_initialized", False):
+                dt = torch.empty_like(bias).uniform_(math.log(self.config.time_step_min), math.log(self.config.time_step_max))
+                dt = dt.exp().clamp_min(self.config.time_step_floor)
+                init.copy_(bias, dt + (-dt).expm1().neg().log())
 
 
 class Mamba2Model(MambaModel):

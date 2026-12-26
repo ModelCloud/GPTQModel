@@ -64,6 +64,8 @@ class TemporalAttention(nn.Module):
 
 
 class BandwidthNorm(nn.Module):
+    _init_target_attrs = ("scale.weight", "shift.weight")
+
     def __init__(self, config):
         super().__init__()
         self.scale = nn.Embedding(config.adanorm_num_embeddings, config.decoder_hidden_size)

@@ -139,10 +139,20 @@ def test_falcon_mamba_cuda_parallel_scan_matches_sequential_cache(dtype):
         (),
         ("backbone.layers.0.mixer.A_log",),
         ("backbone.layers.0.mixer.D",),
+        ("backbone.layers.0.mixer.dt_proj.weight",),
+        ("backbone.layers.0.mixer.dt_proj.bias",),
         ("backbone.layers.0.mixer.A_log", "backbone.layers.0.mixer.dt_proj.weight"),
         ("backbone.layers.0.mixer.A_log", "backbone.layers.0.mixer.dt_proj.bias"),
     ],
-    ids=["full", "missing-A_log", "missing-D", "missing-A_log-and-dt_weight", "missing-A_log-and-dt_bias"],
+    ids=[
+        "full",
+        "missing-A_log",
+        "missing-D",
+        "missing-dt_weight",
+        "missing-dt_bias",
+        "missing-A_log-and-dt_weight",
+        "missing-A_log-and-dt_bias",
+    ],
 )
 def test_falcon_mamba_partial_checkpoint_preserves_supplied_mixer_slots(tmp_path, scheme, missing):
     from gptqmodel.models.ports.native.falcon_mamba.configuration_falcon_mamba import FalconMambaConfig

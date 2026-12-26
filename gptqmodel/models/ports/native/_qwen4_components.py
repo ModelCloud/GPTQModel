@@ -64,6 +64,7 @@ class Qwen4ExpTextNGramEmbedding(TorchNGramEmbedding):
 
 
 class Qwen4ExpTextPLELayer(TorchPLELayer):
+    _init_target_attrs = ("conv1d.weight",)
     embedding_class = Qwen4ExpTextNGramEmbedding
 
 

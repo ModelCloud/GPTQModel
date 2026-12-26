@@ -59,6 +59,8 @@ class CLIPOutput(ModelOutput):
 
 
 class CLIPVisionEmbeddings(nn.Module):
+    _init_target_attrs = ("patch_embedding.weight", "position_embedding.weight")
+
     def __init__(self, config):
         super().__init__()
         self.config = config
@@ -99,6 +101,8 @@ class CLIPVisionEmbeddings(nn.Module):
 
 
 class CLIPTextEmbeddings(nn.Module):
+    _init_target_attrs = ("token_embedding.weight", "position_embedding.weight")
+
     def __init__(self, config):
         super().__init__()
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)

@@ -265,3 +265,176 @@ def test_radio_partial_load_preserves_supplied_patch_embeddings(missing_key):
         assert torch.equal(reloaded[key], tensor), key
     if missing_key is not None:
         assert missing_key in reloaded
+
+
+def test_cross_module_initializer_destination_tracking():
+    from types import SimpleNamespace
+
+    class NoDirectParamParent(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = nn.Linear(4, 4)
+
+    class DeclaredChildTargetParent(nn.Module):
+        _init_target_attrs = ("proj.weight", "proj.bias")
+
+        def __init__(self):
+            super().__init__()
+            self.scale = nn.Parameter(torch.empty(4))
+            self.proj = nn.Linear(4, 4)
+
+    class ToyModel(PreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.config = SimpleNamespace(initializer_range=0.02)
+            self.no_direct = NoDirectParamParent()
+            self.declared = DeclaredChildTargetParent()
+            self.calls = []
+
+        def _init_weights(self, module):
+            super()._init_weights(module)
+            self.calls.append(module)
+            if isinstance(module, NoDirectParamParent):
+                init.constant_(module.proj.weight, 0.25)
+                init.constant_(module.proj.bias, -0.5)
+            elif isinstance(module, DeclaredChildTargetParent):
+                init.constant_(module.scale, 3.0)
+                init.constant_(module.proj.weight, 0.75)
+                init.constant_(module.proj.bias, -0.25)
+
+    # 1. Parent with no direct parameters: missing child gets custom init, supplied sibling preserved.
+    model = ToyModel()
+    with torch.no_grad():
+        model.no_direct.proj.bias.fill_(9.0)
+    model.no_direct.proj.bias._is_hf_initialized = True
+    # 2. Fully loaded parent with a missing child declared in _init_target_attrs:
+    # parent must not skip, missing child weight gets custom init (not generic normal), loaded tensors preserved.
+    with torch.no_grad():
+        model.declared.scale.fill_(5.0)
+        model.declared.proj.bias.fill_(8.0)
+    model.declared.scale._is_hf_initialized = True
+    model.declared.proj.bias._is_hf_initialized = True
+
+    model.initialize_weights()
+
+    torch.testing.assert_close(model.no_direct.proj.weight, torch.full_like(model.no_direct.proj.weight, 0.25))
+    torch.testing.assert_close(model.no_direct.proj.bias, torch.full_like(model.no_direct.proj.bias, 9.0))
+    torch.testing.assert_close(model.declared.scale, torch.full_like(model.declared.scale, 5.0))
+    torch.testing.assert_close(model.declared.proj.weight, torch.full_like(model.declared.proj.weight, 0.75))
+    torch.testing.assert_close(model.declared.proj.bias, torch.full_like(model.declared.proj.bias, 8.0))
+    assert model.declared in model.calls
+
+    # 3. Incomplete parent (direct param missing) with a supplied child:
+    # parent runs for its missing direct param while preserving supplied child tensors.
+    model_incomplete = ToyModel()
+    with torch.no_grad():
+        model_incomplete.declared.proj.weight.fill_(6.0)
+        model_incomplete.declared.proj.bias.fill_(7.0)
+    model_incomplete.declared.proj.weight._is_hf_initialized = True
+    model_incomplete.declared.proj.bias._is_hf_initialized = True
+
+    model_incomplete.initialize_weights()
+
+    torch.testing.assert_close(model_incomplete.declared.scale, torch.full_like(model_incomplete.declared.scale, 3.0))
+    torch.testing.assert_close(
+        model_incomplete.declared.proj.weight, torch.full_like(model_incomplete.declared.proj.weight, 6.0)
+    )
+    torch.testing.assert_close(
+        model_incomplete.declared.proj.bias, torch.full_like(model_incomplete.declared.proj.bias, 7.0)
+    )
+
+    # 4. Fully loaded parent AND fully loaded declared child: parent is skipped without consuming RNG.
+    model_complete = ToyModel()
+    for param in model_complete.declared.parameters():
+        param._is_hf_initialized = True
+    for param in model_complete.no_direct.parameters():
+        param._is_hf_initialized = True
+    rng_before = torch.get_rng_state()
+    model_complete.initialize_weights()
+    assert model_complete.declared not in model_complete.calls
+    assert torch.equal(torch.get_rng_state(), rng_before)
+
+
+def test_nested_owner_with_declared_child_targets():
+    from types import SimpleNamespace
+
+    class DeclaredParent(nn.Module):
+        _init_target_attrs = ("proj",)
+
+        def __init__(self):
+            super().__init__()
+            self.scale = nn.Parameter(torch.empty(2))
+            self.proj = nn.Linear(2, 2)
+
+    class NestedModel(PreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.config = SimpleNamespace(initializer_range=0.02)
+            self.block = DeclaredParent()
+            self.seen = []
+
+        def _init_weights(self, module):
+            super()._init_weights(module)
+            self.seen.append(module)
+            if isinstance(module, DeclaredParent):
+                init.constant_(module.scale, 4.0)
+                init.constant_(module.proj.weight, 2.5)
+                init.constant_(module.proj.bias, -1.5)
+
+    class OuterModel(PreTrainedModel):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.config = SimpleNamespace(initializer_range=0.02)
+            self.nested = NestedModel()
+            self.seen = []
+
+        def _init_weights(self, module):
+            super()._init_weights(module)
+            self.seen.append(module)
+
+    outer = OuterModel()
+    with torch.no_grad():
+        outer.nested.block.scale.fill_(11.0)
+        outer.nested.block.proj.bias.fill_(12.0)
+    outer.nested.block.scale._is_hf_initialized = True
+    outer.nested.block.proj.bias._is_hf_initialized = True
+
+    outer.initialize_weights()
+
+    assert outer.nested.block in outer.nested.seen
+    assert outer.nested.block not in outer.seen
+    torch.testing.assert_close(outer.nested.block.scale, torch.full_like(outer.nested.block.scale, 11.0))
+    torch.testing.assert_close(outer.nested.block.proj.weight, torch.full_like(outer.nested.block.proj.weight, 2.5))
+    torch.testing.assert_close(outer.nested.block.proj.bias, torch.full_like(outer.nested.block.proj.bias, 12.0))
+
+
+def test_mamba_ssm_partial_load_missing_dt_proj_bias_only():
+    from gptqmodel.models.ports.mamba_ssm import MambaConfig, MambaForCausalLM
+
+    torch.manual_seed(80)
+    config = MambaConfig(
+        vocab_size=32,
+        hidden_size=16,
+        num_hidden_layers=2,
+        state_size=4,
+        conv_kernel=4,
+        expand=2,
+    )
+    model = MambaForCausalLM(config).eval()
+    mixer = model.backbone.layers[0].mixer
+    with torch.no_grad():
+        mixer.A_log.fill_(-2.5)
+        mixer.D.fill_(1.75)
+        mixer.dt_proj.weight.fill_(0.25)
+
+    state = {k: v.clone() for k, v in model.state_dict().items() if k != "backbone.layers.0.mixer.dt_proj.bias"}
+    loaded = MambaForCausalLM.from_pretrained(None, config=config, state_dict=state).eval()
+    loaded_state = loaded.state_dict()
+
+    for key, value in state.items():
+        torch.testing.assert_close(loaded_state[key], value, atol=0, rtol=0)
+    bias = loaded_state["backbone.layers.0.mixer.dt_proj.bias"]
+    steps = torch.nn.functional.softplus(bias)
+    assert torch.isfinite(bias).all()
+    assert (steps >= config.time_step_floor - 1e-7).all()
+    assert (steps <= config.time_step_max + 1e-6).all()
