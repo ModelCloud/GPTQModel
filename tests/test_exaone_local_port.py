@@ -219,7 +219,7 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     model = tiny_model(attn_implementation=implementation, tie_word_embeddings=tied)
     tokens = torch.tensor([[1, 3, 7, 8, 9], [1, 5, 6, 4, 3]])
     baseline = model(tokens, use_cache=False).logits
-    for cache in (DynamicCache(config=model.config), StaticCache(config=model.config, max_cache_len=10)):
+    for cache in (PackageDynamicCache(config=model.config), PackageStaticCache(config=model.config, max_cache_len=10)):
         model(tokens[:, :3], past_key_values=cache)
         output = model(tokens[:, 3:], past_key_values=cache)
         torch.testing.assert_close(output.logits, baseline[:, 3:], atol=2e-7, rtol=1e-5)
@@ -400,7 +400,7 @@ def test_config_aliases_input_embeddings_labels_and_tuple_outputs(kv_heads):
 def test_invalid_4d_mask_retry_does_not_mutate_existing_cache(static, implementation):
     model = tiny_model(attn_implementation=implementation)
     ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]])
-    cache = StaticCache(config=model.config, max_cache_len=8) if static else DynamicCache(config=model.config)
+    cache = PackageStaticCache(config=model.config, max_cache_len=8) if static else PackageDynamicCache(config=model.config)
     model(ids[:, :2], past_key_values=cache)
     before = [(layer.keys.clone(), layer.values.clone()) for layer in cache.layers]
     with pytest.raises(ValueError, match="attention_mask"):
@@ -423,7 +423,7 @@ def test_invalid_4d_mask_retry_does_not_mutate_existing_cache(static, implementa
 ])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.no_grad()
-def test_prefill_decode_accepts_exact_package_and_framework_caches(device, family, cache_kind, setup):
+def test_prefill_decode_requires_native_cache(device, family, cache_kind, setup):
     model = tiny_model().to(device)
     classes = cache_family_classes(family)
     ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]], device=device)
@@ -433,6 +433,11 @@ def test_prefill_decode_accepts_exact_package_and_framework_caches(device, famil
         cache = classes["cache"](layer_class_to_replicate=classes["dynamic_layer"])
     else:
         cache = classes["dynamic"]() if setup == "lazy" else classes["dynamic"](config=model.config)
+    if family == "framework":
+        with pytest.raises(TypeError, match="EXAONE requires"):
+            model(ids, cache=cache, use_cache=True)
+        assert cache.get_seq_length() == 0
+        return
     layers = cache.layers
     prefix_length = 0
     pointers = [None] * len(cache.layers)
@@ -512,7 +517,8 @@ def test_unsupported_cache_rejected_before_first_write(device, family, kind, key
     layers = cache.layers
     factory = cache.layer_class_to_replicate
     states = [(layer, dict(vars(layer))) for layer in layers]
-    with pytest.raises(ValueError, match="EXAONE supports"):
+    error = TypeError if family == "framework" else ValueError
+    with pytest.raises(error, match="EXAONE"):
         model(ids, **{keyword: cache}, use_cache=True)
     assert not updates
     assert cache.layers is layers
@@ -526,17 +532,16 @@ def test_unsupported_cache_rejected_before_first_write(device, family, kind, key
         assert all(vars(layer)[key] is value for key, value in state.items())
 
 
-@pytest.mark.parametrize("family", ["package", "framework"])
 @pytest.mark.parametrize("static", [False, True])
 @pytest.mark.parametrize("failure_site", ["decoder", "norm", "head", "loss", "encoding"])
 @pytest.mark.parametrize("prefix_length", [0, 2])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.no_grad()
 def test_failure_after_cache_writes_rolls_back_and_retries(
-    monkeypatch, device, family, static, failure_site, prefix_length
+    monkeypatch, device, static, failure_site, prefix_length
 ):
     model = tiny_model().to(device)
-    classes = cache_family_classes(family)
+    classes = cache_family_classes("package")
     ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]], device=device)
     cache = classes["static"](config=model.config, max_cache_len=8) if static else classes["dynamic"](config=model.config)
     if prefix_length:
@@ -598,13 +603,12 @@ def test_failure_after_cache_writes_rolls_back_and_retries(
     torch.testing.assert_close(actual.logits, model(ids, use_cache=False).logits[:, prefix_length:], atol=2e-7, rtol=1e-5)
 
 
-@pytest.mark.parametrize("family", ["package", "framework"])
 @pytest.mark.parametrize("static", [False, True])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.no_grad()
-def test_deprecated_past_key_values_keyword_still_guards_rollback(device, family, static):
+def test_deprecated_past_key_values_keyword_still_guards_rollback(device, static):
     model = tiny_model().to(device)
-    classes = cache_family_classes(family)
+    classes = cache_family_classes("package")
     ids = torch.tensor([[1, 7, 9, 3], [1, 6, 8, 5]], device=device)
     cache = classes["static"](config=model.config, max_cache_len=8) if static else classes["dynamic"](config=model.config)
     model(ids[:, :2], past_key_values=cache)

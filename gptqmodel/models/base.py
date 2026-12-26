@@ -30,7 +30,6 @@ import torch.nn as nn
 from gptqmodel_torch.tokenization import Tokenicer, render_chat
 
 from .. import DEVICE_THREAD_POOL
-from .._accelerate_isolation import isolate as _isolate_from_accelerate
 from ..adapter.adapter import Adapter
 from ..nn_modules.exllamav3 import ExllamaV3Linear
 from ..nn_modules.exllamav3_torch import ExllamaV3TorchLinear
@@ -3528,7 +3527,6 @@ class BaseQModel(nn.Module):
 
     @torch.compiler.disable
     @with_quantization_device_telemetry
-    @_isolate_from_accelerate
     def quantize(
         self,
         calibration: Optional[CalibrationConfig] = None,
@@ -5794,7 +5792,6 @@ class BaseQModel(nn.Module):
         )
 
     @_global_state_reader
-    @_isolate_from_accelerate
     def generate(self, inputs=None, **kwargs):
         # Torch/XLA represents a slice as an in-place view update during graph
         # construction. Inference tensors cannot receive a version counter, so
@@ -5887,7 +5884,6 @@ class BaseQModel(nn.Module):
         """shortcut for model.prepare_inputs_for_generation"""
         return self.model.prepare_inputs_for_generation(*args, **kwargs)
 
-    @_isolate_from_accelerate
     def save(
             self,
             save_dir: str,
@@ -6166,7 +6162,6 @@ class BaseQModel(nn.Module):
 
         return self
 
-    @_isolate_from_accelerate
     def serve(self,
                host: str = "127.0.0.1",
                port: int = 80,

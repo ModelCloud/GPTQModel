@@ -6,7 +6,6 @@ import ast
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import torch
 from transformers.generation.continuous_batching.cache import (
     PagedAttentionCache as FrameworkPagedAttentionCache,
@@ -171,15 +170,14 @@ def test_free_blocks_and_reset_restore_capacity():
     assert cache.pool.num_free_sectors == cache.num_sectors
 
 
-def test_isinstance_compatibility_with_framework_paged_cache():
+def test_paged_cache_has_native_identity():
     framework_cache = object.__new__(FrameworkPagedAttentionCache)
     package_cache = _cache()
 
     assert isinstance(package_cache, PagedAttentionCache)
-    assert issubclass(FrameworkPagedAttentionCache, PagedAttentionCache)
-    assert isinstance(framework_cache, PagedAttentionCache)
-    # Package instances satisfy framework checks through the __class__ adapter.
-    assert isinstance(package_cache, FrameworkPagedAttentionCache)
+    assert not issubclass(FrameworkPagedAttentionCache, PagedAttentionCache)
+    assert not isinstance(framework_cache, PagedAttentionCache)
+    assert not isinstance(package_cache, FrameworkPagedAttentionCache)
 
 
 def test_paged_attention_cache_module_does_not_import_transformers():
@@ -201,9 +199,8 @@ def test_paged_attention_cache_module_does_not_import_transformers():
     assert not [name for name in imports if name == "transformers" or name.startswith("transformers.")]
 
 
-@pytest.mark.parametrize("framework_instance", [False, True])
-def test_masking_accepts_package_and_framework_paged_caches(framework_instance):
-    cache = object.__new__(FrameworkPagedAttentionCache) if framework_instance else _cache()
+def test_masking_accepts_package_paged_cache():
+    cache = _cache()
     config = SimpleNamespace(_attn_implementation="eager", layer_types=None, is_causal=True)
     embeds = torch.randn(1, 2, 8)
 

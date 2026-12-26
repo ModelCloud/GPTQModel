@@ -20,15 +20,6 @@ from gptqmodel.models.ports import runtime
 from gptqmodel.models.ports.runtime import tokenization_base, tokenization_tokenizers
 
 
-@pytest.fixture(scope="module", autouse=True)
-def enable_tokenizer_interop():
-    import transformers
-
-    from gptqmodel import hf_compat
-
-    hf_compat.enable(transformers)
-
-
 def test_tokenization_aliases_match_the_framework():
     assert runtime.TextInput is tokenization_utils_base.TextInput
     assert runtime.PreTokenizedInput == tokenization_utils_base.PreTokenizedInput
@@ -39,16 +30,16 @@ def test_tokenization_aliases_match_the_framework():
     assert runtime.TOKENIZER_CONFIG_FILE == tokenization_utils_base.TOKENIZER_CONFIG_FILE == "tokenizer_config.json"
 
 
-def test_tokenization_seams_preserve_framework_identity():
+def test_tokenizer_classes_keep_native_identity():
     assert runtime.AddedToken is tokenizers.AddedToken
     assert runtime.AddedToken is tokenization_utils_base.AddedToken
     assert runtime.PreTrainedTokenizerBase is tokenization_base.PreTrainedTokenizerBase
     assert runtime.PreTrainedTokenizerBase is not tokenization_utils_base.PreTrainedTokenizerBase
-    assert issubclass(tokenization_utils_base.PreTrainedTokenizerBase, runtime.PreTrainedTokenizerBase)
+    assert not issubclass(tokenization_utils_base.PreTrainedTokenizerBase, runtime.PreTrainedTokenizerBase)
     assert runtime.TokenizersBackend is not tokenization_utils_tokenizers.TokenizersBackend
     assert issubclass(runtime.TokenizersBackend, tokenization_base.PreTrainedTokenizerBase)
-    assert issubclass(runtime.TokenizersBackend, tokenization_utils_base.PreTrainedTokenizerBase)
-    assert issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.TokenizersBackend)
+    assert not issubclass(runtime.TokenizersBackend, tokenization_utils_base.PreTrainedTokenizerBase)
+    assert not issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.TokenizersBackend)
     assert runtime.PreTrainedTokenizerFast is runtime.TokenizersBackend
     assert issubclass(runtime.TokenizersBackend, tokenization_tokenizers.TokenizersBackend)
     assert runtime.TokenizersBackend is not tokenization_tokenizers.TokenizersBackend
@@ -56,11 +47,11 @@ def test_tokenization_seams_preserve_framework_identity():
     assert runtime.PreTrainedTokenizer is runtime.PythonBackend
     assert runtime.PythonBackend.__module__ == "gptqmodel_torch.runtime.tokenization_python"
     assert issubclass(runtime.PythonBackend, runtime.PreTrainedTokenizerBase)
-    assert issubclass(tokenization_python.PythonBackend, runtime.PythonBackend)
+    assert not issubclass(tokenization_python.PythonBackend, runtime.PythonBackend)
     assert not issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.PythonBackend)
 
 
-def test_owned_python_backend_recognizes_framework_slow_tokenizers():
+def test_owned_python_backend_distinguishes_framework_slow_tokenizers():
     class FrameworkSlowTokenizer(tokenization_python.PythonBackend):
         def get_vocab(self):
             return {}
@@ -89,8 +80,8 @@ def test_owned_python_backend_recognizes_framework_slow_tokenizers():
 
     framework = FrameworkSlowTokenizer()
     package = PackageSlowTokenizer()
-    assert isinstance(framework, runtime.PythonBackend)
-    assert isinstance(framework, runtime.PreTrainedTokenizerBase)
+    assert not isinstance(framework, runtime.PythonBackend)
+    assert not isinstance(framework, runtime.PreTrainedTokenizerBase)
     assert isinstance(package, runtime.PythonBackend)
     assert isinstance(package, runtime.PreTrainedTokenizerBase)
     assert not isinstance(framework, PackageSlowTokenizer)
@@ -214,7 +205,7 @@ def test_tokenization_module_does_not_import_transformers():
                 assert not alias.name.startswith("transformers"), alias.name
 
 
-def test_package_fast_backend_passes_framework_tokenizer_checks():
+def test_package_fast_backend_keeps_native_identity():
     backend = Tokenizer(models.WordLevel({"hello": 1, "world": 2, "[UNK]": 0}, unk_token="[UNK]"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
     ours = runtime.TokenizersBackend(tokenizer_object=backend, unk_token="[UNK]")
@@ -223,12 +214,12 @@ def test_package_fast_backend_passes_framework_tokenizer_checks():
     class CustomBackend(runtime.TokenizersBackend):
         pass
 
-    assert isinstance(ours, tokenization_utils_base.PreTrainedTokenizerBase)
+    assert not isinstance(ours, tokenization_utils_base.PreTrainedTokenizerBase)
     assert ours.__class__ is type(ours)
     assert isinstance(ours, runtime.TokenizersBackend)
     assert isinstance(ours, runtime.PreTrainedTokenizerBase)
-    assert isinstance(theirs, runtime.TokenizersBackend)
-    assert isinstance(theirs, runtime.PreTrainedTokenizerBase)
+    assert not isinstance(theirs, runtime.TokenizersBackend)
+    assert not isinstance(theirs, runtime.PreTrainedTokenizerBase)
     assert not isinstance(ours, CustomBackend)
     assert not isinstance(theirs, CustomBackend)
     assert not issubclass(runtime.PythonBackend, runtime.TokenizersBackend)

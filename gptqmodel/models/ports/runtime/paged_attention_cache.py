@@ -6,10 +6,7 @@ Adapted from ``transformers.generation.continuous_batching.cache`` and its
 supporting allocator, request, distributed and utility helpers (Apache-2.0,
 Copyright The HuggingFace Team).
 
-The package owns :class:`PagedAttentionCache` and its allocators. Framework
-continuous-batching entry points still construct the framework class, so
-``PagedAttentionCache`` uses :mod:`runtime.framework_compat` to interoperate
-with the framework class in both directions without importing Transformers.
+The package owns :class:`PagedAttentionCache` and its allocators.
 """
 
 from __future__ import annotations
@@ -34,7 +31,6 @@ import pcre
 import torch
 
 from .configuration import PreTrainedConfig
-from .framework_compat import FrameworkCompat, FrameworkCompatMeta
 from .generation_config import ContinuousBatchingConfig
 from .generic import is_flash_attention_requested
 from .import_utils import is_torch_distributed_available, is_torch_xpu_available
@@ -1207,10 +1203,9 @@ def group_layers_by_attn_type(config: PreTrainedConfig) -> dict[str, list[int]]:
     return layer_counts
 
 
-class PagedAttentionCache(FrameworkCompat, metaclass=FrameworkCompatMeta):
+class PagedAttentionCache:
     """High-level manager for the cache used by continuous batching."""
 
-    __framework_module__ = "transformers.generation.continuous_batching.cache"
 
     def __init__(
         self,

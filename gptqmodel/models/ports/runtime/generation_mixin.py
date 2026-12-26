@@ -55,7 +55,6 @@ from .cache import (
 from .configuration import get_head_shapes
 from .decorators import deprecate_kwarg
 from .distributed_parallel import get_kv_heads_per_rank
-from .framework_compat import FrameworkCompatMeta
 from .generation_candidate import (
     AssistantVocabTranslatorCache,
     AssistedCandidateGenerator,
@@ -355,7 +354,7 @@ class DeferredStopCheck(StopCheck):
         return steps_to_undo
 
 
-class GenerationMixin(ContinuousMixin, metaclass=FrameworkCompatMeta):
+class GenerationMixin(ContinuousMixin):
     """
     A class containing all functions for auto-regressive text generation, to be used as a mixin in model classes.
     Inheriting from this class causes the model to have special generation-related behavior, such as loading a
@@ -384,7 +383,6 @@ class GenerationMixin(ContinuousMixin, metaclass=FrameworkCompatMeta):
     To learn more about decoding strategies refer to the [text generation strategies guide](../generation_strategies).
     """
 
-    __framework_module__ = "transformers.generation.utils"
 
     # Should be overwritten by models that can generate non-text output
     output_modalities = ("text",)

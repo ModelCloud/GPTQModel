@@ -9,13 +9,13 @@ import torch.nn.functional as F
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
-from transformers.cache_utils import DynamicCache, StaticCache
 
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.auto import check_and_get_model_definition
 from gptqmodel.models.definitions.grinmoe import GrinMoeQModel
 from gptqmodel.models.ports.grinmoe.configuration_grinmoe import GRINMoEConfig
 from gptqmodel.models.ports.grinmoe.modeling_grinmoe import GRINMoEForCausalLM, sparsemixer
+from gptqmodel.models.ports.runtime.cache import DynamicCache, StaticCache
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
 

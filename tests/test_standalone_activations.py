@@ -168,11 +168,12 @@ for name in ACT2FN:
     subprocess.run([sys.executable, "-c", program], check=True, cwd=Path(__file__).resolve().parents[1])
 
 
-def test_awq_folding_recognizes_native_and_external_gelu_variants():
+def test_awq_folding_recognizes_native_gelu_variants():
     from gptqmodel.quantization.awq.quantize.scale import _is_fold_activation
 
-    for name in ACT2FN:
-        assert _is_fold_activation(ACT2FN[name]) == _is_fold_activation(reference[name]), name
+    assert _is_fold_activation(ACT2FN["gelu"])
+    assert not _is_fold_activation(reference["gelu"])
+    assert not _is_fold_activation(ACT2FN["silu"])
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")

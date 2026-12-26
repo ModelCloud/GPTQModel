@@ -75,7 +75,12 @@ def test_owned_tokenizer_registry_is_package_only():
         tokenizer_class_from_name,
     )
 
-    assert TOKENIZER_MAPPING_NAMES == framework_names
+    # The standalone registry includes independent ports and excludes
+    # mistral_large4, which has no package tokenizer mapping.
+    expected = dict(framework_names)
+    expected.pop("mistral_large4", None)
+    expected.update(step3p7="TokenizersBackend", plamo3="Plamo3Tokenizer", iquestloopcoder="TokenizersBackend")
+    assert TOKENIZER_MAPPING_NAMES == expected
     for name in (
         "LlamaTokenizer",
         "LlamaTokenizerFast",

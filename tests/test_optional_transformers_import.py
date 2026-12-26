@@ -100,7 +100,6 @@ def test_gptqmodel_imports_without_transformers():
 
         import gptqmodel
         from gptqmodel import BaseQuantizeConfig, GPTQConfig, GPTQModel
-        from gptqmodel._accelerate_isolation import is_installed
         from gptqmodel.models.ports.runtime import (
             ContinuousBatchingConfig,
             PreTrainedTokenizerBase,
@@ -108,7 +107,6 @@ def test_gptqmodel_imports_without_transformers():
             TokenizersBackend,
         )
 
-        assert not is_installed()
         assert GPTQConfig(bits=4, group_size=128).bits == 4
         assert BaseQuantizeConfig is not None and GPTQModel is not None
         assert issubclass(PythonBackend, PreTrainedTokenizerBase)
@@ -240,32 +238,6 @@ def test_runtime_cache_processor_and_tokenizer_work_without_transformers(tmp_pat
         result.returncode == 0
         and "RUNTIME_COMPAT_WITHOUT_TRANSFORMERS_OK" in result.stdout
     ), (
-        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
-    )
-
-
-def test_accelerate_isolation_requires_explicit_opt_in():
-    result = _run(
-        """
-        import gptqmodel
-        import transformers
-        import transformers.utils as tf_utils
-        from gptqmodel import hf_compat
-        from gptqmodel import _accelerate_isolation as isolation
-
-        assert not isolation.is_installed()
-        hf_compat.enable(transformers)
-        assert isolation.is_installed()
-        assert tf_utils.is_accelerate_available.__module__ == "gptqmodel._accelerate_isolation"
-
-        hf_compat.enable(transformers)  # idempotent
-        assert isolation.is_installed()
-        with isolation.isolated():
-            assert isolation.is_isolated()
-        print("ISOLATION_INSTALLED_OK")
-        """
-    )
-    assert result.returncode == 0 and "ISOLATION_INSTALLED_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
 
@@ -904,7 +876,7 @@ def test_unsupported_model_and_processor_fail_without_importing_transformers():
     )
 
 
-def test_package_tokenizers_accept_late_framework_base():
+def test_package_tokenizers_ignore_late_framework_import():
     result = _run(
         """
         import importlib.abc
@@ -955,14 +927,8 @@ def test_package_tokenizers_accept_late_framework_base():
         import transformers
         from transformers import PreTrainedTokenizerBase
 
-        from gptqmodel import hf_compat
-
         assert not isinstance(fast, PreTrainedTokenizerBase)
-        hf_compat.enable(transformers)
-        assert isinstance(fast, PreTrainedTokenizerBase)
-        assert isinstance(slow, PreTrainedTokenizerBase)
-        assert issubclass(runtime.TokenizersBackend, PreTrainedTokenizerBase)
-        assert issubclass(runtime.PythonBackend, PreTrainedTokenizerBase)
+        assert not isinstance(slow, PreTrainedTokenizerBase)
         assert fast.__class__ is type(fast)
         assert slow.__class__ is type(slow)
         assert runtime.PreTrainedTokenizerBase.__getattribute__ is object.__getattribute__
@@ -1128,7 +1094,7 @@ def test_cache_rollback_contract_works_without_transformers():
             name == "transformers" or name.startswith("transformers.") for name in sys.modules
         )
 
-        # Framework classes resolve lazily from an already-loaded module without importing Transformers.
+        # An injected module must never qualify a foreign layer for rollback.
         module = types.ModuleType("transformers.cache_utils")
 
         class DynamicLayer:
@@ -1136,7 +1102,7 @@ def test_cache_rollback_contract_works_without_transformers():
 
         module.DynamicLayer = DynamicLayer
         sys.modules["transformers.cache_utils"] = module
-        assert cache_layer_kind(DynamicLayer) == "dynamic"
+        assert cache_layer_kind(DynamicLayer) is None
         print("CACHE_ROLLBACK_WITHOUT_TRANSFORMERS_OK")
         """
     )
@@ -1148,7 +1114,7 @@ def test_cache_rollback_contract_works_without_transformers():
     )
 
 
-def test_preloaded_transformers_requires_explicit_opt_in():
+def test_preloaded_transformers_is_untouched():
     result = _run(
         """
         import transformers
@@ -1156,17 +1122,13 @@ def test_preloaded_transformers_requires_explicit_opt_in():
 
         dtype_context = modeling_utils.local_torch_dtype
         availability = modeling_utils.is_accelerate_available
-        from gptqmodel import _accelerate_isolation, hf_compat
+        import gptqmodel
+        import importlib.util
 
-        assert not _accelerate_isolation.is_installed()
+        assert importlib.util.find_spec("gptqmodel.hf_compat") is None
+        assert importlib.util.find_spec("gptqmodel._accelerate_isolation") is None
         assert modeling_utils.local_torch_dtype is dtype_context
         assert modeling_utils.is_accelerate_available is availability
-        hf_compat.enable(transformers)
-        guarded = modeling_utils.local_torch_dtype
-        assert guarded is not dtype_context
-        hf_compat.enable(transformers)
-        assert modeling_utils.local_torch_dtype is guarded
-        assert _accelerate_isolation.is_installed()
         """
     )
     assert result.returncode == 0, result.stderr

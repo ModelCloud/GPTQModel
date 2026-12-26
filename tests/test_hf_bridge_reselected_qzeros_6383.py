@@ -59,6 +59,7 @@ def _legacy_quantize_config():
 def _build_legacy_checkpoint(tmp_path):
     from transformers import LlamaConfig, LlamaForCausalLM
 
+    from tests.legacy_llama_checkpoint import write_legacy_llama_weights
     from tests.tiny_tokenizer import write_tiny_tokenizer
 
     base = tmp_path / "base"
@@ -119,6 +120,8 @@ def _build_legacy_checkpoint(tmp_path):
                 }
             with open(legacy / name, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, indent=2)
+        elif name.endswith(".safetensors"):
+            write_legacy_llama_weights(source, legacy / name)
         elif source.is_file():
             (legacy / name).write_bytes(source.read_bytes())
     return legacy

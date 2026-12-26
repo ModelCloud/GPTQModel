@@ -14,56 +14,41 @@ and parity checks, and `requirements/tenstorrent-py312.txt` pins
 
 Package import, quantization, checkpoint reload and generation use the package
 runtime even when Transformers is installed. Serialized configurations target
-the 5.26.0 format independently of installed packages. Compatibility checks for
-external objects can read classes already loaded by the application.
+the 5.26.0 format independently of installed packages.
 
-### Running both frameworks in one process
+### Inbound GPTQ and AWQ integrations
 
-Applications that also construct Transformers models concurrently should enable
-the shared construction lock **before starting workers**. Without this step,
-foreign construction can change the global dtype or disable weight tying while
-a GPT-QModel load is running.
+Transformers, Optimum and PEFT initiate integration calls. The public
+[`hf_` entry points](hf-interop.md#1-loader-contract) support kernel selection,
+packing, conversion and post-load initialization. Downstream code also uses
+`BaseQuantLinear` to identify packed layers. GPT-QModel never installs hooks
+into these libraries. No setup call is needed.
 
-```python
-import transformers
-from gptqmodel import hf_compat
-
-hf_compat.enable(transformers)
-```
-
-This process-wide opt-in also scopes Accelerate isolation to GPT-QModel calls
-and makes package tokenizers pass Transformers base-class checks. Repeated calls
-are safe. Standalone applications need no setup.
-
-The dependency inventory checks all runtime sources, including native ports.
-The optional-import tests exercise CPU quantization, save, reload, forward and
-generation in fresh processes with Transformers installed and with imports
-blocked. Both cases reject even attempted imports.
-
-| Decision | Previous behavior | Current behavior |
+| Operation | Previous behavior | Current behavior |
 | --- | --- | --- |
-| Startup | `gptqmodel/__init__.py:41` installed isolation automatically | `gptqmodel/hf_compat.py:19` requires an explicit call |
-| Configuration | `models/auto.py:58` queried the host version | `gptqmodel_torch/runtime/import_utils.py:52` fixes the format |
-| LocateAnything adapters | `modeling_locateanything.py:25` imported PEFT | `_AdaptedModel` attaches native low-rank projections |
+| Process setup | `hf_compat.enable` could patch foreign constructors and Accelerate bindings | No registration or patching API |
+| Native model execution | Foreign objects could pass native type checks | Native classes retain their own identity |
+| KV rollback | A loaded framework class could qualify by name and identity | Only exact registered native classes qualify |
+| External loading and training | Integrations call the GPT-QModel ABI | Same inbound ABI |
 
 ```mermaid
 flowchart TD
-    A["import gptqmodel"] --> B{"Caller enables hf_compat?"}
-    B -->|No| C["GPTQModel.load"]
-    B -->|Yes| D["hf_compat.enable(transformers)"]
-    D --> E["Register tokenizer base and install scoped Accelerate and construction guards"]
-    D -->|Incompatible framework API| F["Propagate setup error"]
-    E --> C
-    C --> G{"LocateAnything with LoRA enabled?"}
-    G -->|Yes| H["_AdaptedModel wraps selected linear layers"]
-    H --> I["Load checkpoint tensors"]
-    G -->|No| I
-    I --> J["Forward or generate"]
-    I --> K["Quantize, save and reload"]
-    K --> J
+    N["GPTQModel.load"] --> R["Native model and checkpoint loader"]
+    R --> Q["Quantize or generate"]
+    Q --> C{"Rollback requested for a supported cache type?"}
+    C -->|Yes| S["Snapshot native layers before updates"]
+    C -->|Unsupported cache on a guarded port| E["Reject before mutation"]
+    H["Transformers or Optimum"] --> K["hf_select_quant_linear_v2"]
+    K --> L["Caller loads packed weights"]
+    L --> I["hf_gptqmodel_post_init"]
+    P["PEFT"] --> B["Identify BaseQuantLinear layers for adapters"]
     classDef error fill:#fdd,color:#700
-    class F error
+    class E error
 ```
+
+The import inventory and subprocess tests check that package-owned execution
+does not import Transformers. A separate integration suite exercises callers
+with the external packages installed.
 
 ## GigaChat 3.5 cache and FP8 checkpoint loading
 
@@ -242,12 +227,7 @@ its usual fold assumes the dense targets execute their module forwards.
   output dataclasses, generation decode loop/config, and processor/tokenizer
   bases. Model configs, loaders, processors and tokenizers resolve through
   package-owned registries; unsupported model types or processors fail with a
-  clear error rather than falling back to framework auto classes. The only
-  Transformers imports left are the scoped Accelerate isolation shim and the
-  construction guard described in
-  [Runtime Transformers dependency](#runtime-transformers-dependency); both are
-  no-ops without Transformers and are pinned by
-  `tests/test_transformers_dependency_inventory.py`. The guarded weight
+  clear error rather than falling back to framework auto classes. The dependency inventory checks for zero runtime imports. The guarded weight
   initializers live in
   `gptqmodel/models/ports/runtime/initialization.py`, not in the framework.
   Ports never import `transformers.models.*`.
@@ -261,15 +241,7 @@ its usual fold assumes the dense targets execute their module forwards.
   `huggingface_hub`) or other libraries (Accelerate, torch, Triton),
   not even temporarily or scoped; this includes `AutoConfig`/`AutoModel`,
   quantizer registries and assigning onto (vendored) model classes at load
-  time. The exceptions are the model-global-state construction guard
-  (#5304, #5421) and the scoped Accelerate isolation described in the
-  [weight-loader scope contract](weight-loader.md#accelerate-scope). The
-  construction guard wraps Transformers' `PreTrainedModel.get_init_context` /
-  `_from_config` and the `modeling_utils.local_torch_dtype` /
-  `modeling_utils.apply_patches` / `initialization.no_tie_weights` contexts so
-  concurrent constructions cannot observe another thread's process-global
-  window. The wrappers are pass-through and installed once at import; they are
-  the only entries allowed by `tests/test_transformers_unpatched.py`.
+  time.
   Offload uses GPT-QModel's own hooks (`gptqmodel.weight_loader`, no Accelerate),
   and per-model fixes go on the loaded instance. GPT-QModel checkpoints load
   with `GPTQModel.load`; loading GPT-QModel-only features through plain

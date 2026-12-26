@@ -33,11 +33,11 @@ def test_package_config_accepts_package_subconfig_specs():
     assert isinstance(parent.child_config, ChildConfig)
 
 
-def test_package_config_recognizes_framework_configs_at_the_boundary():
+def test_package_config_distinguishes_framework_configs_at_the_boundary():
     framework_config = framework.PreTrainedConfig()
 
-    assert isinstance(framework_config, runtime.PreTrainedConfig)
-    assert issubclass(framework.PreTrainedConfig, runtime.PreTrainedConfig)
+    assert not isinstance(framework_config, runtime.PreTrainedConfig)
+    assert not issubclass(framework.PreTrainedConfig, runtime.PreTrainedConfig)
 
 
 def test_package_config_round_trips_and_serializes():

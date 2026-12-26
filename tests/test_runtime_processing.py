@@ -166,7 +166,7 @@ def _uninitialized(processor_cls):
     return object.__new__(processor_cls)
 
 
-def test_processor_compatibility_accepts_framework_processors():
+def test_processor_compatibility_rejects_framework_processors():
     class PackageProcessor(ProcessorMixin):
         pass
 
@@ -175,23 +175,23 @@ def test_processor_compatibility_accepts_framework_processors():
     framework_omni = _uninitialized(framework.OmniModalProcessorMixin)
 
     assert isinstance(package_processor, ProcessorMixin)
-    assert isinstance(framework_processor, ProcessorMixin)
-    assert isinstance(framework_omni, ProcessorMixin)
-    assert isinstance(framework_omni, OmniModalProcessorMixin)
+    assert not isinstance(framework_processor, ProcessorMixin)
+    assert not isinstance(framework_omni, ProcessorMixin)
+    assert not isinstance(framework_omni, OmniModalProcessorMixin)
     assert not isinstance(framework_processor, OmniModalProcessorMixin)
-    assert issubclass(framework.ProcessorMixin, ProcessorMixin)
-    assert issubclass(framework.OmniModalProcessorMixin, OmniModalProcessorMixin)
+    assert not issubclass(framework.ProcessorMixin, ProcessorMixin)
+    assert not issubclass(framework.OmniModalProcessorMixin, OmniModalProcessorMixin)
     assert not isinstance(framework_processor, PackageProcessor)
     assert not issubclass(framework.ProcessorMixin, PackageProcessor)
     assert is_processor(package_processor)
-    assert is_processor(framework_processor)
+    assert not is_processor(framework_processor)
     assert not is_processor(object())
     # The reverse direction is the documented framework seam.
     assert not isinstance(package_processor, framework.ProcessorMixin)
     assert not issubclass(ProcessorMixin, framework.ProcessorMixin)
 
 
-def test_processor_argument_checks_accept_stock_framework_objects():
+def test_processor_argument_checks_reject_stock_framework_objects():
     from transformers.feature_extraction_utils import FeatureExtractionMixin as FrameworkFeatureExtractionMixin
     from transformers.image_processing_base import ImageProcessingMixin as FrameworkImageProcessingMixin
     from transformers.processing_utils import PreTrainedAudioTokenizerBase as FrameworkAudioTokenizerBase
@@ -201,12 +201,12 @@ def test_processor_argument_checks_accept_stock_framework_objects():
 
     from gptqmodel.models.ports.runtime import processor_mixin
 
-    assert processor_mixin._is_tokenizer(object.__new__(FrameworkTokenizerBase))
-    assert processor_mixin._is_tokenizer(object.__new__(MistralCommonBackend))
-    assert processor_mixin._is_audio_tokenizer(object.__new__(FrameworkAudioTokenizerBase))
-    assert processor_mixin._is_feature_extractor(object.__new__(FrameworkFeatureExtractionMixin))
-    assert processor_mixin._is_image_processor(object.__new__(FrameworkImageProcessingMixin))
-    assert processor_mixin._is_video_processor(object.__new__(FrameworkVideoProcessorMixin))
+    assert not processor_mixin._is_tokenizer(object.__new__(FrameworkTokenizerBase))
+    assert not processor_mixin._is_tokenizer(object.__new__(MistralCommonBackend))
+    assert not processor_mixin._is_audio_tokenizer(object.__new__(FrameworkAudioTokenizerBase))
+    assert not processor_mixin._is_feature_extractor(object.__new__(FrameworkFeatureExtractionMixin))
+    assert not processor_mixin._is_image_processor(object.__new__(FrameworkImageProcessingMixin))
+    assert not processor_mixin._is_video_processor(object.__new__(FrameworkVideoProcessorMixin))
     assert not processor_mixin._is_tokenizer(object())
 
 

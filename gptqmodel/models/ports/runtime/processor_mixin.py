@@ -6,11 +6,6 @@ Adapted from ``transformers.processing_utils`` (Apache-2.0, Copyright 2022 The
 HuggingFace Team). ``ProcessorMixin`` and ``OmniModalProcessorMixin`` own
 processor save/load, kwargs merging, multimodal text replacement and
 chat-template handling without importing ``transformers.processing_utils``.
-
-The compatibility metaclass accepts framework processor instances where package
-code checks ``isinstance(value, ProcessorMixin)``. Framework entry points that
-check ``isinstance(processor, transformers.ProcessorMixin)`` (Trainer, pipelines
-and CLI serving) are outside the package boundary.
 """
 
 from __future__ import annotations
@@ -79,7 +74,6 @@ logger = logging.get_logger(__name__)
 
 _MARKED_RE = pcre.compile(f"{_CONTROL_TOKEN_START}.*?{_CONTROL_TOKEN_END}")
 
-_FRAMEWORK_PROCESSING_MODULE = "transformers.processing_utils"
 _LEGACY_PROCESSOR_CHAT_TEMPLATE_FILE = "chat_template.json"
 _AUDIO_TOKENIZER_NAME = "audio_tokenizer_config.json"
 _AUDIO_TOKENIZER_KWARGS = (
@@ -95,61 +89,7 @@ _AUDIO_TOKENIZER_KWARGS = (
 SpecificProcessorType = TypeVar("SpecificProcessorType", bound="ProcessorMixin")
 
 
-def _framework_processor_names(candidate) -> set[str]:
-    return {
-        base.__name__
-        for base in getattr(candidate, "__mro__", ())
-        if base.__module__ == _FRAMEWORK_PROCESSING_MODULE
-    }
-
-
-def _accepts_framework_processor(package_cls, candidate) -> bool:
-    candidate_names = _framework_processor_names(candidate)
-    if not candidate_names:
-        return False
-    if package_cls.__name__ == "OmniModalProcessorMixin":
-        return "OmniModalProcessorMixin" in candidate_names
-    return "ProcessorMixin" in candidate_names
-
-
-class _ProcessorCompatMeta(type):
-    """Recognize framework processors at the package mixin boundary.
-
-    Only the package base mixins accept framework processor instances and
-    subclasses; package subclasses keep exact type semantics.
-    """
-
-    def _is_processor_base(cls) -> bool:
-        return cls.__module__ == __name__ and cls.__name__ in {"ProcessorMixin", "OmniModalProcessorMixin"}
-
-    def __instancecheck__(cls, instance):
-        return type.__instancecheck__(cls, instance) or (
-            cls._is_processor_base() and _accepts_framework_processor(cls, type(instance))
-        )
-
-    def __subclasscheck__(cls, subclass):
-        return type.__subclasscheck__(cls, subclass) or (
-            cls._is_processor_base() and _accepts_framework_processor(cls, subclass)
-        )
-
-
-def _is_framework_class_instance(value, name: str) -> bool:
-    """Recognize stock framework mixins that have no package compat metaclass.
-
-    Tokenizers are handled by ``PreTrainedTokenizerBase``'s metaclass, but the
-    audio-tokenizer, feature-extractor and image/video-processor bases are
-    plain package classes, so external callers may still pass framework
-    instances of them into package processors.
-    """
-    return any(
-        base.__name__ == name and base.__module__.startswith("transformers.")
-        for base in type(value).__mro__
-    )
-
-
 def _is_audio_tokenizer(value) -> bool:
-    if _is_framework_class_instance(value, "PreTrainedAudioTokenizerBase"):
-        return True
     try:
         from .base import PreTrainedAudioTokenizerBase
     except ImportError:
@@ -160,32 +100,23 @@ def _is_audio_tokenizer(value) -> bool:
 def _is_tokenizer(value) -> bool:
     from .tokenization import PreTrainedTokenizerBase
 
-    # ``PreTrainedTokenizerBase``'s compatibility metaclass already accepts
-    # stock framework tokenizers (including ``MistralCommonBackend``, which
-    # subclasses the framework base), so no separate name scan is needed.
     return isinstance(value, PreTrainedTokenizerBase)
 
 
 def _is_feature_extractor(value) -> bool:
-    return isinstance(value, FeatureExtractionMixin) or _is_framework_class_instance(
-        value, "FeatureExtractionMixin"
-    )
+    return isinstance(value, FeatureExtractionMixin)
 
 
 def _is_image_processor(value) -> bool:
     from .image_processing_base import ImageProcessingMixin
 
-    return isinstance(value, ImageProcessingMixin) or _is_framework_class_instance(
-        value, "ImageProcessingMixin"
-    )
+    return isinstance(value, ImageProcessingMixin)
 
 
 def _is_video_processor(value) -> bool:
     from .video_processing_utils import VideoProcessorMixin
 
-    return isinstance(value, VideoProcessorMixin) or _is_framework_class_instance(
-        value, "VideoProcessorMixin"
-    )
+    return isinstance(value, VideoProcessorMixin)
 
 
 @functools.lru_cache(maxsize=8)
@@ -263,7 +194,7 @@ def _tool_results_in_template_order(conversation: list[dict]) -> list[dict]:
     return laid_out
 
 
-class ProcessorMixin(PushToHubMixin, metaclass=_ProcessorCompatMeta):
+class ProcessorMixin(PushToHubMixin):
     """
     This is a mixin used to provide saving/loading functionality for all processor classes.
     """

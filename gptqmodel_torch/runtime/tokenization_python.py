@@ -392,41 +392,8 @@ def _insert_one_token_to_ordered_list(token_list: list[str], new_token: str):
         token_list.insert(insertion_idx, new_token)
 
 
-def _is_framework_python_backend(candidate) -> bool:
-    """Whether ``candidate`` is (a subclass of) the framework slow tokenizer backend."""
-    return isinstance(candidate, type) and any(
-        base.__name__ == "PythonBackend" and base.__module__ == "transformers.tokenization_python"
-        for base in candidate.__mro__
-    )
-
-
-def _is_python_backend_base(candidate) -> bool:
-    return candidate.__module__ == __name__ and candidate.__name__ == "PythonBackend"
-
-
-class _PythonBackendMeta(type(PreTrainedTokenizerBase)):
-    """Recognize framework slow tokenizers without importing Transformers.
-
-    ``PreTrainedTokenizerBase`` accepts framework tokenizer instances through
-    its compatibility metaclass. This subclass narrows the same compatibility
-    for the slow backend so ``isinstance(tokenizer, PythonBackend)`` keeps
-    matching framework ``PythonBackend`` instances without treating fast
-    tokenizers as slow.
-    """
-
-    def __instancecheck__(cls, instance):
-        return type.__instancecheck__(cls, instance) or (
-            _is_python_backend_base(cls) and _is_framework_python_backend(type(instance))
-        )
-
-    def __subclasscheck__(cls, subclass):
-        return type.__subclasscheck__(cls, subclass) or (
-            _is_python_backend_base(cls) and _is_framework_python_backend(subclass)
-        )
-
-
 @add_end_docstrings(INIT_TOKENIZER_DOCSTRING)
-class PythonBackend(PreTrainedTokenizerBase, metaclass=_PythonBackendMeta):
+class PythonBackend(PreTrainedTokenizerBase):
     """
     Base class for all slow tokenizers.
 

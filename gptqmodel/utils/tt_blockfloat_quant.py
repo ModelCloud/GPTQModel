@@ -2045,7 +2045,7 @@ def _modeling_base(model) -> "tuple[str, str]":
     # it names the top-level ``transformers.<Class>`` that the vendored 5.23
     # class copies; GPT-QModel itself never imports it.
     cls = type(model)
-    if cls.__module__.startswith(("transformers.", "gptqmodel.models.ports.native.")):
+    if cls.__module__.startswith("gptqmodel.models.ports.native."):
         return "transformers", cls.__name__
 
     model_type = getattr(getattr(model, "config", None), "model_type", None)

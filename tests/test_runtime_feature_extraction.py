@@ -141,7 +141,7 @@ def test_feature_extraction_mixin_save_load_roundtrip(tmp_path):
     assert unused == {"unknown": 1}
 
 
-def test_processor_mixin_accepts_package_and_framework_feature_extractors():
+def test_processor_mixin_requires_native_feature_extractors():
     class PackageFeatureExtractor(SequenceFeatureExtractor):
         model_input_names = ["input_values"]
 
@@ -156,8 +156,8 @@ def test_processor_mixin_accepts_package_and_framework_feature_extractors():
     framework = framework_sequence.SequenceFeatureExtractor(
         feature_size=1, sampling_rate=16000, padding_value=0.0
     )
-    framework_processor = MinimalProcessor(framework)
-    assert framework_processor.feature_extractor is framework
+    with pytest.raises(TypeError, match="feature_extractor"):
+        MinimalProcessor(framework)
 
 
 def test_processor_mixin_accepts_package_tokenizer_base():

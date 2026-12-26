@@ -123,22 +123,19 @@ changed instructions or examples.
   just changing the requirement. Every
   `MODEL_MAP` definition loads through a `LocalModelLoader` whose config and
   modeling code live in `gptqmodel/models/ports/`, including models that
-  Transformers implements natively. Ports import Transformers framework
-  infrastructure only, never `transformers.models.*`, and contain no
+  Transformers implements natively. Ports use package-owned infrastructure, never
+  import Transformers, and contain no
   backward-compatibility code (no `cache_position`, tuple/legacy caches,
   `rope_scaling`, `return_dict` tuple plumbing or version checks). GPT-QModel
   never patches, monkeypatches or registers into Transformers, the HF
   ecosystem (optimum, OpenVINO, safetensors, huggingface_hub) or any other
   library (Accelerate, torch, Triton), and never assigns onto a model
-  class at load time, not even temporarily or scoped. The exceptions are
-  the pass-through model-global-state construction guard around
-  Transformers' construction entry points, and the Accelerate isolation
-  (`gptqmodel/_accelerate_isolation.py`, `PATCHED_BINDINGS`). GPT-QModel's
+  class at load time, not even temporarily or scoped. Keep Transformers,
+  Optimum and PEFT as downstream callers of the public `hf_` ABI. GPT-QModel's
   own entry points use `gptqmodel.weight_loader`. Plain Transformers, Optimum,
   PEFT and Trainer in the same interpreter retain upstream Accelerate behavior,
   including when Optimum imports GPT-QModel during a load. See the
-  [scope contract](docs/weight-loader.md#accelerate-scope). Declare any
-  additional rebinding in `PATCHED_BINDINGS`. Behavior GPT-QModel needs
+  [scope contract](docs/weight-loader.md#accelerate-scope). Behavior GPT-QModel needs
   lives in package-owned code (`gptqmodel.weight_loader`,
   `gptqmodel.utils.triton_jit.jit`, `gptqmodel_torch.tokenization`,
   `gptqmodel_torch.defusing`) or on its own model instances; GPT-QModel

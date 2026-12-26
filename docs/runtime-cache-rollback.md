@@ -3,12 +3,9 @@
 How a modeling port decides whether it can snapshot and restore a caller-owned
 KV cache when a forward raises after mutating it.
 
-The short version: **ports declare the exact cache-layer kinds they can
-restore, and the runtime resolves a concrete package or already-loaded
-framework class to that kind by type identity.** The compatibility metaclass
-still accepts framework subclasses for generation and interoperability;
-rollback guards use exact classes for containers, live layers, and lazy
-factories.
+Ports declare which cache-layer kinds they can restore. The runtime checks
+exact native class identity for containers, live layers and lazy factories.
+Foreign classes and subclasses cannot qualify by name.
 
 ## Before
 
@@ -46,12 +43,9 @@ The before table records the replaced mechanism:
 ## After
 
 `gptqmodel/models/ports/runtime/cache.py` owns the exact-class lookup:
-`cache_layer_kind` maps a package class and its already-loaded framework
-counterpart to one kind, `cache_layers_restorable` applies a port's declared
-kind set to the lazy factory and every live layer, and `is_exact_cache_class`
-checks a cache container. Transformers remains optional because framework
-classes are resolved only from an already-imported `transformers.cache_utils`
-module. DeepSeek V2 requires an exact `DynamicCache` instance. EXAONE accepts
+`cache_layer_kind` maps a registered package class to one kind,
+`cache_layers_restorable` checks the lazy factory and every live layer, and
+`is_exact_cache_class` checks the cache container. DeepSeek V2 requires an exact `DynamicCache` instance. EXAONE accepts
 exact `Cache`, `DynamicCache`, and `StaticCache` instances. Both accept
 `DynamicLayer` as a lazy factory. EXAONE also supports installed `StaticLayer`
 instances, which require a cache capacity at construction.
@@ -85,8 +79,8 @@ Each port keeps its own contract:
 
 | Situation | Before | After |
 | --- | --- | --- |
-| Package or framework `DynamicLayer` in DeepSeek V2 | Accepted through local name/module predicates | `cache_layer_kind` returns `dynamic`, which DeepSeek V2 declares |
-| Package or framework `StaticLayer` in EXAONE | Accepted | `cache_layer_kind` returns `static`, which EXAONE declares |
+| Native `DynamicLayer` in DeepSeek V2 | Accepted through local name/module predicates | `cache_layer_kind` returns `dynamic`, which DeepSeek V2 declares |
+| Native `StaticLayer` in EXAONE | Accepted | `cache_layer_kind` returns `static`, which EXAONE declares |
 | `StaticLayer` in DeepSeek V2 | Rejected by local predicate | Rejected because DeepSeek V2 declares only `dynamic` |
 | Custom layer subclass or custom lazy factory | DeepSeek V2 rejected; EXAONE factory accepted | Both reject before mutation because exact type identity returns no kind |
 | Custom EXAONE cache container | Accepted when its live layers qualified | Rejected before mutation because its update method can change state outside the layer snapshots |
@@ -162,9 +156,7 @@ local port).
 ## Extension points
 
 - Add a new runtime cache-layer class to `_LAYER_KIND_BY_CLASS` in
-  `gptqmodel/models/ports/runtime/cache.py`. Framework counterparts resolve
-  automatically by the same class name from an already-loaded
-  `transformers.cache_utils` module.
+  `gptqmodel/models/ports/runtime/cache.py`.
 - Declare the kinds a port can restore with its own
   `_SUPPORTED_CACHE_LAYER_KINDS` and call `cache_layers_restorable` before any
   mutation. Use `lazy_kinds` to restrict factories to layers that the
@@ -175,11 +167,11 @@ local port).
 
 ## Tests
 
-- `tests/test_runtime_cache.py`: exact package/framework kind lookup,
+- `tests/test_runtime_cache.py`: native kind lookup and foreign class rejection,
   subclass and spoof rejection, cache-class identity, factory and live-layer
   checks.
 - `tests/test_deepseek_v2_local_port.py` and
-  `tests/test_exaone_local_port.py`: package/framework prefill and decode,
+  `tests/test_exaone_local_port.py`: native prefill and decode, foreign cache rejection,
   lazy, preallocated and populated caches, unsupported factory/layer/kind and
   offloading rejection, failure injection with rollback, retry, and EXAONE
   static storage-pointer preservation.

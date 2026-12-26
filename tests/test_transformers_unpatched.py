@@ -10,12 +10,7 @@ registry, GGUF integration and ``PreTrainedModel`` APIs, ``torch.nn`` /
 and its hook classes), Defuser, ``safetensors``, ``huggingface_hub`` and Triton
 (when importable) exactly as they ship. Every model class a load instantiated
 (vendored, port or Transformers framework class) must keep its class
-``__dict__``: GPT-QModel never assigns onto classes it does not own. The only
-allowed entries are the five wrappers of the model-global-state construction
-guard (#5304, #5421), which keeps concurrent constructions from observing
-another thread's process-global dtype/tie/``apply_patches`` window, and the
-Accelerate isolation bindings (``gptqmodel._accelerate_isolation``), which keep
-Transformers from importing or calling Accelerate in a GPT-QModel process. The check
+``__dict__``: GPT-QModel never assigns onto classes it does not own. The check
 runs in a fresh interpreter so no other test can have imported ``gptqmodel``
 first.
 """
@@ -31,37 +26,6 @@ from pathlib import Path
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-
-# The model-global-state construction guard is the one documented exception:
-# it wraps Transformers' construction entry points so a concurrent
-# ``from_pretrained``/``from_config`` cannot observe another thread's
-# process-global dtype/tie/``apply_patches`` window (#5304, #5421). Every other
-# patch remains forbidden.
-_ALLOWED_INTEGRATION_PATCHES: set[tuple[str, str]] = {
-    ("PreTrainedModel", "get_init_context"),
-    ("PreTrainedModel", "_from_config"),
-    ("modeling_utils", "local_torch_dtype"),
-    ("modeling_utils", "apply_patches"),
-    ("initialization", "no_tie_weights"),
-}
-
-# Labels of the watched modules -> the Accelerate isolation bindings GPT-QModel
-# may add or replace there (and nothing else).
-_ISOLATION_LABELS = {
-    "transformers.utils.import_utils": "import_utils",
-    "transformers.utils": "transformers.utils",
-    "transformers.modeling_utils": "modeling_utils",
-    "transformers.generation.utils": "generation_utils",
-}
-
-
-def _allowed_isolation_patches() -> set[tuple[str, str]]:
-    from gptqmodel._accelerate_isolation import PATCHED_BINDINGS
-
-    assert set(PATCHED_BINDINGS) == set(_ISOLATION_LABELS), "isolation now patches an unwatched module"
-    return {
-        (_ISOLATION_LABELS[module], name) for module, names in PATCHED_BINDINGS.items() for name in names
-    }
 
 _SCRIPT = textwrap.dedent(
     r"""
@@ -463,17 +427,6 @@ def test_gptqmodel_leaves_third_party_libraries_unpatched(tmp_path):
     )
     assert result.returncode == 0, result.stderr[-4000:]
     report = json.loads(result.stdout.strip().splitlines()[-1])
-    allowed = _ALLOWED_INTEGRATION_PATCHES | _allowed_isolation_patches()
-    isolation = _allowed_isolation_patches()
-    for phase in ("import", "load", "quantized"):
-        for label, change in list(report[phase].items()):
-            change["replaced"] = [name for name in change["replaced"] if (label, name) not in allowed]
-            # The isolation binds Accelerate-shaped names that Transformers only
-            # defines when Accelerate is installed, so they may also be added.
-            change["added"] = [name for name in change["added"] if (label, name) not in isolation]
-            if not any(change.values()):
-                del report[phase][label]
-
     assert report["import"] == {}, f"`import gptqmodel` patched a third-party library: {report['import']}"
     assert report["load"] == {}, f"native/port model use or disk offload patched a third-party library: {report['load']}"
     assert report["quantized"] == {}, (

@@ -1,18 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Cache and generation seams stay interoperable with the framework.
-
-The cache classes are package-owned in ``runtime.cache`` with a compatibility
-metaclass and ``__class__`` adapter so both directions satisfy ``isinstance``.
-The decode loop is package-owned in ``runtime.generation_mixin``, with the
-shared ``runtime.framework_compat`` metaclass and ``__class__`` adapter that
-interoperate with framework ``GenerationMixin`` classes. ``PagedAttentionCache``
-is package-owned in ``runtime.paged_attention_cache`` with the same contract.
-The generation-mode enum, cache-implementation constants, logits processors,
-stopping criteria and streamers are package-owned in
-``runtime.generation_primitives``, and the generate output dataclasses in
-``runtime.generation_outputs``.
-"""
+"""Native cache and generation classes preserve independent identities."""
 
 import importlib
 
@@ -47,14 +35,14 @@ PACKAGE_OWNED_GENERATION_CONFIG = (
 
 
 @pytest.mark.parametrize("name", cache.__all__)
-def test_cache_exports_are_package_owned_and_framework_compatible(name):
+def test_cache_exports_are_package_owned_with_distinct_framework_identity(name):
     value = getattr(cache, name)
     assert value is not None
     if isinstance(value, type):
         assert value is not getattr(CACHE_SOURCE, name)
-        # Framework instances and subclasses satisfy package cache checks.
+        # Foreign classes must not pass native cache checks.
         if hasattr(getattr(CACHE_SOURCE, name), "__mro__"):
-            assert issubclass(getattr(CACHE_SOURCE, name), value)
+            assert not issubclass(getattr(CACHE_SOURCE, name), value)
 
 
 _PACKAGE_GENERATION_CONFIG_NAMES = frozenset({
@@ -96,32 +84,32 @@ def test_generation_exports_are_package_owned_or_framework_seams(name):
     raise AssertionError(f"unclassified generation export: {name}")
 
 
-def test_paged_attention_cache_is_package_owned_and_framework_compatible():
+def test_paged_attention_cache_is_package_owned_with_distinct_framework_identity():
     from transformers.generation.continuous_batching.cache import (
         PagedAttentionCache as FrameworkPagedAttentionCache,
     )
 
     assert generation.PagedAttentionCache is paged_attention_cache.PagedAttentionCache
     assert generation.PagedAttentionCache is not FrameworkPagedAttentionCache
-    assert issubclass(FrameworkPagedAttentionCache, generation.PagedAttentionCache)
-    assert isinstance(object.__new__(FrameworkPagedAttentionCache), generation.PagedAttentionCache)
-    assert isinstance(object.__new__(generation.PagedAttentionCache), FrameworkPagedAttentionCache)
+    assert not issubclass(FrameworkPagedAttentionCache, generation.PagedAttentionCache)
+    assert not isinstance(object.__new__(FrameworkPagedAttentionCache), generation.PagedAttentionCache)
+    assert not isinstance(object.__new__(generation.PagedAttentionCache), FrameworkPagedAttentionCache)
 
 
-def test_generation_mixin_is_package_owned_and_framework_compatible():
+def test_generation_mixin_is_package_owned_with_distinct_framework_identity():
     from transformers.generation import GenerationMixin as FrameworkGenerationMixin
 
     assert generation.GenerationMixin is generation_mixin.GenerationMixin
     assert generation.GenerationMixin is not FrameworkGenerationMixin
-    assert issubclass(FrameworkGenerationMixin, generation.GenerationMixin)
-    assert isinstance(FrameworkGenerationMixin(), generation.GenerationMixin)
+    assert not issubclass(FrameworkGenerationMixin, generation.GenerationMixin)
+    assert not isinstance(FrameworkGenerationMixin(), generation.GenerationMixin)
     # GenerationMixin is in every model's MRO and must not install a `__class__`
     # descriptor: model instances are reassigned to defuser alias classes.
     assert "__class__" not in generation.GenerationMixin.__dict__
     # The mixin's cache factory must produce an instance our seam's Cache accepts.
     assert issubclass(cache.DynamicCache, cache.Cache)
-    assert isinstance(transformers.cache_utils.DynamicCache(), cache.DynamicCache)
-    assert isinstance(cache.DynamicCache(), transformers.cache_utils.DynamicCache)
+    assert not isinstance(transformers.cache_utils.DynamicCache(), cache.DynamicCache)
+    assert not isinstance(cache.DynamicCache(), transformers.cache_utils.DynamicCache)
 
 
 def test_owned_generation_mode_matches_framework_values_and_equality():

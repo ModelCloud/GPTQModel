@@ -21,7 +21,6 @@ import os
 
 import pytest
 import torch
-from safetensors.torch import load_file, save_file
 from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
@@ -90,6 +89,8 @@ def _legacy_quantize_config():
 
 
 def _build_legacy_checkpoint(tmp_path):
+    from tests.legacy_llama_checkpoint import write_legacy_llama_weights
+
     current_dir = tmp_path / "current"
     _tiny_llama().save_pretrained(current_dir)
     _save_tokenizer(current_dir)
@@ -123,8 +124,7 @@ def _build_legacy_checkpoint(tmp_path):
     legacy_dir.mkdir()
     for name in os.listdir(current_dir):
         if name.startswith("model") and name.endswith(".safetensors"):
-            state = load_file(os.path.join(current_dir, name))
-            save_file(state, os.path.join(legacy_dir, name), metadata={"format": "pt"})
+            write_legacy_llama_weights(current_dir / name, legacy_dir / name)
         elif name.endswith(".json"):
             with open(os.path.join(current_dir, name), encoding="utf-8") as handle:
                 payload = json.load(handle)

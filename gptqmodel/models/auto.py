@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import warnings
 
-from .._accelerate_isolation import isolate as _isolate_from_accelerate
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
 from ..utils.engram import EngramConfig, quantize_engrams
@@ -1248,7 +1247,6 @@ class GPTQModel:
         )
 
     @staticmethod
-    @_isolate_from_accelerate
     def quantize_mlx(model_id_or_path: str, output_path: str, method: str = "gptq", **kwargs):
         """Quantize a dense model directly in MLX and save an MLX-LM checkpoint.
 
@@ -1260,7 +1258,6 @@ class GPTQModel:
         return quantize_mlx(model_id_or_path, output_path, method=method, **kwargs)
 
     @classmethod
-    @_isolate_from_accelerate
     def load(
             cls,
             model_id_or_path: Optional[str],
@@ -1470,7 +1467,6 @@ class GPTQModel:
 
 
     @classmethod
-    @_isolate_from_accelerate
     def from_pretrained(
             cls,
             model_id_or_path: str,
@@ -1636,7 +1632,6 @@ class GPTQModel:
         )
 
     @classmethod
-    @_isolate_from_accelerate
     def from_quantized(
             cls,
             model_id_or_path: Optional[str],

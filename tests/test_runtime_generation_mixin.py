@@ -74,12 +74,12 @@ def _transformers_imports(path: Path) -> list[tuple[int, str]]:
     return found
 
 
-def test_generation_mixin_is_package_owned_and_framework_compatible():
+def test_generation_mixin_is_package_owned_with_distinct_framework_identity():
     framework_mixin = transformers.generation.GenerationMixin
     assert generation.GenerationMixin is generation_mixin.GenerationMixin
     assert generation.GenerationMixin is not framework_mixin
-    assert issubclass(framework_mixin, generation.GenerationMixin)
-    assert isinstance(framework_mixin(), generation.GenerationMixin)
+    assert not issubclass(framework_mixin, generation.GenerationMixin)
+    assert not isinstance(framework_mixin(), generation.GenerationMixin)
     # Model classes remain plain classes so instance `__class__` reassignment
     # (for example the defuser class-path alias) keeps working.
     assert "__class__" not in generation.GenerationMixin.__dict__
@@ -94,18 +94,6 @@ def test_framework_compat_preserves_subclass_identity():
     assert isinstance(model, generation.GenerationMixin)
 
 
-def test_framework_compat_without_loaded_framework_module():
-    from gptqmodel.models.ports.runtime.framework_compat import FrameworkCompat, FrameworkCompatMeta
-
-    class PackageOnly(FrameworkCompat, metaclass=FrameworkCompatMeta):
-        __framework_module__ = "gptqmodel._missing_framework_module"
-
-    instance = PackageOnly()
-    assert instance.__class__ is PackageOnly
-    assert isinstance(instance, PackageOnly)
-    assert not isinstance(object(), PackageOnly)
-
-
 @pytest.mark.parametrize(
     "name",
     [
@@ -114,7 +102,6 @@ def test_framework_compat_without_loaded_framework_module():
         "generation_logits.py",
         "generation_stopping.py",
         "generation_helpers.py",
-        "framework_compat.py",
     ],
 )
 def test_generation_modules_do_not_import_framework_generation(name):
@@ -231,7 +218,7 @@ def test_cache_handling_matches_framework(paired_models):
     output = _generate(model, input_ids, max_new_tokens=2, do_sample=False, eos_token_id=None, return_dict_in_generate=True)
     assert isinstance(output, generation_outputs.GenerateDecoderOnlyOutput)
     assert isinstance(output.cache, cache.DynamicCache)
-    assert isinstance(output.cache, transformers.cache_utils.DynamicCache)
+    assert not isinstance(output.cache, transformers.cache_utils.DynamicCache)
 
 
 def test_logits_processor_pipeline_matches_framework(paired_models):

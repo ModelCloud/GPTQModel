@@ -255,20 +255,16 @@ assertion escaped and aborted a forward that raced another thread's
 
 `ModelLoader.from_pretrained` and `ModelLoader.from_quantized` are wrapped with
 `_serialized_model_load` (`gptqmodel/models/loader.py`), which holds
-`_MODEL_LOAD_LOCK` (an `RLock`) for the whole construction. transformers'
-`from_pretrained` opens a `local_torch_dtype` window that saves, sets and
-restores `torch.set_default_dtype`
-(`transformers/modeling_utils.py`) and builds parameters through meta-device and
-no-init contexts; `from_config` does the same for the quantized shell. Those are
-process-global, so two overlapping loads interleave them and hand back models
-with mixed dtypes, a meta tied weight, or untied embeddings.
+`_MODEL_LOAD_LOCK` (an `RLock`) for the whole construction. The native loader
+saves and restores the process default dtype around model construction.
+Serializing loads protects tied weights and keeps shell creation consistent.
 
 ```mermaid
 flowchart TD
     A["thread 1: GPTQModel.load"] --> B["acquire _MODEL_LOAD_LOCK"]
     C["thread 2: GPTQModel.load"] --> D{"lock free"}
     D -- no --> E["wait for the other load"]
-    B --> F["transformers from_pretrained or from_config"]
+    B --> F["native from_pretrained or from_config"]
     F --> G["assert_loaded_model_state"]
     G -- "invariant violated" --> H["RuntimeError: load fails loudly"]
     G -- "consistent" --> I["release lock, return model"]
@@ -279,13 +275,11 @@ flowchart TD
 Warm compiled calls do **not** take `_MODEL_LOAD_LOCK`. They take the shared
 reader side of a separate process-global reader/writer lock
 (`_MODEL_GLOBAL_STATE_LOCK`, `gptqmodel/_model_global_state.py`). The exclusive
-writer side belongs to transformers' `local_torch_dtype` window itself
-(`model_global_state_lock()`): applications sharing a process with Transformers call
-`hf_compat.enable(transformers)` before starting workers
-([setup](transformers5-model-ports.md#running-both-frameworks-in-one-process)), which wraps that context manager so the writer is
-acquired when the window opens and released when it closes. Construction call
-sites do not take the writer, so the window cannot be widened to a load's weight
-I/O (#5304).
+writer is held by `_construction_context` in
+`gptqmodel/models/ports/runtime/checkpoint_io.py` while constructing native
+models. Weight I/O remains outside this scope. GPT-QModel cannot synchronize
+independent libraries that change process-wide PyTorch defaults. Applications
+should serialize such changes or isolate them in a separate process.
 
 The same lock is available before the integrated model loader imports.
 The loader enables writer guards for global-setting switches once it reaches
@@ -303,13 +297,13 @@ around each construction *call* was still wrong for a dense load: that is the
 entire `from_pretrained` body -- weight I/O, dtype casts, device placement,
 packing and kernel post-init -- and stalled every optimized forward for the
 whole load, tens of seconds for a 7B model (#5304). The writer therefore belongs
-to `local_torch_dtype`, the only place that mutates the process-global dtype.
+to `_construction_context`, the only place that mutates the process-global dtype.
 
 ```mermaid
 flowchart LR
     A["thread 1: load"] --> B["_MODEL_LOAD_LOCK<br/>whole load"]
     B --> C["weight I/O, dtype casts,<br/>device placement"]
-    C --> D["local_torch_dtype: global-state writer<br/>(default dtype window)"]
+    C --> D["_construction_context: global-state writer<br/>(default dtype window)"]
     D --> E["packing, kernel post-init"]
     E --> F["assert_loaded_model_state"]
     G["thread 2: compiled call"] --> H["global-state reader"]
@@ -352,71 +346,11 @@ in-flight `generate()` waits until that reader releases, and no longer. A model
 that never calls `optimize()` still installs `TorchLinear`'s decode compile in
 `post_init`, so the writer path is the default on CPU `BACKEND.GPTQ_TORCH`.
 
-### Construction is exclusive for every class-wide patch (#5421)
+### Concurrent construction (#5421)
 
-`local_torch_dtype` is only one of the process-global contexts a construction
-opens. `PreTrainedModel.get_init_context` also opens `init.no_tie_weights()`,
-which replaces `PreTrainedModel.tie_weights` for **every** class, and
-`apply_patches()`, which swaps registered classes in every transformers module.
-Neither held the writer, so a plain `from_pretrained` in another thread could
-disable tying while a GPT-QModel shell was building or re-tying its head. A
-quantized load of a tied checkpoint (the checkpoint stores only
-`model.embed_tokens.weight`) then failed with
-`does not provide tensors for 1 non-quantized parameter(s): lm_head.weight`.
-
-The tie that matters for a quantized load is the post-load one:
-`_tie_weights_after_checkpoint_load` is the call that binds `lm_head` on a
-quantized shell. It ran outside the writer, which is why guarding only the
-construction window did not close the failure.
-
-The writer now belongs to the construction and to every consumer of those
-patches, not only to the dtype window:
-
-- `PreTrainedModel.get_init_context` prepends the writer to the returned
-  context list. `ContextManagers` enters the list in order through an
-  `ExitStack`, so the writer is acquired before `no_tie_weights` /
-  `apply_patches` and released after them.
-- `PreTrainedModel._from_config` holds it for the whole `from_config`
-  construction, which opens `apply_patches` outside `get_init_context` and may
-  have no dtype window at all.
-- `init.no_tie_weights` and `apply_patches` take it themselves, so a direct
-  use of either patch is exclusive even on a transformers version without
-  `get_init_context`.
-- `_tie_weights_after_checkpoint_load` takes it around the tie, so a foreign
-  window cannot turn that call into a no-op.
-- The default-dtype value a load captures and the one it compares against in
-  `assert_loaded_model_state` are both read under the writer, so a correct load
-  is not rejected as a "corrupted state" because another thread's window was
-  open at that instant.
-
-```mermaid
-flowchart TD
-    A["thread 1: GPTQModel.load"] --> B["_MODEL_LOAD_LOCK<br/>whole load"]
-    B --> C["from_config: global-state writer<br/>init-context group"]
-    C --> D["weight I/O, packing"]
-    D --> E["_tie_weights_after_checkpoint_load<br/>global-state writer"]
-    E --> F["assert_loaded_model_state<br/>dtype read under writer"]
-    G["thread 2: user from_pretrained"] --> H["get_init_context<br/>global-state writer"]
-    H --> I["no_tie_weights / apply_patches<br/>inside the writer"]
-    I --> J["cls(config): construction"]
-    H -. "excludes C and E" .-> C
-    H -. "excludes C and E" .-> E
-    K["thread 3: compiled forward"] --> L["global-state reader"]
-    C -. "excludes L only while<br/>construction runs" .-> L
-    D -. "does not exclude" .-> L
-```
-
-| Mechanism | Before | After |
-| --- | --- | --- |
-| `local_torch_dtype` window | writer | writer (unchanged) |
-| `get_init_context` group (`no_tie_weights`, `apply_patches`, meta device) | no writer | writer prepended to the context list |
-| `_from_config` construction | writer only when a dtype is given | writer for the whole construction |
-| `init.no_tie_weights` / `apply_patches` themselves | no writer | writer for the patch window |
-| post-load tie (`_tie_weights_after_checkpoint_load`) | no writer; skipped inside a foreign window | writer; waits for the foreign window |
-| load default-dtype capture and check | bare `torch.get_default_dtype()` | both read under the writer |
-
-The writer is still held for construction only -- not for a load's weight I/O,
-packing or kernel post-init -- so the #5304 contract is unchanged.
+Native loads capture the settled default dtype outside another native
+construction window. The post-load invariant uses the same lock to avoid
+observing a temporary dtype.
 
 A load also no longer calls `torch._dynamo.reset()`, which used to discard other
 models' compiled frames and crash a concurrent forward. See
@@ -512,11 +446,11 @@ and defaults to 1.
 | `fullgraph=True` capture failure | exception propagates; no silent fallback |
 | Two `GPTQModel.load()` calls overlap | the second waits, then builds; both models are consistent |
 | A first `TorchLinear` compile overlaps a load | the compile waits for the load lock, then traces with fp32; steady-state forwards stay lock-free |
-| A dense `GPTQModel.load()` overlaps an `optimize()`d forward | the forward waits only for the load's `local_torch_dtype` window, not for weight I/O (#5304) |
+| A dense `GPTQModel.load()` overlaps an `optimize()`d forward | the forward waits only for the load's `_construction_context` window, not for weight I/O (#5304) |
 | A construction site forgets to take the writer | impossible: the writer is inside the init-context group and `_from_config`, not at the call site |
-| A user `from_pretrained` runs while a GPT-QModel load builds or ties its shell | the load waits for the foreign construction window; the head stays tied (#5421) |
+| Independent code changes the global default dtype | The application must serialize this change with native loads |
 | A load ends while another thread's dtype window is open | the invariant compares the settled default dtype; no false "corrupted state" (#5421) |
-| A construction site runs on a transformers version without `get_init_context` | `local_torch_dtype` and the guarded patches still take the writer |
+
 | A load leaves a mixed dtype, a meta tied weight, or a changed default dtype | `RuntimeError`; the corrupted model is never returned |
 | A float32 parameter is declared by `_keep_in_fp32_modules` / `_keep_in_fp32_modules_strict` | exempt from the dtype checks; still must be materialized |
 | A float32 parameter is *not* declared, or a declared module is left in a half dtype | `RuntimeError`; the corrupted model is never returned |
@@ -560,11 +494,8 @@ The 268/504 count is this host's reproduction; the issue measured 177-210 of
 quantize's later layers ran on the backend selected by the first quantize's
 restore.
 
-The #5421 rows use a 16-layer GPTQ 4-bit checkpoint whose shard stores only
-`model.embed_tokens.weight` (the normal tied-save layout) and a dense
-`from_pretrained` in another thread. The deterministic regression is
-`tests/test_construction_global_state_5421.py`, which holds each foreign
-window open until the test releases it instead of relying on the race.
+The historical #5421 measurement used a foreign loader in another thread.
+The current regression covers concurrent native loads and tied weights.
 
 The BF16x3 numbers use a CPU host with AVX512-BF16 and the
 `Llama-3.2-1B-Instruct-EXL3-W4-ALL` checkpoint: a 2048-wide

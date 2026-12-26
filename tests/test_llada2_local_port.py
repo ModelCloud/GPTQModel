@@ -574,7 +574,7 @@ def test_safetensors_dtype_roundtrip_and_failed_retry(tmp_path, version, dtype):
 
 @pytest.mark.parametrize("version,implementation", list(zip(VERSIONS, ["eager", "sdpa"] * 3)))
 def test_causal_cache_continuation_invalid_mask_retry_and_diffusion_visibility(version, implementation):
-    from transformers.cache_utils import DynamicCache
+    from gptqmodel.models.ports.runtime.cache import DynamicCache
 
     model = tiny_model(version, attn_implementation=implementation)
     ids = torch.tensor([[2, 3, 5, 6]])
