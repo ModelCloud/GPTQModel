@@ -140,6 +140,8 @@
     "gemma3_text": "Gemma3QModel",
     "gemma3n": "Gemma3nForConditionalGenerationGPTQ",
     "gemma3n_text": "Gemma3nTextQModel",
+    "gemma4_assistant": "Gemma4AssistantQModel",
+    "gemma4_unified_assistant": "Gemma4UnifiedAssistantQModel",
     "gemma4": "Gemma4ForConditionalGenerationGPTQ",
     "gemma4_text": "Gemma4TextQModel",
     "gemma4_unified": "Gemma4UnifiedForConditionalGenerationGPTQ",
@@ -2844,6 +2846,32 @@
         ["per_layer_input_gate"],
         ["per_layer_projection"],
         ["post_per_layer_input_norm:!"]
+      ]
+    },
+    "Gemma4AssistantQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["pre_feedforward_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["post_feedforward_layernorm:!"]
+      ]
+    },
+    "Gemma4UnifiedAssistantQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["pre_feedforward_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["post_feedforward_layernorm:!"]
       ]
     },
     "Gemma4TextQModel/gptq": {

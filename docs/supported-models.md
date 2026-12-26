@@ -56,6 +56,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
+| Gemma 4 speculative assistants | `gemma4_assistant`, `gemma4_unified_assistant` |
 | GigaChat 3.5 432B-A28B | `gigachat3_5` |
 | GigaChat 4 37B-A4B ([noncommercial model license](https://huggingface.co/ai-sage/GigaChat4-37B-A4B/blob/1b4ca599016ae8171b67e288811146219c93eea7/LICENSE.txt)) | `gigachat4` |
 | GIT | `git` |
@@ -188,6 +189,15 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | ZAYA | `zaya` |
 | ZDTaichu 5.0 | `zdtaichu5_0` |
 <!-- model-types:end -->
+
+### Gemma 4 speculative assistants
+
+Load the assistant with `GPTQModel.load` and pass its native model as
+`assistant_model=assistant.model` when generating with the matching Gemma 4
+parent. The draft model consumes the parent's shared keys and values without
+updating them. For GPTQ or AWQ calibration, supply examples with
+`inputs_embeds` containing the concatenated parent embedding and hidden state,
+`position_ids`, and `shared_kv_states`.
 
 ### Choosing a decoder checkpoint
 
