@@ -1,0 +1,61 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Hello, 世界!"
+    }
+  ],
+  "rendered": "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nHello, 世界!<|im_end|>\n<|im_start|>assistant\n",
+  "input_ids": [
+    151644,
+    8948,
+    198,
+    2610,
+    525,
+    264,
+    10950,
+    17847,
+    13,
+    151645,
+    198,
+    151644,
+    872,
+    198,
+    9707,
+    11,
+    220,
+    99489,
+    0,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+  ],
+  "attention_mask": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ]
+}

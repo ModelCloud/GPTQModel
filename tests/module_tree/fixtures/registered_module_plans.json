@@ -33,6 +33,7 @@
     "minimax_m3_vl_text": "MiniMaxM3VLTextQModel",
     "megatron-bert": "MegatronBertDecoderQModel",
     "kolibri1": "Kolibri1QModel",
+    "jet_nemotron": "JetNemotronQModel",
     "jetmoe": "JetMoeQModel",
     "inkling_text": "InklingTextQModel",
     "inkling2_text": "Inkling2TextQModel",
@@ -1028,6 +1029,18 @@
         ["mlp.router.layer:!"],
         ["mlp.input_linear.{expert_index}.linear"],
         ["mlp.output_linear.{expert_index}.linear"]
+      ]
+    },
+    "JetNemotronQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate", "self_attn.a", "self_attn.b", "self_attn.norm:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.dynamic_conv1d.kernel_generator.input"],
+        ["self_attn.out", "self_attn.dynamic_conv1d.kernel_generator.output"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "Kolibri1QModel/gptq": {
