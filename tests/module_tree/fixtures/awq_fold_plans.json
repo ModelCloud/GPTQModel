@@ -2579,6 +2579,15 @@
       }
     }
   },
+  "cohere_asr_v2": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+          {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
   "nemotron_parse": {
     "default": {
       "layers": {

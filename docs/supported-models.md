@@ -174,6 +174,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | TrOCR | `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
+| Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Whisper decoder | `whisper` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -461,3 +462,15 @@ codes = model.align_frames(frames)
 The text and audio heads were compared with a reduced reference model.
 The waveform encoder and audio tower were also checked with released weights.
 Full-checkpoint generation and GPTQ/AWQ packing remain unverified.
+
+### Cohere Transcribe 2 and Nano
+
+Use the native processor with 16 kHz mono clips up to 35 seconds. Pass its
+output to `model.generate` for transcription. Use
+`return_alignment_logits=True` for CTC and word-boundary logits, or
+`return_word_timestamp_logits=True` for CTC logits alone.
+
+For GPTQ or AWQ, calibrate with one representative audio clip and its decoder
+prompt and transcript tokens per row. Quantization targets the decoder
+attention and feed-forward projections. The encoder, alignment heads, and
+tied embedding and output weights retain floating-point precision.

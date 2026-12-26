@@ -486,6 +486,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | TrOCR | `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
+| Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Whisper decoder | `whisper` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
