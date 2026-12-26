@@ -107,6 +107,13 @@ and link any corresponding repository issues.
   fails the packer's storage requirements.
 - For [calibration masks](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
   check which tokens reach the processor and which mask reaches the layer.
+- For [resumed capture](../gptqmodel-quantization-quality/SKILL.md#resuming-hessian-capture),
+  trace which rows the published sum and count each cover. At a
+  [retry](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#failure-cancellation-and-retry-after-partial-progress),
+  check how the caller knows whether the failed chunk wrote to shared storage.
+- For [MPS host arithmetic](../gptqmodel-device-families/SKILL.md#float64-work-on-mps),
+  trace every operand through the first operation combining the host result
+  with a scale, index or activation from the original device.
 - For [autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve),
   check where the test enters and exits the scope. A correct Hessian can
   still feed a narrowed solve that selects different codes.
