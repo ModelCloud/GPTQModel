@@ -422,7 +422,7 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     # cannot swap the buffers mid-read (#5509).
                     dense_weight = self._dense_weight_for_activation(x_flat)
                 if not force_dense:
-                    if not grad_needs_dense:
+                    if self.linear_mode is None and not grad_needs_dense:
                         self._prepare_fused_inference_layout(x_flat)
                     if self.linear_mode is None and self.training:
                         # Only a training-mode forward pins the dense path until

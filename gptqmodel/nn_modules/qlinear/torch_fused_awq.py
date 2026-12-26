@@ -559,9 +559,10 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
 
     def forward(self, x: torch.Tensor):
         self.assert_supported_dtype(x.dtype)
-        empty_out = empty_fused_linear_output(self, x)
-        if empty_out is not None:
-            return empty_out
+        if x.device.type == "cpu":
+            empty_out = empty_fused_linear_output(self, x)
+            if empty_out is not None:
+                return empty_out
 
         out_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
@@ -646,7 +647,7 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     # cannot swap the buffers mid-read (#5509).
                     dense_weight = self._dense_weight_for_activation(x_flat)
                 if not force_dense:
-                    if not grad_needs_dense:
+                    if self.linear_mode is None and not grad_needs_dense:
                         self._prepare_fused_inference_layout(x_flat)
                     if self.linear_mode is None and self.training:
                         # Only a training-mode forward pins the dense path until

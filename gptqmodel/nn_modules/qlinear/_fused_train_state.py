@@ -415,11 +415,13 @@ def empty_forward_needs_inference_layout(
     # Cold eval still prepares its packed inference buffers on the first
     # forward. Deferring preparation would change buffer dtypes after that
     # forward locked them (contracts/kernel/forward-dtype.md).
-    if module.out_features == 0 or x.shape[-1] == 0 or module.training:
-        return False
-    if fused_autograd_requires_dense(module, x, extra_operands=extra_grad_operands):
-        return False
-    return getattr(module, "linear_mode", None) is None
+    return (
+        module.out_features != 0
+        and x.shape[-1] != 0
+        and not module.training
+        and module.linear_mode is None
+        and not fused_autograd_requires_dense(module, x, extra_operands=extra_grad_operands)
+    )
 
 
 def fused_autograd_needs_dense(module: nn.Module, x: torch.Tensor) -> bool:

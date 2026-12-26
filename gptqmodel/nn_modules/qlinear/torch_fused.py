@@ -767,9 +767,10 @@ class TorchFusedLinear(PackableQuantLinear):
         return True
 
     def forward(self, x: torch.Tensor):
-        empty_out = empty_fused_linear_output(self, x)
-        if empty_out is not None:
-            return empty_out
+        if x.device.type == "cpu":
+            empty_out = empty_fused_linear_output(self, x)
+            if empty_out is not None:
+                return empty_out
 
         out_shape = x.shape[:-1] + (self.out_features,)
         x = x.reshape(-1, x.shape[-1])
@@ -863,7 +864,7 @@ class TorchFusedLinear(PackableQuantLinear):
                     # cannot swap the buffers mid-read (#5509).
                     dense_weight = self._dense_weight_for_activation(x)
                 if not force_dense:
-                    if not grad_needs_dense:
+                    if self.linear_mode is None and not grad_needs_dense:
                         self._prepare_fused_inference_layout(x)
                     if self.linear_mode is None and self.training:
                         # Only a training-mode forward pins the dense path until

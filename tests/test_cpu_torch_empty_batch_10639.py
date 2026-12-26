@@ -400,7 +400,9 @@ def test_normal_path_no_dense_alloc_no_repeated_prep_no_graph_breaks(cls, extra)
 
         # 3. Normal nonempty forwards neither repeat preparation nor decode dense weights.
         x = torch.ones((2, IN_FEATURES), dtype=torch.bfloat16)
-        with _forbid_methods(cls, DENSE_DECODE_METHODS, reason="dense decode on warm normal path"):
+        with _forbid_methods(
+            cls, (*DENSE_DECODE_METHODS, "_prepare_fused_inference_layout"), reason="setup on warm normal path"
+        ):
             eager_out = layer(x)
             eager_out_2 = layer(x)
         assert sum(spy.call_count for spy in spies) == 1
