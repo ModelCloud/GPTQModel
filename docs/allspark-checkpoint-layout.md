@@ -32,6 +32,13 @@ CUDA `scales_packed` / `zeros_packed` have shape `(groups, N32)` and ROCm
 (`group_size=-1` or `K`) alias keeps the original one-dimensional shape. The
 `group_size=-1` checkpoint bytes and the HIP source layout are unchanged.
 
+Above the cuBLAS M threshold, grouped weights use the same N32K16 restore
+kernel as per-channel weights (the grouped floor is M >= 2048 on the default
+policy).  A 64-K restore block spans at most two groups, so it caches their
+32-column scale/zero slots in shared memory and applies the affine grid after
+the smem transpose; this avoids a second dense-RHS pass.  Biased calls remain
+on the fused MMA epilogue.
+
 ## Current flow
 
 ```mermaid
