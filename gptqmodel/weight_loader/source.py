@@ -416,6 +416,8 @@ class CheckpointSource:
         source_shard = self.session.weight_map.get(source_checkpoint)
         if target_shard is None or source_shard is None:
             return None
+        if target_shard == source_shard and target_checkpoint == source_checkpoint:
+            return True
         try:
             with safe_open(
                 self.session.shard_path(target_shard),
