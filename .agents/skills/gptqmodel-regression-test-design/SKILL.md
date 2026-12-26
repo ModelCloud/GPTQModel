@@ -300,6 +300,23 @@ A round trip using only constructor defaults can pass even if the initializer
 overwrites every saved value. See the [Whisper position table](../../../tests/test_minicpm_o_local_port.py)
 and [Nemotron-H mixer parameters](../../../tests/test_nemotron_h_local_port.py).
 
+**Non-persistent buffers built on meta.** A clean checkpoint report and
+the right device can hide uninitialized storage. Pick a constructor-owned
+buffer with nonconstant values, such as `position_ids = arange(n)[None]`.
+Assert the key is absent from the checkpoint. After [pretrained load](../../../tests/test_runtime_checkpoint_io.py)
+and each affected [recursive or direct lazy materialization](../../../tests/test_offload_files.py),
+compare values, dtype and device with an independent CPU reference moved to
+the target. Check the first lookup and continued exclusion from `state_dict()`.
+
+Exercise an owner whose required constructor argument is unavailable or
+whose template has the wrong shape. In a fresh process, enable
+`torch.use_deterministic_algorithms(True)` and
+`torch.utils.deterministic.fill_uninitialized_memory = True` to expose
+unwritten storage. Check values after the designated initializer runs or
+require an explicit failure before use. A shape-only fallback test proves
+allocation alone. Keep a materialized sentinel intact and verify shared
+non-persistent aliases still share storage.
+
 **Optional rotary embeddings.** Vary the configured RoPE parameters and the
 layers that consume them independently. For OLMo Hybrid, preserve the released
 null `rope_theta`, assert the rotary module is absent and compare an attention
@@ -417,6 +434,8 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   rows in a live sum, verify that reuse fails. For overlapping work, vary
   completion order and distinguish result readiness from storage lifetime.
   [Failure, retry, concurrency and caches](references/failure-and-concurrency.md)
+- For [KV cache rollback](references/failure-and-concurrency.md#kv-cache-rollback),
+  exercise both runtime and caller-supplied framework caches where supported.
 - When replacing cache slice assignments with indexed writes, check whether
   the write still accepts stored state produced under autocast. Keep the
   public input dtype fixed and change the autocast scope between prefill and
@@ -495,10 +514,18 @@ An empty output can have the right shape while decoding the entire weight
 or dropping a gradient. For positive input width `K`, call the public layer
 with `(0, K)` and `(2, 0, K)`. Check leading dimensions, output width, device
 and dtype. Make [dense decode](../../../tests/test_awq_torch_empty_batch_10260.py)
-fail if reached on those calls. Outside that guard, run a valid one-row
-control and check invalid widths. For AWQ, require shape errors on
-`(2, 0)` and `(0, K + 1)`. Catch the expected exception specifically so a
-division by zero inside decode cannot pass as width validation.
+and native launch fail if reached. For callers of
+`BaseQuantLinear.empty_linear_output`, **keep the guard active** for
+`(2, 0)`, `(0, K + 1)` and `(2, 0, K + 1)`. Require the specific width
+error. A later matmul can also reject the shape after decoding the weight.
+Outside the guard, prove a one-row control reaches normal dispatch.
+Exercise eval separately when training delegates to a different backend.
+
+An alternate decode can bypass a patched helper. On CUDA, warm up a
+zero-row forward under `no_grad()`, synchronize, reset peak stats and
+subtract live allocated bytes from the next forward's synchronized peak.
+Repeat with a larger prebuilt layer. Bound both the peak increase and its
+growth with weight size as in the [shared linear fixtures](../../../tests/test_zero_row_linear_contract_10289.py).
 
 Make the zero-row call the **first** eager forward on a fresh, inference-eligible
 [CPU layer](../../../tests/test_cpu_torch_empty_batch_10639.py) in eval mode

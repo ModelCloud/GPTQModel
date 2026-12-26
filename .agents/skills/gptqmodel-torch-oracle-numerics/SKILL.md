@@ -261,6 +261,14 @@ for any column permutation, `g_idx` layout, candidate pool or beam search:
 - Test with ties: all-equal, few levels, `0.0`/`-0.0`, `inf` masks, and for
   top-k, ties straddling position `k`. Compare CPU and CUDA indices with
   `torch.equal`. Random-only inputs do not test this.
+- For [GAR permutations](../../../tests/test_gar_local_perm_stability.py),
+  use a width below one group and a width with a partial tail. Compose
+  both an empty list and a zero-group tensor, check the identity tail and
+  reject nonpositive group sizes even for empty inputs. Test `invert_perm`
+  directly with a non-self-inverse permutation such as `[2, 0, 1]` in
+  int16, int32 and int64. Composition produces long indices, which can hide
+  a dtype bug. Check dtype and device separately from
+  `inv[perm.long()]` equaling the identity.
 - Report the speed against the replaced call. If a deterministic path costs
   more than a few percent of the enclosing quantization step, change the
   approach (for example, redo only the rows that have ties) instead of

@@ -96,7 +96,8 @@ Fill every field. Write "n/a" instead of leaving a field out.
    unequal per-expert row counts and empty experts. For [empty linear
    outputs](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches),
    vary zero rows and zero output columns independently where supported.
-   Check width rejection, skipped compute and gradients for each backend.
+   Check width rejection before decode or launch, skipped compute, peak
+   scratch as weight size grows, and supported gradients for each backend.
    For [attached adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
    verify one update per forward across early returns and tile boundaries.
    For [quantized embeddings](../gptqmodel-regression-test-design/SKILL.md#quantized-embedding-lookups),

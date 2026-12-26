@@ -70,6 +70,25 @@ inference-mode probe can hide unrepaired tensors. Check the three layers'
 placement or live offload backing, not a blanket “no meta tensors” rule. A
 runnable model is required; re-quantizing that partially processed model is not.
 
+## KV cache rollback
+
+For each supported cache kind, run the public forward with a package cache
+and, in parity tests, an actual Transformers cache. A model-created cache
+alone can hide a concrete type check that rejects the caller's cache. Cover
+an empty lazy factory and a populated prefix. For a rejected layer subclass
+or unsupported cache kind, prove rejection precedes the first write.
+
+Fail after observing a layer advance. For a loss or output conversion fault,
+patch the registry or output class the port actually uses and assert the
+fault fired. Check that rollback removes newly appended layers and restores
+the original list, layers, initialization flags, lengths and KV values.
+Snapshot values before the call because a retained reference observes
+in-place writes too. For static layers, check the overwritten window and
+storage pointers. Retry on the same cache, require the returned cache by
+identity and compare continuation logits with an uninterrupted forward.
+See [DeepSeek V2 dynamic caches](../../../../tests/test_deepseek_v2_local_port.py)
+and [EXAONE static writes](../../../../tests/test_exaone_local_port.py).
+
 ## Concurrency, caches, and temporary storage
 
 State the ownership scope explicitly: module, run, process, device, stream, or
