@@ -409,3 +409,26 @@ waveforms = decoder(codes)[..., :speech.size(-1)]
 
 Each frame produces 2,940 samples. The slice removes padding from the last
 frame. Both components run in floating point outside the GPTQ/AWQ registry.
+
+### ZONOS3-Mini speech-token inference
+
+The standalone floating-point backbone takes one prompt at a time. Write
+numbers and abbreviations as spoken words. Load both local checkpoint
+directories to synthesize a waveform.
+
+```python
+import torch
+from gptqmodel.models.ports.zac.modeling import ZacDecoder
+from gptqmodel.models.ports.zonos3_mini.modeling import Zonos3Mini
+
+path = "/models/ZONOS3-Mini"
+model = Zonos3Mini.from_pretrained(path)
+prompt = model.prompt("Hello there.", model.load_tokenizer(path))
+frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+codes = model.align_frames(frames)
+with torch.no_grad():
+    waveform = ZacDecoder.from_pretrained("/models/ZAC-1")(codes)
+```
+
+The backbone accepts precomputed speaker embeddings. The separate speaker
+encoder, automatic text normalization and GPTQ/AWQ packing are unsupported.
