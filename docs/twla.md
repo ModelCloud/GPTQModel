@@ -62,6 +62,28 @@ orthogonal factors, `R = R1 (x) R2`, parameterized by the Cayley transform
 `R_k = (I + A_k)^-1 (I - A_k)` of a skew generator `A_k = S_k - S_k^T`, so both
 factors stay exactly orthogonal during optimization.
 
+Packed TWLA layers require both dense FP32 factors to be at most 1024 by 1024,
+including the identity factors stored when `kotms=False`. Widths greater than
+`1024 ** 2` fail before factorization. For smaller widths, the closest divisor
+to the square root gives the balanced pair. If even that pair exceeds the
+limit, quantization and packed checkpoint loading reject the width.
+
+| Projection | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Packed TWLA | Built and stored the balanced factors at any supported packed width | Checks the factor dimensions before calibration or buffer allocation |
+| Capture-only | Built a temporary packed payload and identity factors | Replays the dense weight and omits the unused packed payload |
+
+```mermaid
+flowchart TD
+    A["TWLA solver task"] --> B{"Capture-only projection?"}
+    B -->|Yes| C["Replay the dense weight"]
+    B -->|No| D["validate_kotms_rotation_width"]
+    E["TwlaTorchLinear and checkpoint tensor rules"] --> D
+    D --> F{"Width and balanced factors fit?"}
+    F -->|Yes| G["Use the existing balanced pair"]
+    F -->|No| H["Report the unsupported width"]
+```
+
 The shaping objective is a symmetric three-component Gaussian mixture over the
 rotated rows, with anchors `{-c_i, 0, +c_i}` and a zero-mass regularizer:
 
@@ -188,6 +210,38 @@ device scalar. Zero and nonfinite diagonals still skip feedback.
 | --- | --- | --- |
 | CUDA diagonal validity | Scalar host reads inside every column update | One bulk host transfer before the sequential pass |
 | Calibration-free path | The pass had no inverse-factor checks | The pass skips validity preparation when no factor is supplied |
+
+The block pass also removes per-block Python dispatch without changing the
+operation order:
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| GPTQ column feedback | Python loop over every block column | Native sequential CPU/CUDA/ROCm kernel; CUDA/ROCm blocks up to 1024 columns use it, while wider CUDA/ROCm blocks and unmeasured devices keep the Python fallback |
+| Calibration-free groups | One E2M call per group, even when groups are independent | Complete groups flattened into bounded chunks and evaluated with one E2M call per chunk |
+| Metadata rounding | One status read per block | One status read per batched chunk; partial groups and calibrated blocks stay per block |
+
+The native feedback kernel keeps the per-element operation order of the
+Python loop, including invalid-diagonal skips and disabled FMA contraction.
+The batched E2M path applies the same row-wise solve and metadata rounding to
+each group; the row budget only controls how many independent groups share a
+launch. Workspaces with non-unit column stride keep the original per-group reductions
+and Torch feedback. Partial groups and blocks with a calibration second moment retain the
+per-block path.
+
+### Native column-feedback contract
+
+| Field | Contract |
+| --- | --- |
+| Operation | Sequential GPTQ column feedback for one TWLA block: subtract each valid column's quantized error times the matching upper-factor row from the remaining columns |
+| Regimes | Quantization-time only; every layer width and row count admitted by the dispatch domain below |
+| Dispatch domain | `twla_block_quantize` with a finite-width float32 `hinv` on CPU or CUDA/ROCm; CUDA/ROCm blocks are limited to 1024 columns; wider CUDA blocks and other device types use the Torch fallback |
+| Layouts | `work` `[rows, cols]` and `recon` `[rows, count]` have unit column stride. Work rows must be disjoint and work storage must be separate from both inputs. `hinv` `[cols, cols]` may be row- or column-major; `work` and `recon` share one device |
+| Numerics | Bit-exact with the Torch fallback: each element keeps the eager multiply-then-subtract order with FMA contraction disabled; invalid or nonfinite diagonals skip their column exactly as the Torch loop does |
+| Determinism | Rows are independent; the column order is fixed; no atomics or cross-row reductions |
+| Arch coverage | CPU, NVIDIA CUDA and AMD ROCm builds use the same scalar arithmetic; the JIT compiles for the host's selected CUDA/ROCm target and does not claim unvalidated architectures |
+| Resources | CPU scratch is one value/error pair per block column per worker; CUDA/ROCm uses static shared memory `4 * 1024 + 1024` bytes and one thread per row-block column (rounded to a 32-thread warp) |
+| Runtime | Launches on the caller's current CUDA/HIP stream under a device guard and checks the launch status; no graph-capture declaration (quantization-only path) |
+| Selectability | Pass `use_native_feedback=False` to `twla_block_quantize` for the Torch fallback; a block wider than 1024 columns on CUDA/ROCm also uses the fallback |
 
 ## Checkpoint layout
 

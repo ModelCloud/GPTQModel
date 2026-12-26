@@ -6,6 +6,7 @@ import weakref
 import pytest
 import torch
 
+import gptqmodel.nn_modules.qlinear.vptq_torch as vptq_torch_module
 from gptqmodel.nn_modules.qlinear._numerics import (
     linear_fp32_reduce,
     linear_wide_bias,
@@ -73,14 +74,13 @@ def test_vptq_noncontiguous_bias_and_weight_storage(dtype, monkeypatch):
     module.bias.data.fill_(-60000.0)
     x = torch.full((2, 3, 128), 30.0, device="cuda", dtype=dtype).transpose(0, 1)
     references = []
-    original = module.dequantize
 
-    def tracked(*args, **kwargs):
-        weight = original(*args, **kwargs)
+    def tracked(x, weight, bias):
         references.append(weakref.ref(weight))
-        return weight
+        return linear_fp32_reduce(x, weight, bias)
 
-    monkeypatch.setattr(module, "dequantize", tracked)
+    # Observe the operand consumed by the reduction on both decode paths.
+    monkeypatch.setattr(vptq_torch_module, "linear_fp32_reduce", tracked)
     allowed = {tensor.untyped_storage().data_ptr() for tensor in state_tensors(module)}
     for centroid in (32.0, 16.0):
         module.centroids.weight.data.fill_(centroid)

@@ -3,6 +3,7 @@
 
 import pytest
 import torch
+from native_parity_naming import align_state
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from gptqmodel.models.ports.aria_text import AriaTextConfig, AriaTextForCausalLM
@@ -38,7 +39,20 @@ def test_routed_decoder_logits_keys_and_cache(config_cls, model_cls, extra):
     config = config_cls(**kwargs, attn_implementation="eager")
     assert config.rope_parameters == reference_config.rope_parameters
     model = model_cls(config).eval()
-    model.load_state_dict(reference.state_dict(), strict=True)
+    reference_state = reference.state_dict()
+    target_state = model.state_dict()
+    aliases = (
+        {"block_sparse_moe": "mlp"}
+        if any(".block_sparse_moe." in key for key in reference_state)
+        and any(".mlp." in key for key in target_state)
+        else None
+    )
+    pairs, missing, unexpected = align_state(reference_state, target_state, aliases=aliases)
+    assert not missing and not unexpected, f"{type(model).__name__}: missing={missing} unexpected={unexpected}"
+    model.load_state_dict(
+        {target: reference_state[source] for source, target in pairs.items()},
+        strict=True,
+    )
     ids = torch.tensor([[3, 11, 5, 29]])
     with torch.no_grad():
         expected = reference(ids).logits
@@ -106,7 +120,13 @@ def test_doge_learned_mask_and_product_key_values():
         layer.self_attn.A.copy_(torch.tensor([0.4, -0.8]))
         layer.input_residual.uniform_(0.6, 1.1)
         layer.post_attention_residual.uniform_(0.6, 1.1)
-        model.load_state_dict(ref.state_dict())
+        reference_state = ref.state_dict()
+        pairs, missing, unexpected = align_state(reference_state, model.state_dict())
+        assert not missing and not unexpected
+        model.load_state_dict(
+            {target: reference_state[source] for source, target in pairs.items()},
+            strict=True,
+        )
         torch.testing.assert_close(model(ids).logits, ref(ids).logits, atol=1e-6, rtol=1e-5)
 
 
@@ -145,7 +165,13 @@ def test_zaya_learned_temperature_recurrence_and_gating(dtype):
         for name, param in reference.named_parameters():
             if name.endswith(("qk_norm.temp", "_scale", "_bias")):
                 param.uniform_(0.15, 0.9)
-        model.load_state_dict(reference.state_dict(), strict=True)
+        reference_state = reference.state_dict()
+        pairs, missing, unexpected = align_state(reference_state, model.state_dict())
+        assert not missing and not unexpected
+        model.load_state_dict(
+            {target: reference_state[source] for source, target in pairs.items()},
+            strict=True,
+        )
         tolerance = {"rtol": 1e-5, "atol": 1e-6} if dtype == torch.float32 else {"rtol": 0.003, "atol": 0.0005}
         expected = reference(ids, attention_mask=mask).logits
         torch.testing.assert_close(model(ids, attention_mask=mask).logits, expected, **tolerance)

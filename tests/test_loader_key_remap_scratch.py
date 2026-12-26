@@ -8,7 +8,7 @@ header-converted copy of every shard. That copy used to be created next to the
 checkpoint, so a load killed before its cleanup left a zero-byte
 ``gptqmodel-key-remap-*.safetensors`` in the saved checkpoint directory -- the
 directory users upload to the Hub. The scratch now lives under the caller's
-offload directory or the loader temp root, so an abnormal exit cannot pollute
+offload directory or the package cache root, so an abnormal exit cannot pollute
 the checkpoint.
 """
 
@@ -157,3 +157,10 @@ def test_killed_key_remap_load_leaves_no_scratch_in_the_checkpoint(tmp_path):
 
     assert result.returncode == 9, (result.returncode, result.stderr[-2000:])
     assert _checkpoint_entries(checkpoint.parent) == ["model.safetensors"]
+
+def test_loader_scratch_root_uses_package_cache_dir(monkeypatch, tmp_path):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("GPTQMODEL_CACHE_DIR", str(cache))
+    root = gm._loader_scratch_root()
+    assert root == str(cache / "gptqmodel-loader")
+    assert os.path.isdir(root)

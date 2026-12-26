@@ -108,6 +108,10 @@
       "definition": "ChatGLMQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
     },
+    "clover_moe": {
+      "definition": "CloverMoeQModel",
+      "reason": "Package-owned hybrid recurrent/MoE block-diffusion implementation; fusion executor and recurrent replay remain unqualified."
+    },
     "codegen": {
       "definition": "CodeGenQModel",
       "reason": "No separate, non-expert QKV or gate/up role group in the declared module tree."
@@ -432,6 +436,10 @@
       "definition": "DeepSeekV41FlashQModel",
       "reason": "The published FP8 and FP4 weights use dedicated projection modules."
     },
+    "ernie5_5_moe": {
+      "definition": "Ernie5_5QModel",
+      "reason": "Hybrid HCA/MLA-DSA attention, mHC residual streams, latent MoE and a bundled DSpark draft have no independently qualified fused executor."
+    },
     "deepseek_vl": {
       "definition": "DeepSeekVLQModel",
       "profiles": {
@@ -565,6 +573,10 @@
           "parent_type": "gptqmodel.models.ports.native.gemma4_unified.modeling_gemma4_unified.Gemma4UnifiedTextMLP"
         }
       ]
+    },
+    "dots_ocr": {
+      "definition": "DotsOCRQModel",
+      "reason": "Package-owned dots.ocr multimodal decoder; fusion executor has not been qualified."
     },
     "dots1": {
       "definition": "Dots1QModel",
@@ -2137,6 +2149,10 @@
       "definition": "InternS1QModel",
       "reason": "Package-owned Intern-S1 dense/MoE multimodal implementation; fusion executor has not been qualified."
     },
+    "interns2_mobius": {
+      "definition": "InternS2MobiusQModel",
+      "reason": "Package-owned Intern-S2-Mobius hybrid multimodal MoE. Projection fusion qualification is pending for the shared routed banks and layer-local experts."
+    },
     "internvl": {
       "definition": "InternVLQModel",
       "profiles": {
@@ -2247,6 +2263,10 @@
     "kimi_k25": {
       "definition": "KimiK25QModel",
       "reason": "Native Kimi-K2.5 MLA/MoE multimodal binding; fusion executor has not been qualified."
+    },
+    "kimi_vl": {
+      "definition": "KimiVLQModel",
+      "reason": "Package-owned MLA/MoE multimodal decoder with MoonViT vision tower and projector; fusion executor has not been qualified."
     },
     "klear": {
       "definition": "KlearQModel",
@@ -3054,6 +3074,10 @@
         "qkv"
       ]
     },
+    "mistral_large4": {
+      "definition": "MistralLarge4QModel",
+      "reason": "Package-owned multimodal MLA/MoE with KV sharing and shared-indexer replay; fusion executor is not qualified."
+    },
     "mixtral": {
       "definition": "MixtralQModel",
       "loader": "AutoModelForCausalLM",
@@ -3555,6 +3579,10 @@
       "definition": "OuroQModel",
       "reason": "Package-owned Ouro recurrent shared decoder with sandwich norms and token-wise exit selection; fusion executor has not been qualified."
     },
+    "iquestloopcoder": {
+      "definition": "IQuestLoopCoderQModel",
+      "reason": "Package-owned IQuest two-pass looped decoder with a per-head query gate and cross-pass global/local attention; fusion executor has not been qualified."
+    },
     "ovis": {
       "definition": "OvisQModel",
       "reason": "Package-owned Ovis 1.x visual-vocabulary wrapper with native Llama/Qwen2/Gemma2 decoder; fusion executor has not been qualified."
@@ -3646,6 +3674,10 @@
       "definition": "Ovis2_6_NextQModel",
       "reason": "Package-owned Ovis2.6 NaViT/soft-visual-vocabulary wrapper with native Qwen3 Next linear-attention/MoE; fusion executor has not been qualified."
     },
+    "paddleocr_vl": {
+      "definition": "PaddleOCRVLQModel",
+      "reason": "Package-owned multimodal PaddleOCR-VL port with dense vision/projector and a GQA text decoder; fusion executor has not been qualified."
+    },
     "phi": {
       "definition": "PhiQModel",
       "loader": "AutoModelForCausalLM",
@@ -3671,6 +3703,10 @@
     "phi3": {
       "definition": "Phi3QModel",
       "reason": "No compatible native projection forward: projections already combined, conditional, or preprocessed."
+    },
+    "phi3small": {
+      "definition": "Phi3SmallQModel",
+      "reason": "Per-KV-group QKV layout and interleaved gate/up activation are not qualified for the projection fusion executor."
     },
     "phi4mm": {
       "definition": "Phi4MMGPTQ",
@@ -3714,6 +3750,10 @@
           "parent_type": "gptqmodel.models.ports.native.phimoe.modeling_phimoe.PhimoeAttention"
         }
       ]
+    },
+    "plamo3": {
+      "definition": "Plamo3QModel",
+      "reason": "Package-owned PLaMo 3 offset-norm hybrid sliding/full decoder; fusion executor has not been qualified."
     },
     "qwen": {
       "definition": "QwenQModel",
@@ -5190,6 +5230,22 @@
         "qkv"
       ]
     },
+    "step3p5": {
+      "definition": "Step3p5QModel",
+      "reason": "Package-owned Step-3.5-Flash hybrid attention/MoE decoder; fusion executor has not been qualified."
+    },
+    "step3p7": {
+      "definition": "Step3p7QModel",
+      "reason": "Package-owned Step-3.7-Flash multimodal hybrid attention/MoE decoder; fusion executor has not been qualified."
+    },
+    "step5": {
+      "definition": "Step5TextQModel",
+      "reason": "Step-5 sparse-indexed MoE decoder has not been qualified for projection fusion."
+    },
+    "step5_vl": {
+      "definition": "Step5VLQModel",
+      "reason": "Step-5 multimodal sparse-indexed MoE decoder has not been qualified for projection fusion."
+    },
     "telechat": {
       "definition": "TeleChat2QModel",
       "reason": "Package-owned TeleChat/TeleChat2 interleaved-KV dense decoder with source-rounded dynamic NTK RoPE; fusion executor has not been qualified."
@@ -5402,6 +5458,14 @@
       "definition": "GraniteMoeSharedQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "gigachat3_5": {
+      "definition": "GigaChat35QModel",
+      "reason": "Hybrid MLA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
+    },
+    "gigachat4": {
+      "definition": "GigaChat4QModel",
+      "reason": "Hybrid MLA/DSA/GatedDeltaNet MoE with gated pre/post norms; no qualified fusion executor."
+    },
     "hy_v4": {
       "definition": "HYV4QModel",
       "reason": "Definition does not opt this model type into projection fusion."
@@ -5606,6 +5670,10 @@
       "definition": "SarvamMoEQModel",
       "reason": "Definition does not opt this model type into projection fusion."
     },
+    "sdar": {
+      "definition": "SDARQModel",
+      "reason": "Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified."
+    },
     "trocr": {
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."
@@ -5653,6 +5721,14 @@
     "zaya": {
       "definition": "ZayaQModel",
       "reason": "Definition does not opt this model type into projection fusion."
+    },
+    "minicpm_sala": {
+      "definition": "MiniCPMSALAQModel",
+      "reason": "Package-owned MiniCPM-SALA hybrid full/Lightning decoder with sparse block selection; fusion executor has not been qualified."
+    },
+    "step_robotics": {
+      "definition": "StepRoboticsQModel",
+      "reason": "Step3-VL-10B multimodal decoder has not been qualified for projection fusion."
     }
   }
 }

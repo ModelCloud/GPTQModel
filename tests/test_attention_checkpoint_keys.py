@@ -103,6 +103,8 @@ def test_bert_attention_self_query_is_preserved_and_leaf_canonicalized():
         ("model.layers.0.self_attn.k_proj.weight", "model.layers.0.self_attn.k.weight"),
         ("model.layers.0.mixer.v_proj.weight", "model.layers.0.mixer.v_proj.weight"),
         ("model.layers.0.cross_attn.v_proj.weight", "model.layers.0.cross_attn.v.weight"),
+        ("model.local_encoder.cross_attn_layers.0.q_proj.weight", "model.local_encoder.cross_attn_layers.0.q.weight"),
+        ("model.local_decoder.cross_attn_layers.0.o_proj.weight", "model.local_decoder.cross_attn_layers.0.out.weight"),
         ("model.layers.0.attention.self.query.weight", "model.layers.0.attention.self.q.weight"),
         ("model.layers.0.mixer.o_proj.weight", "model.layers.0.mixer.o_proj.weight"),
         ("model.layers.1.self_attn.o_proj.weight", "model.layers.1.self_attn.out.weight"),
@@ -143,3 +145,17 @@ def test_projection_role_scopes_attention_gate_by_container():
     assert resolve_projection_role("mlp.experts.0.gate") == "gate"
     assert resolve_projection_role("self_attn.out") == "out"
     assert resolve_projection_role("self_attn.q_norm") is None
+
+
+def test_cross_attn_layers_projection_round_trip():
+    from gptqmodel_torch.attention_keys import (
+        attention_checkpoint_key_candidates,
+        default_checkpoint_attention_key,
+    )
+
+    for runtime, published in (("q", "q_proj"), ("k", "k_proj"), ("v", "v_proj"), ("out", "o_proj")):
+        runtime_key = f"model.local_encoder.cross_attn_layers.0.{runtime}.weight"
+        published_key = f"model.local_encoder.cross_attn_layers.0.{published}.weight"
+        assert published_key in attention_checkpoint_key_candidates(runtime_key)
+        assert default_checkpoint_attention_key(runtime_key) == published_key
+        assert canonicalize_attention_key(published_key) == runtime_key

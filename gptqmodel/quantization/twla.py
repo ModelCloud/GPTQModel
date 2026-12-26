@@ -37,10 +37,13 @@ from functools import lru_cache
 from typing import Dict, Optional, Sequence, Tuple
 
 import torch
+import torch.nn as nn
 
 from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
+from ..utils import twla_feedback
 from ..utils.logger import setup_logger
+from .config import QuantizeConfig
 from .gptq import GPTQ
 from .quantizer import _neutralize_dead_columns
 
@@ -61,6 +64,76 @@ _KOTMS_CHECK_INTERVAL = 2
 #: Gaussian normalizer shared by every TriGMM component.
 _LOG_2PI = math.log(2.0 * math.pi)
 
+#: Maximum accepted larger KOTMS factor.  TWLA stores each factor as a dense
+#: FP32 square matrix per layer: ``dim_l x dim_l`` and ``dim_r x dim_r``.  A
+#: large prime factor in the width (for example 65584 = 16 * 4099) otherwise
+#: makes ``dim_l`` approach the width and allocates O(dim_l^2) per layer.
+TWLA_MAX_ROTATION_DIM = 1024
+
+#: Bound the flattened rows evaluated together for independent TWLA groups.
+_GROUP_ROW_BUDGET = 16384
+
+
+def _column_feedback_available() -> bool:
+    return twla_feedback.available()
+
+
+def _round_metadata(
+    alpha: torch.Tensor,
+    mu: torch.Tensor,
+    metadata_dtype: Optional[torch.dtype],
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    if metadata_dtype is None:
+        return alpha, mu
+    alpha_meta = alpha.to(metadata_dtype)
+    mu_meta = mu.to(metadata_dtype)
+    finite = torch.isfinite(alpha_meta).all() & torch.isfinite(mu_meta).all()
+    underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
+    status = int((~finite).int().mul_(2).add_(underflowed.any()))
+    if status & 2:
+        raise ValueError(
+            "TWLA scale/shift overflowed the metadata dtype; "
+            "the layer needs a wider scale/shift storage type."
+        )
+    if status & 1:
+        raise ValueError(
+            f"TWLA scale/shift underflowed to zero in {metadata_dtype}; "
+            "the layer needs a wider scale/shift storage type."
+        )
+    return alpha_meta.to(torch.float32), mu_meta.to(torch.float32)
+
+
+def _kotms_rotation_width_message(width: int, dim_l: int, dim_r: int, context: str) -> str:
+    return (
+        f"{context}: in_features={width} needs a dense rotation factor "
+        f"{dim_l} x {dim_l} (with {dim_r} x {dim_r}), above the supported maximum "
+        f"{TWLA_MAX_ROTATION_DIM}. TWLA stores both KOTMS factors as dense FP32 "
+        f"matrices per layer, so building them costs O(dim_l^3) and the checkpoint "
+        f"payload costs O(dim_l^2 + dim_r^2). Quantize a width whose larger KOTMS "
+        f"factor is at most {TWLA_MAX_ROTATION_DIM}."
+    )
+
+
+def validate_kotms_rotation_width(width: int, *, context: str = "TWLA") -> Tuple[int, int]:
+    """Return ``(dim_l, dim_r)``, rejecting an oversized dense KOTMS factor."""
+
+    width = int(width)
+    if width < 1:
+        raise ValueError(f"{context}: kotms_factorize requires a positive dimension")
+    max_width = TWLA_MAX_ROTATION_DIM**2
+    if width > max_width:
+        raise ValueError(
+            f"{context}: in_features={width} exceeds the maximum input width {max_width} "
+            f"for dense rotation factors capped at {TWLA_MAX_ROTATION_DIM}."
+        )
+    dim_r = math.isqrt(width)
+    while width % dim_r:
+        dim_r -= 1
+    dim_l = width // dim_r
+    if dim_l > TWLA_MAX_ROTATION_DIM:
+        raise ValueError(_kotms_rotation_width_message(width, dim_l, dim_r, context))
+    return dim_l, dim_r
+
 
 def kotms_factorize(dim: int) -> Tuple[int, int]:
     """Return ``(dim_l, dim_r)`` with ``dim_l * dim_r == dim`` and balanced sizes.
@@ -68,18 +141,11 @@ def kotms_factorize(dim: int) -> Tuple[int, int]:
     This is Algorithm 1 of the paper: start at ``floor(sqrt(dim))`` and walk
     down to the closest divisor.  Unlike the reference code's budget rule, the
     factors stay comparable so the two matrix products are both small.
+    Widths whose larger factor exceeds ``TWLA_MAX_ROTATION_DIM`` are rejected
+    before a dense rotation matrix can be allocated.
     """
 
-    if dim < 1:
-        raise ValueError("kotms_factorize requires a positive dimension")
-    if dim == 1:
-        return 1, 1
-    lower = math.isqrt(dim)
-    while lower > 1 and dim % lower:
-        lower -= 1
-    if lower <= 1:
-        return dim, 1
-    return dim // lower, lower
+    return validate_kotms_rotation_width(dim, context="TWLA KOTMS")
 
 
 def _cayley(skew: torch.Tensor) -> torch.Tensor:
@@ -292,17 +358,24 @@ def learn_kotms_rotation(
     if patience < 1:
         raise ValueError("kotms_patience must be at least 1")
 
-    device = weight.device
-    w = weight.detach().float()
-    rows, cols = w.shape
+    rows, cols = weight.shape
     if factors is None:
         dim_l, dim_r = kotms_factorize(cols)
     else:
         dim_l, dim_r = int(factors[0]), int(factors[1])
+        if min(dim_l, dim_r) < 1:
+            raise ValueError("KOTMS factors must be positive")
         if dim_l * dim_r != cols:
             raise ValueError(
                 f"KOTMS factors {dim_l}x{dim_r} do not multiply to in_features={cols}"
             )
+        if max(dim_l, dim_r) > TWLA_MAX_ROTATION_DIM:
+            larger, smaller = sorted((dim_l, dim_r), reverse=True)
+            raise ValueError(
+                _kotms_rotation_width_message(cols, larger, smaller, "KOTMS rotation")
+            )
+    device = weight.device
+    w = weight.detach().float()
     w3 = w.reshape(rows, dim_l, dim_r)
 
     s_left = torch.zeros(dim_l, dim_l, device=device, dtype=torch.float32)
@@ -522,6 +595,7 @@ def twla_block_quantize(
     blocksize: int,
     e2m_iters: int,
     metadata_dtype: Optional[torch.dtype] = None,
+    use_native_feedback: bool = True,
 ) -> Dict[str, torch.Tensor]:
     """Quantize one layer with block-wise E2M-ATQ and GPTQ error feedback.
 
@@ -538,6 +612,9 @@ def twla_block_quantize(
     nonzero scale or shift would overflow or underflow to zero in that dtype
     is rejected instead of silently storing degenerate metadata.  ``None``
     keeps full precision.
+
+    ``use_native_feedback=False`` forces the Torch column-feedback loop; it
+    exists for bitwise A/B validation and does not change the result.
     """
 
     if weight.ndim != 2:
@@ -562,53 +639,85 @@ def twla_block_quantize(
     alpha_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
     mu_all = torch.zeros(rows, num_groups, dtype=torch.float32, device=w.device)
 
+    feedback_ops = None
+    if (
+        use_native_feedback
+        and hinv is not None
+        and w.stride(1) == 1
+        and w.dtype == torch.float32
+        and hinv.dtype == torch.float32
+    ):
+        if _column_feedback_available():
+            if w.device.type != "cuda" or blocksize <= 1024:
+                feedback_ops = twla_feedback.column_feedback_ops(w.device)
+
     valid_diagonal = None
-    if hinv is not None:
+    if hinv is not None and feedback_ops is None:
         diagonal = hinv.diagonal()
         valid_diagonal = (torch.isfinite(diagonal) & (diagonal != 0)).tolist()
 
-    for block_index, start in enumerate(range(0, cols, blocksize)):
-        end = min(start + blocksize, cols)
-        w1 = w[:, start:end]
-        s = None if hessian is None else hessian[start:end, start:end]
-        trits, alpha, mu, recon = e2m_atq(w1, s, iters=e2m_iters)
-        if metadata_dtype is not None:
-            alpha_meta = alpha.to(metadata_dtype)
-            mu_meta = mu.to(metadata_dtype)
-            finite = torch.isfinite(alpha_meta).all() & torch.isfinite(mu_meta).all()
-            underflowed = ((alpha != 0) & (alpha_meta == 0)) | ((mu != 0) & (mu_meta == 0))
-            status = int((~finite).int().mul_(2).add_(underflowed.any()))
-            if status & 2:
-                raise ValueError(
-                    "TWLA scale/shift overflowed the metadata dtype; "
-                    "the layer needs a wider scale/shift storage type."
-                )
-            if status & 1:
-                raise ValueError(
-                    f"TWLA scale/shift underflowed to zero in {metadata_dtype}; "
-                    "the layer needs a wider scale/shift storage type."
-                )
-            alpha = alpha_meta.to(torch.float32)
-            mu = mu_meta.to(torch.float32)
-            recon = alpha[:, None] * trits + mu[:, None]
-        trits_all[:, start:end] = trits.to(torch.int8)
-        recon_all[:, start:end] = recon
-        alpha_all[:, block_index] = alpha
-        mu_all[:, block_index] = mu
+    group_rows = max(1, _GROUP_ROW_BUDGET // max(1, rows))
+    batch_groups = (
+        hinv is None
+        and hessian is None
+        and w.stride(1) == 1
+        and cols > 0
+        and cols % blocksize == 0
+        and rows > 0
+        and not bool(
+            w.abs().amax() > torch.finfo(torch.float32).max / float(blocksize + 1)
+        )
+    )
+    if batch_groups:
+        for group_start in range(0, num_groups, group_rows):
+            group_stop = min(group_start + group_rows, num_groups)
+            group_count = group_stop - group_start
+            start = group_start * blocksize
+            stop = group_stop * blocksize
+            flat = w[:, start:stop].reshape(rows * group_count, blocksize)
+            trits, alpha, mu, recon = e2m_atq(flat, None, iters=e2m_iters)
+            alpha, mu = _round_metadata(alpha, mu, metadata_dtype)
+            if metadata_dtype is not None:
+                recon = alpha[:, None] * trits + mu[:, None]
+            trits_all[:, start:stop] = trits.reshape(rows, group_count * blocksize).to(
+                torch.int8
+            )
+            recon_all[:, start:stop] = recon.reshape(rows, group_count * blocksize)
+            alpha_all[:, group_start:group_stop] = alpha.reshape(rows, group_count)
+            mu_all[:, group_start:group_stop] = mu.reshape(rows, group_count)
 
-        if hinv is None:
-            continue
-        hinv1 = hinv[start:end, start:end]
-        count = end - start
-        for column in range(count):
-            if not valid_diagonal[start + column]:
+    if not batch_groups:
+        for block_index, start in enumerate(range(0, cols, blocksize)):
+            end = min(start + blocksize, cols)
+            w1 = w[:, start:end]
+            s = None if hessian is None else hessian[start:end, start:end]
+            trits, alpha, mu, recon = e2m_atq(w1, s, iters=e2m_iters)
+            alpha, mu = _round_metadata(alpha, mu, metadata_dtype)
+            if metadata_dtype is not None:
+                recon = alpha[:, None] * trits + mu[:, None]
+            trits_all[:, start:end] = trits.to(torch.int8)
+            recon_all[:, start:end] = recon
+            alpha_all[:, block_index] = alpha
+            mu_all[:, block_index] = mu
+
+            if hinv is None:
                 continue
-            diagonal = hinv1[column, column]
-            error = (w1[:, column] - recon[:, column]) / diagonal
-            if column + 1 < count:
-                w1[:, column + 1:] -= error[:, None] * hinv1[column, column + 1:][None, :]
-            if end < cols:
-                w[:, end:] -= error[:, None] * hinv[start + column, end:][None, :]
+            if feedback_ops is not None:
+                feedback_ops.column_feedback(w, recon, hinv, start, end)
+                continue
+            hinv1 = hinv[start:end, start:end]
+            count = end - start
+            for column in range(count):
+                if not valid_diagonal[start + column]:
+                    continue
+                diagonal = hinv1[column, column]
+                error = (w1[:, column] - recon[:, column]) / diagonal
+                if column + 1 < count:
+                    w1[:, column + 1:] -= (
+                        error[:, None] * hinv1[column, column + 1:][None, :]
+                    )
+                if end < cols:
+                    w[:, end:] -= error[:, None] * hinv[start + column, end:][None, :]
 
     if group_size == -1:
         g_idx = torch.zeros(cols, dtype=torch.int32, device=w.device)
@@ -946,6 +1055,13 @@ class TWLA(GPTQ):
     payload that the TWLA kernel actually consumes.
     """
 
+    def __init__(self, module: nn.Module, qcfg: Optional[QuantizeConfig] = None, region_timer=None):
+        super().__init__(module=module, qcfg=qcfg, region_timer=region_timer)
+        # KOTMS allocates two dense factors once per layer during quantization.
+        # Reject an oversized width here instead of after calibration.
+        if self._named_module is None or not self._named_module.state.get("capture_only"):
+            validate_kotms_rotation_width(self.columns, context=f"TWLA: `{self.name}`")
+
     @torch.inference_mode()
     def _quantize_impl(self, blocksize=128):
         if isinstance(self.module, torch.nn.Embedding):
@@ -1157,28 +1273,9 @@ class TWLA(GPTQ):
         weight = self.clone_module()
         in_features = int(weight.shape[1])
         out_features = int(weight.shape[0])
-        words = (in_features + TRITS_PER_WORD - 1) // TRITS_PER_WORD
-        qweight = torch.zeros((words, out_features), dtype=torch.int32)
         scales = torch.ones((1, out_features), dtype=torch.float32)
         shifts = torch.zeros((1, out_features), dtype=torch.float32)
         g_idx = torch.zeros(in_features, dtype=torch.int32)
-        dim_l, dim_r = kotms_factorize(in_features)
-        twla_result = {
-            "qweight": qweight,
-            "scales": scales,
-            "shifts": shifts,
-            "g_idx": g_idx,
-            "left": torch.eye(dim_l, dtype=torch.float32),
-            "right": torch.eye(dim_r, dtype=torch.float32),
-            "dim_l": dim_l,
-            "dim_r": dim_r,
-            "kotms_enabled": False,
-            "act_bits": int(self.qcfg.act_bits),
-            "act_clip": float(self.qcfg.act_clip),
-        }
-        self.twla_result = twla_result
-        if self._named_module is not None:
-            self._named_module.state["twla_result"] = twla_result
         handoff = self.finalize_replay_pack(weight)
         self.H = None
         self._device_hessian_partials.clear()
@@ -1197,6 +1294,7 @@ class TWLA(GPTQ):
 
 __all__ = [
     "TWLA",
+    "TWLA_MAX_ROTATION_DIM",
     "TRITS_PER_WORD",
     "TERNARY_OFFSET",
     "apply_kronecker",
@@ -1212,4 +1310,5 @@ __all__ = [
     "trigmm_loss",
     "twla_block_quantize",
     "unpack_trits",
+    "validate_kotms_rotation_width",
 ]

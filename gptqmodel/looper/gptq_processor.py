@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import torch
 from torch.nn import Module
 
+from ..looper.checkpoint_modules import is_packed_module
 from ..looper.loop_processor import (
     CalibrationTypes,
     CheckpointSupport,
@@ -900,7 +901,11 @@ class GPTQProcessor(SharedInputCaptureProcessor):
             # kept the original unpermuted fp32 Hessian alive across
             # `g.quantize()` and its peak (#5026).
             if getattr(g, "H", None) is not None:
-                assert torch.device(g.H.device) == expected_device, (
+                cpu_retry = (
+                    expected_device.type == "cuda" and g.H.device.type == "cpu"
+                    and getattr(g, "hessian_on_cpu_after_oom", False)
+                )
+                assert torch.device(g.H.device) == expected_device or cpu_retry, (
                     f"GPTQ Hessian tensor for '{module.full_name}' lives on {g.H.device}, expected {expected_device}."
                 )
                 # No local may be bound here. GPTAQ/FOEM release the task
@@ -1262,6 +1267,8 @@ class GPTQProcessor(SharedInputCaptureProcessor):
 
         # set quantized state
         model.quantized = True
+        # Every module can be excluded. Such a run has nothing to save.
+        model._quantized_no_module = not any(is_packed_module(child) for child in model.model.modules())
         # GPTAQ and FOEM are GPTQ options, so their artifacts are plain
         # GPTQ checkpoints. ADMM-Q is its own method whose tensors still
         # use the GPTQ packing contract; keeping the method lets the

@@ -20,7 +20,7 @@ flowchart TD
     C -- "False" --> E["apply_keep_mask_bt flattens to [N_kept, H]"]
     D --> F["NativeProcessor._split_batch_samples(inp, keep_mask, batch_index)"]
     F --> G{"input layout vs keep_mask [B, S]"}
-    G -- "[B, S, H], shape[:2] == mask.shape" --> S{"same batch, source storage and mask already cached?"}
+    G -- "[B, S, H], shape[:2] == mask.shape" --> S{"same batch, source storage, mask and staging device already cached?"}
     G -- "[B*S, H], shape[0] == mask.numel()" --> S
     G -- "neither" --> I["one entry per batch: inp.to(target_device)"]
     S -- "no" --> H["one masked copy per sample: inp[b][mask[b]] or inp[b*S:(b+1)*S][mask[b]], empty samples skipped"]
@@ -46,6 +46,30 @@ branch (`gptq_processor.py:635`). Each entry is stored as `(batch_index, tensor)
 because the data-parallel forward does not replay batches in capture order; see
 [Multi-GPU quantization](multi_gpu_quantization.md#gptaqfoem-per-device-hessian-reduction).
 
+## Selecting native input caches
+
+Replay visits every eligible projection, but only a projection whose GPTAQ or
+FOEM task reads native inputs keeps a copy of them.
+
+```mermaid
+flowchart TD
+    A["NativeProcessor.preprocess"] --> B["native_correction_config_for_module"]
+    B --> C{"Excluded, routed or no active consumer?"}
+    C -->|yes| D["Replay without storing inputs"]
+    C -->|no| E["Resolve staging for the selected GPTAQ or FOEM task"]
+    E --> F["pre_process_fwd_hook copies the detached input"]
+    E -->|invalid device| G["Raise on device resolution or transfer"]
+    style G fill:#fff1f0,stroke:#d4380d
+```
+
+Task precedence is GPTAQ, G2PTQ, then FOEM. G2PTQ and zero-alpha corrections
+consume no native inputs. A typed rule with the default device inherits the
+staging policy, including after serialization. To request automatic placement
+explicitly in a dynamic rule, use a dictionary with `"device": "auto"`.
+
+Before this selection, one active correction made every non-routed projection
+store its inputs until the layer was processed.
+
 ## Sibling input sharing
 
 The sibling projections fed by one source activation — `q_proj`/`k_proj`/`v_proj`
@@ -53,11 +77,12 @@ and `gate_proj`/`up_proj` — are called with the same `[B, S, H]` tensor in the
 same forward pass. Their masked slices are therefore bitwise-identical, but the
 split used to build a fresh copy for every module and kept all copies alive
 until the module was consumed. `NativeProcessor._split_batch_samples` now keeps
-one entry per `(batch_index, source storage, mask)` in a thread-local cache and
+one entry per `(batch_index, source storage, mask, staging device)` in a thread-local cache and
 returns the same tensor object to every sibling.
 
 The key is `(untyped_storage().data_ptr(), storage_offset, shape, stride, dtype,
-device)`; the cache token carries the calibration batch index and the keep-mask
+device, target_device)`, so siblings share only when they stage on the same
+device; the cache token carries the calibration batch index and the keep-mask
 identity. Capture hooks run on data-parallel workers, so every capture thread
 owns one slot in `NativeProcessor._native_share_caches`, keyed by thread id and
 guarded by `_native_share_lock`. A thread's slot is replaced when its batch

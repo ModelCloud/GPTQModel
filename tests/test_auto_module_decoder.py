@@ -307,7 +307,8 @@ def _build_gpt_oss_mxfp4_source(path: Path) -> None:
     _write_index(path, "model.safetensors", list(state))
 
 
-def test_native_floatx_source_configuration_injects_decoder_and_preserves_lazy_weights(monkeypatch):
+@pytest.mark.parametrize("model_dtype", [torch.float16, torch.bfloat16])
+def test_native_floatx_source_configuration_injects_decoder_and_preserves_lazy_weights(monkeypatch, model_dtype):
     source_config = SimpleNamespace(
         quantization_config={
             "quant_method": "modelopt",
@@ -322,14 +323,37 @@ def test_native_floatx_source_configuration_injects_decoder_and_preserves_lazy_w
         source_config,
         qcfg,
         device=torch.device("cuda:0"),
+        model_dtype=model_dtype,
     )
 
     assert source_format == "nvfp4"
     assert qcfg.offload_to_disk is True
+    assert qcfg.offload_to_disk_path is not None
     assert qcfg._native_floatx_forward_plan["source_format"] == "nvfp4"
-    assert qcfg._native_floatx_forward_plan["bf16_validated"] is True
+    assert qcfg._native_floatx_forward_plan["bf16_validated"] == (model_dtype is torch.bfloat16)
     decoder = next(item for item in qcfg.preprocessors if isinstance(item, AutoModuleDecoderConfig))
-    assert decoder.target_dtype is torch.bfloat16
+    assert decoder.target_dtype is model_dtype
+
+
+@pytest.mark.parametrize(
+    "dtype,decoder_dtype,error",
+    [
+        (torch.float32, None, "requires dtype=torch.float16 or dtype=torch.bfloat16"),
+        (torch.float16, torch.bfloat16, "must match the model dtype"),
+    ],
+)
+def test_native_floatx_source_configuration_rejects_mismatched_dtypes(monkeypatch, dtype, decoder_dtype, error):
+    source_config = SimpleNamespace(quantization_config={"quant_algo": "FP8"})
+    preprocessors = [AutoModuleDecoderConfig(target_dtype=decoder_dtype)] if decoder_dtype is not None else []
+    qcfg = QuantizeConfig(bits=4, offload_to_disk=False, preprocessors=preprocessors)
+    monkeypatch.setattr(loader_module, "device_supports_dtype", lambda *args, **kwargs: True)
+
+    with pytest.raises(ValueError, match=error):
+        loader_module.configure_native_floatx_source_quantization(
+            source_config, qcfg, device=torch.device("cpu"), model_dtype=dtype,
+        )
+
+    assert qcfg.offload_to_disk is False
 
 
 def test_native_floatx_source_configuration_fails_before_model_load_without_bf16(monkeypatch):

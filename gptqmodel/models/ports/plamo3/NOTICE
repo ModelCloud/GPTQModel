@@ -1,0 +1,33 @@
+SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0
+
+PLaMo 3 Translate behavioral reference and checkpoint schema
+
+Reference model: pfnet/plamo-3-translate-0.8b
+Revision: 81cf269eda669a128657aae7337fe6518eda772a
+License: PLaMo Community License Agreement
+Publisher: Preferred Networks, Inc.
+
+This port is an independent implementation written against the public
+behavioral contract and released tensor layout. PFN model materials,
+weights, and license terms remain separate from GPT-QModel.
+
+Additional public reference:
+vLLM contributors, revision aeb679f1cb3374eb2aa283286a895e42593df73c
+(Apache-2.0).
+
+GPT-QModel implementation reference:
+ModelCloud.ai 2026 GPT-QModel, revision ba2d8c384ae8381aaa4b5e92c275582935612ef9
+(Apache-2.0).
+
+Scope and limitations:
+- This port implements the text decoder, causal-LM head, configuration
+  normalization, checkpoint-key bridge, and standalone tokenizer for the
+  PLaMo 3 architecture described by the handoff contract.
+- Image fields are configuration metadata only; no multimodal processor is
+  provided.
+- No claim is made for full-context parity, translation quality, accelerator
+  execution, sampling distribution parity, or chat-template parity.
+- AWQ uses plain packing without scale folding; transformer fusion is disabled
+  because the fusion executor has not been qualified for this architecture.
+- GPT-QModel distributes no checkpoint weights.

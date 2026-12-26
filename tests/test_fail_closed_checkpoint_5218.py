@@ -559,9 +559,17 @@ def _fp8_checkpoint(source: Path, destination: Path) -> None:
 
 
 def _drop(checkpoint: Path, suffix: str) -> None:
+    from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
+
     path = checkpoint / "model.safetensors"
     state = load_file(str(path))
-    state.pop(f"model.layers.0.self_attn.q_proj.{suffix}")
+    target = f"model.layers.0.self_attn.q.{suffix}"
+    for key in list(state):
+        if canonicalize_checkpoint_key(key) == target:
+            state.pop(key)
+            break
+    else:
+        raise KeyError(target)
     save_file(state, str(path), metadata={"format": "pt"})
 
 
@@ -618,13 +626,13 @@ def test_truncated_weight_only_checkpoint_fails_closed(
         _drop(truncated, suffix)
         with pytest.raises(ValueError, match="Missing required quantized weights") as exc:
             GPTQModel.load(str(truncated), device="cpu")
-        assert f"model.layers.0.self_attn.q_proj.{suffix}" in str(exc.value)
+        assert f"model.layers.0.self_attn.q.{suffix}" in str(exc.value)
 
 
 @pytest.fixture(params=["single", "sharded"])
 def mixed_exl3_checkpoint(tmp_path, request):
-    from transformers import LlamaConfig, LlamaForCausalLM
-
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.nn_modules.exllamav3 import ExllamaV3Linear
     from gptqmodel.quantization.config import EXL3Config
     from tests.tiny_remote_models import build_wordlevel_tokenizer
@@ -648,10 +656,10 @@ def mixed_exl3_checkpoint(tmp_path, request):
 
     qcfg = EXL3Config(bits=3, offload_to_disk=False, tensor_storage={})
     prefix = "model.layers.0.self_attn"
-    q4nx_name = f"{prefix}.q_proj"
+    q4nx_name = f"{prefix}.q"
     # A 48-word tile is valid for each of these codecs. A missing W3 Q4NX
     # marker can therefore select 3inst without triggering width validation.
-    for name, codebook in ((q4nx_name, "q4nx"), (f"{prefix}.k_proj", "mul1"), (f"{prefix}.v_proj", "3inst")):
+    for name, codebook in ((q4nx_name, "q4nx"), (f"{prefix}.k", "mul1"), (f"{prefix}.v", "3inst")):
         tensors = {
             "trellis": torch.zeros((8, 8, 48), dtype=torch.int16),
             "suh": torch.full((128,), 0.125, dtype=torch.float16),

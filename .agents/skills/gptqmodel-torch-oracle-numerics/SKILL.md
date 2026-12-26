@@ -68,6 +68,18 @@ For changed inference/storage paths:
   any remaining audited violations with file references; do not claim that
   documentation alone establishes compliance for every existing kernel.
 
+## Effective weight
+
+Compute the linear map on the original model input. If forward multiplies
+`x @ R.T` by `W_stored.T`, the reference in `[out, in]` order is
+`W_stored @ R`. Exclude bias, adapters and input-dependent quantization.
+For the [TWLA fixture](../../../tests/test_twla.py), reconstruct each entry
+as `trit * stored_group_scale + stored_group_shift`. Multiply the matrix
+in FP64 by `torch.kron(left.contiguous(), right.T.contiguous())`. Choose
+nonsymmetric factors to expose a reversed transpose. Check raw decode
+separately where it promises the rotated matrix. Use a tiny fixture for
+the explicit Kronecker product.
+
 ## Fusion backends
 
 Fusion backend changes must preserve AUTO's native kernel selection. Each newly
@@ -148,6 +160,17 @@ FP32. Then keep byte `246` and put `2`, `-2` and `0.25` at indices
 The weight fits, but the first product overflows FP32 before cancellation.
 Include a unit-scale channel in the same output tile. Compare both channels
 exactly after rounding the FP64 result once to BF16.
+
+## Loaded weight range
+
+For a format requiring finite FP32 decode, evaluate selected codes in the
+decoder's operation order. Track the range at each FP32 step alongside
+the wide reference. In [FITQ](../../../tests/test_qlinear_decode_finite_validation_10630.py),
+choose a finite unit that overflows the centered code product before a
+zero or tiny row scale is applied. Multiplying the scales together first
+can hide that overflow. Conversely, a large unused CPTC table entry can
+exceed the bound without affecting any selected value. Check that the
+loaded layer still returns the expected finite output in that case.
 
 ## Mixed scale and activation precision
 
@@ -238,6 +261,14 @@ for any column permutation, `g_idx` layout, candidate pool or beam search:
 - Test with ties: all-equal, few levels, `0.0`/`-0.0`, `inf` masks, and for
   top-k, ties straddling position `k`. Compare CPU and CUDA indices with
   `torch.equal`. Random-only inputs do not test this.
+- For [GAR permutations](../../../tests/test_gar_local_perm_stability.py),
+  use a width below one group and a width with a partial tail. Compose
+  both an empty list and a zero-group tensor, check the identity tail and
+  reject nonpositive group sizes even for empty inputs. Test `invert_perm`
+  directly with a non-self-inverse permutation such as `[2, 0, 1]` in
+  int16, int32 and int64. Composition produces long indices, which can hide
+  a dtype bug. Check dtype and device separately from
+  `inv[perm.long()]` equaling the identity.
 - Report the speed against the replaced call. If a deterministic path costs
   more than a few percent of the enclosing quantization step, change the
   approach (for example, redo only the rows that have ties) instead of

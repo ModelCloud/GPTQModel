@@ -91,9 +91,11 @@ def test_mimo_loader_uses_dense_decoding_on_native_capable_device(
 
 @pytest.mark.parametrize("source_format", ["fp8", "nvfp4"])
 @pytest.mark.parametrize("config_class", [QuantizeConfig, AWQConfig])
-def test_non_mimo_decoder_default_remains_bf16(
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_floatx_decoder_matches_model_dtype(
     source_format: str,
     config_class: type[QuantizeConfig] | type[AWQConfig],
+    dtype: torch.dtype,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     config = SimpleNamespace(quantization_config={"quant_algo": source_format})
@@ -103,7 +105,7 @@ def test_non_mimo_decoder_default_remains_bf16(
         loader_module, "device_supports_native_fp4", lambda *a, **k: False
     )
     loader_module.configure_native_floatx_source_quantization(
-        config, quantize_config, device=torch.device("cpu"), model_dtype=torch.float16
+        config, quantize_config, device=torch.device("cpu"), model_dtype=dtype
     )
     decoders = [
         item
@@ -111,7 +113,7 @@ def test_non_mimo_decoder_default_remains_bf16(
         if isinstance(item, AutoModuleDecoderConfig)
     ]
     assert len(decoders) == 1
-    assert decoders[0].target_dtype == torch.bfloat16
+    assert decoders[0].target_dtype is dtype
 
 
 def qkv_fixture(tp: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:

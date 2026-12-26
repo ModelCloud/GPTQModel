@@ -85,6 +85,15 @@ load path.
 
 ## CPU zero-copy packed weight
 
+`GGUFCppKernel.forward` checks the input width and CPU device first. It returns
+an empty tensor of shape `(*x.shape[:-1], out_features)` for zero logical rows
+or zero output columns, across all CPU GGUF layouts and activation dtypes
+(FP16, BF16 and FP32). The result keeps the input's dtype and device, applies
+an attached LoRA once, and connects trainable inputs, bias and adapter
+projections to autograd. The empty path uses no packed-weight reads, ggml
+plans, or weight-decode scratch. A zero input width with rows and output
+columns still raises.
+
 `GGUFCppKernel` used to allocate a ggml backend buffer for the whole packed
 weight and copy it with `ggml_backend_tensor_set` on every forward. The CPU
 backend can read the caller's storage directly, so the forward now wraps the
@@ -100,7 +109,11 @@ old buffer.
 
 ```mermaid
 flowchart TD
-    A["GGUFCppKernel.forward"] --> B["_use_ggml_cpu_matmul"]
+    A["GGUFCppKernel.forward"] --> V{"Width matches and input is on CPU?"}
+    V -- "no" --> R["Raise input error"]
+    V -- "yes" --> M{"Zero rows or zero output columns?"}
+    M -- "yes" --> O["empty_linear_output"]
+    M -- "no" --> B["_use_ggml_cpu_matmul"]
     B -- "no" --> T["_forward_torch_cpu"]
     B -- "yes" --> C["quantized_matmul_cpu"]
     C --> D["_can_wrap_cpu_weight<br/>cpu, uint8, contiguous, 32-byte aligned"]

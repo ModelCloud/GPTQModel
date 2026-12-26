@@ -34,6 +34,7 @@ _NON_CAUSAL = {
     "musicgen_decoder",
     "musicgen_melody_decoder",
     "nemotron_labs_diffusion",
+    "sdar",
 }
 _TOKEN_HEAD_SUFFIXES = ("ForCausalLM", "LMHeadModel", "WithLMHeadModel", "ForConditionalGeneration", "ModelWithLMHead")
 _TOKEN_HEAD_NAMES = {

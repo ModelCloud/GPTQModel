@@ -95,7 +95,7 @@ def get_vision_position_ids(
         include_temporal: when ``True``, prepend a temporal-index column and return
             `(total_tokens, 3)` — for encoders whose rotary embedding rotates T/H/W axes
             (minimax_m3_vl). When ``False`` (default), return `(total_tokens, 2)` for the
-            2-axis (h, w) case (qwen2_5_vl / qwen3_vl / glm4v / paddleocr_vl); the h/w
+            2-axis (h, w) case (qwen2_5_vl / qwen3_vl / glm4v); the h/w
             indices are still repeated ``t`` times for video inputs.
 
     Returns:

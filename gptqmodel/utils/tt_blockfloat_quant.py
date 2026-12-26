@@ -2457,7 +2457,7 @@ def _build_blockfloat_shell(model_class, config):
                 raise
             return model_class._from_config(config)
 
-        for module in model.modules():
+        for module_path, module in model.named_modules():
             buffers = {
                 name: buffer
                 for name, buffer in module.named_buffers(recurse=False, remove_duplicate=False)
@@ -2465,7 +2465,7 @@ def _build_blockfloat_shell(model_class, config):
             }
             if not buffers:
                 continue
-            template = _build_module_init_template(module, target_model=model)
+            template = _build_module_init_template(module, owner_path=module_path, target_model=model)
             if template is None:
                 return model_class._from_config(config)
             for name in buffers:

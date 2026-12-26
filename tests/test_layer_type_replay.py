@@ -40,6 +40,7 @@ from gptqmodel.models.definitions.gemma4_unified import (
 from gptqmodel.models.definitions.gpt_oss import GPTOSSGPTQ
 from gptqmodel.models.definitions.llama4 import Llama4QModel
 from gptqmodel.models.definitions.olmo3 import Olmo3QModel
+from gptqmodel.models.definitions.plamo3 import Plamo3QModel
 from gptqmodel.models.definitions.raon1_mini import Raon1MiniQModel
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
@@ -150,6 +151,12 @@ def _olmo3_text():
         tie_word_embeddings=False,
     )
     return Olmo3ForCausalLM(config).eval(), Olmo3QModel
+
+
+def _plamo3():
+    from tests.test_plamo3_local_port import tiny_model
+
+    return tiny_model(attn_implementation="eager"), Plamo3QModel
 
 
 def _layer_type(layer: nn.Module, config) -> str | None:
@@ -319,8 +326,9 @@ def _assert_masks_equal(layer_index, layer_type, expected, actual):
         (_gpt_oss, GPTOSSGPTQ),
         (_llama4_text_chunked, Llama4QModel),
         (_olmo3_text, Olmo3QModel),
+        (_plamo3, Plamo3QModel),
     ],
-    ids=["gemma3_text", "gpt_oss", "llama4_text_chunked", "olmo3_text"],
+    ids=["gemma3_text", "gpt_oss", "llama4_text_chunked", "olmo3_text", "plamo3"],
 )
 def test_replay_kwargs_match_native_layer_type(builder, qmodel_cls, padded):
     model, _ = builder()

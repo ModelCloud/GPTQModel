@@ -508,6 +508,49 @@ including Torch index unpacking, codebook lookup, and `F.linear`; the CUDA path
 calls the native module forward. Run both FP16 and BF16 when comparing the
 target GPU.
 
+### Portable Torch forward tiling
+
+`VPTQLinear` accepts FP16, BF16, and FP32 activations and returns the same
+dtype. Its input and output widths can be padded internally. The packed
+checkpoint layout stays the same for main codes, residual codes, outliers,
+permutation, normalization, and bias.
+
+| Operation | Before | With output-row tiling |
+| --- | --- | --- |
+| Decode up to 16 tokens | Reconstruct the full weight before the reduction. | Use a single reduction when the layer fits one tile. Otherwise decode and reduce consecutive output-row tiles where the tiled path is enabled. |
+| Prefill with more than 16 tokens | Reconstruct the full weight before one GEMM. | Use one decode and GEMM to preserve the large-matrix reduction geometry. |
+| Dense export | Decode all rows on request. | Decode all rows by default. An explicit index range returns only that segment, including an empty result for an empty range. |
+
+```mermaid
+flowchart TD
+    A["VPTQLinear.forward"] --> B{"Empty linear output?"}
+    B -->|Yes| C["empty_linear_output"]
+    B -->|No| D["_codebook_range_fits_dtype selects rounding or FP64"]
+    D --> E{"Tiling eligible, at most 16 tokens and multiple tiles?"}
+    E -->|No| F["dequantize and reduce one weight"]
+    E -->|Yes| G["dequantize one packed index range"]
+    G --> H["Reduce with the same output-row bias slice"]
+    H --> I{"More ranges?"}
+    I -->|Yes| G
+    I -->|No| J["Concatenate output columns"]
+    F --> K["Apply the adapter once, if present"]
+    J --> K
+```
+
+Plain NVIDIA CUDA projections keep the group-major lookup and one GEMM.
+This covers codebooks without residual addition, normalization, outliers, or
+column permutation.
+
+One main code index row describes `vector_len` output rows. Tile boundaries
+follow that alignment. The final tile drops row padding and an outlier
+codebook with a different vector width contributes only the matching rows.
+The scheduler targets a 96 MiB decode tile budget using padded input width
+and estimated scratch per element, with one vector row as the minimum tile.
+The estimate covers tile selection. Backend GEMM workspace, compiler
+temporaries, and output storage can make the measured forward peak larger.
+Packed codebooks and indices remain the only weight representation retained
+by the inference module.
+
 ### Apple Silicon MLX/Metal
 
 `MlxVPTQLinear` transfers the packed 32-bit index stream and every codebook

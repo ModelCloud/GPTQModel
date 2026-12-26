@@ -185,14 +185,17 @@ def _validate_llvq_words(words, gain_count):
         raise ValueError(f"LLVQ decode received an invalid {invalid} index.")
 
 
-def llvq_decode_words(words, scales, gains, tables):
+def llvq_decode_words(words, scales, gains, tables, *, dtype=torch.float32):
     # Keep the 24-coordinate permutations and suffix-count scratch bounded
     # on full-width layers, including the Hessian replay path.
     gain = words >> 47
     gain_count = gains.numel()
     kernels = _kernels(words)
     batch = 262144 if kernels is not None else 8192
-    decoded = scales.new_empty((words.numel(), 24), dtype=torch.float32)
+    if dtype != torch.float32:
+        scales = scales.to(dtype)
+        gains = gains.to(dtype)
+    decoded = scales.new_empty((words.numel(), 24), dtype=dtype)
     for start in range(0, words.numel(), batch):
         stop = start + batch
         _validate_llvq_words(words[start:stop], gain_count)
@@ -201,8 +204,8 @@ def llvq_decode_words(words, scales, gains, tables):
         else:
             shape = words[start:stop] & (GAIN_BIT - 1)
             coset = torch.searchsorted(tables.offsets[1:], shape, right=True)
-            points = _walk(tables, coset, rank=shape - tables.offsets[coset]).float()
-        direction = torch.nn.functional.normalize(points, dim=1)
+            points = _walk(tables, coset, rank=shape - tables.offsets[coset])
+        direction = torch.nn.functional.normalize(points.to(dtype), dim=1)
         decoded[start:stop] = direction * (scales[start:stop] * gains[gain[start:stop]])[:, None]
     return decoded, gain
 

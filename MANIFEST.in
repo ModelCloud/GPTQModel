@@ -10,6 +10,7 @@ recursive-include gptqmodel_ext/machete *.h *.hpp *.cuh *.cu *.cpp *.py
 recursive-include gptqmodel_ext/cutlass_extensions *.h *.hpp *.cuh *.cu *.cpp *.py
 recursive-include gptqmodel_ext/paro *.h *.cuh *.cu *.cpp
 recursive-include gptqmodel_ext/qqq *.h *.cuh *.cu *.cpp
+recursive-include gptqmodel_ext/twla_feedback *.h *.cu *.cpp
 recursive-include gptqmodel_ext/cptc *.cu *.cpp
 recursive-include gptqmodel_ext/cptc_cpu *.h *.cpp
 recursive-include gptqmodel_ext/fitq *.cu *.cpp

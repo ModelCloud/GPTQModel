@@ -177,6 +177,39 @@ applies the placement. With no `device` and no `placement` a dense load binds
 explicit placement to the meta model) and execute it through the same loader
 and hooks.
 
+### ERNIE 5.5 Flash placement and prefill
+
+The ERNIE checkpoint index assigns each decoder block, draft block, and
+top-level component to a resident device. Decoder and draft blocks receive
+hidden states and positions on the device of their input norm. Each layer
+keeps its attention cache on that device across calls. The final norm and
+output head receive activations on their own devices, and the model returns
+logits on the embedding device.
+
+The loader translates released tensor names at ingress. Exports use the
+registered tensor names and stream layout-compatible source bytes. The writer
+uses the loaded tensor for transposed weights and merged hyper-connection scales.
+
+| Path | Before the review fix | With the fix |
+| --- | --- | --- |
+| Split placement | Weights were placed by block and activations stayed on the embedding device. | Each block receives its input on the device that owns its weights. |
+| `logits_to_keep > 0` | The output buffer covered the full prompt. | `forward_backbone` allocates the output buffer for the requested suffix. |
+| HCA rollback after local KV eviction | Decode could resume with an incomplete local window. | Rollback fails and restores the previous cache if the next query would need evicted local KV. |
+
+```mermaid
+flowchart TD
+    Load["load_checkpoint resolves resident devices"] --> Prefill["forward_backbone reads the prompt on the embedding device"]
+    Prefill --> Layer["ErnieDecoderLayer moves hidden states and positions to its device"]
+    Layer --> Cache["Attention updates the layer-local cache"]
+    Cache --> More{"More decoder blocks?"}
+    More -->|Yes| Layer
+    More -->|No| Output["Project retained positions on the output head device"]
+    Output --> Return["Return logits on the embedding device"]
+    Cache --> Rollback["ErnieCache.rollback checks retained HCA history"]
+    Rollback -->|Complete window| Resume["Resume from the requested prefix"]
+    Rollback -->|Evicted history| Error["Restore the existing cache and raise"]
+```
+
 ### Accelerate scope
 
 The HF bridge (`hf_select_quant_linear*`, `hf_gptqmodel_post_init`) is what
@@ -282,15 +315,18 @@ buffer name when a buffer cannot be reconstructed. See
 - No hook ever empties a device cache.
 - An execution device is always given explicitly.
 - In mixed-device quantized dispatch, `simple_dispatch_model` moves
-  shell-created nonpersistent buffers covered by the resident root rule.
-  More specific placements and declared CPU-only module paths take priority.
+  shell-created nonpersistent buffers named by resident tensor rules, including
+  when the placement omits a root rule. A resident root rule covers other
+  buffers outside explicit subtrees and declared CPU-only modules. Buffers
+  shared by several owners retain one copy per target device.
 
 ```mermaid
 flowchart TD
-    A["simple_dispatch_model"] --> B{"Resident root rule in mixed placement?"}
-    B -- Yes --> C["_place_non_persistent_buffers applies the root target"]
-    C --> D["Explicit execution hooks place their own subtrees"]
-    B -- No --> D
+    A["simple_dispatch_model with mixed placement"] --> B["Place explicitly named resident buffers"]
+    B --> C{"Resident root rule?"}
+    C -- Yes --> D["Place other buffers covered by the root rule"]
+    D --> E["Install execution hooks for module rules"]
+    C -- No --> E
 ```
 
 - On a quantized load (`simple_dispatch_model`), every entry returns its
@@ -433,6 +469,73 @@ through `gptqmodel.weight_loader.source.CheckpointSource` (it replaced
 `CheckpointTranslator` (runtime name -> checkpoint source, HF v5 conversion
 maps, aliases, fused experts) and `TensorPlan` / `plan.execute` (the tensor ops).
 See [checkpoint-backed materialization](lazy-checkpoint-materialization.md).
+
+### Mistral Large 4 block FP8 and GPTQ exports
+
+The publisher checkpoint stores E4M3 projections and sibling
+`qscale_weight` block multipliers in the consolidated safetensors index.
+The loader recognizes that basename at the selected checkpoint location.
+`MistralLarge4Config.from_pretrained` validates local FP8 headers and supplies
+missing metadata in memory. Explicit quantization declarations and sidecar
+files retain their precedence.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Select a consolidated checkpoint | Link the checkpoint into a temporary sibling directory | Resolve the consolidated index at the selected location |
+| Infer missing block FP8 metadata | Rewrite the shadow copy of `config.json` | Pass metadata from the typed config to the quantized loader |
+| Admit a saved AWQ checkpoint | Check a quantization argument that the normal reload does not supply | Reject the method read from the checkpoint |
+| Write GPTQ tensors | Write publisher paths for packed projections | Write canonical paths and retain auxiliary `mtp_dspark` tensors |
+
+```mermaid
+flowchart TD
+    A["GPTQModel.load"] --> B["MistralLarge4Config.from_pretrained"]
+    B --> C{"FP8 headers match the declared layout?"}
+    C -->|Invalid FP8 inventory| X["Raise checkpoint error"]
+    C -->|Valid or ordinary safetensors| D{"Requantization requested?"}
+    D -->|Yes| E["CheckpointSource resolves and reads each source projection"]
+    D -->|No| F["MistralLarge4QModel._load_quantized_checkpoint_config"]
+    F -->|AWQ| Y["Raise NotImplementedError"]
+    F -->|FP8 or GPTQ| G["get_checkpoints selects the original safetensors index"]
+    G --> H["WeightLoader places the packed projections and scales"]
+    classDef failure fill:#fee2e2,stroke:#b91c1c
+    class X,Y failure
+```
+
+`MistralLarge4ForConditionalGeneration.save_pretrained` writes canonical paths.
+Use `save_original_format=True` when a dense export needs the publisher's
+weight names. Both formats load through the native checkpoint adapter.
+
+### Mistral Large 4 attention and replay
+
+`MistralLarge4Attention` limits the indexer's score workspace by evaluating
+query tiles. It converts the resulting key indices to a mask shared across
+heads. SDPA uses that mask for prefill and decode. The eager backend also
+returns attention weights on request. Padded queries produce zero attention
+output. KV owners publish replay state only when a later layer reads it, and
+each decoder layer receives its own state dictionaries during recomputation.
+
+| Stage | Previous behavior | Current behavior |
+| --- | --- | --- |
+| Indexer scores | Materialize correlations for all queries at once | Tile queries while keeping stable selection order |
+| Attention values | Gather one value vector for every query, selected key and head | Pass the original key and value tensors and a selection mask to attention |
+| Layer replay | Mutate the KV and selection dictionaries passed to the layer | Copy the dictionaries before publishing layer output |
+| Cache crop | Keep the count from the discarded suffix | Crop cumulative counts alongside KV state so replay starts at the retained count |
+| Dense experts | Poll every expert for active tokens | Group the selected routes in expert order and run the occupied experts |
+
+```mermaid
+flowchart TD
+    A["MistralLarge4DecoderLayer.forward"] --> B["Copy KV and indexer states"]
+    B --> C{"Full indexer?"}
+    C -->|Yes| D["MistralLarge4Attention._select_indexer_keys tiles queries"]
+    C -->|Shared| E["Read the previous indexer selection"]
+    D --> F["build_selection_mask"]
+    E --> F
+    F --> G{"Attention weights requested?"}
+    G -->|Yes| H["eager_gqa_forward"]
+    G -->|No| I["ALL_ATTENTION_FUNCTIONS resolves the selected backend"]
+    H --> J["Zero padded attention rows and apply the output projection"]
+    I --> J
+```
 
 ## Canonical names after native checkpoint conversion
 

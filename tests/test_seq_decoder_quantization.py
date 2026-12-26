@@ -40,7 +40,7 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
     prefix = "model.layers.0." if family == "xglm" else "model.decoder.layers.0."
     # Canonical runtime leaves (`q`/`k`/`v`/`out`); `_proj` spellings exist only
     # at the checkpoint boundary.
-    packed = {prefix + name for name in ("fc1", "fc2", "self_attn.q", "self_attn.k",
+    packed = {prefix + name for name in ("up", "down", "self_attn.q", "self_attn.k",
                                           "self_attn.v", "self_attn.out")}
     if family == "prophetnet":
         packed = {"prophetnet.decoder.layers.0." + n for n in ("self_attn.query_proj", "self_attn.key_proj",
@@ -49,8 +49,8 @@ def test_decoder_quantization_reload(family, recipe, tmp_path):
     if family == "xlm":
         # Canonical runtime leaves; the released `q_lin`/`lin1` spellings only
         # exist at the checkpoint boundary.
-        packed = {"transformer.layers.0." + n for n in ("attentions.q", "attentions.k", "attentions.v",
-                                                        "attentions.out", "ffns.up", "ffns.down")}
+        packed = {"transformer.layers.0." + n for n in ("self_attn.q", "self_attn.k", "self_attn.v",
+                                                        "self_attn.out", "ffns.up", "ffns.down")}
     assert {n for n, m in model.model.named_modules() if isinstance(m, BaseQuantLinear)} == packed
     with torch.inference_mode():
         before = model.model(ids, use_cache=False).logits

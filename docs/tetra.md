@@ -100,6 +100,26 @@ its class. At the cutoff cost, the lexicographic rank order determines table
 membership. The encoder keeps word zero when it gives the smallest
 reconstruction error.
 
+The encoder evaluates the search grid in batches without changing the chosen
+word:
+
+| Mechanism | Before | After |
+| --- | --- | --- |
+| Section costs | Nearest-rank search repeated for every pattern byte | Nearest-rank search for the two offsets each coordinate can take, then a gather by pattern bit |
+| Search configurations | One trellis pass per scale, shrink and parity | Scale, shrink and parity configurations evaluated together in bounded row chunks, with the first-best tie rule preserved |
+| Independent block fallback | One encode/decode dispatch per 24-column block | Independent blocks flattened into bounded chunks when no Hessian feedback is used; the Hessian feedback loop stays sequential |
+
+The chunk budget bounds the temporary row count rather than the output: every
+configuration still compares its exact reconstruction error against the
+current best, and the Hessian path still processes blocks in order so each
+block sees the compensated tail.
+
+The codec remains bit-exact against the per-configuration path: the
+nearest-rank search is evaluated for the two coordinate offsets and gathered
+by pattern bit, and the search configurations are processed in their original
+scale, shrink and parity order so the strict `<` tie rule keeps the first-best
+word. The section sums keep the same coordinate order.
+
 ## Inference flow
 
 Two kernels read the same checkpoint. `TetraLinear` is the portable Torch

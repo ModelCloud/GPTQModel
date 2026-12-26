@@ -16,6 +16,7 @@ bit and are tested against it.
 from __future__ import annotations
 
 import math
+import struct
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
@@ -91,7 +92,9 @@ class FITQCode:
 
 
 def _f32(bits: int) -> float:
-    return float(torch.tensor([bits], dtype=torch.int32).view(torch.float32).item())
+    # Runs at import (CODES). Avoid torch: Transformers' AWQ loader imports this
+    # module under torch.device("meta"), where Tensor.item() raises.
+    return float(struct.unpack("<f", struct.pack("<I", int(bits) & _U32))[0])
 
 
 CODES: Dict[str, FITQCode] = {

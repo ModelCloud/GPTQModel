@@ -12,6 +12,29 @@ Introduced by the fix for issue #4004.
 The base-type mask, the definition-override `super()` contract, and the AWQ
 typed-rotary call are covered in [layer-type replay masks](layer-type-replay-masks.md).
 
+## Phi-3-small mask capture
+
+`Phi3SmallQModel` replays dense layers through their explicit causal mask and
+sparse layers through the original 2D token mask. AWQ packs token rows with a
+4D document-isolated keep grid: dense layers apply that grid directly, while
+sparse layers retain the grid's per-document visibility and apply the
+block-sparse pattern within each document. Sparse AWQ scores the fused QKV
+projection, which is the input norm's sole reader, so sampling rows for scale
+search preserves the projection's native inputs.
+
+For ordinary prefill and decode, `Phi3SmallAttention._sparse_attention` groups
+heads that share a block pattern and gathers the visible K/V positions for
+each query block. AWQ packed replay uses `_sparse_grid_attention` to preserve
+the per-document visibility specified by the grid.
+
+```mermaid
+flowchart LR
+    A["StageInputsCapture records the token mask and positions"] --> C["Sparse layers retain the 2D token mask"]
+    A --> D["Dense layers build the causal mask from the token mask"]
+    C --> F["AWQ sparse QKV scores sampled rows at the projection"]
+    D --> E["AWQ dense attention scores document-isolated rows"]
+```
+
 ## Why the layer-0 capture was not enough
 
 `transformers` 5 builds the attention mask *per layer type*, not once for the
@@ -121,7 +144,8 @@ Before-lines are from `origin/main`; after-lines are this change.
 | `layer_types` length differs from `num_hidden_layers` | no per-type capture |
 | no `attention_mask` in the calibration example, or its width differs from the captured hidden states | no per-type capture |
 | rotary forward has no `layer_type`/`attention_type` parameter | masks are rebuilt, the captured `position_embeddings` is kept |
-| `use_bidirectional_attention` set and the overlay helper is unavailable | no per-type capture |
+| `use_bidirectional_attention` is `"vision"` | causal masks; image blocks are not reconstructed |
+| `use_bidirectional_attention` has another enabled value and the overlay helper is unavailable | no per-type capture |
 | layer's declared type has no captured entry | layer-0 kwargs, unchanged |
 | layer's declared type maps to no single builder (`hybrid`, unknown) | that type keeps the layer-0 kwargs |
 | layer-0 mask is `None` (causal skip) but a later type needs a materialized mask | the later type's mask is injected |
@@ -364,7 +388,8 @@ there and win over the generic selection.
   declared type needs a materialized one; a `None` layer-0 mask no longer hides
   it.
 - Rebuilding masks for models whose per-type mask depends on model-specific
-  overlays other than `use_bidirectional_attention`.
+  overlays other than `use_bidirectional_attention`. For its `"vision"` value,
+  image tokens get causal masks without their image block.
 - End-to-end GPTQ-vs-RTN quality sweeps for the affected families.
 
 ## Replay masks for single-sample calibration

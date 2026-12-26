@@ -96,6 +96,10 @@ and link any corresponding repository issues.
   calibration targets, loop step name and saved keys. A default head can
   hide a consumer that substitutes the role name for the path.
 
+- For [KV cache rollback](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#kv-cache-rollback),
+  check which concrete cache and layer types the port accepts. Verify the
+  injected failure reaches the active runtime after a write and that retry
+  preserves the caller's cache identity.
 - For [tied heads](../gptqmodel-regression-test-design/SKILL.md#tied-embeddings-and-independent-heads),
   trace storage and the resolved snapshot through the split, rollback,
   looper and writer. Check whether casting before comparison can erase a
@@ -108,6 +112,13 @@ and link any corresponding repository issues.
   fails the packer's storage requirements.
 - For [calibration masks](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
   check which tokens reach the processor and which mask reaches the layer.
+- For [resumed capture](../gptqmodel-quantization-quality/SKILL.md#resuming-hessian-capture),
+  trace which rows the published sum and count each cover. At a
+  [retry](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#failure-cancellation-and-retry-after-partial-progress),
+  check how the caller knows whether the failed chunk wrote to shared storage.
+- For [MPS host arithmetic](../gptqmodel-device-families/SKILL.md#float64-work-on-mps),
+  trace every operand through the first operation combining the host result
+  with a scale, index or activation from the original device.
 - For [autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve),
   check where the test enters and exits the scope. A correct Hessian can
   still feed a narrowed solve that selects different codes.
@@ -129,12 +140,16 @@ and link any corresponding repository issues.
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before
   proposing a fix. A bad output can originate in an earlier stage.
-- For changes to packed checkpoint validation, check which concrete loader the
-  tests instantiate, where corrupt state enters, and how much weight data a
-  valid load expands. Check that equal-size layout changes refresh derived
-  offsets and that scale validation reads the encoded floating values.
-  Use the [packed checkpoint regression guidance](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation)
-  to select an independent control for each affected path.
+- For [packed checkpoint validation](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation),
+  trace incoming fields through each concrete loader and check peak decode
+  storage. Check that equal-size layout changes refresh derived offsets
+  and that scale validation reads the encoded floating values. Use two
+  legal code streams at the same scale where only one overflows, and
+  check the first failing intermediate and its dtype.
+- For [meta construction](../gptqmodel-regression-test-design/SKILL.md#cold-kernel-discovery-and-meta-templates),
+  check which import first populates the registry and inspect the persistent
+  tensors before any device move. A successful selection can still leave
+  the restored template holding real CPU storage.
 - For [re-saves](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint),
   verify which instance produced the second export and whether a changed
   layout field reaches validation on the same-format path.
@@ -142,6 +157,12 @@ and link any corresponding repository issues.
   follow one packed projection and one excluded neighbor through the shards,
   module selection metadata and receiving loader. Check whether the expected
   paths came from the same mapping under review.
+- For [dense export](../gptqmodel-regression-test-design/SKILL.md#dense-export-to-a-stock-model),
+  check whether the receiving model initialized a missing projection and
+  whether a shape-preserving transpose or expert swap would fail the test.
+- For [KV cache measurements](../gptqmodel-regression-test-design/SKILL.md#kv-cache-retention-and-calibration),
+  trace each reported byte count to a view, backing allocation or packed
+  payload. Check which caches are live during the next forward.
 - Choose the smallest coherent fix at the owning layer. Reuse an existing
   contract or implementation where it fits and avoid duplicating conversions,
   guards, or state across consumers. Check the scope of a shared fix before
@@ -156,14 +177,18 @@ and link any corresponding repository issues.
   slot independently. Iterating the rewritten class's declarations can make
   every assertion disappear with the declaration. For initializer changes,
   compare the tensors used to skip each callback with every tensor it writes.
-  Can a fully loaded parent hide a missing child? Can a parent with no direct
-  parameters overwrite a supplied child? See the
+  Check whether a fully loaded parent hides a missing child or a parent
+  with no direct parameters overwrites a supplied child. For non-persistent
+  buffers, trace the first read to the constructor or initializer that
+  supplies their values when template reconstruction fails. See the
   [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
   - every launch's stream and graph-capture safety
-  - [empty-input behavior](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
-    including missing gradients masked by an input that requires grad
+  - [empty outputs](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
+    from zero rows or zero output columns, including width rejection before
+    decode, scratch growth with weight size and missing operand gradients
+    masked by an input that requires grad
   - `SUPPORTS_*` declarations that match the validator
   - guards on the value that is actually persisted after transforms
 
@@ -179,6 +204,9 @@ and link any corresponding repository issues.
 - For [wide arithmetic](../gptqmodel-regression-test-design/SKILL.md#arithmetic-and-tensor-geometry),
   check which intermediate first overflows or loses a bit. Verify that
   rounding that intermediate early actually fails the assertion.
+- For [effective weights](../gptqmodel-regression-test-design/SKILL.md#effective-weight-in-model-coordinates),
+  trace the axes and each fixed transform from packed storage through the
+  dense consumer. Would returning the raw rotated matrix fail the test?
 - For [linear adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
   trace which helper owns the update on each return. Check that the test
   catches both a repeated empty call and a dropped nonempty result.

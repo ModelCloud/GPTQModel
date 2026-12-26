@@ -34,7 +34,7 @@ from ...utils import nf12_hip as nf12_hip_runtime
 from ...utils.backend import BACKEND
 from ...utils.logger import setup_logger
 from ...utils.torch import dynamo_is_compiling
-from . import WeightOnlyQuantLinear
+from . import WeightOnlyQuantLinear, empty_linear_output
 from ._checkpoint_layout import nf12_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._numerics import (
@@ -595,8 +595,22 @@ class NF12Linear(WeightOnlyQuantLinear):
             # a meta tensor. Answer before the online rotation as well: it
             # preserves shape/dtype/device but its native Hadamard op has no
             # meta kernel, so a rotation-enabled shell would still raise.
-            # `empty_linear_output` already applies the adapter, exactly once.
-            return self.empty_linear_output(x)
+            # The zero-row `BaseQuantLinear.empty_linear_output` guard returns
+            # None for nonempty logical tensors, so build the metadata output
+            # directly and apply the adapter once.
+            if x.ndim == 0 or x.shape[-1] != self.in_features:
+                raise RuntimeError(
+                    f"{type(self).__name__} expected input width {self.in_features}, "
+                    f"got shape {tuple(x.shape)} for a meta input"
+                )
+            out = empty_linear_output(x, self.out_features)
+            if self.adapter is not None:
+                rows = self.input_rows(x)
+                out = self.adapter.apply(
+                    x=x.reshape(rows, self.in_features),
+                    out=out.reshape(rows, self.out_features),
+                ).reshape(out.shape)
+            return out
 
         if self.input_rows(x) == 0:
             return self.empty_linear_output(x)

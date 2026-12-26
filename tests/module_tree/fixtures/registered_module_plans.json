@@ -100,6 +100,7 @@
     "brumby": "BrumbyQModel",
     "chatglm": "ChatGLMQModel",
     "codegen": "CodeGenQModel",
+    "clover_moe": "CloverMoeQModel",
     "cohere": "LlamaQModel",
     "cohere2": "LlamaQModel",
     "cohere2_moe": "Cohere2MoeQModel",
@@ -117,12 +118,14 @@
     "deepseek_vl": "DeepSeekVLQModel",
     "deepseek_vl_v2": "DeepSeekVLV2QModel",
     "diffusion_gemma": "DiffusionGemmaQModel",
+    "dots_ocr": "DotsOCRQModel",
     "dots1": "Dots1QModel",
     "dream": "DreamQModel",
     "ernie4_5": "Ernie4_5QModel",
     "ernie4_5_moe": "Ernie4_5_MoeQModel",
     "ernie4_5_moe_vl": "Ernie4_5_VLMoeQModel",
     "ernie4_5_vl_moe": "Ernie4_5_VLMoeQModel",
+    "ernie5_5_moe": "Ernie5_5QModel",
     "exaone": "ExaOneQModel",
     "exaone4": "Exaone4QModel",
     "exaone4_5": "Exaone4_5QModel",
@@ -178,6 +181,7 @@
     "intern_s2_preview": "InternS2PreviewQModel",
     "internlm": "InternLMQModel",
     "internlm2": "InternLM2QModel",
+    "interns2_mobius": "InternS2MobiusQModel",
     "interns1": "InternS1QModel",
     "internvl": "InternVLQModel",
     "internvl_chat": "InternVLChatQModel",
@@ -185,6 +189,7 @@
     "k2_horizon": "K2HorizonQModel",
     "kimi_k2": "DeepSeekV3QModel",
     "kimi_k25": "KimiK25QModel",
+    "kimi_vl": "KimiVLQModel",
     "klear": "KlearQModel",
     "laguna": "LagunaQModel",
     "lfm2": "LFM2QModel",
@@ -209,6 +214,7 @@
     "mimo_v2_flash": "MimoV2FlashQModel",
     "minicpm": "MiniCPMGPTQ",
     "minicpm3": "MiniCpm3QModel",
+    "minicpm_sala": "MiniCPMSALAQModel",
     "minicpmo": "MiniCPMOQModel",
     "minicpmv": "MiniCPMVQModel",
     "minicpmv4_6": "MiniCPMV4_6QModel",
@@ -218,6 +224,7 @@
     "ministral3": "Ministral3GPTQ",
     "mistral": "LlamaQModel",
     "mistral3": "Mistral3GPTQ",
+    "mistral_large4": "MistralLarge4QModel",
     "mixtral": "MixtralQModel",
     "mllama": "MLlamaQModel",
     "mllama_text_model": "MLlamaTextQModel",
@@ -240,15 +247,19 @@
     "openvla": "OpenVLAQModel",
     "opt": "OptQModel",
     "ouro": "OuroQModel",
+    "iquestloopcoder": "IQuestLoopCoderQModel",
     "ovis": "OvisQModel",
     "ovis2": "Ovis2QModel",
     "ovis2_5": "Ovis2_5QModel",
     "ovis2_6_moe": "Ovis2_6_MoeQModel",
     "ovis2_6_next": "Ovis2_6_NextQModel",
+    "paddleocr_vl": "PaddleOCRVLQModel",
     "phi": "PhiQModel",
     "phi3": "Phi3QModel",
+    "phi3small": "Phi3SmallQModel",
     "phi4mm": "Phi4MMGPTQ",
     "phimoe": "PhiMoEGPTQForCausalLM",
+    "plamo3": "Plamo3QModel",
     "qwen": "QwenQModel",
     "qwen2": "Qwen2QModel",
     "qwen2_5_omni": "Qwen2_5_OmniGPTQ",
@@ -293,6 +304,10 @@
     "stablelm": "LlamaQModel",
     "stablelm_epoch": "LlamaQModel",
     "starcoder2": "Starcoder2QModel",
+    "step3p5": "Step3p5QModel",
+    "step3p7": "Step3p7QModel",
+    "step5": "Step5TextQModel",
+    "step5_vl": "Step5VLQModel",
     "telechat": "TeleChat2QModel",
     "unlimited_ocr": "UnlimitedOCRQModel",
     "unlimited-ocr": "UnlimitedOCRQModel",
@@ -308,6 +323,7 @@
     "kimi_linear": "KimiLinearQModel",
     "dory": "DoryQModel",
     "ergo": "ErgoQModel",
+    "sdar": "SDARQModel",
     "granite_docling": "GraniteDoclingQModel",
     "hy_v4_vl": "HYV4VLQModel",
     "inkling2": "Inkling2QModel",
@@ -321,7 +337,10 @@
     "omniasr": "OmniASRQModel",
     "param2moe": "Param2MoeQModel",
     "sarvam_mla": "SarvamMLAQModel",
-    "sarvam_moe": "SarvamMoEQModel"
+    "sarvam_moe": "SarvamMoEQModel",
+    "gigachat3_5": "GigaChat35QModel",
+    "gigachat4": "GigaChat4QModel",
+    "step_robotics": "StepRoboticsQModel"
   },
   "cases": {
     "ArceeQModel/gptq": {
@@ -1620,6 +1639,23 @@
         ["mlp.shared_experts.down"]
       ]
     },
+    "KimiVLQModel/gptq": {
+      "layers": ["language_model.model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.wkv_a", "self_attn.kv_a_layernorm:!"],
+        ["self_attn.wkv_b"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"]
+      ]
+    },
     "KimiK3QModel/gptq": {
       "layers": ["language_model.model.layers"],
       "blocks": [
@@ -1974,6 +2010,17 @@
         ["mlp.shared_experts.down"]
       ]
     },
+    "SDARQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "HYV4VLQModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
@@ -2250,6 +2297,21 @@
         ["mlp.down"]
       ]
     },
+    "CloverMoeQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn:!"],
+        ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v", "self_attn.log_decay:!", "self_attn.decay_bias:!", "self_attn.conv_right_weight:!", "self_attn.bd_softmax_logit_scale:!", "self_attn.bd_softmax_history_bias:!", "self_attn.bd_softmax_history_c:!", "self_attn.o_norm:!", "self_attn.conv:!", "self_attn.fused_qkv", "self_attn.gate", "self_attn.decay:!", "self_attn.update_rate:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.shared_expert_gate:!"],
+        ["mlp.shared_expert.gate", "mlp.shared_expert.up", "mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.shared_expert.down", "mlp.experts.{expert_index}.down"]
+      ]
+    },
     "Cohere2MoeQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
@@ -2370,6 +2432,30 @@
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "InternS2MobiusQModel/gptq": {
+      "layers": [
+        "model.language_model.layers",
+        "model.layers"
+      ],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.q", "self_attn.k_norm:!", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["linear_attn.norm:!", "linear_attn.conv1d:!", "linear_attn.in_proj_qkv"],
+        ["linear_attn.in_proj_z", "linear_attn.in_proj_b:!", "linear_attn.in_proj_a:!"],
+        ["linear_attn.out_proj"],
+        ["post_attention_layernorm:!"],
+        ["mlp.shared_expert_gate:!"],
+        ["mlp.shared_expert.gate", "mlp.shared_expert.up"],
+        ["mlp.shared_expert.down"],
+        ["router:!"],
+        ["experts:!"],
+        ["patch_embedding:!"],
+        ["position_embedding:!"],
+        ["blocks:!"],
+        ["merger:!"]
       ]
     },
     "InternVLQModel/gptq": {
@@ -2558,6 +2644,76 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Step3p5QModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.router_bias:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Step3p7QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.router_bias:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Step5TextQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!", "self_attn.indexer.q:!", "self_attn.indexer.k:!", "self_attn.indexer.z:!", "self_attn.indexer.w:!", "self_attn.indexer.q_norm:!", "self_attn.indexer.k_norm:!", "self_attn.ssmax_s:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "Step5VLQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate:!", "self_attn.indexer.q:!", "self_attn.indexer.k:!", "self_attn.indexer.z:!", "self_attn.indexer.w:!", "self_attn.indexer.q_norm:!", "self_attn.indexer.k_norm:!", "self_attn.ssmax_s:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp:?"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.gate", "mlp.up"],
         ["mlp.down"]
       ]
     },
@@ -2783,6 +2939,17 @@
         ["mlp.down"]
       ]
     },
+    "Phi3SmallQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.fused_gate_up"],
+        ["mlp.down"]
+      ]
+    },
     "Phi4MMGPTQ/gptq": {
       "layers": ["model.layers"],
       "blocks": [
@@ -2815,6 +2982,19 @@
         ["mlp.experts.{expert_index}.down"]
       ]
     },
+    "Plamo3QModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.fused_qkv", "self_attn.q_norm:!", "self_attn.k_norm:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["pre_feedforward_layernorm:!"],
+        ["mlp.fused_gate_up"],
+        ["mlp.down"],
+        ["post_feedforward_layernorm:!"]
+      ]
+    },
     "MptQModel/gptq": {
       "layers": ["transformer.blocks"],
       "blocks": [
@@ -2831,6 +3011,17 @@
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "MiniCPMSALAQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.o_norm:!", "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.gate"],
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
@@ -3430,6 +3621,17 @@
         ["mlp.shared_experts.down"]
       ]
     },
+    "DotsOCRQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
     "Dots1QModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
@@ -3675,6 +3877,17 @@
         ["mlp.gate", "mlp.up"],
         ["mlp.down"],
         ["post_attention_layernorm_2:!"]
+      ]
+    },
+    "IQuestLoopCoderQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.query_gate:!"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
       ]
     },
     "OvisQModel/gptq": {
@@ -3929,6 +4142,27 @@
         ["mlp.shared_experts.down"],
         ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
         ["mlp.experts.{expert_index}.down"]
+      ]
+    },
+    "Ernie5_5QModel/gptq": {
+      "layers": ["layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["post_attention_layernorm:!"],
+        ["attn_hc:!"],
+        ["ffn_hc:!"],
+        ["self_attn:!"],
+        ["self_attn.wq_a", "self_attn.q_norm:!", "self_attn.wq_b", "self_attn.wkv", "self_attn.wkv_a", "self_attn.wkv_b", "self_attn.kv_norm:!", "self_attn.wo_a", "self_attn.wo_b", "self_attn.gate:!", "self_attn.vha_u:!", "self_attn.vha_v:!", "self_attn.attn_sink:!"],
+        ["self_attn.compressor:!"],
+        ["self_attn.compressor.wkv:!", "self_attn.compressor.wgate:!", "self_attn.compressor.ape:!", "self_attn.compressor.norm:!"],
+        ["self_attn.indexer:!"],
+        ["self_attn.indexer.wq_b:!", "self_attn.indexer.weights_proj:!", "self_attn.indexer.wk:!", "self_attn.indexer.k_norm:!"],
+        ["mlp.gate", "mlp.up", "mlp.down", "mlp.fc1_latent_proj", "mlp.fc2_latent_proj"],
+        ["mlp.router:!"],
+        ["mlp.router.weight:!", "mlp.router.weight_1:!", "mlp.router.e_score_correction_bias:!", "mlp.router.routed_scaling_factor:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up", "mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up", "mlp.shared_experts.down"],
+        ["mlp.latent_norm:!"]
       ]
     },
     "Ernie4_5_VLMoeQModel/gptq": {
@@ -4279,6 +4513,34 @@
         ["mlp.down"]
       ]
     },
+    "MistralLarge4QModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        [
+          "self_attn.q",
+          "self_attn.kv_a_proj_with_mqa:!",
+          "self_attn.kv_a_layernorm:!",
+          "self_attn.kv_b_proj:!",
+          "self_attn.softmax_scaling:!",
+          "self_attn.indexer.q:!",
+          "self_attn.indexer.k:!",
+          "self_attn.indexer.k_norm:!",
+          "self_attn.indexer.q_input_norm:!",
+          "self_attn.indexer.weights_proj:!",
+          "self_attn.indexer.softmax_scaling:!"
+        ],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["mlp.router:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"]
+      ]
+    },
     "AfMoeQModel/gptq": {
       "layers": ["model.layers"],
       "blocks": [
@@ -4384,6 +4646,69 @@
         ["mlp.shared_expert.down", "mlp.experts.{expert_index}.down"]
       ]
     },
+    "GigaChat35QModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!", "input_layernorm.gate_up_projection:!", "input_layernorm.gate_down_projection:!"],
+        ["post_attention_layernorm:!", "post_attention_layernorm.gate_up_projection:!", "post_attention_layernorm.gate_down_projection:!"],
+        ["post_self_attn_layernorm:!", "post_self_attn_layernorm.gate_up_projection:!", "post_self_attn_layernorm.gate_down_projection:!"],
+        ["post_feedforward_layernorm:!", "post_feedforward_layernorm.gate_up_projection:!", "post_feedforward_layernorm.gate_down_projection:!"],
+        ["self_attn.q_a_layernorm:!", "self_attn.q_a_layernorm.gate_up_projection:!", "self_attn.q_a_layernorm.gate_down_projection:!", "self_attn.kv_a_layernorm:!", "self_attn.kv_a_layernorm.gate_up_projection:!", "self_attn.kv_a_layernorm.gate_down_projection:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.gate", "self_attn.in_proj_qkvz", "self_attn.in_proj_ba:!", "self_attn.conv1d:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.norm:!"],
+        ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.shared_expert_sigmoid:!"]
+      ]
+    },
+    "GigaChat4QModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!", "input_layernorm.gate_up_projection:!", "input_layernorm.gate_down_projection:!"],
+        ["post_attention_layernorm:!", "post_attention_layernorm.gate_up_projection:!", "post_attention_layernorm.gate_down_projection:!"],
+        ["post_self_attn_layernorm:!", "post_self_attn_layernorm.gate_up_projection:!", "post_self_attn_layernorm.gate_down_projection:!"],
+        ["post_feedforward_layernorm:!", "post_feedforward_layernorm.gate_up_projection:!", "post_feedforward_layernorm.gate_down_projection:!"],
+        ["self_attn.q_a_layernorm:!", "self_attn.q_a_layernorm.gate_up_projection:!", "self_attn.q_a_layernorm.gate_down_projection:!", "self_attn.kv_a_layernorm:!", "self_attn.kv_a_layernorm.gate_up_projection:!", "self_attn.kv_a_layernorm.gate_down_projection:!", "self_attn.indexer.q:!", "self_attn.indexer.k:!", "self_attn.indexer.k_norm:!", "self_attn.indexer.k_norm.gate_up_projection:!", "self_attn.indexer.k_norm.gate_down_projection:!", "self_attn.indexer.weights_proj:!", "self_attn.q", "self_attn.q_a_proj", "self_attn.kv_a_proj_with_mqa", "self_attn.gate:!", "self_attn.in_proj_qkvz", "self_attn.in_proj_ba:!", "self_attn.conv1d:!", "self_attn.A_log:!", "self_attn.dt_bias:!", "self_attn.norm:!"],
+        ["self_attn.q_b_proj", "self_attn.kv_b_proj"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
+        ["mlp.router:!", "mlp.router.e_score_correction_bias:!"],
+        ["mlp.experts.{expert_index}.gate", "mlp.experts.{expert_index}.up"],
+        ["mlp.experts.{expert_index}.down"],
+        ["mlp.shared_experts.gate", "mlp.shared_experts.up"],
+        ["mlp.shared_experts.down"],
+        ["mlp.shared_expert_sigmoid:!"]
+      ]
+    },
+    "PaddleOCRVLQModel/gptq": {
+      "layers": ["model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "StepRoboticsQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q_norm:!", "self_attn.k_norm:!", "self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+
     "ZDTaichu5QModel/gptq": {
       "layers": ["language_model.model.layers"],
       "blocks": [

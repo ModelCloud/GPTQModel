@@ -56,6 +56,13 @@ Keep the real fit, scoring and packer in the test.
   row scales and run `SinqLinear.pack` and `post_init`. A codebook-only
   guard can leave uniform search selecting an unpackable winner.
 
+Also pass a non-finite activation through model-level capture with finite
+weights. Scale-grid repair can produce finite scales while the projection
+loss remains non-finite. Require a calibration error for that loss and a
+valid result on the same model with finite activations. Check mixed input
+widths in a separate run so capture skips only the incompatible target and
+continues calibrating a valid sibling.
+
 ## Ambient autocast during capture and solve
 
 Autocast can narrow a matrix product even with FP32 inputs and FP32 storage.
@@ -76,6 +83,25 @@ correlated channels and a nonzero teacher residual when testing correction.
   Exercise feedback across a block boundary. If refinement or retry moves
   devices, test the destination's autocast scope too. The
   [native correction tests](../../../tests/test_gptaq_foem_batch.py) isolate both stages.
+
+## Resuming Hessian capture
+
+A correct row count can accompany a sum containing only the last batch.
+For solvers that support continued capture, resume on the original task.
+Where adoption is supported, repeat on a follower that adopts A before B.
+
+1. Use unequal batches A and B of small integer rows with distinct nonzero
+   off-diagonal Gram entries. Materialize A twice and check both reads
+   against A's Gram matrix with the solver's scaling. Keep the first tensor.
+2. Append B to the task under test and materialize again. Check the total row
+   count and the full matrix. For [MACaQ](../../../tests/test_macaq.py) and
+   [NVFP4](../../../tests/test_nvfp4_lifecycle.py) expect
+   `A.T @ A + B.T @ B`. For normalized sums apply the solver's scaling with
+   the combined count. Recheck the first tensor and, for adoption, the
+   leader's matrix and count against A alone to catch in-place mutation.
+3. Quantize with the same weights and settings as an uninterrupted A then B
+   run. For the exact integer-sum fixture compare packed codes, stored scales
+   and loss. A second read without B only tests idempotence.
 
 ## Per-device calibration reductions
 

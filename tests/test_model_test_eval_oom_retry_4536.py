@@ -163,3 +163,55 @@ def test_retry_state_is_reset_between_top_level_calls(monkeypatch):
     attempts.clear()
     harness.evaluate_model(model="fake-model")
     assert attempts == [64, 32, 16, 8]
+
+
+def test_cuda_driver_oom_runtime_error_is_retried(monkeypatch):
+    attempts = []
+
+    def fake_evaluate(*, batch_size, **_kwargs):
+        attempts.append(batch_size)
+        if len(attempts) == 1:
+            raise RuntimeError(
+                "CUDA driver error: out of memory\n"
+                "Returning 2 (CUDA_ERROR_OUT_OF_MEMORY) from cuMemSetAccess"
+            )
+        return _RESULT
+
+    monkeypatch.setattr(model_test_module, "evaluate", fake_evaluate)
+    _patch_resolve(monkeypatch)
+    harness = _make_harness("auto")
+
+    results = harness.evaluate_model(model="fake-model")
+
+    assert attempts == [64, 32]
+    assert results == {_TASK: {"acc": 0.5}}
+
+
+@pytest.mark.parametrize(
+    ("task_batch", "engine_batch", "suite_batch", "retry_batch"),
+    [("auto", 64, 24, 12), (1, 1, 1, 1)],
+)
+def test_paged_oom_retry_reduces_token_budget_and_suite_batch(
+    monkeypatch, task_batch, engine_batch, suite_batch, retry_batch
+):
+    attempts = []
+
+    def fake_evaluate(*, batch_size, model_args, suite_kwargs, **_kwargs):
+        attempts.append((batch_size, model_args["max_batch_tokens"], suite_kwargs["batch_size"]))
+        if model_args["max_batch_tokens"] > 1024:
+            raise RuntimeError("CUDA driver error: out of memory")
+        return _RESULT
+
+    monkeypatch.setattr(model_test_module, "evaluate", fake_evaluate)
+    _patch_resolve(monkeypatch)
+    harness = _make_harness(task_batch)
+    harness._task_evalution_use_model_path = {_TASK: True}
+    harness._task_evalution_model_args = {_TASK: {"max_batch_tokens": 2048}}
+    harness._task_evalution_suite_kwargs = {_TASK: {"batch_size": suite_batch}}
+
+    results = harness.evaluate_model(model="fake-model")
+
+    assert results == {_TASK: {"acc": 0.5}}
+    assert attempts == [(engine_batch, 2048, suite_batch), (retry_batch, 1024, retry_batch)]
+    assert harness._task_evalution_model_args[_TASK]["max_batch_tokens"] == 2048
+    assert harness._task_evalution_suite_kwargs[_TASK]["batch_size"] == suite_batch

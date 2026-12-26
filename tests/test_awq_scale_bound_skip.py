@@ -225,3 +225,14 @@ def test_scale_search_matches_an_always_guarded_reference():
     ref_scales, ref_loss = ref_result[2:]
     assert torch.equal(fast_scales, ref_scales)
     assert fast_loss == ref_loss
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires an MPS device")
+@pytest.mark.parametrize("dtype,value", [(torch.float16, 60000.0), (torch.float32, 1e30)])
+def test_code_bound_runs_on_mps_and_matches_cpu(dtype, value):
+    """MPS widens the quotient on the host; the recheck must not mix devices."""
+
+    scales = torch.tensor([[value / 7.0, value / 3.0, 1e-5]], dtype=dtype)
+    got = _awq_symmetric_code_bound(scales.to("mps"), 7, dtype)
+    assert got.device.type == "mps"
+    assert torch.equal(got.cpu(), _awq_symmetric_code_bound(scales, 7, dtype))

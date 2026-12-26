@@ -33,6 +33,16 @@ _AUTO_EVAL_DEFAULT_MAX_NEW_TOKENS = 256
 _AUTO_EVAL_LOGIT_BYTES = 4
 _AUTO_EVAL_MEMORY_FRACTION = 0.25
 _AUTO_EVAL_PER_REQUEST_FACTOR = 2.0
+_CONTINUOUS_BATCHING_ENGINE_OPTION_KEYS = (
+    "allow_block_sharing",
+    "kv_padding_interval_size",
+    "manual_eviction",
+    "max_batch_tokens",
+    "max_blocks_per_request",
+    "max_cached_graphs",
+    "q_padding_interval_size",
+    "use_async_batching",
+)
 _ENGINE_OPTION_KEYS = {
     "attn_implementation",
     "attention_backend",
@@ -66,7 +76,7 @@ _ENGINE_OPTION_KEYS = {
     "trust_remote_code",
     "use_cuda_graph",
     "vllm_path",
-}
+} | set(_CONTINUOUS_BATCHING_ENGINE_OPTION_KEYS)
 _DROPPED_MODEL_ARG_KEYS = {
     "backend",
     "gptqmodel",
@@ -561,6 +571,9 @@ def _build_evalution_runtime(
             "gptqmodel_path": str(Path(__file__).resolve().parents[2]),
             "use_cuda_graph": engine_options.get("use_cuda_graph"),
         }
+        for key in _CONTINUOUS_BATCHING_ENGINE_OPTION_KEYS:
+            if key in engine_options:
+                engine_kwargs[key] = engine_options[key]
         engine = safe_kwargs_call(evalution.GPTQModel, kwargs=engine_kwargs)
         model_config = evalution.Model(
             path=model_or_id_or_path,

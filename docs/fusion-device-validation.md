@@ -82,8 +82,10 @@ native contracts, not substitutes for symmetric INT4/g128.
 | rocm | `TorchLinear` | bfloat16/float16 | 0.00048828125 | 1.52587891e-05 |
 
 Portable AWQ GQA QKV is an explicit rejection case; gate/up and MHA QKV are
-qualified. AWQ Triton/fast kernels declare FP16 only, CPU AVX512 declares BF16
-only. ExLlamaV2 requires canonical input order; W4AFP8 encoded activation
+qualified. AWQ fast kernels declare FP16 only and CPU AVX512 declares BF16 only; AWQ
+Triton accepts FP16 and BF16 activations with FP16/BF16/FP32 scales. Use
+`BACKEND.AWQ_GEMM_TRITON` to opt in to BF16 Triton. The ROCm BF16 AUTO row
+reports `AwqTorchLinear` full-model measurements. ExLlamaV2 requires canonical input order; W4AFP8 encoded activation
 streams remain ineligible. Those limits are not skipped positive qualifications.
 
 ## Shape, workspace, descriptor and storage contracts

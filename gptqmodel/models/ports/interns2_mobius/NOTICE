@@ -1,0 +1,17 @@
+Intern-S2-Mobius port for GPT-QModel
+====================================
+
+ModelCloud.ai independently implemented this port from a behavioral
+specification. Copyright 2026 ModelCloud.ai. Licensed under Apache-2.0
+(see LICENSE).
+
+The behavioral reference is internlm/Intern-S2-Mobius at revision
+1b23c974ac860b182c61732299ae4fc432a8cf54, running on Transformers 5.2.0.
+The configuration_interns2_mobius.py, modeling_interns2_mobius.py, and
+processing_interns2_mobius.py reference files are copyright 2025 InternS2Mobius
+Team. The tokenization_interns1.py reference file is copyright 2025 The Intern
+team and Shanghai AI Lab team.
+
+This port follows GPT-QModel's Transformers 5.26 ABI. Reused Qwen and
+Hugging Face components retain their source notices. Model weights and
+tokenizer assets remain subject to their publisher's terms.
