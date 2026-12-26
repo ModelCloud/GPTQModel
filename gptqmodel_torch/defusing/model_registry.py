@@ -275,6 +275,7 @@ MODEL_CONFIG = {
     "nemotron_h": {},
     "olmoe": {},
     "phi3": {},
+    "phi3_v": {},
     "phi4_multimodal": {},
     "phimoe": {},
     "qwen3_vl_moe": {},

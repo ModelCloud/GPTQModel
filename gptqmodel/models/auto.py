@@ -242,6 +242,7 @@ from .definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel  # 
 from .definitions.nemotron_h import NemotronHQModel  # noqa: E402
 from .definitions.nemotron_h_puzzle import NemotronHPuzzleQModel  # noqa: E402
 from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
+from .definitions.nemotron_parse import NemotronParseQModel  # noqa: E402
 from .definitions.olmo2 import Olmo2QModel  # noqa: E402
 from .definitions.olmo3 import Olmo3QModel  # noqa: E402
 from .definitions.olmo_hybrid import OlmoHybridQModel  # noqa: E402
@@ -259,6 +260,7 @@ from .definitions.paddleocr_vl import PaddleOCRVLQModel  # noqa: E402
 from .definitions.pangu_alpha import PanguAlphaQModel  # noqa: E402
 from .definitions.phi import PhiQModel  # noqa: E402
 from .definitions.phi3 import Phi3QModel, PhiMoEGPTQForCausalLM  # noqa: E402
+from .definitions.phi3_v import Phi3VQModel  # noqa: E402
 from .definitions.phi3small import Phi3SmallQModel  # noqa: E402
 from .definitions.phi4 import Phi4MMGPTQ  # noqa: E402
 from .definitions.plamo3 import Plamo3QModel  # noqa: E402
@@ -622,6 +624,7 @@ MODEL_MAP = {
     "gigachat4": GigaChat4QModel,
     "phi": PhiQModel,
     "phi3": Phi3QModel,
+    "phi3_v": Phi3VQModel,
     "phi3small": Phi3SmallQModel,
     "phi4mm": Phi4MMGPTQ,
     "phimoe": PhiMoEGPTQForCausalLM,
@@ -735,6 +738,7 @@ MODEL_MAP = {
     "nemotron_h": NemotronHQModel,
     "nemotron_h_puzzle": NemotronHPuzzleQModel,
     "nemotron_labs_diffusion": NemotronLabsDiffusionQModel,
+    "nemotron_parse": NemotronParseQModel,
     "nemotronh_nano_omni_reasoning_v3": NemotronOmniQModel,
     "bailing_moe": BailingMoeQModel,
     "bailing_hybrid": BailingMoeQModel,
