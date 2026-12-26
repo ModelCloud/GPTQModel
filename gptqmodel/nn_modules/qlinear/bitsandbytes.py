@@ -561,6 +561,9 @@ def _buffer_spec_4bit(
 
 
 class BitsAndBytesLinear(WeightOnlyQuantLinear):
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
+
     # 4-bit stores `weight` plus the quant-state metadata/absmax/quant-map
     # tensors; compressed statistics add the nested pair, and 8-bit stores
     # `weight_scb`. A buffer this instance does not allocate (uncompressed
@@ -1012,6 +1015,16 @@ class BitsAndBytesLinear(WeightOnlyQuantLinear):
         super().post_init()
         if self.is_4bit:
             self._refresh_quant_state(force=True)
+
+    def model_frame_weight_dtype(self) -> Optional[torch.dtype]:
+        if self.is_4bit:
+            quant_state = getattr(self, "quant_state", None)
+            return getattr(quant_state, "dtype", None)
+        return torch.float32
+
+    def _decode_model_frame_source(self, *, dtype: Optional[torch.dtype] = None) -> torch.Tensor:
+        weight = self.effective_weight()
+        return weight if dtype is None else weight.to(dtype=dtype)
 
     def dequantize_weight(self) -> torch.Tensor:
         self._ensure_unpacked()

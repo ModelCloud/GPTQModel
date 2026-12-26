@@ -514,6 +514,9 @@ class _LinearWeightMetadata:
 
 
 class TorchLinear(PackableQuantLinear):
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
+
     SUPPORTS_BACKENDS = [BACKEND.GPTQ_TORCH]
     SUPPORTS_METHODS = [METHOD.GPTQ]
     SUPPORTS_FORMATS = {FORMAT.GPTQ: 20, FORMAT.GPTQ_V2: 20, FORMAT.GPTQ_P: 20}
@@ -745,6 +748,13 @@ class TorchLinear(PackableQuantLinear):
             # Rebuilt after unpickling: the weak back-reference is not serializable.
             metadata = self._weight_metadata = _LinearWeightMetadata(self)
         return metadata
+
+    def model_frame_weight_dtype(self) -> Optional[torch.dtype]:
+        scales = getattr(self, "scales", None)
+        bits = getattr(self, "bits", None)
+        if scales is not None and bits is not None:
+            return decode_dtype_for_scales(scales, bits)
+        return None
 
     def dequantize_weight(self, num_itr: int = 1, dtype: torch.dtype | None = None):
         """Reconstruct the packed weight, preferably in ``dtype``.
@@ -2125,6 +2135,8 @@ class TorchQuantEmbeddings(TorchLinear):
     # not be discovered as a general backend: their forward contract accepts
     # integer token IDs, not hidden states.
     SUPPORTS_BACKEND_SELECTION = False
+    MODEL_FRAME_WEIGHT_SUPPORTED = False
+    MODEL_FRAME_WEIGHT_LAYOUT = None
     # CPU, torch 2.16.0.dev20261021+cpu: eager=True, graph_breaks=0, and
     # dynamo/aot_eager/inductor all pass for both paths: the whole-table
     # `F.embedding(dequantize_weight())` decode and the row-decode gather once
