@@ -24,9 +24,20 @@ class CohereAsrV2Processor:
         })
 
     @classmethod
-    def from_pretrained(cls, directory):
-        config = json.loads((Path(directory) / "processor_config.json").read_text())
-        return cls(TokenizersBackend.from_pretrained(directory), config)
+    def from_pretrained(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+        settings = json.loads((Path(directory) / subfolder / "processor_config.json").read_text())
+        if tokenizer is None:
+            tokenizer = TokenizersBackend.from_pretrained(directory, subfolder=subfolder, **kwargs)
+        return cls(tokenizer, settings)
+
+    def save_pretrained(self, directory, **kwargs):
+        root = Path(directory)
+        root.mkdir(parents=True, exist_ok=True)
+        (root / "processor_config.json").write_text(json.dumps(self.config, indent=2) + "\n")
+        return self.tokenizer.save_pretrained(directory, **kwargs)
+
+    def decode(self, tokens, **kwargs):
+        return self.tokenizer.decode(tokens, **kwargs)
 
     def prompt_ids(self, language=None, transcript_mode=None):
         values = {}

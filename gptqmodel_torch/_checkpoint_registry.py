@@ -97,6 +97,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.codegen.configuration_codegen.CodeGenConfig": [
         "codegen"
     ],
+    "gptqmodel.models.ports.cohere_asr_v2.modeling.CohereAsrV2Config": [
+        "cohere_asr_v2"
+    ],
     "gptqmodel.models.ports.cpmant.CpmAntConfig": [
         "cpmant"
     ],
