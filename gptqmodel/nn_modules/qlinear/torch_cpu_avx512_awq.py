@@ -21,7 +21,7 @@ from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
 from ._fused_train_state import (
     capture_fused_train_state,
-    empty_forward_needs_inference_layout,
+    empty_fused_linear_output,
     ensure_cpu_inference_layout,
     finalize_fused_train_state,
     fused_autograd_needs_dense,
@@ -169,12 +169,18 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         if not isinstance(qweight, torch.Tensor) or qweight.device.type != "cpu":
             return False
         with self._cpu_transform_lock:
-            if self.linear_mode is not None:
+            if self.linear_mode is not None or self.training:
                 return False
             capture_fused_train_state(self)
             self.transform("cpu")
             self.linear_mode = "inference"
         return True
+
+    def _prepare_fused_inference_layout(self, x: torch.Tensor) -> bool:
+        """Install the AVX512 AWQ inference layout once under ``_cpu_transform_lock``."""
+        if x.device.type != "cpu" or not self._fused_input_dtype(x):
+            return False
+        return self._prepare_cpu_inference_layout(x.dtype)
 
     def post_init(self):
         # The decode range is read by a compiled graph as a Python constant, so
@@ -364,13 +370,9 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         return self.awq_weight_dequantize(device=x.device, dtype=x.dtype)
 
     def forward(self, x: torch.Tensor):
-        empty_out = None
-        if x.numel() == 0 or self.out_features == 0:
-            empty_out = self.empty_linear_output(
-                x, operands=(getattr(self, "scales", None), getattr(self, "bias", None))
-            )
-            if empty_out is not None and not empty_forward_needs_inference_layout(self, x):
-                return empty_out
+        empty_out = empty_fused_linear_output(self, x)
+        if empty_out is not None:
+            return empty_out
 
         out_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
@@ -419,27 +421,16 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     # Snapshot the weight under the lock so that transform
                     # cannot swap the buffers mid-read (#5509).
                     dense_weight = self._dense_weight_for_activation(x_flat)
-                if not force_dense and (
-                    not self.training
-                    and not grad_needs_dense
-                    and self.linear_mode is None
-                    and self._cpu_fused_available()
-                    and x_flat.device.type == "cpu"
-                    and self._fused_input_dtype(x_flat)
-                ):
-                    capture_fused_train_state(self)
-                    self.transform("cpu")
-                    self.linear_mode = "inference"
-                elif not force_dense and self.linear_mode is None and self.training:
-                    # Only a training-mode forward pins the dense path until
-                    # `eval()` clears the latch. An eval-mode grad forward takes
-                    # the dense path for this call only: latching here made every
-                    # later no-grad forward dequantize the weight (#5392).
-                    self.linear_mode = "train"
+                if not force_dense:
+                    if not grad_needs_dense:
+                        self._prepare_fused_inference_layout(x_flat)
+                    if self.linear_mode is None and self.training:
+                        # Only a training-mode forward pins the dense path until
+                        # `eval()` clears the latch. An eval-mode grad forward takes
+                        # the dense path for this call only: latching here made every
+                        # later no-grad forward dequantize the weight (#5392).
+                        self.linear_mode = "train"
             linear_mode = self.linear_mode
-
-        if empty_out is not None:
-            return empty_out
 
         if linear_mode == "inference" and not dense_override:
             if not self._fused_input_dtype(x_flat):

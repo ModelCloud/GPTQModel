@@ -12,6 +12,8 @@ from typing import Optional
 import torch
 import torch.nn as nn
 
+from ...utils.torch import dynamo_is_compiling
+
 
 _STATE_NAMES = ("qweight", "qzeros", "scales")
 _STATE_BUFFER_PREFIX = "_fused_train_state_"
@@ -370,13 +372,19 @@ def restore_fused_train_state(module: nn.Module) -> bool:
     return True
 
 
-def fused_autograd_requires_dense(module: nn.Module, x: torch.Tensor) -> bool:
+def fused_autograd_requires_dense(
+    module: nn.Module,
+    x: torch.Tensor,
+    *,
+    extra_operands: tuple[Optional[torch.Tensor], ...] = (),
+) -> bool:
     """Whether a grad-enabled call needs the differentiable dense path.
 
     The fused CPU kernels run under ``no_grad``. Any floating operand consumed
-    by that kernel (the activation, ``scales``, or a bias folded into the fused
-    op) must force the dense decode while grad is enabled; otherwise its
-    gradient is silently dropped (#5314, #9908).
+    by that kernel (the activation, ``scales``, a bias folded into the fused
+    op, or custom rotation parameters supplied via ``extra_operands``) must
+    force the dense decode while grad is enabled; otherwise its gradient is
+    silently dropped (#5314, #9908).
     """
 
     if not torch.is_grad_enabled():
@@ -390,22 +398,28 @@ def fused_autograd_requires_dense(module: nn.Module, x: torch.Tensor) -> bool:
         bias = getattr(module, "bias", None)
         if isinstance(bias, torch.Tensor) and bias.requires_grad:
             return True
+    for operand in extra_operands:
+        if isinstance(operand, torch.Tensor) and operand.requires_grad:
+            return True
     return False
 
 
-def empty_forward_needs_inference_layout(module: nn.Module, x: torch.Tensor) -> bool:
+def empty_forward_needs_inference_layout(
+    module: nn.Module,
+    x: torch.Tensor,
+    *,
+    extra_grad_operands: tuple[Optional[torch.Tensor], ...] = (),
+) -> bool:
     """Whether an empty output still needs to pass through inference setup."""
 
     # Cold eval still prepares its packed inference buffers on the first
     # forward. Deferring preparation would change buffer dtypes after that
     # forward locked them (contracts/kernel/forward-dtype.md).
-    return (
-        module.out_features != 0
-        and x.shape[-1] != 0
-        and not module.training
-        and module.linear_mode is None
-        and not fused_autograd_requires_dense(module, x)
-    )
+    if module.out_features == 0 or x.shape[-1] == 0 or module.training:
+        return False
+    if fused_autograd_requires_dense(module, x, extra_operands=extra_grad_operands):
+        return False
+    return getattr(module, "linear_mode", None) is None
 
 
 def fused_autograd_needs_dense(module: nn.Module, x: torch.Tensor) -> bool:
@@ -423,6 +437,61 @@ def fused_autograd_needs_dense(module: nn.Module, x: torch.Tensor) -> bool:
 
 
 _disable_compile = getattr(getattr(torch, "compiler", None), "disable", lambda fn: fn)
+
+
+@_disable_compile
+def _prepare_fused_inference_layout_outside_compile(
+    prepare_layout,
+    x: torch.Tensor,
+) -> bool:
+    return bool(prepare_layout(x))
+
+
+def empty_fused_linear_output(
+    module: nn.Module,
+    x: torch.Tensor,
+    *,
+    operands: tuple[Optional[torch.Tensor], ...] | None = None,
+    grad_operands: tuple[Optional[torch.Tensor], ...] = (),
+    prepare_layout=None,
+) -> Optional[torch.Tensor]:
+    """Return an empty linear output after any required packed layout setup.
+
+    Shared empty-forward entry for CPU fused-layout linears (#10683). Callers
+    run any backend-specific input or dtype validation first, then delegate
+    empty-geometry classification, output allocation, trainable-operand zero
+    gradients, and single adapter application to ``module.empty_linear_output``.
+    When ``empty_forward_needs_inference_layout`` is true, the backend's
+    extracted packed layout preparation runs once inside this first eager
+    forward before returning so buffer dtypes are settled before the forward
+    dtype lock freezes them (contracts/kernel/forward-dtype.md).
+
+    Nonempty outputs and scalar inputs return ``None`` immediately so the
+    normal path pays no extra dense allocations, repeated preparation, or
+    dynamo graph breaks.
+    """
+
+    if x.ndim == 0 or (x.numel() != 0 and module.out_features != 0):
+        return None
+
+    if operands is None:
+        operands = (getattr(module, "scales", None), getattr(module, "bias", None))
+    empty_out = module.empty_linear_output(x, operands=operands)
+    if empty_out is None:
+        return None
+
+    if empty_forward_needs_inference_layout(
+        module, x, extra_grad_operands=grad_operands
+    ):
+        if prepare_layout is None:
+            prepare_layout = getattr(module, "_prepare_fused_inference_layout", None)
+        if callable(prepare_layout):
+            if dynamo_is_compiling():
+                _prepare_fused_inference_layout_outside_compile(prepare_layout, x)
+            else:
+                prepare_layout(x)
+
+    return empty_out
 
 
 @_disable_compile
