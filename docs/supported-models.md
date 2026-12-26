@@ -390,18 +390,22 @@ batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL i
 model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
 ```
 
-### ZAC-1 speech decoder
+### ZAC-1 speech codec
 
-Load the standard Zyphra/ZAC-1 checkpoint from a local directory. The standalone
-decoder reads the synthesis weights and accepts aligned integer codes with
-shape `[batch, 10, frames]`. Each frame produces 2,940 mono samples at 44.1 kHz.
+Load the standard Zyphra/ZAC-1 checkpoint from a local directory. Supply
+equal-length, floating-point mono speech with shape `[batch, samples]` at
+44.1 kHz. The encoder supports 0.5 to 600 seconds per clip and returns
+aligned integer codes with shape `[batch, 10, frames]`.
 
 ```python
+from gptqmodel.models.ports.zac.encoding import ZacEncoder
 from gptqmodel.models.ports.zac.modeling import ZacDecoder
 
+encoder = ZacEncoder.from_pretrained("/models/ZAC-1")
 decoder = ZacDecoder.from_pretrained("/models/ZAC-1")
-waveforms = decoder(codes)
+codes = encoder(speech)
+waveforms = decoder(codes)[..., :speech.size(-1)]
 ```
 
-This entry point supports floating-point decoding only. Speech encoding and
-GPTQ/AWQ calibration are outside its scope.
+Each frame produces 2,940 samples. The slice removes padding from the last
+frame. Both components run in floating point outside the GPTQ/AWQ registry.

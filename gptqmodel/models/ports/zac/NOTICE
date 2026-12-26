@@ -1,5 +1,5 @@
 ZAC-1 speech synthesis
 Independent PyTorch implementation using the published configuration, tensor
-metadata and black-box comparisons of decoder outputs.
+metadata and black-box comparisons of encoder and decoder outputs.
 https://huggingface.co/Zyphra/ZAC-1/tree/3acf2d66a636d03881d23115ddf05c20b02ae2d8
 https://github.com/huggingface/transformers/blob/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/docs/source/en/model_doc/zac.md
