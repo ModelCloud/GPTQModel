@@ -455,7 +455,6 @@ def empty_fused_linear_output(
     *,
     operands: tuple[Optional[torch.Tensor], ...] | None = None,
     grad_operands: tuple[Optional[torch.Tensor], ...] = (),
-    prepare_layout=None,
 ) -> Optional[torch.Tensor]:
     """Return an empty linear output after any required packed layout setup.
 
@@ -473,25 +472,22 @@ def empty_fused_linear_output(
     dynamo graph breaks.
     """
 
-    if x.ndim == 0 or (x.numel() != 0 and module.out_features != 0):
+    if x.numel() != 0 and module.out_features != 0:
         return None
 
     if operands is None:
-        operands = (getattr(module, "scales", None), getattr(module, "bias", None))
+        operands = (module.scales, module.bias)
     empty_out = module.empty_linear_output(x, operands=operands)
     if empty_out is None:
         return None
 
-    if empty_forward_needs_inference_layout(
+    if module.linear_mode is None and empty_forward_needs_inference_layout(
         module, x, extra_grad_operands=grad_operands
     ):
-        if prepare_layout is None:
-            prepare_layout = getattr(module, "_prepare_fused_inference_layout", None)
-        if callable(prepare_layout):
-            if dynamo_is_compiling():
-                _prepare_fused_inference_layout_outside_compile(prepare_layout, x)
-            else:
-                prepare_layout(x)
+        if dynamo_is_compiling():
+            _prepare_fused_inference_layout_outside_compile(module._prepare_fused_inference_layout, x)
+        else:
+            module._prepare_fused_inference_layout(x)
 
     return empty_out
 
