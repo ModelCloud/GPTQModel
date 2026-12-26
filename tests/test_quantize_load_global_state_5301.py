@@ -1,23 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""The global-state writer belongs to transformers' dtype window, not to a load.
-
-transformers runs ``from_pretrained``/``from_config`` construction inside
-``local_torch_dtype``, which sets the process-global default dtype. Dynamo's
-``preserve_global_state`` restores that dtype around every trace, so a compiled
-forward re-tracing inside the window can leave bf16 installed after the load
-restored fp32 (#5127/#5209).
-
-#5291 made the window's owner the construction *call*: every
-``loader.from_pretrained``/``from_config`` site took the writer for its whole
-duration. For a dense load that is the entire weight I/O, dtype casts, device
-placement, packing and kernel post-init, so every optimized forward in the
-process stalled for the whole load (#5304: 23-36 s for a 7B model).
-
-The writer now belongs to the window itself. These tests pin that contract:
-the helper no longer wraps the call, transformers' own ``local_torch_dtype``
-takes the writer while it is open, and no construction site re-widens it.
-"""
+"""Native construction scopes protect process state during concurrent loads."""
 
 from __future__ import annotations
 
@@ -29,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from gptqmodel import hf_compat
 from gptqmodel.models import loader as loader_module
+from gptqmodel.models.ports.runtime.checkpoint_io import _construction_context
 from gptqmodel.utils import torch as torch_utils
 
 
@@ -63,13 +46,6 @@ class _FakeLoader:
         if self.fail_first and len(self.calls) == 1:
             raise self.error
         return "model"
-
-
-@pytest.fixture(scope="module", autouse=True)
-def enable_framework_guards():
-    import transformers
-
-    hf_compat.enable(transformers)
 
 
 def _broken_dynamic_module_error() -> FileNotFoundError:
@@ -121,26 +97,14 @@ def test_helper_releases_the_writer_when_the_load_fails():
     assert len(loader.calls) == 1
 
 
-def test_dtype_guard_is_installed_on_the_transformers_window():
-    """Package import must wrap ``local_torch_dtype`` once with the writer."""
-
-    from transformers import modeling_utils
-
-    assert hf_compat.model_global_state_dtype_guard_installed()
-    guarded = modeling_utils.local_torch_dtype
-    assert getattr(guarded, "_gptqmodel_global_state_guarded", False)
-    assert getattr(guarded, "_gptqmodel_original", None) is not None
-
-
 def test_dtype_window_takes_the_writer_and_nothing_else_does():
     """Inside the window the writer is held; after it exits nothing is."""
 
-    from transformers import modeling_utils
 
     lock = loader_module.model_global_state_lock()
     observed = {}
 
-    with modeling_utils.local_torch_dtype(torch_utils.torch.bfloat16):
+    with _construction_context(torch_utils.torch.bfloat16):
         observed["in_window_writer"] = lock._writer
         observed["in_window_dtype"] = torch_utils.torch.get_default_dtype()
         observed["in_window_ident"] = threading.get_ident()
@@ -149,7 +113,7 @@ def test_dtype_window_takes_the_writer_and_nothing_else_does():
     observed["after_dtype"] = torch_utils.torch.get_default_dtype()
 
     assert observed["in_window_writer"] == observed["in_window_ident"], (
-        "transformers opened its default-dtype window without the writer"
+        "native construction opened its default-dtype window without the writer"
     )
     assert observed["in_window_dtype"] is torch_utils.torch.bfloat16
     assert observed["after_writer"] is None
@@ -159,7 +123,6 @@ def test_dtype_window_takes_the_writer_and_nothing_else_does():
 def test_dtype_window_excludes_a_reader():
     """A compiled forward must still wait for the dtype window (not the load)."""
 
-    from transformers import modeling_utils
 
     lock = loader_module.model_global_state_lock()
     in_window = threading.Event()
@@ -168,7 +131,7 @@ def test_dtype_window_excludes_a_reader():
     reader_errors = []
 
     def holder():
-        with modeling_utils.local_torch_dtype(torch_utils.torch.bfloat16):
+        with _construction_context(torch_utils.torch.bfloat16):
             in_window.set()
             release.wait(timeout=30)
 
@@ -187,7 +150,7 @@ def test_dtype_window_excludes_a_reader():
     reader_thread.start()
     try:
         assert not reader_done.wait(timeout=0.3), (
-            "a compiled call overlapped transformers' default-dtype window"
+            "a compiled call overlapped the native default-dtype window"
         )
     finally:
         release.set()
@@ -239,7 +202,7 @@ def test_every_construction_site_uses_the_guarded_window():
 
     assert not offenders, (
         "these construction sites still hold the global-state writer around the "
-        f"whole load instead of transformers' dtype window (#5304): {offenders}"
+        f"whole load instead of the native dtype window (#5304): {offenders}"
     )
 
     def _calls(name: str) -> int:

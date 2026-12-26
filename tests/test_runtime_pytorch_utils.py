@@ -31,7 +31,7 @@ def test_conv1d_recognition_accepts_package_and_framework_instances():
     ours = runtime.Conv1D(nf=4, nx=3)
     theirs = framework.Conv1D(nf=4, nx=3)
     assert isinstance(ours, runtime.Conv1D)
-    assert isinstance(theirs, runtime.Conv1D)
+    assert not isinstance(theirs, runtime.Conv1D)
     assert runtime.is_conv1d(ours)
     assert runtime.is_conv1d(theirs)
     assert not runtime.is_conv1d(torch.nn.Linear(3, 4))

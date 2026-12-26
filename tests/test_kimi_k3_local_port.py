@@ -1157,7 +1157,7 @@ def test_unsupported_config_fail_closed_then_retry(tmp_path, payload, match):
 
 
 def test_foreign_cache_and_ambiguous_inputs_fail_before_state_mutation():
-    from transformers.cache_utils import DynamicCache
+    from gptqmodel.models.ports.runtime.cache import DynamicCache
 
     model = KimiLinearForCausalLM(tiny_config()).eval()
     ids = torch.tensor([[1, 4, 8]])
@@ -1255,9 +1255,8 @@ def test_tf5_output_contract_logits_to_keep_and_mask_sizes(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["mla", "hybrid", "kda"])
 def test_cache_is_native_cache_and_incremental_greedy_matches_full_forward(mode):
-    from transformers.cache_utils import Cache, DynamicLayer
-
     from gptqmodel.models.ports.kimi_k3.modeling_kimi_linear import KimiDeltaCacheLayer, KimiDynamicCache
+    from gptqmodel.models.ports.runtime.cache import Cache, DynamicLayer
 
     model = KimiLinearForCausalLM(tiny_config(mode)).eval()
     ids = torch.tensor([[1, 4, 6], [1, 3, 5]])

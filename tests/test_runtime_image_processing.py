@@ -32,11 +32,11 @@ from gptqmodel.models.ports import runtime
 from gptqmodel.models.ports.runtime import image_processing as ours
 
 
-def test_seams_preserve_framework_compatibility():
+def test_processing_classes_have_native_identity():
     assert runtime.BatchFeature is not framework_features.BatchFeature
-    assert issubclass(framework_processing.ProcessorMixin, runtime.ProcessorMixin)
+    assert not issubclass(framework_processing.ProcessorMixin, runtime.ProcessorMixin)
     assert runtime.ProcessorMixin is not framework_processing.ProcessorMixin
-    assert issubclass(framework_processing.OmniModalProcessorMixin, runtime.OmniModalProcessorMixin)
+    assert not issubclass(framework_processing.OmniModalProcessorMixin, runtime.OmniModalProcessorMixin)
     assert runtime.OmniModalProcessorMixin is not framework_processing.OmniModalProcessorMixin
     assert runtime.BaseImageProcessor is not framework_utils.BaseImageProcessor
     assert runtime.ImageProcessingMixin is not framework_base.ImageProcessingMixin

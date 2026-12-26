@@ -9,7 +9,6 @@ import pytest
 import torch
 from module_tree.looper_doubles import ProcessorDouble
 from torch.nn import functional as F
-from transformers.cache_utils import Cache, CacheLayerMixin
 
 from gptqmodel.models.definitions.hymba import HymbaQModel
 from gptqmodel.models.local import LocalModelLoader
@@ -19,6 +18,7 @@ from gptqmodel.models.ports.hymba.modeling_hymba import (
     HymbaForCausalLM,
     selective_scan_reference,
 )
+from gptqmodel.models.ports.runtime.cache import Cache, CacheLayerMixin
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 
 

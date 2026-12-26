@@ -342,40 +342,10 @@ class classproperty(property):
         return self.fget(owner_cls)
 
 
-def _is_framework_config_class(candidate) -> bool:
-    """Whether ``candidate`` is a framework config class without importing it."""
-    return isinstance(candidate, type) and any(
-        base.__name__ == "PreTrainedConfig" and base.__module__ == "transformers.configuration_utils"
-        for base in candidate.__mro__
-    )
-
-
-class _PreTrainedConfigMeta(type):
-    """Recognize framework configs at the compatibility boundary.
-
-    Only the package base class accepts framework configs as instances or
-    subclasses; package subclasses keep exact type semantics so framework
-    configs are still normalized into the package family.
-    """
-
-    def _is_base(cls):
-        return cls.__module__ == __name__ and cls.__name__ == "PreTrainedConfig"
-
-    def __instancecheck__(cls, instance):
-        return type.__instancecheck__(cls, instance) or (
-            cls._is_base() and _is_framework_config_class(type(instance))
-        )
-
-    def __subclasscheck__(cls, subclass):
-        return type.__subclasscheck__(cls, subclass) or (
-            cls._is_base() and _is_framework_config_class(subclass)
-        )
-
-
 @dataclass_transform(kw_only_default=True)
 @strict(accept_kwargs=True)
 @dataclass(repr=False)
-class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfigMixin, metaclass=_PreTrainedConfigMeta):
+class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, HeterogeneousConfigMixin):
     # no-format
     r"""
     Base class for all configuration classes. Handles a few parameters common to all models' configurations as well as

@@ -19,9 +19,8 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
   `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
   `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
   `Placement.budget({...})`) and `offload_dir=` for `disk>` targets.
-- **Mixed applications** can [enable the compatibility guards](transformers5-model-ports.md#running-both-frameworks-in-one-process)
-  to isolate Accelerate inside GPT-QModel calls while retaining upstream dispatch through the HF
-  bridge. See [Accelerate scope](#accelerate-scope).
+- **External callers** own Accelerate dispatch when they load a checkpoint
+  through Transformers or Optimum. See [Accelerate scope](#accelerate-scope).
 
 ## Placement
 
@@ -206,30 +205,15 @@ flowchart TD
 
 ### Accelerate scope
 
-The isolation shown below applies after `hf_compat.enable(transformers)`.
-
 The HF bridge (`hf_select_quant_linear*`, `hf_gptqmodel_post_init`) is what
 Transformers, Optimum and PEFT call when a user loads a GPT-QModel checkpoint
 through plain Transformers. That path is upstream's: Accelerate places the model
 for a `device_map`, and the bridge recognizes both Accelerate's hooks and
 `gptqmodel.weight_loader`'s when it reselects or repacks offloaded layers.
 
-```mermaid
-flowchart TD
-    A[call into Transformers] --> B{inside a GPT-QModel entry point?}
-    B -- "yes: GPTQModel.load / quantize / generate / save / serve" --> C[is_accelerate_available is False]
-    C --> D[no device_map; weight_loader hooks; WeightLoader.place]
-    B -- "no: plain Transformers / Optimum / PEFT / Trainer" --> E[real is_accelerate_available]
-    E --> F[Accelerate dispatch as upstream]
-    F --> G[HF bridge post-init accepts Accelerate or weight_loader hooks]
-    H[add_hook_to_module] --> I{hook type}
-    I -- weight_loader hook --> J[GPT-QModel attaches it]
-    I -- other --> K[Accelerate attaches it]
-```
-
-The scope is a context variable, so it follows the calling thread. A
-Transformers module first imported inside the scope is executed with the scope
-suspended, so its import-time Accelerate bindings match an ordinary import.
+GPT-QModel never replaces Accelerate functions or changes their availability.
+The [inbound integration diagram](transformers5-model-ports.md#inbound-gptq-and-awq-integrations)
+shows how external calls reach the public ABI.
 
 ## WeightLoader
 

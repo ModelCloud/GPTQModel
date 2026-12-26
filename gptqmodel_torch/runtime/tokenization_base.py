@@ -4,9 +4,7 @@
 
 ``BatchEncoding``, ``PreTrainedTokenizerBase`` and their helpers are adapted
 from ``transformers.tokenization_utils_base`` (Apache-2.0, Copyright 2020 The
-HuggingFace Inc. team). Package tokenizer backends inherit this base; package
-call sites accept both package and framework tokenizers through
-``is_tokenizer_base`` and the compatibility metaclass.
+HuggingFace Inc. team). Package tokenizer backends inherit this base.
 """
 
 from __future__ import annotations
@@ -923,50 +921,11 @@ INIT_TOKENIZER_DOCSTRING = r"""
 """
 
 
-_FRAMEWORK_TOKENIZERS_MODULE = "transformers.tokenization_utils_base"
-_FRAMEWORK_TOKENIZERS_CLASS = "PreTrainedTokenizerBase"
-
-
-def _is_framework_tokenizer_class(candidate) -> bool:
-    return any(
-        base.__module__ == _FRAMEWORK_TOKENIZERS_MODULE and base.__name__ == _FRAMEWORK_TOKENIZERS_CLASS
-        for base in getattr(candidate, "__mro__", ())
-    )
-
-
-def _is_framework_tokenizer_instance(instance) -> bool:
-    return _is_framework_tokenizer_class(type(instance))
-
-
-class _PreTrainedTokenizerBaseMeta(type):
-    def __instancecheck__(cls, instance):
-        if super().__instancecheck__(instance):
-            return True
-        checker = cls.__dict__.get("__compat_instance_check__")
-        if checker is not None:
-            return bool(checker(instance))
-        if cls.__dict__.get("__compat_framework_base__"):
-            return _is_framework_tokenizer_instance(instance)
-        return False
-
-    def __subclasscheck__(cls, subclass):
-        if super().__subclasscheck__(subclass):
-            return True
-        checker = cls.__dict__.get("__compat_subclass_check__")
-        if checker is not None:
-            return bool(checker(subclass))
-        if cls.__dict__.get("__compat_framework_base__"):
-            return _is_framework_tokenizer_class(subclass)
-        return False
-
-
 @add_end_docstrings(INIT_TOKENIZER_DOCSTRING)
-class PreTrainedTokenizerBase(PushToHubMixin, metaclass=_PreTrainedTokenizerBaseMeta):
+class PreTrainedTokenizerBase(PushToHubMixin):
     """
     Base class for all tokenizer backends.
     """
-
-    __compat_framework_base__ = True
 
     vocab_files_names: dict[str, str] = {}
     pretrained_vocab_files_map: dict[str, dict[str, str]] = {}

@@ -785,11 +785,10 @@ def test_public_save_keeps_released_remote_code_metadata(tmp_path):
 
 
 def test_streaming_whisper_encoder_and_cache_edits_use_transformers_cache_layers():
-    from transformers.cache_utils import DynamicCache, EncoderDecoderCache
-
     from gptqmodel.models.ports.minicpm_o.modeling_minicpmo import MiniCPMWhisperEncoder
     from gptqmodel.models.ports.minicpm_o.utils import drop_tokens_from_cache
     from gptqmodel.models.ports.native.whisper.configuration_whisper import WhisperConfig
+    from gptqmodel.models.ports.runtime.cache import DynamicCache, EncoderDecoderCache
 
     config = WhisperConfig(num_mel_bins=8, d_model=16, encoder_layers=2, encoder_attention_heads=2,
                            encoder_ffn_dim=32, max_source_positions=64, decoder_layers=1,
@@ -827,10 +826,9 @@ def test_streaming_cache_edits_read_dynamic_cache_layers_not_tuple_indexing():
     """Transformers 5.23 ``DynamicCache`` has no ``__getitem__``; TTS/streaming code must use ``layers``."""
     import ast
 
-    from transformers.cache_utils import DynamicCache
-
     from gptqmodel.models.ports.minicpm_o import tts_26, utils
     from gptqmodel.models.ports.minicpm_o.utils import StreamDecoder, TTSStreamingGenerator
+    from gptqmodel.models.ports.runtime.cache import DynamicCache
 
     assert not hasattr(DynamicCache, "__getitem__")
     for module in (tts_26, utils):

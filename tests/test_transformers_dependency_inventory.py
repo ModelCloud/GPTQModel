@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Enforce zero Transformers imports across both runtimes and native ports."""
+"""Enforce zero Transformers and PEFT imports across both runtimes and native ports."""
 
 import ast
 from pathlib import Path
@@ -11,8 +11,8 @@ from packaging.requirements import Requirement
 _ROOTS = ("gptqmodel", "gptqmodel_torch", "gptqmodel_nfx")
 _NATIVE_REGISTRY = Path("gptqmodel/models/ports/native/auto/_registry.py")
 
-def _is_transformers_module(name):
-    return isinstance(name, str) and (name == "transformers" or name.startswith("transformers."))
+def _is_downstream_module(name):
+    return isinstance(name, str) and (name.split(".", 1)[0] in {"transformers", "peft"})
 
 
 def _call_name(node):
@@ -39,14 +39,14 @@ def _transformers_imports_in_tree(tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if _is_transformers_module(alias.name):
+                if _is_downstream_module(alias.name):
                     found.add(alias.name)
                 if alias.name == "importlib":
                     importlib_aliases.add(alias.asname or "importlib")
                 elif alias.name.startswith("importlib.") and alias.asname is None:
                     importlib_aliases.add("importlib")
         elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and node.module and _is_transformers_module(node.module):
+            if node.level == 0 and node.module and _is_downstream_module(node.module):
                 found.add(node.module)
             if node.level == 0 and node.module == "importlib":
                 for alias in node.names:
@@ -69,7 +69,7 @@ def _transformers_imports_in_tree(tree):
         if not (is_import_module or is_dunder_import):
             continue
         module_name = _call_name(node)
-        if _is_transformers_module(module_name):
+        if _is_downstream_module(module_name):
             found.add(module_name)
     return found
 
@@ -95,6 +95,7 @@ def test_runtime_does_not_import_transformers():
 
 def test_transformers_import_detector_catches_static_and_dynamic_forms():
     cases = {
+        "from peft import LoraConfig": {"peft"},
         "import transformers": {"transformers"},
         "from transformers.utils import logging": {"transformers.utils"},
         'import importlib\nimportlib.import_module("transformers.models.auto")': {"transformers.models.auto"},
@@ -127,7 +128,7 @@ def test_native_registry_names_only_package_owned_modules():
             for node in ast.walk(tree)
             if isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and _is_transformers_module(node.value)
+            and _is_downstream_module(node.value)
         }
     )
     assert not offenders, f"_registry.py names framework modules: {offenders}"

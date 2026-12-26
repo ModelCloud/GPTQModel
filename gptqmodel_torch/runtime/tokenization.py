@@ -22,24 +22,8 @@ from .tokenization_python import PreTrainedTokenizer, PythonBackend
 from .tokenization_tokenizers import TokenizersBackend as _PackageTokenizersBackend
 
 
-def _is_framework_fast_tokenizer(instance):
-    return _is_framework_fast_tokenizer_class(type(instance))
-
-
-def _is_framework_fast_tokenizer_class(cls):
-    return any(
-        base.__module__ == "transformers.tokenization_utils_tokenizers" and base.__name__ == "TokenizersBackend"
-        for base in getattr(cls, "__mro__", ())
-    )
-
-
 class TokenizersBackend(_PackageTokenizersBackend):
-    """Package-owned fast tokenizer backend compatible with framework checks."""
-
-    # Compatibility is scoped to this class: framework fast backends pass the
-    # package checks, while package subclasses keep normal MRO semantics.
-    __compat_instance_check__ = _is_framework_fast_tokenizer
-    __compat_subclass_check__ = _is_framework_fast_tokenizer_class
+    """Package-owned fast tokenizer backend."""
 
 
 PreTrainedTokenizerFast = TokenizersBackend

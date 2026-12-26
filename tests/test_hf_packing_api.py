@@ -1392,3 +1392,25 @@ def test_hf_packing_api_accepts_device_enum_and_ordinal():
 
     assert isinstance(target, MarlinLinear)
     assert target.qweight.device == torch.device("cuda:2")
+
+
+def test_transformers_awq_replacement_calls_inbound_selector():
+    from transformers import AwqConfig
+    from transformers.integrations.awq import replace_with_awq_linear
+
+    model = nn.Sequential(nn.Linear(128, 64, bias=False))
+    config = AwqConfig(bits=4, group_size=32, backend="torch_awq", format="gemm")
+    replace_with_awq_linear(model, quantization_config=config, device_map={"": "cpu"})
+    assert isinstance(model[0], AwqTorchLinear)
+    assert (model[0].in_features, model[0].out_features) == (128, 64)
+
+
+def test_peft_distinguishes_awq_and_gptq_layers():
+    other = pytest.importorskip("peft.utils.other")
+    if not hasattr(other, "is_gptqmodel_awq_layer"):
+        pytest.skip("PEFT version predates GPT-QModel AWQ dispatch")
+    gptq = _make_gptq_module()
+    awq = _make_awq_module()
+    assert other.is_gptqmodel_quant_linear(gptq)
+    assert not other.is_gptqmodel_awq_layer(gptq)
+    assert other.is_gptqmodel_awq_layer(awq)

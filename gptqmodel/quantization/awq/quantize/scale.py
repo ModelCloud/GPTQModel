@@ -18,7 +18,6 @@ from gptqmodel.utils.device import get_device
 from gptqmodel.utils.device import resolve_module_exec_device as _resolve_module_exec_device
 from gptqmodel.utils.model import move_to
 from gptqmodel_torch.activations import GELUActivation, GELUTanh, NewGELUActivation
-from gptqmodel_torch.framework_compat import external_fold_types
 
 
 log = logging.getLogger(__name__)
@@ -57,14 +56,11 @@ allowed_act_fns = [
 
 
 def _is_fold_norm(module) -> bool:
-    return isinstance(module, tuple(allowed_norms)) or isinstance(module, tuple(external_fold_types(_VENDORED_FOLD_NORMS)))
+    return isinstance(module, tuple(allowed_norms))
 
 
 def _is_fold_activation(module) -> bool:
-    if isinstance(module, tuple(allowed_act_fns)):
-        return True
-    external = external_fold_types(_VENDORED_FOLD_ACTIVATIONS, (GELUActivation, NewGELUActivation, GELUTanh))
-    return isinstance(module, tuple(external))
+    return isinstance(module, tuple(allowed_act_fns))
 
 
 def is_foldable_source(prev_op: nn.Module) -> bool:

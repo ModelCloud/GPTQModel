@@ -3,22 +3,16 @@
 """Package-owned key/value cache classes for the modeling ports.
 
 Adapted from ``transformers.cache_utils`` (Apache-2.0, Copyright The
-HuggingFace Team). Ports must accept both package cache instances and
-framework cache instances (framework generation and continuous batching still
-construct the latter), so package cache classes use a compatibility metaclass
-that treats framework ``transformers.cache_utils`` classes with the same name
-as the corresponding package class.
+HuggingFace Team).
 """
 
 from __future__ import annotations
 
-from abc import ABC, ABCMeta, abstractmethod
+from abc import ABC, abstractmethod
 from collections import UserDict, defaultdict
 from collections.abc import Iterable
 
 import torch
-
-from gptqmodel_torch.framework_compat import loaded_namespace
 
 from .compiler import is_torchdynamo_compiling
 from .configuration import PreTrainedConfig
@@ -32,38 +26,6 @@ from .import_utils import (
 
 _is_torch_greater_or_equal_than_2_7 = is_torch_greater_or_equal("2.7", accept_dev=True)
 
-_FRAMEWORK_CACHE_MODULE = "transformers.cache_utils"
-
-
-def _is_framework_cache_class(candidate, package_cls) -> bool:
-    for base in getattr(candidate, "__mro__", ()):
-        if base.__name__ == package_cls.__name__ and base.__module__ == _FRAMEWORK_CACHE_MODULE:
-            return True
-    return False
-
-
-def _framework_counterpart(instance):
-    """Return the nearest framework cache base class for ``instance``.
-
-    Framework generation code checks ``isinstance(cache, Cache)`` and
-    ``isinstance(cache, EncoderDecoderCache)``. Exposing the framework class
-    from the package class MRO through ``__class__`` keeps package cache
-    instances, including model-specific subclasses, accepted there without
-    importing Transformers eagerly.
-    """
-    instance_cls = type(instance)
-    framework_classes = loaded_namespace(_FRAMEWORK_CACHE_MODULE)
-    for base in instance_cls.__mro__:
-        counterpart = framework_classes.get(base.__name__)
-        if isinstance(counterpart, type) and counterpart.__module__ == _FRAMEWORK_CACHE_MODULE:
-            return counterpart
-    return instance_cls
-
-
-def _is_exact_framework_class(candidate: type, name: str) -> bool:
-    return loaded_namespace(_FRAMEWORK_CACHE_MODULE).get(name) is candidate
-
-
 def cache_multimodal_rope_delta(cache):
     """Read a request's rotary offset, including caches supplied by Transformers."""
     delta = getattr(cache, "multimodal_rope_delta", None)
@@ -71,34 +33,11 @@ def cache_multimodal_rope_delta(cache):
 
 
 def is_exact_cache_class(value, package_cls) -> bool:
-    """Return whether ``value`` is exactly ``package_cls`` or its loaded framework counterpart.
-
-    Rollback guards need exact type identity rather than the broader subclass
-    compatibility that ``_CacheCompatMeta`` provides for generation.
-    Transformers stays optional: framework classes are only matched when
-    ``transformers.cache_utils`` is already loaded.
-    """
-    candidate = value if isinstance(value, type) else type(value)
-    return candidate is package_cls or _is_exact_framework_class(candidate, package_cls.__name__)
+    """Only exact native types have known rollback behavior."""
+    return (value if isinstance(value, type) else type(value)) is package_cls
 
 
-class _FrameworkCacheCompat:
-    @property
-    def __class__(self):
-        return _framework_counterpart(self)
-
-
-class _CacheCompatMeta(ABCMeta):
-    """Accept framework cache instances/classes where a package cache class is expected."""
-
-    def __instancecheck__(cls, instance):
-        return super().__instancecheck__(instance) or _is_framework_cache_class(type(instance), cls)
-
-    def __subclasscheck__(cls, subclass):
-        return super().__subclasscheck__(subclass) or _is_framework_cache_class(subclass, cls)
-
-
-class CacheLayerMixin(ABC, _FrameworkCacheCompat, metaclass=_CacheCompatMeta):
+class CacheLayerMixin(ABC):
     """Base, abstract class for a single layer's cache."""
 
     is_compileable = False
@@ -1368,7 +1307,7 @@ class Fp8QuantizedLayer(BaseQuantizedLayer):
         self._quantized_values = (quantized_values.index_select(0, beam_idx), value_scale)
 
 
-class LinearAttentionCacheLayerMixin(ABC, _FrameworkCacheCompat, metaclass=_CacheCompatMeta):
+class LinearAttentionCacheLayerMixin(ABC):
     """Base, abstract class for a linear attention single layer's cache."""
 
     is_croppable = True
@@ -1782,7 +1721,7 @@ class LinearAttentionAndStaticSlidingWindowAttentionLayer(LinearAttentionLayer, 
         return StaticSlidingWindowLayer.get_seq_length(self)
 
 
-class DummyLayer(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
+class DummyLayer:
     """
     A dummy cache layer that does not store any cache. It is used either for layers that do not need any cache (e.g. layers without any
     attention mechanism but only MoE/mlp), or for shared-cache layers that consume cache producer by other layers.
@@ -1825,9 +1764,7 @@ class DummyLayer(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
 
 # Exact package-owned cache layer classes and the mutation kind a rollback
 # guard can rely on. Model-specific subclasses are intentionally absent: their
-# update semantics are not guaranteed to match a runtime class. Framework
-# counterparts are resolved lazily by name from an already-loaded
-# ``transformers.cache_utils`` module in ``cache_layer_kind``.
+# update semantics are not guaranteed to match a runtime class.
 _LAYER_KIND_BY_CLASS = {
     DynamicLayer: "dynamic",
     DynamicSlidingWindowLayer: "dynamic_sliding_window",
@@ -1847,23 +1784,12 @@ _LAYER_KIND_BY_CLASS = {
     LinearAttentionAndStaticSlidingWindowAttentionLayer: "linear_attention_and_static_sliding_window_attention",
     DummyLayer: "dummy",
 }
-_LAYER_CLASS_BY_NAME = {cls.__name__: cls for cls in _LAYER_KIND_BY_CLASS}
 
 
 def cache_layer_kind(layer_or_type) -> str | None:
-    """Return the exact rollback kind for a package or loaded framework cache layer.
-
-    Accepts a layer class (for a lazy cache factory) or a live layer instance.
-    Subclasses and unloaded framework classes are not qualified and return
-    ``None``.
-    """
+    """Classify only exact native layers, including lazy cache factories."""
     candidate = layer_or_type if isinstance(layer_or_type, type) else type(layer_or_type)
-    package_cls = _LAYER_CLASS_BY_NAME.get(candidate.__name__)
-    if package_cls is None:
-        return None
-    if candidate is not package_cls and not _is_exact_framework_class(candidate, package_cls.__name__):
-        return None
-    return _LAYER_KIND_BY_CLASS[package_cls]
+    return _LAYER_KIND_BY_CLASS.get(candidate)
 
 
 def cache_layers_restorable(cache, kinds, *, lazy_kinds=None) -> bool:
@@ -1921,7 +1847,7 @@ STATIC_LAYER_TYPE_MAPPING = {
 ALL_COMPRESSED_CACHES = {"indexed_attention", "compressed_sparse_attention", "heavily_compressed_attention"}
 
 
-class Cache(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
+class Cache:
     """
     A `Cache` is mostly a list of `CacheLayerMixin` objects, one per model layer. It serves as a container for
     the Cache of each layer.
@@ -2881,7 +2807,7 @@ class DFlashCache(DynamicCache):
         return kv_length + self._previous_number_of_accepted_tokens, kv_offset
 
 
-class KVSharingDict(_FrameworkCacheCompat, UserDict[str, tuple[torch.Tensor, ...]], metaclass=_CacheCompatMeta):
+class KVSharingDict(UserDict[str, tuple[torch.Tensor, ...]]):
     """
     A lightweight dict-like container used to share the KV cache between layers. Maps key -> tuple of cache tensors.
     Inherits from UserDict so it won't trip isinstance(..., dict) and thus it won't be altered by torch's FSDP2 helpers,

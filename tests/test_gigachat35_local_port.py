@@ -9,13 +9,13 @@ import torch
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
-from transformers.cache_utils import Cache
 
 from gptqmodel.models.definitions.gigachat35 import GigaChat35QModel
 from gptqmodel.models.ports.gigachat35 import (
     GigaChat35Config,
     GigaChat35ForCausalLM,
 )
+from gptqmodel.models.ports.runtime.cache import Cache
 from gptqmodel.utils.hf import build_shell_model, load_model_config
 
 

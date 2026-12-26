@@ -6,7 +6,7 @@ Tokenicer applies class-specific repairs (SentencePiece pipeline restoration, th
 serialized ``tokenizer.json`` preference) only to recognized library classes:
 remote/custom tokenizer code owns its own behavior. Package-owned tokenizer classes
 that implement the Transformers 5.26 ABI register here so they receive the same
-repairs, and framework tokenizer classes are recognized by their module name.
+repairs.
 Registration is opt-in and keyed by the class object; a class name alone never
 grants equivalence. This module never imports Transformers.
 """
@@ -36,8 +36,6 @@ def register_transformers_equivalent(tokenizer_class: type, transformers_class_n
 def transformers_class_name(tokenizer_class: type) -> str | None:
     """Name of the Transformers library class ``tokenizer_class`` is (or copies), else ``None``."""
 
-    if (getattr(tokenizer_class, "__module__", "") or "").startswith("transformers."):
-        return tokenizer_class.__name__
     return _EQUIVALENTS.get(tokenizer_class)
 
 

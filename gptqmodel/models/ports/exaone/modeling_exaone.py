@@ -270,7 +270,7 @@ class ExaoneModel(ExaonePreTrainedModel):
         if (input_ids is None) == (inputs_embeds is None):
             raise ValueError("Specify exactly one of input_ids and inputs_embeds")
         if cache is not None and not isinstance(cache, Cache) and not is_dispatch_cache(cache):
-            raise TypeError("EXAONE requires a Transformers 5 Cache, not legacy tuple past_key_values")
+            raise TypeError("EXAONE requires a GPT-QModel Cache. Foreign caches and legacy tuple past_key_values are unsupported.")
         if inputs_embeds is None:
             inputs_embeds = self.token_embedding(input_ids)
         seen = cache.get_seq_length() if cache is not None else 0

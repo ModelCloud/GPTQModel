@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Package-owned KV caches match the framework and stay interoperable with it."""
+"""Package-owned KV caches match reference numerics and keep native type identity."""
 
 from types import SimpleNamespace
 
@@ -52,7 +52,7 @@ _EXPECTED_LAYER_KINDS = {
 }
 
 
-def test_package_cache_classes_are_owned_and_accept_framework_instances():
+def test_package_cache_classes_are_owned_and_reject_framework_instances():
     for name in cache.__all__:
         value = getattr(cache, name)
         framework_value = getattr(framework, name)
@@ -60,7 +60,7 @@ def test_package_cache_classes_are_owned_and_accept_framework_instances():
             assert value == framework_value
             continue
         assert value is not framework_value, name
-        assert issubclass(framework_value, value), name
+        assert not issubclass(framework_value, value), name
 
 
 def test_dynamic_cache_update_matches_framework():
@@ -76,11 +76,11 @@ def test_dynamic_cache_update_matches_framework():
         torch.testing.assert_close(our_value, their_value)
     assert len(ours) == len(theirs) == 2
     assert ours.get_seq_length() == theirs.get_seq_length() == 3
-    assert isinstance(ours, framework.Cache)
-    assert isinstance(theirs, cache.Cache)
+    assert not isinstance(ours, framework.Cache)
+    assert not isinstance(theirs, cache.Cache)
 
 
-def test_custom_cache_subclasses_resolve_to_nearest_framework_base():
+def test_custom_cache_subclasses_retain_native_identity():
     class CustomDynamicCache(cache.DynamicCache):
         pass
 
@@ -88,11 +88,11 @@ def test_custom_cache_subclasses_resolve_to_nearest_framework_base():
         pass
 
     dynamic = CustomDynamicCache()
-    assert isinstance(dynamic, framework.Cache)
-    assert isinstance(dynamic, framework.DynamicCache)
+    assert not isinstance(dynamic, framework.Cache)
+    assert not isinstance(dynamic, framework.DynamicCache)
 
     plain = CustomCache(layers=[])
-    assert isinstance(plain, framework.Cache)
+    assert not isinstance(plain, framework.Cache)
     assert not isinstance(plain, framework.DynamicCache)
 
 
@@ -117,15 +117,14 @@ def test_static_cache_matches_framework_for_package_config():
     torch.testing.assert_close(our_value, their_value)
 
 
-def test_encoder_decoder_cache_wraps_package_and_framework_caches():
-    for dynamic_cls in (cache.DynamicCache, framework.DynamicCache):
-        encoder = dynamic_cls()
-        decoder = dynamic_cls()
-        wrapped = cache.EncoderDecoderCache(encoder, decoder)
-        assert isinstance(wrapped, framework.EncoderDecoderCache)
-        assert isinstance(wrapped, cache.EncoderDecoderCache)
-        assert wrapped.self_attention_cache is encoder
-        assert wrapped.cross_attention_cache is decoder
+def test_encoder_decoder_cache_wraps_package_caches():
+    encoder = cache.DynamicCache()
+    decoder = cache.DynamicCache()
+    wrapped = cache.EncoderDecoderCache(encoder, decoder)
+    assert not isinstance(wrapped, framework.EncoderDecoderCache)
+    assert isinstance(wrapped, cache.EncoderDecoderCache)
+    assert wrapped.self_attention_cache is encoder
+    assert wrapped.cross_attention_cache is decoder
 
 
 @pytest.mark.parametrize("window", [1, 2, 128])
@@ -303,19 +302,19 @@ def test_sliding_window_compressed_layer_retains_zero_tokens(device):
     assert layer.get_seq_length() == 6
 
 
-def test_cache_layer_kind_matches_exact_package_and_framework_classes():
+def test_cache_layer_kind_only_matches_native_classes():
     for name, kind in _EXPECTED_LAYER_KINDS.items():
         package_cls = getattr(cache, name)
         framework_cls = getattr(framework, name)
         assert cache_layer_kind(package_cls) == kind, name
-        assert cache_layer_kind(framework_cls) == kind, name
+        assert cache_layer_kind(framework_cls) is None, name
 
 
 def test_cache_layer_kind_accepts_instances_and_rejects_subclasses():
     assert cache_layer_kind(cache.DynamicLayer()) == "dynamic"
-    assert cache_layer_kind(framework.DynamicLayer()) == "dynamic"
+    assert cache_layer_kind(framework.DynamicLayer()) is None
     assert cache_layer_kind(cache.StaticLayer(max_cache_len=4)) == "static"
-    assert cache_layer_kind(framework.StaticLayer(max_cache_len=4)) == "static"
+    assert cache_layer_kind(framework.StaticLayer(max_cache_len=4)) is None
 
     class PackageDynamicSubclass(cache.DynamicLayer):
         pass
@@ -332,18 +331,18 @@ def test_cache_layer_kind_accepts_instances_and_rejects_subclasses():
     assert cache_layer_kind(object) is None
 
 
-def test_is_exact_cache_class_matches_only_package_and_framework_classes():
+def test_is_exact_cache_class_matches_only_native_classes():
     class PackageDynamicCacheSubclass(cache.DynamicCache):
         pass
 
     class FrameworkDynamicCacheSubclass(framework.DynamicCache):
         pass
 
-    for cache_cls in (cache.DynamicCache, framework.DynamicCache):
-        assert is_exact_cache_class(cache_cls, cache.DynamicCache)
-        assert is_exact_cache_class(cache_cls(), cache.DynamicCache)
-    for cache_cls in (cache.StaticCache, framework.StaticCache):
-        assert is_exact_cache_class(cache_cls, cache.StaticCache)
+    for cls in (cache.DynamicCache, cache.StaticCache):
+        assert is_exact_cache_class(cls, cls)
+    assert is_exact_cache_class(cache.DynamicCache(), cache.DynamicCache)
+    assert not is_exact_cache_class(framework.DynamicCache(), cache.DynamicCache)
+    assert not is_exact_cache_class(framework.StaticCache, cache.StaticCache)
     assert not is_exact_cache_class(PackageDynamicCacheSubclass, cache.DynamicCache)
     assert not is_exact_cache_class(PackageDynamicCacheSubclass(), cache.DynamicCache)
     assert not is_exact_cache_class(FrameworkDynamicCacheSubclass, cache.DynamicCache)
@@ -367,6 +366,6 @@ def test_cache_layers_restorable_checks_factory_and_live_layers():
     assert not cache_layers_restorable(sliding, frozenset({"dynamic"}))
 
     framework_dynamic = framework.DynamicCache()
-    assert cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))
+    assert not cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))
     framework_dynamic.layer_class_to_replicate = framework.DynamicSlidingWindowLayer
     assert not cache_layers_restorable(framework_dynamic, frozenset({"dynamic"}))

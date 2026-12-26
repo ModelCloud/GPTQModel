@@ -351,7 +351,7 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
     def manual(consumer):
         # Intentionally reuse the caller-owned object without assigning outputs
         # back to it: this is HF's mutable-cache public contract.
-        external = DynamicCache()
+        external = DynamicCache() if consumer is native else RuntimeDynamicCache()
         layers = external.layers
         chunks = []
         for start, end in ((0, 1), (1, 5), (5, 6)):
@@ -393,7 +393,7 @@ def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, devi
     hf_model = model(initializer_range=0.2).to(device)
     consumer = hf_model.model if stage == "decoder" else hf_model
     ids = torch.tensor([[1, 4, 7]], device=device)
-    cache = DynamicCache() if kind == "lazy" else DynamicCache(config=hf_model.config)
+    cache = RuntimeDynamicCache() if kind == "lazy" else RuntimeDynamicCache(config=hf_model.config)
     if kind == "reset":
         hf_model(ids[:, :1], past_key_values=cache, use_cache=True)
         cache.reset()
@@ -471,9 +471,9 @@ def test_native_cache_conversion_methods_and_reset_replay(return_dict):
     hf_model = model()
     ids = torch.tensor([[1, 4, 7, 9, 12], [1, 3, 8, 5, 6]])
     prefix = hf_model(ids[:, :3], use_cache=True).past_key_values
-    # Transformers' actual native DDP cache conversion, not a replacement cache.
-    cache = DynamicCache(ddp_cache_data=list(prefix))
-    assert all(type(layer) is DynamicLayer for layer in cache.layers)
+    # Exercise native DDP cache conversion.
+    cache = RuntimeDynamicCache(ddp_cache_data=list(prefix))
+    assert all(type(layer) is RuntimeDynamicLayer for layer in cache.layers)
     cache.batch_repeat_interleave(2)
     cache.reorder_cache(torch.tensor([3, 1, 2, 0]))
     cache.batch_select_indices(torch.tensor([0, 1]))
@@ -501,13 +501,13 @@ def test_native_cache_conversion_methods_and_reset_replay(return_dict):
 def test_empty_native_cache_publishes_through_public_output(decoder_only):
     hf_model = model()
     consumer = hf_model.model if decoder_only else hf_model
-    cache = DynamicCache()
+    cache = RuntimeDynamicCache()
     ids = torch.tensor([[1, 4]])
     output = consumer(ids, past_key_values=cache, use_cache=True)
     assert len(cache.layers) == hf_model.config.num_hidden_layers
     assert cache.get_seq_length() == 2
     assert output.past_key_values is cache
-    assert type(output.past_key_values) is DynamicCache
+    assert type(output.past_key_values) is RuntimeDynamicCache
     assert output.past_key_values.get_seq_length() == 2
     expected = consumer(ids, use_cache=False)
     torch.testing.assert_close(output[0], expected[0], rtol=0, atol=0)
@@ -522,11 +522,16 @@ def test_empty_native_cache_publishes_through_public_output(decoder_only):
 @pytest.mark.parametrize("keyword", ["cache", "past_key_values"])
 @pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
-def test_prefill_decode_accepts_exact_package_and_framework_caches(device, family, cache_kind, setup, keyword):
+def test_prefill_decode_requires_native_cache(device, family, cache_kind, setup, keyword):
     hf_model = model().to(device)
     classes = cache_family_classes(family)
     ids = torch.tensor([[1, 4, 7, 9, 12], [1, 8, 5, 3, 11]], device=device)
     cache = classes["dynamic"]() if setup == "lazy" else classes["dynamic"](config=hf_model.config)
+    if family == "framework":
+        with pytest.raises(TypeError, match="DeepSeek V2.*cache"):
+            hf_model(ids, **{keyword: cache}, use_cache=True)
+        assert cache.get_seq_length() == 0
+        return
     layers = cache.layers
     prefix_length = 0
     if setup == "populated":
@@ -614,7 +619,7 @@ def test_invalid_cache_prefix_rejected_without_mutation(kind):
     elif kind == "unequal":
         cache.layers[0].crop(-1)
     else:
-        cache.layers.append(DynamicLayer())
+        cache.layers.append(RuntimeDynamicLayer())
     layers = cache.layers
     states = [(layer, vars(layer).copy()) for layer in layers]
     with pytest.raises(ValueError, match="complete, uniform decoder prefix"):
