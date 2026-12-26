@@ -389,3 +389,19 @@ prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_tex
 batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
 model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
 ```
+
+### ZAC-1 speech decoder
+
+Load the standard Zyphra/ZAC-1 checkpoint from a local directory. The standalone
+decoder reads the synthesis weights and accepts aligned integer codes with
+shape `[batch, 10, frames]`. Each frame produces 2,940 mono samples at 44.1 kHz.
+
+```python
+from gptqmodel.models.ports.zac.modeling import ZacDecoder
+
+decoder = ZacDecoder.from_pretrained("/models/ZAC-1")
+waveforms = decoder(codes)
+```
+
+This entry point supports floating-point decoding only. Speech encoding and
+GPTQ/AWQ calibration are outside its scope.
