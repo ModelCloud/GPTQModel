@@ -2615,6 +2615,15 @@
       }
     }
   },
+  "qwen3_asr": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-27", "groups": []}
+        ]
+      }
+    }
+  },
   "cohere_asr_v2": {
     "default": {
       "layers": {
