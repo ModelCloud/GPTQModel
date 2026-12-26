@@ -176,6 +176,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
+| Qwen3 ASR | `qwen3_asr` |
 | Whisper decoder | `whisper` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -498,3 +499,14 @@ For GPTQ or AWQ, calibrate with one representative audio clip and its decoder
 prompt and transcript tokens per row. Quantization targets the decoder
 attention and feed-forward projections. The encoder, alignment heads, and
 tied embedding and output weights retain floating-point precision.
+
+### Qwen3 ASR
+
+Load a Qwen3-ASR 0.6B or 1.7B transcription checkpoint with `GPTQModel.load`.
+Use `processor.apply_transcription_request` with 16 kHz mono audio, pass the
+result to `model.generate`, and decode only the newly generated token IDs.
+Use `return_format="transcription_only"` to remove the language prefix.
+
+For GPTQ or AWQ, use processor batches with representative speech and
+decoder prompts. GPT-QModel quantizes the Qwen3 decoder projections and
+keeps the audio tower in floating point.

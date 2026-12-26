@@ -35,7 +35,7 @@
 **8.0.0 (Unreleased)**
 
 - **Standalone PyTorch** now owns generation, continuous batching, paged KV caches, tokenizer and processor loading, and GGUF conversion for supported architectures. Transformers 5.26 moves to the test and parity requirements and is no longer required to install or run GPT-QModel. [Inbound GPTQ and AWQ integrations](docs/transformers5-model-ports.md#inbound-gptq-and-awq-integrations) · [Runtime coverage](docs/standalone-transformers-coverage.md) · [Test requirements](requirements/test.txt)
-- **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, and Step-5 Preview. New multimodal ports include dots.ocr, Kimi-VL A3B-Instruct, PaddleOCR-VL, and Step3-VL-10B. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
+- **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, and Step-5 Preview. New multimodal ports include dots.ocr, Kimi-VL A3B-Instruct, PaddleOCR-VL, and Step3-VL-10B. The release also adds Qwen3 ASR, Cohere Transcribe 2 and Nano, both Gemma 4 assistants, and the MusicGen and MusicGen Melody composite checkpoints. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
 - **Model and checkpoint compatibility** standardizes runtime module paths, including split attention projections under `self_attn.q`, `self_attn.k`, and `self_attn.v`. Loaders translate supported legacy checkpoint names at the boundary. Dense export restores published names and layouts for older decoder families, including GPT-2 Conv1D orientation and fused Phi-3 and Mixtral projections. [Modeling vocabulary](MODELING_VOCABULARY.md) · [Checkpoint export](docs/native-checkpoint-export.md)
 - **Checkpoint loading** preserves saved values on partial loads, restores constructor-owned buffers and shared views on eager and lazy loads, and keeps distinct saved output heads separate even when the config declares a tie. FTQ reloads refresh variable-rate row layouts and reject non-finite or negative row scales. [Weight loader](docs/weight-loader.md) · [FTQ](docs/ftq.md)
 - **KV caches** gain a calibration script that compares retained dense, TurboQuant, and SealKV storage across context lengths. It reports dense logical payload separately from backing storage. Sliding-window caches handle zero retained tokens, and DeepSeek V2 and EXAONE can roll back supported caller caches after a failed forward. [Calibration script](scripts/calibrate_kv_cache.py) · [Cache rollback](docs/runtime-cache-rollback.md)
@@ -311,7 +311,7 @@ describes packed execution for the Tenstorrent weight layouts.
 
 ## Model Support 🤖
 
-GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-LM registry. This includes MusicGen and MusicGen Melody through standalone decoder exports. The two Gemma 4 speculative assistants require embeddings and a KV cache from a parent model. See [choosing a decoder checkpoint](docs/supported-models.md#choosing-a-decoder-checkpoint) for architecture and calibration requirements.
+GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM registry. This includes the MusicGen and MusicGen Melody composite checkpoints and both Gemma 4 speculative assistants. See [choosing a decoder checkpoint](docs/supported-models.md#choosing-a-decoder-checkpoint) for architecture and calibration requirements.
 
 <details>
 <summary>Browse all registered model families and checkpoint types</summary>
@@ -488,6 +488,7 @@ GPT-QModel covers 198 of the 200 model types in the Transformers 5.25.1 causal-L
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
+| Qwen3 ASR | `qwen3_asr` |
 | Whisper decoder | `whisper` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
