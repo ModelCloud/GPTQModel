@@ -44,7 +44,15 @@ def test_image_prefix_and_cached_generation(tmp_path, model):
     data = prepared(tmp_path, model)
     steps = {"max_new_tokens": 4, "min_new_tokens": 4, "do_sample": False}
     assert torch.equal(model.generate(**data, **steps), model.generate(**data, use_cache=False, **steps))
+    cached = model.generate(**data, **steps)
+    image = model.get_image_features(data.pixel_values)
+    encoded = {k: v for k, v in data.items() if k != "pixel_values"}
+    encoded["mm_encoder_outputs"] = {"image": image}
+    assert torch.equal(cached, model.generate(**encoded, **steps))
     original = model(**data, use_cache=False).logits
+    embedded = {k: v for k, v in data.items() if k != "input_ids"}
+    embedded["inputs_embeds"] = model.get_input_embeddings()(data.input_ids)
+    torch.testing.assert_close(model(**embedded, use_cache=False).logits, original)
     data.pixel_values.neg_()
     assert not torch.equal(original, model(**data, use_cache=False).logits)
 

@@ -81,6 +81,19 @@ class PaliGemmaModel(ImageTokenDecoder, PaliGemmaPreTrainedModel):
         output.pooler_output = self.multi_modal_projector(output.last_hidden_state)
         return output
 
+    def get_placeholder_mask(self, input_ids, inputs_embeds, image_features):
+        if input_ids is not None:
+            return super().get_placeholder_mask(input_ids, inputs_embeds, image_features)
+        embedding = self.get_input_embeddings()
+        token = self.config.image_token_id
+        if token >= embedding.num_embeddings:
+            raise ValueError("Supply input_ids to locate out-of-vocabulary image placeholders")
+        placeholder = embedding(torch.tensor(token, device=inputs_embeds.device))
+        slots = (inputs_embeds == placeholder).all(-1)
+        if slots.sum() * inputs_embeds.shape[-1] != image_features.numel():
+            raise ValueError("Image feature count does not match the number of image tokens")
+        return slots.unsqueeze(-1)
+
     def forward(self, input_ids=None, pixel_values=None, attention_mask=None, position_ids=None, cache=None,
                 inputs_embeds=None, token_type_ids=None, use_cache=None, mm_encoder_outputs=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
@@ -168,6 +181,7 @@ class PaliGemmaForConditionalGeneration(ImageTokenGeneration, PaliGemmaPreTraine
         cache = inputs.get("cache")
         if cache is not None and cache.get_seq_length():
             inputs.pop("pixel_values", None)
+            inputs.pop("mm_encoder_outputs", None)
         return inputs
 
 
