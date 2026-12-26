@@ -1,0 +1,5 @@
+Zyphra ZONOS3-Mini
+Independent speech-token inference using the native DeltaNet and dense MLP,
+published checkpoint metadata, and black-box comparisons with the reference.
+https://huggingface.co/Zyphra/ZONOS3-Mini/tree/8843977b1f3340c2bd8d7082692809ad5189e33c
+https://github.com/huggingface/transformers/blob/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/docs/source/en/model_doc/zonos3_mini.md

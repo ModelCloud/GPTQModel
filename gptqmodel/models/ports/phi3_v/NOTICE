@@ -1,0 +1,7 @@
+Phi-3 Vision and Phi-3.5 Vision
+Independent implementation using GPT-QModel's existing CLIP and Phi-3 modules.
+Microsoft checkpoint metadata (config, processor metadata and safetensors headers)
+https://huggingface.co/microsoft/Phi-3-vision-128k-instruct/tree/ed2772fabe9dc9acd0caad54b62761d92520cc44
+https://huggingface.co/microsoft/Phi-3.5-vision-instruct/tree/12b77fb40b63a2c73c68243d3f767aab688a1b2a
+Architecture description and black-box test reference
+https://github.com/huggingface/transformers/blob/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/docs/source/en/model_doc/phi3_v.md

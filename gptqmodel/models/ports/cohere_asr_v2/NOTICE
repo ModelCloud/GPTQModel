@@ -1,0 +1,5 @@
+Cohere Transcribe 2.0 and Nano
+Independent short-clip processor using GPTQModel's Parakeet audio frontend.
+Published processor settings and tokenizer
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/tree/d99838e261282b5198596c33d7a106ca66230ff0
+https://huggingface.co/CohereLabs/cohere-transcribe-2.0/tree/e7a14c47621a0b2f905fe22e42f601ac0e218201

@@ -129,7 +129,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | MVP | `mvp` |
 | Nanbeige 4.2 | `nanbeige` |
 | NanoChat | `nanochat` |
-| Nemotron / NAS / H / H Puzzle / Omni / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
+| Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |
 | OpenAI GPT / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
@@ -143,7 +143,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Param-2 MoE | `param2moe` |
 | Pegasus | `pegasus` |
 | Persimmon | `persimmon` |
-| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
+| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3_v`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
 | ProphetNet | `prophetnet` |
 | Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`, `qwen4_dense_text`, `qwen4moe`, `qwen4dense`, `qwen4_exp`, `qwen4_exp_text` |
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
@@ -357,3 +357,107 @@ quantize_config = GPTQConfig(
 
 This option quantizes the thinker's text head; the talker and audio decoder
 retain their original weights. Tied output-head weights must be untied first.
+
+### YuE2 audio codec
+
+The standalone PyTorch codec accepts a local copy of the standard
+`m-a-p/YuE2-Vae` release. Its convolutional layers run in floating point
+outside the GPTQ and AWQ model registry.
+
+```python
+from gptqmodel.models.ports.yue2_vae.modeling import YuE2VAE
+
+codec = YuE2VAE.from_pretrained("/models/YuE2-Vae")
+latents = codec.encode(audio)  # 48 kHz stereo input with shape [batch, 2, samples]
+reconstructed = codec.decode(latents)
+```
+
+Strided convolutions can shorten the reconstructed waveform. Check the
+returned sample count before aligning it with the input.
+
+### NVIDIA Nemotron Parse 1.2 and 2.0
+
+Use the document processor to calibrate the decoder with a page and its
+control tokens. GPTQ and AWQ cover self-attention, cross-attention and the
+decoder MLP. The RADIO encoder and page projection stay in floating point.
+
+```python
+from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
+
+model = GPTQModel.load("nvidia/NVIDIA-Nemotron-Parse-2.0", quantize_config=GPTQConfig(bits=4, group_size=128))
+prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
+batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
+model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
+```
+
+### ZAC-1 speech codec
+
+Load the standard Zyphra/ZAC-1 checkpoint from a local directory. Supply
+equal-length, floating-point mono speech with shape `[batch, samples]` at
+44.1 kHz. The encoder supports 0.5 to 600 seconds per clip and returns
+aligned integer codes with shape `[batch, 10, frames]`.
+
+```python
+from gptqmodel.models.ports.zac.encoding import ZacEncoder
+from gptqmodel.models.ports.zac.modeling import ZacDecoder
+
+encoder = ZacEncoder.from_pretrained("/models/ZAC-1")
+decoder = ZacDecoder.from_pretrained("/models/ZAC-1")
+codes = encoder(speech)
+waveforms = decoder(codes)[..., :speech.size(-1)]
+```
+
+Each frame produces 2,940 samples. The slice removes padding from the last
+frame. Both components run in floating point outside the GPTQ/AWQ registry.
+
+### ZONOS3-Mini speech-token inference
+
+The standalone floating-point backbone takes one prompt at a time. Write
+numbers and abbreviations as spoken words. Load both local checkpoint
+directories to synthesize a waveform.
+
+```python
+import torch
+from gptqmodel.models.ports.zac.modeling import ZacDecoder
+from gptqmodel.models.ports.zonos3_mini.modeling import Zonos3Mini
+
+path = "/models/ZONOS3-Mini"
+model = Zonos3Mini.from_pretrained(path)
+prompt = model.prompt("Hello there.", model.load_tokenizer(path))
+frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+codes = model.align_frames(frames)
+with torch.no_grad():
+    waveform = ZacDecoder.from_pretrained("/models/ZAC-1")(codes)
+```
+
+The backbone accepts precomputed speaker embeddings. The separate speaker
+encoder, automatic text normalization and GPTQ/AWQ packing are unsupported.
+
+### ZONOS3-Small speech and text inference
+
+The standalone loader reads the indexed 95-shard checkpoint. It keeps the
+backbone resident in memory. Allow room for approximately 123 GB of weights,
+plus the FP32 audio encoder, activations and cache. This path supports one
+prompt at a time and uses floating-point weights.
+
+```python
+from gptqmodel.models.ports.zonos3_small.modeling import Zonos3Small
+
+path = "/models/ZONOS3-Small"
+model = Zonos3Small.from_pretrained(path)
+tokenizer = model.load_tokenizer(path)
+
+# Transcribe one mono 44.1 kHz waveform shaped [1, samples].
+prompt = model.audio_prompt(waveform, tokenizer, task="asr")
+tokens = model.generate_text(prompt, audio_values=waveform)
+transcript = tokenizer.decode(tokens[0].tolist(), skip_special_tokens=True)
+
+# Generate aligned codes for the standalone ZAC-1 decoder.
+prompt = model.prompt("Hello there.", tokenizer, task="tts")
+frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
+codes = model.align_frames(frames)
+```
+
+The text and audio heads were compared with a reduced reference model.
+The waveform encoder and audio tower were also checked with released weights.
+Full-checkpoint generation and GPTQ/AWQ packing remain unverified.
