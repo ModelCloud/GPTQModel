@@ -19,14 +19,8 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
   `offload_buffers=`. Use `placement=` (a `Placement`, a target string such as
   `"accel"` / `"accel:0"` / `"cpu>accel:0"`, a rules dict, or
   `Placement.budget({...})`) and `offload_dir=` for `disk>` targets.
-- **GPT-QModel's own calls into Transformers never use Accelerate.** Inside
-  `GPTQModel.load` / `from_pretrained` / `from_quantized`, `quantize`,
-  `generate`, `save` and `serve`, Transformers sees Accelerate as unavailable
-  (`gptqmodel._accelerate_isolation.isolated`): it takes no Accelerate path,
-  refuses a `device_map`, and uses `gptqmodel.weight_loader` hooks. Outside
-  those calls Transformers is untouched, so plain Transformers, Optimum, PEFT
-  and the `Trainer` keep using Accelerate exactly as upstream, including
-  `from_pretrained(device_map=...)` on a GPT-QModel checkpoint through the HF
+- **Mixed applications** can [enable the compatibility guards](transformers5-model-ports.md#running-both-frameworks-in-one-process)
+  to isolate Accelerate inside GPT-QModel calls while retaining upstream dispatch through the HF
   bridge. See [Accelerate scope](#accelerate-scope).
 
 ## Placement
@@ -211,6 +205,8 @@ flowchart TD
 ```
 
 ### Accelerate scope
+
+The isolation shown below applies after `hf_compat.enable(transformers)`.
 
 The HF bridge (`hf_select_quant_linear*`, `hf_gptqmodel_post_init`) is what
 Transformers, Optimum and PEFT call when a user loads a GPT-QModel checkpoint

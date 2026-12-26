@@ -280,9 +280,9 @@ Warm compiled calls do **not** take `_MODEL_LOAD_LOCK`. They take the shared
 reader side of a separate process-global reader/writer lock
 (`_MODEL_GLOBAL_STATE_LOCK`, `gptqmodel/_model_global_state.py`). The exclusive
 writer side belongs to transformers' `local_torch_dtype` window itself
-(`model_global_state_lock()`): package import calls
-`install_model_global_state_dtype_guard()`
-(`gptqmodel/utils/torch.py`), which wraps that context manager so the writer is
+(`model_global_state_lock()`): applications sharing a process with Transformers call
+`hf_compat.enable(transformers)` before starting workers
+([setup](transformers5-model-ports.md#running-both-frameworks-in-one-process)), which wraps that context manager so the writer is
 acquired when the window opens and released when it closes. Construction call
 sites do not take the writer, so the window cannot be widened to a load's weight
 I/O (#5304).

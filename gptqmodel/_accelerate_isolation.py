@@ -49,8 +49,7 @@ This is a deliberate, maintainer-sanctioned exception to the "never patch
 Transformers" rule (AGENTS.md); ``tests/test_transformers_unpatched.py`` pins
 that it is the only one.
 
-When Transformers is not installed, :func:`install` is a no-op and
-:func:`is_installed` stays false: there is no framework to isolate.
+Only gptqmodel.hf_compat.enable installs these bindings.
 """
 
 from __future__ import annotations
@@ -59,7 +58,6 @@ import contextlib
 import functools
 import importlib.abc
 import importlib.machinery
-import importlib.util
 import sys
 from contextvars import ContextVar
 from typing import Callable, Dict, Optional
@@ -221,15 +219,6 @@ def is_installed() -> bool:
     return _INSTALLED
 
 
-def _transformers_available() -> bool:
-    """Whether Transformers can be imported, without importing it."""
-
-    try:
-        return importlib.util.find_spec("transformers") is not None
-    except (ImportError, ValueError):
-        return False
-
-
 def _require(module, name: str):
     if not hasattr(module, name):
         raise RuntimeError(
@@ -238,21 +227,15 @@ def _require(module, name: str):
         )
 
 
-def install() -> None:
-    """Idempotently install the scoped isolation (see module docs).
-
-    No-op when Transformers is not installed: there is no framework to isolate.
-    """
+def install(framework) -> None:
+    """Install scoped isolation on a caller-supplied framework."""
 
     global _INSTALLED, _ORIGINAL_IS_ACCELERATE_AVAILABLE
     global _ACCELERATE_ADD_HOOK, _ACCELERATE_ALIGN_DEVICES_HOOK, _ACCELERATE_EXTRACT_MODEL
     if _INSTALLED:
         return
-    if not _transformers_available():
-        return
-
-    import transformers.utils as tf_utils
-    import transformers.utils.import_utils as import_utils
+    tf_utils = framework.utils
+    import_utils = tf_utils.import_utils
 
     _require(import_utils, "is_accelerate_available")
     original = import_utils.is_accelerate_available
@@ -260,8 +243,8 @@ def install() -> None:
 
     # Modeling modules bind Accelerate's helpers at import time when it is
     # installed; import them unscoped first so those bindings are upstream's.
-    import transformers.generation.utils as generation_utils
-    import transformers.modeling_utils as modeling_utils
+    generation_utils = framework.generation.utils
+    modeling_utils = framework.modeling_utils
 
     _ACCELERATE_ADD_HOOK = modeling_utils.__dict__.get("add_hook_to_module")
     _ACCELERATE_EXTRACT_MODEL = modeling_utils.__dict__.get("extract_model_from_parallel")

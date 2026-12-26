@@ -55,12 +55,6 @@ from typing import Any, Dict, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
 from .ports.runtime import PreTrainedConfig, PreTrainedTokenizerBase  # noqa: E402
-from .ports.runtime import transformers_version  # noqa: E402
-
-try:
-    TRANSFORMERS_VERSION = transformers_version()
-except RuntimeError:
-    TRANSFORMERS_VERSION = "not installed"
 
 from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
 from ..quantization import (  # noqa: E402

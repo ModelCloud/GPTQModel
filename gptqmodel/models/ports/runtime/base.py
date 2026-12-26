@@ -3,9 +3,7 @@
 """Package-owned model base and checkpoint reader for every port.
 
 ``PreTrainedModel`` is defined in :mod:`model_base`; checkpoint loading and
-saving live in :mod:`checkpoint_io` at the boundary. The Accelerate isolation
-shim (``gptqmodel/_accelerate_isolation.py``) is not modeling code and
-deliberately imports the framework module it rebinds.
+saving live in :mod:`checkpoint_io` at the boundary.
 """
 
 import os

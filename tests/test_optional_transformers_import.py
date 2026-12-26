@@ -9,6 +9,7 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 
 
@@ -243,17 +244,21 @@ def test_runtime_cache_processor_and_tokenizer_work_without_transformers(tmp_pat
     )
 
 
-def test_accelerate_isolation_installs_when_transformers_is_available():
+def test_accelerate_isolation_requires_explicit_opt_in():
     result = _run(
         """
         import gptqmodel
+        import transformers
         import transformers.utils as tf_utils
+        from gptqmodel import hf_compat
         from gptqmodel import _accelerate_isolation as isolation
 
+        assert not isolation.is_installed()
+        hf_compat.enable(transformers)
         assert isolation.is_installed()
         assert tf_utils.is_accelerate_available.__module__ == "gptqmodel._accelerate_isolation"
 
-        isolation.install()  # idempotent
+        hf_compat.enable(transformers)  # idempotent
         assert isolation.is_installed()
         with isolation.isolated():
             assert isolation.is_isolated()
@@ -762,7 +767,8 @@ def test_generation_config_autofix_without_transformers():
     )
 
 
-def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path):
+@pytest.mark.parametrize("blocked", [False, True], ids=["normal", "blocked"])
+def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path, blocked):
     from tests.tiny_tokenizer import write_tiny_tokenizer
 
     checkpoint = _write_tiny_package_checkpoint(tmp_path / "tiny-llama")
@@ -772,10 +778,14 @@ def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path):
         import importlib.abc
         import sys
 
+        probes = []
+
         class BlockTransformers(importlib.abc.MetaPathFinder):
             def find_spec(self, fullname, path=None, target=None):
                 if fullname == "transformers" or fullname.startswith("transformers."):
-                    raise ImportError(f"blocked {{fullname}}")
+                    probes.append(fullname)
+                    if {blocked}:
+                        raise ImportError(f"blocked {{fullname}}")
                 return None
 
         sys.meta_path.insert(0, BlockTransformers())
@@ -783,28 +793,33 @@ def test_package_owned_model_loads_and_quantizes_without_transformers(tmp_path):
         import torch
         from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel
 
+        assert not probes, probes
         model = GPTQModel.load(
             {str(checkpoint)!r},
             backend=BACKEND.TORCH,
-            device="cpu",
-            dtype=torch.float32,
+            dtype=torch.bfloat16,
+            quantize_config=GPTQConfig(bits=4, group_size=16, sym=True, offload_to_disk=False, device="cpu"),
         )
         assert type(model.model).__module__.startswith("gptqmodel.")
 
-        # Attach the quantization policy after the dense load so this exercises
-        # BaseQModel.quantize without the loader's Transformers weight-init hook.
-        model.quantize_config = GPTQConfig(
-            bits=4, group_size=16, sym=True, offload_to_disk=False, device="cpu"
-        )
         model.quantize(
             CalibrationConfig(
-                dataset=[{{"input_ids": torch.arange(1, 33).unsqueeze(0)}}],
+                dataset=[{{"input_ids": torch.arange(32).unsqueeze(0)}}],
                 batch_size=1,
                 min_length=1,
             ),
             backend=BACKEND.TORCH,
         )
         assert model.quantized
+        packed = {str(tmp_path / "packed")!r}
+        model.save(packed)
+        loaded = GPTQModel.load(packed, device="cpu", backend=BACKEND.TORCH, dtype=torch.bfloat16)
+        assert loaded.quantized
+        ids = torch.tensor([[1, 2, 3]])
+        assert torch.isfinite(loaded.model(ids).logits).all()
+        tokens = loaded.generate(input_ids=ids, max_new_tokens=2, do_sample=False)
+        assert tokens.shape[1] > ids.shape[1]
+        assert not probes, probes
         assert not any(
             name == "transformers" or name.startswith("transformers.")
             for name in sys.modules
@@ -937,8 +952,13 @@ def test_package_tokenizers_accept_late_framework_base():
         assert "transformers" not in sys.modules
 
         sys.meta_path.remove(blocker)
+        import transformers
         from transformers import PreTrainedTokenizerBase
 
+        from gptqmodel import hf_compat
+
+        assert not isinstance(fast, PreTrainedTokenizerBase)
+        hf_compat.enable(transformers)
         assert isinstance(fast, PreTrainedTokenizerBase)
         assert isinstance(slow, PreTrainedTokenizerBase)
         assert issubclass(runtime.TokenizersBackend, PreTrainedTokenizerBase)
@@ -1126,3 +1146,27 @@ def test_cache_rollback_contract_works_without_transformers():
     ), (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
+
+
+def test_preloaded_transformers_requires_explicit_opt_in():
+    result = _run(
+        """
+        import transformers
+        from transformers import modeling_utils
+
+        dtype_context = modeling_utils.local_torch_dtype
+        availability = modeling_utils.is_accelerate_available
+        from gptqmodel import _accelerate_isolation, hf_compat
+
+        assert not _accelerate_isolation.is_installed()
+        assert modeling_utils.local_torch_dtype is dtype_context
+        assert modeling_utils.is_accelerate_available is availability
+        hf_compat.enable(transformers)
+        guarded = modeling_utils.local_torch_dtype
+        assert guarded is not dtype_context
+        hf_compat.enable(transformers)
+        assert modeling_utils.local_torch_dtype is guarded
+        assert _accelerate_isolation.is_installed()
+        """
+    )
+    assert result.returncode == 0, result.stderr

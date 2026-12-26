@@ -17,13 +17,9 @@ from .tokenization_base import (
     TextInput,
     TextInputPair,
     _get_prepend_scheme,
-    ensure_framework_tokenizer_base,
 )
 from .tokenization_python import PreTrainedTokenizer, PythonBackend
 from .tokenization_tokenizers import TokenizersBackend as _PackageTokenizersBackend
-
-
-ensure_framework_tokenizer_base()
 
 
 def _is_framework_fast_tokenizer(instance):

@@ -498,14 +498,6 @@ FRAMEWORK_MODELING_MODULES = (
     "transformers.modeling_flash_attention_utils",
 )
 
-# The Accelerate isolation shim deliberately imports the framework module it
-# rebinds and is not modeling code. No modeling-facing framework import is
-# allowed anywhere else in the package.
-FRAMEWORK_MODELING_BRIDGES = frozenset({
-    "_accelerate_isolation.py",
-})
-
-
 def _framework_modeling_imports(path):
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     for node in ast.walk(tree):
@@ -524,14 +516,12 @@ def _framework_modeling_imports(path):
                     yield alias.name
 
 
-def test_framework_modeling_imports_are_limited_to_the_runtime_bridge():
+def test_no_framework_modeling_imports():
     offenders = {}
     for path in PACKAGE.rglob("*.py"):
         if "__pycache__" in path.parts:
             continue
         relative = path.relative_to(PACKAGE).as_posix()
-        if relative in FRAMEWORK_MODELING_BRIDGES:
-            continue
         imports = sorted(set(_framework_modeling_imports(path)))
         if imports:
             offenders[relative] = imports

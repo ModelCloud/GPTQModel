@@ -25,10 +25,11 @@ import threading
 from contextlib import ExitStack
 from types import SimpleNamespace
 
+import pytest
 import torch
 from transformers import AutoModelForCausalLM, Qwen2Config, Qwen2ForCausalLM, initialization, modeling_utils
 
-import gptqmodel  # noqa: F401 - installs the import-time construction guards
+from gptqmodel import hf_compat
 from gptqmodel.models.loader import (
     _default_dtype_outside_construction,
     model_global_state_lock,
@@ -36,6 +37,13 @@ from gptqmodel.models.loader import (
 from gptqmodel.utils.hf import assert_loaded_model_state
 from gptqmodel.utils.model import _tie_weights_after_checkpoint_load
 from tests.tiny_tokenizer import write_tiny_tokenizer
+
+
+@pytest.fixture(scope="module", autouse=True)
+def enable_framework_guards():
+    import transformers
+
+    hf_compat.enable(transformers)
 
 
 def _tiny_config() -> Qwen2Config:
@@ -62,11 +70,10 @@ def _wait_alive(thread: threading.Thread, seconds: float) -> bool:
     return thread.is_alive()
 
 
-def test_import_installs_every_construction_guard():
-    from gptqmodel.utils import torch as torch_utils
+def test_opt_in_installs_every_construction_guard():
 
-    assert torch_utils.model_global_state_dtype_guard_installed()
-    assert torch_utils.model_global_state_init_context_guard_installed()
+    assert hf_compat.model_global_state_dtype_guard_installed()
+    assert hf_compat.model_global_state_init_context_guard_installed()
     assert getattr(
         modeling_utils.PreTrainedModel.get_init_context.__func__,
         "_gptqmodel_global_state_guarded",

@@ -34,15 +34,16 @@ def build_startup_banner(
     ascii_logo: str,
     *,
     gptqmodel_version: str,
-    transformers_version: str,
+    transformers_version: str | None = None,
     torch_version: str,
     triton_version: str | None = None,
 ) -> str:
     version_rows = [
         ("GPT-QModel", gptqmodel_version),
-        ("Transformers", transformers_version),
-        ("Torch", torch_version),
     ]
+    if transformers_version:
+        version_rows.append(("Transformers", transformers_version))
+    version_rows.append(("Torch", torch_version))
 
     if triton_version:
         version_rows.append(("Triton", triton_version))
@@ -66,7 +67,7 @@ def get_startup_banner(
     ascii_logo: str,
     *,
     gptqmodel_version: str,
-    transformers_version: str,
+    transformers_version: str | None = None,
     torch_version: str,
 ) -> str:
     return build_startup_banner(

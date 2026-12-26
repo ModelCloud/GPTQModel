@@ -27,8 +27,8 @@ import pytest
 import torch
 from transformers import modeling_utils
 
+from gptqmodel import hf_compat
 from gptqmodel.models import loader as loader_module
-from gptqmodel.utils import torch as torch_utils
 
 
 pytest.importorskip("torch._dynamo")
@@ -54,6 +54,13 @@ class _SlowLoadLoader:
             self.window_opened.set()
             assert self.release_window.wait(timeout=30), "the test never released the window"
         return "model"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def enable_framework_guards():
+    import transformers
+
+    hf_compat.enable(transformers)
 
 
 def _reader_waits_for(lock, limit=0.05):
@@ -163,7 +170,7 @@ def test_dense_load_window_still_excludes_compiled_forwards():
 def test_dtype_window_guard_is_the_only_writer():
     """Every site's exclusive hold must be the window, never a whole load."""
 
-    assert torch_utils.model_global_state_dtype_guard_installed()
+    assert hf_compat.model_global_state_dtype_guard_installed()
     assert getattr(modeling_utils.local_torch_dtype, "_gptqmodel_global_state_guarded", False)
 
     # The helper itself must not re-widen the writer around the load body.

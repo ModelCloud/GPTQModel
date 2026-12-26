@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from gptqmodel import hf_compat
 from gptqmodel.models import loader as loader_module
 from gptqmodel.utils import torch as torch_utils
 
@@ -62,6 +63,13 @@ class _FakeLoader:
         if self.fail_first and len(self.calls) == 1:
             raise self.error
         return "model"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def enable_framework_guards():
+    import transformers
+
+    hf_compat.enable(transformers)
 
 
 def _broken_dynamic_module_error() -> FileNotFoundError:
@@ -118,7 +126,7 @@ def test_dtype_guard_is_installed_on_the_transformers_window():
 
     from transformers import modeling_utils
 
-    assert torch_utils.model_global_state_dtype_guard_installed()
+    assert hf_compat.model_global_state_dtype_guard_installed()
     guarded = modeling_utils.local_torch_dtype
     assert getattr(guarded, "_gptqmodel_global_state_guarded", False)
     assert getattr(guarded, "_gptqmodel_original", None) is not None
