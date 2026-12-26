@@ -3321,6 +3321,10 @@
       "definition": "NemotronLabsDiffusionQModel",
       "reason": "Package-owned Nemotron Labs Diffusion tri-mode decoder with read-only diffusion drafting and causal verification; fusion executor has not been qualified."
     },
+    "nemotron_parse": {
+      "definition": "NemotronParseQModel",
+      "reason": "Cross-attention keys and values use the document encoder while queries use decoder states."
+    },
     "nemotronh_nano_omni_reasoning_v3": {
       "definition": "NemotronOmniQModel",
       "reason": "Native Transformers 5 Nemotron-H/RADIO/Parakeet with package-owned legacy Omni binding and temporal media merge; fusion executor has not been qualified."

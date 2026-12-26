@@ -2579,6 +2579,15 @@
       }
     }
   },
+  "nemotron_parse": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-9", "groups": []}
+        ]
+      }
+    }
+  },
   "nemotronh_nano_omni_reasoning_v3": {
     "default": {
       "layers": {

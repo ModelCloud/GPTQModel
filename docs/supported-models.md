@@ -129,7 +129,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | MVP | `mvp` |
 | Nanbeige 4.2 | `nanbeige` |
 | NanoChat | `nanochat` |
-| Nemotron / NAS / H / H Puzzle / Omni / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
+| Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |
 | OpenAI GPT / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
@@ -374,3 +374,18 @@ reconstructed = codec.decode(latents)
 
 Strided convolutions can shorten the reconstructed waveform. Check the
 returned sample count before aligning it with the input.
+
+### NVIDIA Nemotron Parse 1.2 and 2.0
+
+Use the document processor to calibrate the decoder with a page and its
+control tokens. GPTQ and AWQ cover self-attention, cross-attention and the
+decoder MLP. The RADIO encoder and page projection stay in floating point.
+
+```python
+from gptqmodel import CalibrationConfig, GPTQConfig, GPTQModel
+
+model = GPTQModel.load("nvidia/NVIDIA-Nemotron-Parse-2.0", quantize_config=GPTQConfig(bits=4, group_size=128))
+prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_no_text_in_pic>"
+batches = [model.processor(images=page, text=prompt) for page in pages]  # PIL images
+model.quantize(CalibrationConfig(dataset=batches, batch_size=1, min_length=1))
+```
