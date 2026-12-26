@@ -139,6 +139,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
 | PaddleOCR-VL | `paddleocr_vl` |
+| PaliGemma and PaliGemma 2 | `paligemma` |
 | PanGu-α | `gpt_pangu` |
 | PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
@@ -510,3 +511,15 @@ Use `return_format="transcription_only"` to remove the language prefix.
 For GPTQ or AWQ, use processor batches with representative speech and
 decoder prompts. GPT-QModel quantizes the Qwen3 decoder projections and
 keeps the audio tower in floating point.
+
+### PaliGemma and PaliGemma 2
+
+Load a complete PaliGemma checkpoint with `GPTQModel.load`. Pass PIL images
+and a prompt to `model.processor`, then pass the resulting batch to
+`model.generate`. The processor uses the resolution and image token count
+declared by the checkpoint.
+
+For GPTQ or AWQ, calibrate with processor batches containing images, prompts
+and representative suffixes. GPT-QModel quantizes the Gemma or Gemma 2
+language decoder and keeps the SigLIP vision tower and projector in
+floating point.

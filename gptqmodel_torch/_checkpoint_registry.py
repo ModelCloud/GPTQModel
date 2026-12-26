@@ -601,6 +601,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.paddleocr_vl.configuration_paddleocr_vl.PaddleOCRVLConfig": [
         "paddleocr_vl"
     ],
+    "gptqmodel.models.ports.paligemma.modeling.PaliGemmaConfig": [
+        "paligemma"
+    ],
     "gptqmodel.models.ports.pangu_alpha.GPTPanguConfig": [
         "gpt_pangu"
     ],
