@@ -25,7 +25,7 @@ from ._dequantize_model import dequantize_quantized_model
 from ._fused_train_state import (
     bind_runtime_qzeros,
     capture_fused_train_state,
-    empty_forward_needs_inference_layout,
+    empty_fused_linear_output,
     ensure_cpu_inference_layout,
     finalize_fused_train_state,
     fused_autograd_needs_dense,
@@ -733,14 +733,43 @@ class TorchFusedLinear(PackableQuantLinear):
         # reconstructed weight stays call-local.
         return linear_wide_bias(x, dense_weight.t(), bias)
 
+    def _prepare_fused_inference_layout(self, x: torch.Tensor) -> bool:
+        """Install the packed CPU/XPU inference layout once under ``_cpu_transform_lock``."""
+        layout_dtype = (
+            torch.bfloat16
+            if x.dtype == torch.float32 and x.device.type != "cpu"
+            else x.dtype
+        )
+        # The CPU fused op returns FP32 when a bias is present, so FP32, FP16
+        # and BF16 can add the bias before the single output cast.
+        fused_bias_safe = self.bias is None or layout_dtype in (
+            torch.float32,
+            torch.bfloat16,
+            torch.float16,
+        )
+        if not (
+            not self.training
+            and self.linear_mode is None
+            and TORCH_HAS_FUSED_OPS
+            and x.device.type in ("cpu", "xpu")
+            and fused_bias_safe
+        ):
+            return False
+        with self._cpu_transform_lock:
+            if self.linear_mode is not None or self.training:
+                return False
+            # one-time transform per module for cpu/xpu aten fused ops
+            capture_fused_train_state(self)
+            self.transform(layout_dtype, x.device.type)
+            self.linear_mode = LinearMode.INFERENCE
+            if x.device.type == "cpu":
+                self._refresh_fused_op()
+        return True
+
     def forward(self, x: torch.Tensor):
-        empty_out = None
-        if (x.numel() == 0 or self.out_features == 0) and x.device.type == "cpu":
-            empty_out = self.empty_linear_output(
-                x, operands=(getattr(self, "scales", None), getattr(self, "bias", None))
-            )
-            if empty_out is not None and not empty_forward_needs_inference_layout(self, x):
-                return empty_out
+        empty_out = empty_fused_linear_output(self, x)
+        if empty_out is not None:
+            return empty_out
 
         out_shape = x.shape[:-1] + (self.out_features,)
         x = x.reshape(-1, x.shape[-1])
@@ -833,32 +862,16 @@ class TorchFusedLinear(PackableQuantLinear):
                     # Snapshot the weight under the lock so that transform
                     # cannot swap the buffers mid-read (#5509).
                     dense_weight = self._dense_weight_for_activation(x)
-                if not force_dense and (
-                    not self.training
-                    and not grad_needs_dense
-                    and self.linear_mode is None
-                    and TORCH_HAS_FUSED_OPS
-                    and fused_bias_safe
-                ):
-                    # one-time transform per module for xpu aten fused ops
-                    capture_fused_train_state(self)
-                    self.transform(x.dtype, x.device.type)
-                    self.linear_mode = LinearMode.INFERENCE
-                    if x.device.type == "cpu":
-                        self._refresh_fused_op()
-                        # self.torch_fused_op.forward = torch.compile(
-                        #     self.torch_fused_op.forward, options={"max_autotune": True}
-                        # )
-                elif not force_dense and self.linear_mode is None and self.training:
-                    # Only a training-mode forward pins the dense path until
-                    # `eval()` clears the latch. An eval-mode grad forward takes
-                    # the dense path for this call only: latching here made every
-                    # later no-grad forward dequantize the weight (#5392).
-                    self.linear_mode = LinearMode.TRAIN
+                if not force_dense:
+                    if not grad_needs_dense:
+                        self._prepare_fused_inference_layout(x)
+                    if self.linear_mode is None and self.training:
+                        # Only a training-mode forward pins the dense path until
+                        # `eval()` clears the latch. An eval-mode grad forward takes
+                        # the dense path for this call only: latching here made every
+                        # later no-grad forward dequantize the weight (#5392).
+                        self.linear_mode = LinearMode.TRAIN
             linear_mode = self.linear_mode
-
-        if empty_out is not None:
-            return empty_out
 
         if runtime_dense:
             if dense_weight is None:

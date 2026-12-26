@@ -27,7 +27,7 @@ from ._cpu_int4pack_layout import runtime_int4pack_dense_weight
 from ._fused_train_state import (
     bind_runtime_qzeros,
     capture_fused_train_state,
-    empty_forward_needs_inference_layout,
+    empty_fused_linear_output,
     ensure_cpu_inference_layout,
     finalize_fused_train_state,
     fused_autograd_needs_dense,
@@ -518,15 +518,50 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
             use_zero_codes=use_zero_codes,
         )
 
+    def _prepare_fused_inference_layout(self, x: torch.Tensor) -> bool:
+        """Install the packed CPU/XPU AWQ inference layout once under ``_cpu_transform_lock``."""
+        layout_dtype = (
+            torch.bfloat16
+            if x.dtype == torch.float32 and x.device.type != "cpu"
+            else x.dtype
+        )
+        if not (
+            not self.training
+            and self.linear_mode is None
+            and TORCH_HAS_FUSED_OPS
+            and x.device.type in ("cpu", "xpu")
+            # FP16 can overflow before a cancelling bias. FP32 and BF16
+            # have FP32's range, so they can use the fused op and add
+            # the bias once. The CPU fused op returns an FP32 product
+            # for a biased FP16 layer, so it can add the bias before
+            # the single visible cast too.
+            and (
+                self.bias is None
+                or layout_dtype in (
+                    torch.float32,
+                    torch.bfloat16,
+                    torch.float16,
+                )
+            )
+        ):
+            return False
+        with self._cpu_transform_lock:
+            if self.linear_mode is not None or self.training:
+                return False
+            capture_fused_train_state(self)
+            self.transform(layout_dtype, x.device.type)
+            self.linear_mode = LinearMode.INFERENCE
+            if x.device.type == "cpu":
+                self.torch_fused_op = Int4PackedOp(
+                    self.qweight, self.scales_and_zeros, self.group_size
+                ).eval()
+        return True
+
     def forward(self, x: torch.Tensor):
         self.assert_supported_dtype(x.dtype)
-        empty_out = None
-        if (x.numel() == 0 or self.out_features == 0) and x.device.type == "cpu":
-            empty_out = self.empty_linear_output(
-                x, operands=(getattr(self, "scales", None), getattr(self, "bias", None))
-            )
-            if empty_out is not None and not empty_forward_needs_inference_layout(self, x):
-                return empty_out
+        empty_out = empty_fused_linear_output(self, x)
+        if empty_out is not None:
+            return empty_out
 
         out_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
@@ -610,42 +645,16 @@ class TorchFusedAwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     # Snapshot the weight under the lock so that transform
                     # cannot swap the buffers mid-read (#5509).
                     dense_weight = self._dense_weight_for_activation(x_flat)
-                if not force_dense and (
-                    not self.training
-                    and not grad_needs_dense
-                    and self.linear_mode is None
-                    and TORCH_HAS_FUSED_OPS
-                    # FP16 can overflow before a cancelling bias. FP32 and BF16
-                    # have FP32's range, so they can use the fused op and add
-                    # the bias once. The CPU fused op returns an FP32 product
-                    # for a biased FP16 layer, so it can add the bias before
-                    # the single visible cast too.
-                    and (
-                        self.bias is None
-                        or x_flat.dtype in (
-                            torch.float32,
-                            torch.bfloat16,
-                            torch.float16,
-                        )
-                    )
-                ):
-                    capture_fused_train_state(self)
-                    self.transform(x_flat.dtype, x_flat.device.type)
-                    self.linear_mode = LinearMode.INFERENCE
-                    if x_flat.device.type == "cpu":
-                        self.torch_fused_op = Int4PackedOp(
-                            self.qweight, self.scales_and_zeros, self.group_size
-                        ).eval()
-                elif not force_dense and self.linear_mode is None and self.training:
-                    # Only a training-mode forward pins the dense path until
-                    # `eval()` clears the latch. An eval-mode grad forward takes
-                    # the dense path for this call only: latching here made every
-                    # later no-grad forward dequantize the weight (#5392).
-                    self.linear_mode = LinearMode.TRAIN
+                if not force_dense:
+                    if not grad_needs_dense:
+                        self._prepare_fused_inference_layout(x_flat)
+                    if self.linear_mode is None and self.training:
+                        # Only a training-mode forward pins the dense path until
+                        # `eval()` clears the latch. An eval-mode grad forward takes
+                        # the dense path for this call only: latching here made every
+                        # later no-grad forward dequantize the weight (#5392).
+                        self.linear_mode = LinearMode.TRAIN
             linear_mode = self.linear_mode
-
-        if empty_out is not None:
-            return empty_out
 
         if runtime_dense:
             if dense_weight is None:
