@@ -408,6 +408,7 @@ class _TurboQuantState:
 class TurboQuantLayer(CacheLayerMixin):
     """One layer's packed TurboQuant KV cache."""
 
+    _STORAGE_SNAPSHOT_KIND = "packed_kv"
     is_compileable = False
     is_croppable = False
     is_sliding = False
@@ -850,9 +851,9 @@ class TurboQuantDynamicCache(DynamicCache):
     def storage_bytes(self) -> int:
         """Bytes held by packed K/V chunks, excluding shared codebooks."""
 
-        return sum(
-            layer.storage_bytes() for layer in self.layers if isinstance(layer, TurboQuantLayer)
-        )
+        from ..models.ports.runtime import snapshot_cache_storage
+
+        return snapshot_cache_storage(self).packed_bytes
 
 
 def make_kv_quant_cache(config, turbo_config=None):

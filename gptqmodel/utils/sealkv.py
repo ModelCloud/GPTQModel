@@ -364,6 +364,7 @@ class _SealKVState(_TurboQuantState):
 
 
 class SealKVLayer(TurboQuantLayer):
+    _STORAGE_SNAPSHOT_KIND = "packed_kv"
     sink_size = 128
     window = 256
     block_size = 16
