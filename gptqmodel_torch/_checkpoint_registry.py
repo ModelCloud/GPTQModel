@@ -556,6 +556,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.nemotron_omni.configuration.NemotronOmniConfig": [
         "nemotronh_nano_omni_reasoning_v3"
     ],
+    "gptqmodel.models.ports.nemotron_parse.modeling.NemotronParseConfig": [
+        "nemotron_parse"
+    ],
     "gptqmodel.models.ports.omniasr.OmniASRConfig": [
         "omniasr"
     ],

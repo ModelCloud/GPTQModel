@@ -238,6 +238,7 @@
     "nemotron_h": "NemotronHQModel",
     "nemotron_h_puzzle": "NemotronHPuzzleQModel",
     "nemotron_labs_diffusion": "NemotronLabsDiffusionQModel",
+    "nemotron_parse": "NemotronParseQModel",
     "nemotronh_nano_omni_reasoning_v3": "NemotronOmniQModel",
     "olmo": "LlamaQModel",
     "olmo2": "Olmo2QModel",
@@ -4363,6 +4364,20 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "NemotronParseQModel/gptq": {
+      "layers": ["decoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q", "cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.up"],
         ["mlp.down"]
       ]
     },

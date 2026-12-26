@@ -242,6 +242,7 @@ from .definitions.nemotron_labs_diffusion import NemotronLabsDiffusionQModel  # 
 from .definitions.nemotron_h import NemotronHQModel  # noqa: E402
 from .definitions.nemotron_h_puzzle import NemotronHPuzzleQModel  # noqa: E402
 from .definitions.nemotron_omni import NemotronOmniQModel  # noqa: E402
+from .definitions.nemotron_parse import NemotronParseQModel  # noqa: E402
 from .definitions.olmo2 import Olmo2QModel  # noqa: E402
 from .definitions.olmo3 import Olmo3QModel  # noqa: E402
 from .definitions.olmo_hybrid import OlmoHybridQModel  # noqa: E402
@@ -737,6 +738,7 @@ MODEL_MAP = {
     "nemotron_h": NemotronHQModel,
     "nemotron_h_puzzle": NemotronHPuzzleQModel,
     "nemotron_labs_diffusion": NemotronLabsDiffusionQModel,
+    "nemotron_parse": NemotronParseQModel,
     "nemotronh_nano_omni_reasoning_v3": NemotronOmniQModel,
     "bailing_moe": BailingMoeQModel,
     "bailing_hybrid": BailingMoeQModel,
