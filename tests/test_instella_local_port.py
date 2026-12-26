@@ -30,7 +30,7 @@ def tiny_config(**overrides):
 
 def tiny_model(seed=0, attn_implementation="eager", **overrides):
     torch.manual_seed(seed)
-    model = InstellaForCausalLM._from_config(tiny_config(**overrides), attn_implementation=attn_implementation)
+    model = InstellaForCausalLM.build(tiny_config(**overrides), attn_implementation=attn_implementation)
     with torch.no_grad():
         for name, param in model.named_parameters():
             if "norm" in name:
@@ -43,7 +43,7 @@ def tiny_model(seed=0, attn_implementation="eager", **overrides):
 
 
 def _clone(model, **kwargs):
-    other = InstellaForCausalLM._from_config(model.config, **kwargs).eval()
+    other = InstellaForCausalLM.build(model.config, **kwargs).eval()
     other.load_state_dict(model.state_dict())
     return other
 
@@ -76,7 +76,7 @@ def test_public_surface_and_layer_layout():
 @pytest.mark.parametrize("implementation", ["flash_attention_2", "flex_attention"])
 def test_rejects_unsupported_attention_backends(implementation):
     with pytest.raises(ValueError, match="Flash Attention 2" if implementation == "flash_attention_2" else None):
-        InstellaForCausalLM._from_config(tiny_config(), attn_implementation=implementation)
+        InstellaForCausalLM.build(tiny_config(), attn_implementation=implementation)
 
 
 @torch.no_grad()
@@ -138,7 +138,7 @@ def test_safetensors_round_trip_restores_cold_rope(tmp_path, tied, implementatio
     baseline = model(IDS[:, :6], use_cache=False).logits
     model(IDS, use_cache=False)  # 10 > 8 positions: warms every layer's buffer
     assert not torch.equal(model.model.layers[0].self_attn.rotary_emb.inv_freq, cold)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert (tmp_path / "model.safetensors").exists() and not list(tmp_path.glob("*.bin"))
     saved = json.loads((tmp_path / "config.json").read_text())
     assert "rope_scaling" not in saved and saved["rope_theta"] == 5000.0
@@ -157,7 +157,7 @@ def test_safetensors_round_trip_restores_cold_rope(tmp_path, tied, implementatio
 @torch.no_grad()
 def test_load_state_dict_strict_bit_exact(tied, assign):
     model = tiny_model(tie_word_embeddings=tied, attention_bias=True)
-    other = InstellaForCausalLM._from_config(model.config, attn_implementation="eager").eval()
+    other = InstellaForCausalLM.build(model.config, attn_implementation="eager").eval()
     other.load_state_dict({k: v.clone() for k, v in model.state_dict().items()}, strict=True, assign=assign)
     other.tie_weights()
     assert (other.lm_head.weight is other.model.token_embedding.weight) is tied
@@ -166,10 +166,10 @@ def test_load_state_dict_strict_bit_exact(tied, assign):
 
 def test_missing_weights_raise_and_retry_succeeds(tmp_path):
     model = tiny_model()
-    model.config.save_pretrained(tmp_path)
+    model.config.save(tmp_path)
     with pytest.raises(OSError):
         InstellaQModel.loader.load(tmp_path)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     restored = InstellaQModel.loader.load(tmp_path, attn_implementation="eager").eval()
     with torch.no_grad():
         torch.testing.assert_close(restored(IDS).logits, model(IDS).logits, atol=0, rtol=0)
@@ -219,7 +219,7 @@ def test_dynamic_rope_attention_keeps_written_keys_and_publishes_warm_buffer():
 def test_dynamic_rope_uses_local_snapshot_after_buffer_replacement():
     model = tiny_model(max_position_embeddings=8, rope_scaling={"type": "dynamic", "factor": 2.0})
     rotary = model.model.layers[0].self_attn.rotary_emb
-    reference = InstellaForCausalLM._from_config(model.config).model.layers[0].self_attn.rotary_emb
+    reference = InstellaForCausalLM.build(model.config).model.layers[0].self_attn.rotary_emb
     expected_cos, expected_sin = reference(torch.zeros(1, 2, 8), torch.arange(12)[None])
     assignments = []
 
@@ -253,7 +253,7 @@ def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path):
     from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 
     model = tiny_model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["auto_map"] = {"AutoConfig": "poison.EvilConfig", "AutoModelForCausalLM": "poison.EvilModel"}
     (tmp_path / "config.json").write_text(json.dumps(payload))

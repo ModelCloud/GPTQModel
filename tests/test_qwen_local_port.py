@@ -245,7 +245,7 @@ def test_two_safetensors_cycles_corrupt_load_repair_and_assign(tmp_path, dtype, 
         expected = model(ids).logits
     for cycle in range(2):
         dst = tmp_path / str(cycle)
-        model.save_pretrained(dst)
+        model.save(dst)
         assert list(dst.glob("*.safetensors")) and not list(dst.glob("*.bin"))
         weight = dst / "model.safetensors"
         data = weight.read_bytes()
@@ -272,7 +272,7 @@ def checkpoint(path, release="Qwen-7B", **kwargs):
     model = tiny_model(vocab_size=151936, eos_token_id=151643, pad_token_id=151643, **kwargs)
     metadata = json.loads((FIXTURES / "released_metadata.json").read_text())[release]
     model.generation_config = GenerationConfig.from_dict(metadata["generation_config.json"])
-    model.save_pretrained(path)
+    model.save(path)
     (path / "qwen.tiktoken").write_bytes(read_port_asset(ASSETS / "fixtures/qwen.tiktoken"))
     marker = path / "EXECUTED"
     payload = f"from pathlib import Path\nPath({str(marker)!r}).write_text('executed')\nraise RuntimeError('checkpoint Python')\n"
@@ -316,8 +316,8 @@ def test_public_hostile_load_tokenizer_generate_and_two_saves(tmp_path, monkeypa
         assert not marker.exists()
         if cycle < 2:
             path = tmp_path / f"save{cycle}"
-            loaded.model.save_pretrained(path)
-            loaded.tokenizer.save_pretrained(path)
+            loaded.model.save(path)
+            loaded.tokenizer.save(path)
     del source, loaded
 
 
@@ -413,17 +413,17 @@ def test_real_tokenizer_source_ids_decode_prompts_repair_retry(tmp_path):
     assert context == ref.encode(raw, allowed_special="all")
     raw2, context2 = make_context(tok, "你好", [("hello", "world")], system="system", max_window_size=1)
     assert "hello" not in raw2 and context2 == ref.encode(raw2, allowed_special="all")
-    tok.save_pretrained(tmp_path / "saved")
+    tok.save(tmp_path / "saved")
     path.write_bytes(b"invalid")
     with pytest.raises(RuntimeError, match="vocabulary"):
         QWenTokenizer(str(path))
     path.write_bytes(data)
     assert QWenTokenizer(str(path)).encode(raw) == context
     for _ in range(2):
-        tok = QWenTokenizer.from_pretrained(tmp_path / "saved")
+        tok = QWenTokenizer.load(tmp_path / "saved")
         assert tok.encode(raw) == context
         assert tok.decode([151643, 14990, 151644], skip_special_tokens=True) == "hello"
-        tok.save_pretrained(tmp_path / "saved")
+        tok.save(tmp_path / "saved")
 
 
 def test_stop_suffix_source_policy_and_native_qwen_siblings():
@@ -515,8 +515,8 @@ def test_extra_vocabulary_source_tokens_roundtrip_and_collision_policy(tmp_path)
     tok = QWenTokenizer(str(vocab), extra_vocab_file=str(extra))
     assert tok._convert_token_to_id(b"unique_extra") == 151851
     assert b"unique_extra_collision" not in tok.mergeable_ranks
-    tok.save_pretrained(tmp_path / "saved")
-    loaded = QWenTokenizer.from_pretrained(tmp_path / "saved")
+    tok.save(tmp_path / "saved")
+    loaded = QWenTokenizer.load(tmp_path / "saved")
     assert loaded._convert_token_to_id(b"unique_extra") == 151851
     assert tok.encode("hello 你好") == loaded.encode("hello 你好") == [14990, 220, 108386]
 

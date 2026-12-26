@@ -248,8 +248,8 @@ def test_public_native_selection_tokenizer_generation_and_reload(tmp_path, monke
             assert torch.equal(loaded.model.generate(ids, **options), source.generate(ids, **options))
     for cycle in range(2):
         target = tmp_path / f"dense-{cycle}"
-        loaded.model.save_pretrained(target, safe_serialization=True)
-        loaded.tokenizer.save_pretrained(target)
+        loaded.model.save(target, safe_serialization=True)
+        loaded.tokenizer.save(target)
         loaded = GPTQModel.load(
             str(target),
             device="cpu",
@@ -504,7 +504,7 @@ def test_native_cache_continuation_assignment_and_safetensors_cycles(tmp_path, d
             torch.testing.assert_close(fresh(ids, use_cache=False).logits, full, rtol=0, atol=0)
     for cycle in range(2):
         target = tmp_path / str(cycle)
-        model.save_pretrained(target, safe_serialization=True)
+        model.save(target, safe_serialization=True)
         model = Qwen3QModel.loader.load(target, dtype=dtype, attn_implementation=implementation).eval()
         assert type(model) is VendoredQwen3ForCausalLM
         for key, value in original.items():

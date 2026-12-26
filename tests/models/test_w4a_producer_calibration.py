@@ -122,7 +122,7 @@ def test_fp32_global_scales_serialize_without_bf16_rounding(tmp_path):
     config = QuantizeConfig(bits=4, group_size=128, desc_act=False, sym=True, rotation="hadamard",
                             activation={"mode": "w4a_nvfp4",
                                         "global_scales": {"model.layers.0.input": value}})
-    config.save_pretrained(str(tmp_path))
+    config.save(str(tmp_path))
     restored = QuantizeConfig.load(str(tmp_path))
     assert restored.activation_global_scales == {"model.layers.0.input": value}
     quantizer = NVFP4BoundaryQuantizer("model.layers.0.input", "cpu", value).bfloat16()

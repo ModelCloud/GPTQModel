@@ -32,7 +32,7 @@ def packed_omniasr(tmp_path_factory):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(772)
-        oracle = OmniASRForConditionalGeneration._from_config(config, attn_implementation="sdpa").eval()
+        oracle = OmniASRForConditionalGeneration.build(config, attn_implementation="sdpa").eval()
     root = tmp_path_factory.mktemp("standalone-omniasr")
     source = root / "source"
     source.mkdir()

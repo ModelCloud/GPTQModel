@@ -130,7 +130,7 @@ def poison(path, alias):
 @pytest.mark.parametrize("bypass", [False, True])
 def test_native_loading_ignores_hostile_automap(tmp_path, monkeypatch, alias, trust, bypass):
     model = Ernie4_5_VLMoeQModel.loader.build(tiny_config()).eval()
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     marker = poison(tmp_path, alias)
     monkeypatch.setenv(BYPASS_ENV, "1") if bypass else monkeypatch.delenv(BYPASS_ENV, raising=False)
     config = load_model_config(str(tmp_path), trust_remote_code=trust)
@@ -163,7 +163,7 @@ def test_native_forward_cache_generation_and_reload(tmp_path, attention):
         tokens = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False)
         assert tokens.shape == (1, 6)
         assert torch.isfinite(complete).all()
-        model.save_pretrained(tmp_path, safe_serialization=True)
+        model.save(tmp_path, safe_serialization=True)
         loaded = Ernie4_5_VLMoeQModel.loader.load(str(tmp_path), attn_implementation=attention)
         torch.testing.assert_close(loaded(ids).logits, complete, atol=0, rtol=0)
         assert torch.equal(loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False), tokens)
@@ -220,7 +220,7 @@ def test_public_tokenizer_processor_with_hostile_metadata(public_bundle, tmp_pat
     assert (video_inputs["input_ids"] == config.video_token_id).sum() == 4
     assert video_inputs["moe_mm_token_type_ids"].max() == 2
     saved = tmp_path / "saved-processor"
-    processor.save_pretrained(saved)
+    processor.save(saved)
     restored = Ernie4_5_VLMoeQModel.loader.load_processor(str(saved), config=config)
     assert Path(restored.video_processor.font).is_file()
     assert restored.tokenizer.image_token_id == 100295
@@ -238,7 +238,7 @@ def test_public_gptqmodel_dispatch_and_processor_reuse(public_bundle, tmp_path, 
 
     config = tiny_config()
     original = Ernie4_5_VLMoeQModel.loader.build(config).eval()
-    original.save_pretrained(tmp_path, safe_serialization=True)
+    original.save(tmp_path, safe_serialization=True)
     for source in public_bundle.iterdir():
         if source.name not in {"config.json", "model.safetensors.index.json"}:
             shutil.copyfile(source, tmp_path / source.name)

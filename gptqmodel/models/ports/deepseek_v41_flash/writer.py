@@ -77,7 +77,7 @@ def save_checkpoint(wrapper, save_dir, *, safetensors_metadata, max_shard_size, 
             ("model.safetensors.index.json", {"metadata": {"total_size": total_size}, "weight_map": weight_map}),
         ):
             (root / filename).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        wrapper.tokenizer.save_pretrained(staging)
+        wrapper.tokenizer.save(staging)
         if model.generation_config is not None:
-            model.generation_config.save_pretrained(staging)
+            model.generation_config.save(staging)
         os.replace(root, destination)

@@ -561,7 +561,7 @@ def test_embedding_replacement_and_canonical_safetensors_roundtrip(tmp_path):
 
     fresh = _model("eager")
     save_dir = tmp_path / "saved"
-    fresh.save_pretrained(save_dir)
+    fresh.save(save_dir)
     with safe_open(save_dir / "model.safetensors", framework="pt", device="cpu") as handle:
         saved_keys = set(handle.keys())
     assert "model.token_embedding.weight" in saved_keys

@@ -144,7 +144,7 @@ def test_dream_native_bpe_keeps_framework_metadata_and_mutable_tables(tmp_path, 
     assert tokenizer.encode("<new>ab") == [added_id, 4]
     assert tokenizer.decode([added_id, 4], skip_special_tokens=True) == "ab"
 
-    tokenizer.save_pretrained(tmp_path / "saved")
+    tokenizer.save(tmp_path / "saved")
     restored = DreamQModel.loader.load_tokenizer(tmp_path / "saved")
     assert restored.encode("<new>ab") == [added_id, 4]
     assert restored.decode([added_id, 4], skip_special_tokens=True) == "ab"
@@ -361,7 +361,7 @@ def test_safetensors_round_trip_and_direct_reload_equivalence(tmp_path, tied):
     ids = torch.tensor([[1, 2, 3]])
     expected = model(ids).logits
     for reload_index in range(2):
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         assert list(tmp_path.glob("*.safetensors"))
         assert not list(tmp_path.glob("*.bin"))
         config_payload = json.loads((tmp_path / "config.json").read_text())
@@ -422,7 +422,7 @@ def test_public_checkpoint_load_uses_packaged_model_and_diffusion_generate(tmp_p
     from gptqmodel import GPTQModel
 
     original = DreamModel(tiny_config()).eval()
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel({"<pad>": 0, "hello": 1, "<unk>": 2})),
                                         pad_token="<pad>", unk_token="<unk>")
     tokenizer.save_pretrained(tmp_path)
@@ -453,7 +453,7 @@ def test_native_init_rebuilds_rope_buffers_after_load_and_checkpointing_matches(
     model = DreamModel(tiny_config(rope_scaling={"type": "linear", "factor": 2.0})).eval()
     dim = model.config.hidden_size // model.config.num_attention_heads
     expected = 1.0 / (10000.0 ** (torch.arange(0, dim, 2).float() / dim)) / 2.0
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     loaded = DreamQModel.loader.load(tmp_path)
     rotaries = [loaded.model.rotary_emb, *(layer.self_attn.rotary_emb for layer in loaded.model.layers)]
     for rotary in rotaries:
@@ -499,7 +499,7 @@ def test_serialized_dream_tokenizer_uses_the_owned_backend(tmp_path):
     backend.decoder = decoders.ByteLevel()
     backend.save(str(tmp_path / "tokenizer.json"))
 
-    tokenizer = DreamTokenizer.from_pretrained(str(tmp_path))
+    tokenizer = DreamTokenizer.load(str(tmp_path))
 
     assert isinstance(tokenizer, OwnedByteLevelDecode)
     assert tokenizer.encode("ab a", add_special_tokens=False) == list(

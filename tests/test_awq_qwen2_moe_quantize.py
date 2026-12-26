@@ -21,8 +21,8 @@ def test_awq_qwen2_moe_packs_the_live_decoder_layout(tmp_path, dense_layers):
         max_position_embeddings=64, moe_intermediate_size=16, shared_expert_intermediate_size=16,
         num_experts=2, num_experts_per_tok=2, mlp_only_layers=dense_layers,
     )
-    Qwen2MoeForCausalLM(config).save_pretrained(tmp_path)
-    _tiny_tokenizer().save_pretrained(tmp_path)
+    Qwen2MoeForCausalLM(config).save(tmp_path)
+    _tiny_tokenizer().save(tmp_path)
     model = GPTQModel.load(
         str(tmp_path), AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False),
         dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,

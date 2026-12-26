@@ -107,7 +107,7 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
         torch.manual_seed(419)
         model = LlamaForCausalLM(config).half().eval()
     source = tmp_path / "source"
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({key: value.detach().clone() for key, value in model.state_dict().items()}, source / "model.safetensors")
     tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(WordLevel({f"t{i}": i for i in range(64)}, unk_token="t3")),
@@ -116,7 +116,7 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
         eos_token="t2",
         unk_token="t3",
     )
-    tokenizer.save_pretrained(source)
+    tokenizer.save(source)
     wrapped = GPTQModel.load(
         str(source),
         quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=True),

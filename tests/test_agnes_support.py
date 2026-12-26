@@ -15,7 +15,7 @@ from gptqmodel.utils.model import MODALITY
 def test_agnes_registry_selects_definition(tmp_path):
     from tests.test_agnes_local_port import tiny_config
 
-    tiny_config().save_pretrained(tmp_path)
+    tiny_config().save(tmp_path)
     assert auto.MODEL_MAP["agnes"] is AgnesQModel
     for trust in (False, True):
         assert auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=trust) is AgnesQModel

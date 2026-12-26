@@ -20,9 +20,9 @@ def _source(root):
     native.config.text_config.eos_token_id = None
     native.generation_config.eos_token_id = None
     native.config.auto_map = {"AutoModelForImageTextToText": "missing.Model"}
-    native.save_pretrained(source, state_dict=legacy_checkpoint_state(native), max_shard_size="16KB")
+    native.save(source, state_dict=legacy_checkpoint_state(native), max_shard_size="16KB")
     processor = tiny_processor()
-    processor.save_pretrained(source)
+    processor.save(source)
     image = dict(media_inputs(processor, "image"))
     video = dict(media_inputs(processor, "video"))
     mixed = {

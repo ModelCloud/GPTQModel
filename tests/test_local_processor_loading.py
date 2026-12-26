@@ -30,7 +30,7 @@ def test_glm_ocr_uses_vendored_glm46v_processor(tmp_path, monkeypatch):
     from gptqmodel.models.ports.native.glm46v.processing_glm46v import Glm46VProcessor
     from tests.test_defuser_vendored_classes import _build
 
-    _build("glm_ocr", "gptqmodel.models.ports.native").save_pretrained(tmp_path)
+    _build("glm_ocr", "gptqmodel.models.ports.native").save(tmp_path)
     assets = {"<pad>": 0, "hello": 1, "<|video|>": 2, "<|image|>": 7}
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel(assets, unk_token="<pad>")),
@@ -94,7 +94,7 @@ def test_public_load_selects_definition_owned_processor(tmp_path, monkeypatch, t
     )
     checkpoint = tmp_path / subfolder
     checkpoint.mkdir(exist_ok=True)
-    InternLMForCausalLM(config).eval().save_pretrained(checkpoint)
+    InternLMForCausalLM(config).eval().save(checkpoint)
     # #6386 rejects a tokenizer that cannot encode ordinary text: without an
     # `unk_token` a `WordLevel` model maps unknown words to nothing.
     tokenizer = PreTrainedTokenizerFast(
@@ -120,7 +120,7 @@ def test_public_load_selects_definition_owned_processor(tmp_path, monkeypatch, t
 
     class LocalProcessor:
         @classmethod
-        def from_pretrained(cls, path, **kwargs):
+        def load(cls, path, **kwargs):
             calls.append((path, kwargs))
             result = cls()
             result.tokenizer = kwargs["tokenizer"]
@@ -130,7 +130,9 @@ def test_public_load_selects_definition_owned_processor(tmp_path, monkeypatch, t
     module.LocalProcessor = LocalProcessor
     # This contract fixture owns a generic tokenizer; release-specific InternLM
     # SentencePiece behavior is covered by test_internlm_tokenizers_local_port.
-    module.LocalTokenizer = PreTrainedTokenizerFast
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
+    module.LocalTokenizer = TokenizersBackend
     monkeypatch.setitem(sys.modules, module_name, module)
     monkeypatch.setattr(InternLMQModel, "loader", replace(
         InternLMQModel.loader, processor_class=f"{module_name}.LocalProcessor",
@@ -175,7 +177,7 @@ def test_local_processor_ignores_checkpoint_code_options(monkeypatch):
 
     class LocalProcessor:
         @classmethod
-        def from_pretrained(cls, path, **kwargs):
+        def load(cls, path, **kwargs):
             calls.append(kwargs)
             return cls()
 

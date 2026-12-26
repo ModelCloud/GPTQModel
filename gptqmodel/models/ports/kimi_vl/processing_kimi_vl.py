@@ -45,7 +45,7 @@ class KimiVLProcessor:
         self.extra_kwargs = kwargs
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name_or_path,
         *,
@@ -59,17 +59,17 @@ class KimiVLProcessor:
         if config is None:
             from .configuration_kimi_vl import KimiVLConfig
 
-            config = KimiVLConfig.from_pretrained(
+            config = KimiVLConfig.load(
                 pretrained_model_name_or_path, **kwargs
             )
         if image_processor is None:
-            image_processor = KimiVLImageProcessor.from_pretrained(
+            image_processor = KimiVLImageProcessor.load(
                 pretrained_model_name_or_path, **kwargs
             )
         if tokenizer is None:
             from .tokenization_kimi_vl import KimiVLTokenizer
 
-            tokenizer = KimiVLTokenizer.from_pretrained(
+            tokenizer = KimiVLTokenizer.load(
                 pretrained_model_name_or_path, **kwargs
             )
         elif not hasattr(tokenizer, "encode") and hasattr(tokenizer, "tokenizer"):
@@ -82,13 +82,13 @@ class KimiVLProcessor:
             chat_template=chat_template,
         )
 
-    def save_pretrained(self, save_directory, **kwargs):
+    def save(self, save_directory, **kwargs):
         root = Path(save_directory)
         root.mkdir(parents=True, exist_ok=True)
-        self.image_processor.save_pretrained(root)
-        self.tokenizer.save_pretrained(root, **kwargs)
-        if self.config is not None and hasattr(self.config, "save_pretrained"):
-            self.config.save_pretrained(root)
+        self.image_processor.save(root)
+        self.tokenizer.save(root, **kwargs)
+        if self.config is not None and hasattr(self.config, "save"):
+            self.config.save(root)
         return root
 
     def _content_parts(self, content):

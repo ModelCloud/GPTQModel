@@ -6,7 +6,7 @@ from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
 
 def test_hy_v3_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["hy_v3"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["hy_v3"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is HYV3QModel
 

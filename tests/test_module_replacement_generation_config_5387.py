@@ -55,7 +55,7 @@ def _writer(tmp_path: Path, model_cls=_TinyModel) -> LlamaQModel:
     source = tmp_path / "source"
     source.mkdir()
     model = model_cls()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({"proj.weight": torch.ones(32, 32)}, source / "model.safetensors")
     writer = LlamaQModel(
         model=model,

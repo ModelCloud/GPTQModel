@@ -23,7 +23,7 @@ MODEL_PATH = Path("/monster/data/model/Mage-VL")
 def test_mage_vl_model_type_selects_definition(tmp_path):
     from tests.test_mage_vl_local_port import _config
 
-    _config().save_pretrained(tmp_path)
+    _config().save(tmp_path)
     assert (
         auto.check_and_get_model_definition(tmp_path, trust_remote_code=False)
         is MageVLQModel

@@ -235,7 +235,7 @@ def test_generation_cache_causality_safetensors_reload(tmp_path, implementation,
     for beams in (1, 3):
         args = {"max_new_tokens": 3, "do_sample": False, "num_beams": beams, "eos_token_id": None}
         assert torch.equal(model.generate(tokens, **args), model.generate(tokens, use_cache=False, **args))
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
     assert not list(tmp_path.glob("*.py"))
     restored = ExaOneQModel.loader.load(tmp_path, attn_implementation=implementation).eval()
@@ -286,7 +286,7 @@ def test_public_dispatch_ignores_malicious_checkpoint_code(tmp_path, monkeypatch
     from gptqmodel import GPTQModel
     from gptqmodel.utils.hf import load_model_config
     model = tiny_model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tokenizer(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["auto_map"] = {"AutoConfig": "poison.EvilConfig", "AutoModelForCausalLM": "poison.EvilModel"}

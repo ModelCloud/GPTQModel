@@ -252,7 +252,7 @@ def tiny_apertus1p5_checkpoint(tmp_path, monkeypatch):
 
     native = tmp_path / "native"
     torch.manual_seed(6073)
-    Apertus1p5ForConditionalGeneration(_tiny_apertus1p5_config()).eval().save_pretrained(native)
+    Apertus1p5ForConditionalGeneration(_tiny_apertus1p5_config()).eval().save(native)
     checkpoint = native / "model.safetensors"
     save_file(
         {
@@ -269,7 +269,7 @@ def tiny_apertus1p5_checkpoint(tmp_path, monkeypatch):
         bos_token="tok1",
         eos_token="tok2",
         unk_token="tok0",
-    ).save_pretrained(native)
+    ).save(native)
     return native
 
 

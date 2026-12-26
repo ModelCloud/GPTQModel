@@ -11,7 +11,7 @@ from gptqmodel.models.writer import _save_model_configs_without_weights
 
 def test_config_only_save_preserves_existing_weight_shards(tmp_path):
     class Config:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             payload = {
                 "architectures": self.architectures,
                 "dtype": self.dtype,
@@ -19,7 +19,7 @@ def test_config_only_save_preserves_existing_weight_shards(tmp_path):
             (Path(save_dir) / "config.json").write_text(json.dumps(payload))
 
     class GenerationConfig:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             (Path(save_dir) / "generation_config.json").write_text(
                 json.dumps({"do_sample": False})
             )
@@ -33,7 +33,7 @@ def test_config_only_save_preserves_existing_weight_shards(tmp_path):
         def can_generate():
             return True
 
-        def save_pretrained(self, *_args, **_kwargs):
+        def save(self, *_args, **_kwargs):
             raise AssertionError("config-only save must not call model.save_pretrained")
 
     shard = tmp_path / "model-00011-of-00013.safetensors"
@@ -88,7 +88,7 @@ def test_failed_shard_write_preserves_previous_checkpoint(tmp_path, monkeypatch)
 
 def test_config_only_save_preserves_nested_source_fields(tmp_path):
     class Config:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             payload = {
                 "architectures": ["MergedModel"],
                 "text_config": {
@@ -205,7 +205,7 @@ def test_atomic_shard_closes_descriptor_if_mode_restore_fails(tmp_path, monkeypa
 
 def test_config_only_save_preserves_source_fields_on_in_place_export(tmp_path):
     class Config:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             (Path(save_dir) / "config.json").write_text(
                 json.dumps({"architectures": ["LiveModel"], "dtype": "bfloat16"})
             )
@@ -338,7 +338,7 @@ def test_ported_config_only_save_keeps_remote_code_metadata(tmp_path):
                 self.architectures = case["architectures"]
                 self.dtype = None
 
-            def save_pretrained(self, save_dir):
+            def save(self, save_dir):
                 (Path(save_dir) / "config.json").write_text(
                     json.dumps(
                         {
@@ -458,7 +458,7 @@ def test_unknown_remote_code_save_still_copies_checkpoint_python(tmp_path):
         architectures = ["RemoteForCausalLM"]
         dtype = None
 
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             (Path(save_dir) / "config.json").write_text(
                 json.dumps(
                     {

@@ -851,7 +851,7 @@ def _save_model_configs_without_weights(
     # ``config.json`` and would otherwise lose the fields we are trying to keep.
     source_config = _read_source_config(source_model_dir)
 
-    config.save_pretrained(save_dir)
+    config.save(save_dir)
 
     # Some remote model configurations contain runtime-significant extension
     # fields that their registered Transformers config class does not declare.
@@ -961,13 +961,13 @@ def _quant_runtime_format(quantize_config) -> tuple[Any, FORMAT]:
 
 def _save_tokenizer_and_processor(owner, save_dir: str) -> None:
     if owner.tokenizer:
-        owner.tokenizer.save_pretrained(save_dir)
+        owner.tokenizer.save(save_dir)
     # Save the processor *after* the tokenizer. `processor.save_pretrained()` re-saves its
     # tokenizer and then writes the processor-level `chat_template.jinja`; saving in the
     # reverse order lets a text-only tokenizer template clobber the audio/vision-aware
     # processor template (e.g. Qwen2-Audio), breaking multimodal chat rendering on reload.
     if hasattr(owner, "processor") and is_processor(owner.processor):
-        owner.processor.save_pretrained(save_dir)
+        owner.processor.save(save_dir)
 
 
 def _save_live_generation_config(model, save_dir: str, *, require_can_generate: bool) -> None:
@@ -979,7 +979,7 @@ def _save_live_generation_config(model, save_dir: str, *, require_can_generate: 
     """
     decision_config = getattr(model, "decision_config", None)
     if isinstance(decision_config, DecisionConfig):
-        decision_config.save_pretrained(save_dir)
+        decision_config.save(save_dir)
     generation_config = getattr(model, "generation_config", None)
     if generation_config is None:
         return
@@ -997,7 +997,7 @@ def _save_generation_config(generation_config, save_dir: str) -> None:
     that strict check instead of flipping ``do_sample`` on.
     """
     try:
-        generation_config.save_pretrained(save_dir)
+        generation_config.save(save_dir)
         return
     except ValueError as exc:
         if "Fix these issues to save the configuration." not in str(exc):
@@ -2647,7 +2647,7 @@ def ModelWriter(cls):
 
             tokenizer = getattr(self, "tokenizer", None)
             tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
-            if not hasattr(tokenizer, "save_pretrained"):
+            if not hasattr(tokenizer, "save"):
                 tokenizer = None
             # Honour the same shard limit and header metadata the generic path
             # uses. Ignoring them silently changed the published layout and

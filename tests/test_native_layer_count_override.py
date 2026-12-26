@@ -17,7 +17,7 @@ def test_qwen3_next_checkpoint_overrides_rebuild_attention_schedule(tmp_path, ov
     config.pop("layer_types")
     config["num_hidden_layers"] = 1
     (tmp_path / "config.json").write_text(json.dumps(config))
-    model_config = Qwen3NextConfig.from_pretrained(tmp_path, **{override: 2})
+    model_config = Qwen3NextConfig.load(tmp_path, **{override: 2})
     model = Qwen3NextForCausalLM(model_config)
     assert len(model.model.layers) == len(model_config.layer_types) == 2
 

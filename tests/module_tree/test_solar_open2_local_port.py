@@ -20,7 +20,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/ports/solar_open2"
 
 
 def test_entire_released_checkpoint_inventory_matches_real_meta_model():
-    config = SolarOpen2Config.from_pretrained(FIXTURES / "released_config.json")
+    config = SolarOpen2Config.load(FIXTURES / "released_config.json")
     with torch.device("meta"):
         model = SolarOpen2ForCausalLM(config)
     released = read_port_json(PORT / "released_shapes.json")

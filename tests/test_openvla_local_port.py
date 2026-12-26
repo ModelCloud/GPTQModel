@@ -65,7 +65,7 @@ def _config(fused=True, backbone=None, llm="llama2-7b-pure", **kwargs):
 
 def _model(dtype=torch.float32, **kwargs):
     torch.manual_seed(826)
-    return OpenVLAForActionPrediction._from_config(_config(**kwargs), dtype=dtype).eval()
+    return OpenVLAForActionPrediction.build(_config(**kwargs), dtype=dtype).eval()
 
 
 def _pixels(config, batch=1, dtype=torch.float32):
@@ -83,7 +83,7 @@ def _write_assets(path, config):
         use_fused_vision_backbone=config.use_fused_vision_backbone, image_resize_strategy="resize-naive",
         input_sizes=[[3, s, s] for s in config.image_sizes], means=[[0.485, 0.456, 0.406]] * count,
         stds=[[0.229, 0.224, 0.225]] * count,
-    ).save_pretrained(path)
+    ).save(path)
 
 
 def _vision_equations(model, pixels):
@@ -262,7 +262,7 @@ def test_openvla_cache_generation_safetensors_and_assignment(tmp_path, fused, dt
             del target
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path, max_shard_size="1MB")
+            model.save(path, max_shard_size="1MB")
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OpenVLAQModel.loader.load(path, dtype=dtype, attn_implementation=implementation)
             for key, value in model.state_dict().items():
@@ -328,7 +328,7 @@ def test_openvla_public_hostile_model_tokenizer_processor_and_retry(tmp_path, mo
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     model = _model(text_config={"vocab_size": 32064})
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_assets(tmp_path, model.config)
     marker = tmp_path / "EXECUTED"
     (tmp_path / "checkpoint_code.py").write_text(
@@ -367,8 +367,8 @@ def test_openvla_public_hostile_model_tokenizer_processor_and_retry(tmp_path, mo
     with torch.inference_mode():
         torch.testing.assert_close(retry.model(**inputs).logits, expected, atol=0, rtol=0)
     saved = tmp_path / "saved"
-    retry.model.save_pretrained(saved)
-    retry.processor.save_pretrained(saved)
+    retry.model.save(saved)
+    retry.processor.save(saved)
     reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert reloaded.processor(PROMPT, image)["input_ids"].tolist() == [TOKEN_IDS]
     torch.testing.assert_close(reloaded.processor(PROMPT, image)["pixel_values"], inputs["pixel_values"])
@@ -406,8 +406,8 @@ def test_openvla_image_processor_matches_independent_pil_equations(tmp_path, fus
     ])
     actual = processor(image, return_tensors="pt")["pixel_values"]
     torch.testing.assert_close(actual[0], torch.from_numpy(expected), atol=0, rtol=0)
-    processor.save_pretrained(tmp_path)
-    reloaded = PrismaticImageProcessor.from_pretrained(tmp_path)
+    processor.save(tmp_path)
+    reloaded = PrismaticImageProcessor.load(tmp_path)
     torch.testing.assert_close(actual, reloaded(image, return_tensors="pt")["pixel_values"], atol=0, rtol=0)
 
 
@@ -440,7 +440,7 @@ def test_openvla_public_corrupt_tokenizer_repair_retry_and_source_immutability(t
     from gptqmodel import GPTQModel
 
     model = _model(text_config={"vocab_size": 32064})
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_assets(tmp_path, model.config)
     pristine = {p.name: p.read_bytes() for p in tmp_path.glob("*.json")}
     (tmp_path / "tokenizer.json").write_text('{"model": "broken"}')
@@ -464,7 +464,7 @@ def test_openvla_released_tokenizer_and_asset_hashes(tmp_path):
     for name in ("config.json", "preprocessor_config.json", "processor_config.json",
                  "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json"):
         (tmp_path / name).write_bytes(_asset(name))
-    processor = PrismaticProcessor.from_pretrained(tmp_path)
+    processor = PrismaticProcessor.load(tmp_path)
     assert processor(PROMPT)["input_ids"].tolist() == [TOKEN_IDS]
     assert processor("Hello 世界 café")["input_ids"].tolist() == [[1, 15043, 29871, 30793, 30967, 274, 28059]]
 
@@ -556,7 +556,7 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
     phi = llm == "phi-2-3b"
     original = _model(llm=llm, fused=fused, dtype=torch.float16,
                       text_config={"vocab_size": 32064, "qk_layernorm": phi})
-    original.save_pretrained(source)
+    original.save(source)
     _write_assets(source, original.config)
     linears = {"self_attn." + name for name in ("q", "k", "v", "out")}
     linears |= {"mlp.up", "mlp.down"} if phi else {

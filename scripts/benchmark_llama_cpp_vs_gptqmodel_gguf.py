@@ -137,7 +137,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
     output_dir.mkdir(parents=True, exist_ok=True)
     offload_dir.mkdir(parents=True, exist_ok=True)
 
-    tokenizer = AutoTokenizer.from_pretrained(str(source_model), use_fast=True)
+    tokenizer = AutoTokenizer.load(str(source_model), use_fast=True)
     qconfig = GGUFConfig(
         bits=4,
         format="q_k_m",
@@ -156,7 +156,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
         backend=BACKEND.GGUF_TORCH,
     )
     model.save(str(output_dir))
-    tokenizer.save_pretrained(str(output_dir))
+    tokenizer.save(str(output_dir))
 
     del model
     if torch.cuda.is_available():
@@ -185,7 +185,7 @@ def _load_gptqmodel(model_dir: Path, *, device: str):
         dtype=dtype,
         trust_remote_code=False,
     )
-    tokenizer = AutoTokenizer.from_pretrained(str(model_dir), use_fast=True)
+    tokenizer = AutoTokenizer.load(str(model_dir), use_fast=True)
     return model, tokenizer
 
 
@@ -347,7 +347,7 @@ def main() -> None:
             _prepare_llama_cpp_monolithic(source_model, llama_f16_path, llama_q4_path, args.threads)
             _prepare_gptqmodel_quantized(source_model, gptq_dir, offload_dir)
 
-        tokenizer = AutoTokenizer.from_pretrained(str(source_model), use_fast=True)
+        tokenizer = AutoTokenizer.load(str(source_model), use_fast=True)
         prompt, hf_token_count = _build_prompt(tokenizer, args.prompt_tokens)
         n_ctx = hf_token_count + args.decode_tokens + 64
         n_batch = max(hf_token_count + 8, 512)

@@ -4697,7 +4697,7 @@ def ModelLoader(cls):
                 else:
                     save_model(temp_dir, mlx_weights, donate_model=True)
                     save_config(mlx_config, config_path=temp_dir + "/config.json")
-                    tokenizer.save_pretrained(temp_dir)
+                    tokenizer.save(temp_dir)
 
                     model, _ = load(temp_dir)
 

@@ -24,7 +24,7 @@ def test_checkpoint_prefill_cache_and_local_reload(model_type, tmp_path):
             reference.gpt_neox_japanese.layers[-1].attention.dense_bias.normal_()
     reference.save_pretrained(tmp_path)
     port = import_module("gptqmodel.models.ports." + model_type.replace("-", "_"))
-    local = getattr(port, type(reference).__name__).from_pretrained(tmp_path, attn_implementation="eager")
+    local = getattr(port, type(reference).__name__).load(tmp_path, attn_implementation="eager")
     # Resolve the released checkpoint names through the same boundary the
     # loader uses, so canonical runtime modules are compared like for like.
     from gptqmodel.models.auto import MODEL_MAP
@@ -58,7 +58,7 @@ def test_cpmant_prefix_prefill_and_cached_generation(tmp_path):
                                   dim_head=8, num_hidden_layers=2, vocab_size=48, prompt_length=3)
     reference = AutoModelForCausalLM.from_config(config).eval()
     reference.save_pretrained(tmp_path)
-    local = CpmAntForCausalLM.from_pretrained(tmp_path)
+    local = CpmAntForCausalLM.load(tmp_path)
     from gptqmodel.models.auto import MODEL_MAP
     from gptqmodel_torch.checkpoint import runtime_checkpoint_key_map
 

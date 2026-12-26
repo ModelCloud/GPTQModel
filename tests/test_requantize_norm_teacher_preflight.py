@@ -22,7 +22,7 @@ def _packed_student(tmp_path):
         num_attention_heads=2, num_key_value_heads=1, max_position_embeddings=64,
         pad_token_id=0, bos_token_id=1, eos_token_id=2, tie_word_embeddings=False,
     )
-    LlamaForCausalLM(config).half().eval().save_pretrained(source)
+    LlamaForCausalLM(config).half().eval().save(source)
     tokenize = Tokenizer(models.WordLevel(
         {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "hello": 4, "world": 5},
         unk_token="[UNK]",
@@ -30,7 +30,7 @@ def _packed_student(tmp_path):
     tokenize.pre_tokenizer = pre_tokenizers.Whitespace()
     TokenizersBackend(
         tokenizer_object=tokenize, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
-    ).save_pretrained(source)
+    ).save(source)
     calibration = CalibrationConfig(
         dataset=[{"input_ids": [4, 7, 9, 12, 25, 6, 31, 11], "attention_mask": [1] * 8}], min_length=1,
     )
@@ -64,7 +64,7 @@ def test_teacher_weight_failure_preserves_embedding_requantize_retry(tmp_path):
     torch.testing.assert_close(original.weight, before, rtol=0, atol=0)
     assert set(getattr(student, "_module_replacement_prefixes", ())) == original_replacements
 
-    LlamaForCausalLM(config).half().eval().save_pretrained(teacher)
+    LlamaForCausalLM(config).half().eval().save(teacher)
     report = requantize()
     assert isinstance(student.get_input_embeddings(), TorchQuantEmbeddings)
     assert report["norm"]["skipped_steps"] == 0
@@ -81,7 +81,7 @@ def test_incompatible_teacher_vocab_preserves_output_head_for_retry(tmp_path, te
     teacher = LlamaForCausalLM(wrong_config).half().eval()
     if teacher_source == "checkpoint":
         path = tmp_path / "wrong_teacher"
-        teacher.save_pretrained(path)
+        teacher.save(path)
         teacher = str(path)
 
     def requantize(reference):

@@ -38,7 +38,7 @@ def verify(assets):
         assert raw.token_to_id(entry["content"]) == int(index)
     raw.add_special_tokens([AddedToken(item, normalized=False, special=True)
                             for item in metadata["additional_special_tokens"]])
-    processor = Ovis2_5Processor.from_pretrained(str(assets), config=config, tokenizer=tokenizer, local_files_only=True)
+    processor = Ovis2_5Processor.load(str(assets), config=config, tokenizer=tokenizer, local_files_only=True)
     image = Image.fromarray(np.arange(192, dtype=np.uint8).reshape(8, 8, 3))
     for case in reference["evidence"]:
         if "text" in case:
@@ -61,8 +61,8 @@ def verify(assets):
             assert list(pixels.shape) == case["pixels_shape"]
             assert grids.tolist() == case["grid"]
     with tempfile.TemporaryDirectory() as saved:
-        processor.save_pretrained(saved)
-        restored = Ovis2_5Processor.from_pretrained(saved, local_files_only=True)
+        processor.save(saved)
+        restored = Ovis2_5Processor.load(saved, local_files_only=True)
         for case in reference["evidence"]:
             if "text" in case:
                 assert restored.tokenizer.encode(case["text"], add_special_tokens=False) == case["ids"]

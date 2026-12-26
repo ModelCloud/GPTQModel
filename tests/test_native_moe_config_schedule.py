@@ -15,7 +15,7 @@ def test_dense_prefix_and_explicit_schedule_round_trip(config_cls, tmp_path):
     assert config.mlp_layer_types == ["dense", "dense", "sparse", "sparse"]
     assert raw["first_k_dense_replace"] == 1
     assert unused == {}
-    config.save_pretrained(tmp_path)
-    assert config_cls.from_pretrained(tmp_path).mlp_layer_types == config.mlp_layer_types
+    config.save(tmp_path)
+    assert config_cls.load(tmp_path).mlp_layer_types == config.mlp_layer_types
     explicit = ["sparse", "dense", "sparse", "dense"]
     assert config_cls.from_dict(raw, mlp_layer_types=explicit).mlp_layer_types == explicit

@@ -12,7 +12,7 @@ from gptqmodel.utils.hf import load_hf_tokenizer
 
 def _checkpoint(path, decoder=None, *, duplicate_special=False):
     config = OmniASRConfig()
-    config.save_pretrained(path)
+    config.save(path)
     vocab = [(piece, -1.0) for piece in ("<unk>", "a", "b", "é", "🐾", "<0xC3>")]
     if duplicate_special:
         vocab.append(("b", -1.0))
@@ -24,7 +24,7 @@ def _checkpoint(path, decoder=None, *, duplicate_special=False):
     backend.add_tokens([AddedToken("<ordinary>", special=False, normalized=False)])
     RustTokenizer(
         tokenizer_object=backend, unk_token="<unk>", pad_token="<unk>", clean_up_tokenization_spaces=False,
-    ).save_pretrained(path)
+    ).save(path)
     return config
 
 
@@ -65,7 +65,7 @@ def _track_native_table(monkeypatch, calls):
 
 def test_omniasr_fuse_dispatch_and_backend_escape(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path)
-    baseline = RustTokenizer.from_pretrained(tmp_path)
+    baseline = RustTokenizer.load(tmp_path)
     calls = []
     _track_native_table(monkeypatch, calls)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
@@ -100,7 +100,7 @@ def test_omniasr_fuse_dispatch_and_backend_escape(tmp_path, monkeypatch):
 
 def test_omniasr_fuse_skips_duplicate_special_spellings(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, duplicate_special=True)
-    baseline = RustTokenizer.from_pretrained(tmp_path)
+    baseline = RustTokenizer.load(tmp_path)
     calls = []
     _track_native_table(monkeypatch, calls)
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
@@ -116,7 +116,7 @@ def test_omniasr_fuse_skips_duplicate_special_spellings(tmp_path, monkeypatch):
 
 def test_omniasr_uses_existing_provider_for_explicit_or_unavailable_native_decode(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path, decoders.WordPiece())
-    baseline = RustTokenizer.from_pretrained(tmp_path)
+    baseline = RustTokenizer.load(tmp_path)
     calls = []
     _track_native_table(monkeypatch, calls)
     ids = baseline.encode("ab", add_special_tokens=False) * 128
@@ -147,7 +147,7 @@ def test_native_tokenizer_selects_owned_omniasr_provider(tmp_path, monkeypatch):
     config = _checkpoint(tmp_path)
     monkeypatch.setattr(tokenization_omniasr, "owned_fuse_decode", lambda _backend: None)
     monkeypatch.setattr(tokenization_omniasr, "saved_graph_supported", lambda: True)
-    tokenizer = NativeTokenizer.from_pretrained(tmp_path, config=config)
+    tokenizer = NativeTokenizer.load(tmp_path, config=config)
     assert type(tokenizer) is tokenization_omniasr.TokenizersBackend
 
 
@@ -155,11 +155,11 @@ def test_omniasr_processor_tokenizer_enables_native_decode(tmp_path, monkeypatch
     from gptqmodel.models.ports.omniasr import OmniASRProcessor
 
     config = _checkpoint(tmp_path)
-    baseline = RustTokenizer.from_pretrained(tmp_path)
+    baseline = RustTokenizer.load(tmp_path)
     calls = []
     _track_native_table(monkeypatch, calls)
 
-    processor = OmniASRProcessor.from_pretrained(tmp_path, config=config, local_files_only=True)
+    processor = OmniASRProcessor.load(tmp_path, config=config, local_files_only=True)
     tokenizer = processor.tokenizer
 
     assert type(tokenizer) is tokenization_omniasr.TokenizersBackend

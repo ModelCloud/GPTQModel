@@ -20,11 +20,11 @@ def test_qwen_ple_normalizes_before_construction_and_exports_flat_checkpoint(fam
     assert modern.to_dict() == legacy.to_dict()
     assert modern.to_diff_dict() == legacy.to_diff_dict()
     assert modern.ple.wire_fields.keys().isdisjoint(vars(modern))
-    modern.save_pretrained(tmp_path)
+    modern.save(tmp_path)
     wire = json.loads((tmp_path / "config.json").read_text())
     assert "ple" not in wire and wire["ple_layer_ids"] == [1, 2]
-    assert family.from_pretrained(tmp_path).ple == modern.ple
-    override = family.from_pretrained(tmp_path, ple={"layer_ids": [], "embed_dim": 96})
+    assert family.load(tmp_path).ple == modern.ple
+    override = family.load(tmp_path, ple={"layer_ids": [], "embed_dim": 96})
     assert override.ple.layer_ids == []
     assert override.ple.embed_dim == 96
     assert override.number_of_conv_states == 1

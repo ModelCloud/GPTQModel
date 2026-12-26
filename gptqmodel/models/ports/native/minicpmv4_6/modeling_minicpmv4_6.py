@@ -215,7 +215,7 @@ class MiniCPMV4_6Model(MiniCPMV4_6PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = MiniCPMV4_6VisionModel(config.vision_config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.merger = MiniCPMV4_6Merger(config)
         self.post_init()
 

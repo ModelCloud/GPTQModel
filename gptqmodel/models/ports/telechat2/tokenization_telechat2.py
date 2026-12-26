@@ -14,13 +14,13 @@ from ..runtime import AddedToken, PythonBackend
 
 class TelechatTokenizerFactory:
     @classmethod
-    def from_pretrained(cls, path, **kwargs):
+    def load(cls, path, **kwargs):
         import json
 
         options = {key: kwargs[key] for key in ("subfolder", "revision", "cache_dir", "local_files_only", "token") if key in kwargs}
         sentencepiece = cached_file(path, "tokenizer.model", _raise_exceptions_for_missing_entries=False, **options)
         if sentencepiece is not None:
-            return Telechat2Tokenizer.from_pretrained(path, **kwargs)
+            return Telechat2Tokenizer.load(path, **kwargs)
         serialized = cached_file(path, "tokenizer.json", _raise_exceptions_for_missing_entries=False, **options)
         if serialized is None:
             raise RuntimeError("TeleChat requires tokenizer.model or the released serialized BPE tokenizer.json")
@@ -33,7 +33,7 @@ class TelechatTokenizerFactory:
         )
         if payload.get("model", {}).get("type") != "BPE" or not bytelevel:
             raise ValueError("Unqualified TeleChat serialized tokenizer backend")
-        return TokenizersBackend.from_pretrained(path, **kwargs)
+        return TokenizersBackend.load(path, **kwargs)
 
 
 class Telechat2Tokenizer(PythonBackend):
@@ -111,8 +111,8 @@ class Telechat2Tokenizer(PythonBackend):
         target.write_bytes(self._source_proto)
         return (str(target),)
 
-    def _save_pretrained(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
-        files = super()._save_pretrained(save_directory, file_names, legacy_format, filename_prefix)
+    def _save_assets(self, save_directory, file_names, legacy_format=None, filename_prefix=None):
+        files = super()._save_assets(save_directory, file_names, legacy_format, filename_prefix)
         path = Path(save_directory) / ((filename_prefix + "-" if filename_prefix else "") + "tokenizer_config.json")
         config = json.loads(path.read_text())
         config.update(add_bos_token=self.add_bos_token, add_eos_token=self.add_eos_token)

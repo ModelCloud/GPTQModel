@@ -56,7 +56,7 @@ def tiny_model(**kwargs):
 def checkpoint(path, **kwargs):
     path.mkdir(parents=True, exist_ok=True)
     model = tiny_model(**kwargs)
-    model.save_pretrained(path)
+    model.save(path)
     tokenizer = Tokenizer(WordLevel(
         {"[PAD]": 0, "[UNK]": 1, "[BOS]": 2, "[EOS]": 3, "a": 4, "b": 5, "c": 6, "d": 7},
         unk_token="[UNK]",
@@ -261,7 +261,7 @@ def test_native_qwen_parity_generation_cache_and_mtp_isolation(implementation, k
 @pytest.mark.parametrize("dtype,tied", [(torch.float32, True), (torch.float16, False), (torch.bfloat16, True)])
 def test_safetensors_roundtrip_and_failed_load_retry(tmp_path, dtype, tied):
     expected = tiny_model(tie_word_embeddings=tied, num_nextn_predict_layers=2).to(dtype)
-    expected.save_pretrained(tmp_path)
+    expected.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
     tensor_file = tmp_path / "model.safetensors"
     contents = tensor_file.read_bytes()

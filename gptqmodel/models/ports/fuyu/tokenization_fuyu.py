@@ -24,7 +24,7 @@ class TokenizersBackend(SavedGraphEncodeMixin, OwnedByteLevelDecode, _RustTokeni
 
 class FuyuTokenizer(NativeTokenizer):
     @classmethod
-    def from_pretrained(cls, model_id_or_path, *, model_type=None, **kwargs):
+    def load(cls, model_id_or_path, *, model_type=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
 
         kwargs.pop("trust_remote_code", None)

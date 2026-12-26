@@ -135,7 +135,7 @@ class UtilSampler:
 def _fixture(model_dir: str):
     from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(model_dir)
+    tok = AutoTokenizer.load(model_dir)
     texts = [
         "tiny moe calibration sample one with enough tokens to survive minimum length filtering and trigger expert routing",
         "tiny moe calibration sample two with repeated expert words to exercise the moe path cleanly",

@@ -29,7 +29,7 @@ def _release_checkpoint(path, family):
         config.qk_rope_head_dim = 16
         config.v_head_dim = 16
         config.kv_lora_rank = 16
-    config.save_pretrained(path)
+    config.save(path)
     definition = MODEL_MAP[family]
     config = definition.loader.load_config(path)
     torch.manual_seed(12)

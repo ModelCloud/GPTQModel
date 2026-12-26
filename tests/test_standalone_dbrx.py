@@ -55,7 +55,7 @@ def dbrx_sources(tmp_path_factory):
     with torch.no_grad():
         torch.testing.assert_close(original(ids).logits, split(ids).logits)
     for folder, model in (("dbrx", original), ("dbrx_converted", split)):
-        model.save_pretrained(root / folder, max_shard_size="64KB")
+        model.save(root / folder, max_shard_size="64KB")
         save_tokenizer(root / folder)
     return root
 

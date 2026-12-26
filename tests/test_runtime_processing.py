@@ -127,7 +127,7 @@ def test_processor_mixin_save_load_round_trip(tmp_path):
         chat_template=chat_template,
     )
 
-    files = processor.save_pretrained(tmp_path)
+    files = processor.save(tmp_path)
     assert files == [str(tmp_path / "processor_config.json")]
     assert (tmp_path / "processor_config.json").is_file()
     assert (tmp_path / "chat_template.jinja").read_text() == chat_template
@@ -138,7 +138,7 @@ def test_processor_mixin_save_load_round_trip(tmp_path):
     assert processor_dict["feature_extractor"]["feature_extractor_type"] == "TinyFeatureExtractor"
     assert processor_dict["chat_template"] == chat_template
 
-    restored = TinyProcessor.from_pretrained(
+    restored = TinyProcessor.load(
         tmp_path,
         image_processor=image_processor,
         feature_extractor=feature_extractor,
@@ -159,7 +159,7 @@ def test_processor_save_pretrained_rejects_template_path_traversal(tmp_path):
         chat_template={"default": "default", "../escape": "bad"},
     )
     with pytest.raises(ValueError, match="Invalid chat template name"):
-        processor.save_pretrained(tmp_path)
+        processor.save(tmp_path)
 
 
 def _uninitialized(processor_cls):
@@ -357,7 +357,7 @@ def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeyp
     class TinyConfig:
         model_type = "tiny"
 
-    TinyImageProcessor().save_pretrained(tmp_path)
+    TinyImageProcessor().save(tmp_path)
     config = TinyConfig()
     captured = {}
 
@@ -375,7 +375,7 @@ def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeyp
         return TinyImageProcessor
 
     monkeypatch.setattr(NativeProcessor, "sub_processor_class", classmethod(fake_sub_processor_class))
-    processor = TinyProcessor.from_pretrained(tmp_path, config=config, backend="pil", model_type="tiny")
+    processor = TinyProcessor.load(tmp_path, config=config, backend="pil", model_type="tiny")
 
     assert isinstance(processor.image_processor, TinyImageProcessor)
     assert captured["processor_cls"] is TinyProcessor

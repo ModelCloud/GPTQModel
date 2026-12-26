@@ -26,7 +26,7 @@ def packed(tmp_path_factory, request):
         n_group=2, topk_group=1, bos_token_id=1, eos_token_id=2, pad_token_id=0,
     )
     torch.manual_seed(7201)
-    AXK2ForCausalLM(config).save_pretrained(source, max_shard_size="32KB")
+    AXK2ForCausalLM(config).save(source, max_shard_size="32KB")
     save_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 

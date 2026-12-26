@@ -74,7 +74,7 @@ def _source(root):
         model.model.audio_tower.conformer[0].self_attn.attn.per_dim_scale.fill_(0.25)
         for layer in model.model.language_model.layers:
             layer.altup.correct_output_scale.fill_(0.7)
-    model.save_pretrained(root / "source", max_shard_size="2MB")
+    model.save(root / "source", max_shard_size="2MB")
     processor = Gemma3nProcessor(
         tokenizer=_media_tokenizer(),
         image_processor=SiglipImageProcessor(size={"height": 64, "width": 64}),
@@ -168,8 +168,8 @@ def test_conformer_attention_config_preserves_flat_audio_checkpoints(tmp_path):
     typed = Gemma3nAudioConfig(conformer_attention=group)
     assert typed.conformer_attention == Gemma3nAudioConfig(**wire).conformer_attention
     assert wire.keys().isdisjoint(vars(typed))
-    typed.save_pretrained(tmp_path)
-    assert Gemma3nAudioConfig.from_pretrained(tmp_path).conformer_attention == group
+    typed.save(tmp_path)
+    assert Gemma3nAudioConfig.load(tmp_path).conformer_attention == group
     assert typed.to_dict()["conf_conv_kernel_size"] == 5
     for audio in (wire, {"conformer_attention": group}):
         source = {"model_type": "gemma3n", "audio_config": audio}
@@ -186,8 +186,8 @@ def test_subsampling_projection_checkpoint_round_trip(tmp_path):
 
     group = Gemma3nAudioConfig.SubsamplingConvConfig(channels=[4, 2], kernels=[[3, 3], [2, 3]], strides=[[2, 1], [1, 2]])
     typed = Gemma3nAudioConfig(subsampling_conv=group)
-    typed.save_pretrained(tmp_path)
-    assert Gemma3nAudioConfig.from_pretrained(tmp_path).subsampling_conv == group
+    typed.save(tmp_path)
+    assert Gemma3nAudioConfig.load(tmp_path).subsampling_conv == group
     for audio in (group.to_checkpoint(), {"subsampling_conv": group}):
         source = {"model_type": "gemma3n", "audio_config": audio}
         normalized = model_dimensions(source)

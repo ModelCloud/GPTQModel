@@ -119,7 +119,7 @@ def offloaded_gptq_checkpoint(tmp_path_factory):
     torch.manual_seed(5099)
     LlamaForCausalLM(_config()).save_pretrained(base)
     tokenizer = build_wordlevel_tokenizer(vocab_size=_VOCAB)
-    tokenizer.save_pretrained(base)
+    tokenizer.save(base)
 
     texts = [
         "the quick brown fox jumps over the lazy dog and keeps running through the field",

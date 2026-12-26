@@ -240,7 +240,7 @@
   "status": "patched"
  },
  "diffusion_gemma/generation_diffusion_gemma.py": {
-  "sha256": "0def38688e3c11a145d95deb4fe282afaa2e393f0ef2c54dd63942729fe60a38",
+  "sha256": "4053bac6a579bb4b5b9739fe3be7facfd7992d0e0732894c319c78445531a87e",
   "status": "patched"
  },
  "dots1/__init__.py": {
@@ -300,11 +300,11 @@
   "status": "patched"
  },
  "ernie4_5_vl_moe/processing_ernie4_5_vl_moe.py": {
-  "sha256": "3f8da9e5934af5d97cc5921424b0e477d17f6ff2eedaa9e1a2894adef4cb887e",
+  "sha256": "74a4a0c22c5256b1d62f8ac035ebbacd7e8ba6f51cb1e47d240e97f618b309eb",
   "status": "patched"
  },
  "ernie4_5_vl_moe/video_processing_ernie4_5_vl_moe.py": {
-  "sha256": "d0f783dcdb21ad98d16c56375215385170405744f19888e7436be216f2ae8d31",
+  "sha256": "a7fbdf7f4054e762106c2378bedb3c6ed652750ed7a5b5a7ff4cfa16ef23867d",
   "status": "patched"
  },
  "exaone4/__init__.py": {
@@ -1624,7 +1624,7 @@
   "status": "patched"
  },
  "timm_wrapper/image_processing_timm_wrapper.py": {
-  "sha256": "970924b88131eefa5cb069086d88db5c95b8847a78baf64885624367bdef8f6d",
+  "sha256": "7634142a60957ca868a52dd5d819a48d604d0517b66e01a1a68f9b0ba97b24a4",
   "status": "patched"
  },
  "unlimited_ocr/__init__.py": {

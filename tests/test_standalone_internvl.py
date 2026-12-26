@@ -49,7 +49,7 @@ def internvl(request, tmp_path_factory):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(3448)
-        native = InternVLForConditionalGeneration._from_config(config, attn_implementation="sdpa").half().eval()
+        native = InternVLForConditionalGeneration.build(config, attn_implementation="sdpa").half().eval()
     root = tmp_path_factory.mktemp(f"internvl-{text_type}")
     source = root / "source"
     source.mkdir()

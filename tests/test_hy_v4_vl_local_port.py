@@ -211,7 +211,7 @@ def test_loaded_checkpoint_saves_and_reloads_without_anchor_leaks(tmp_path, orig
             save_file(raw, file)
         model = HYV4VLQModel.loader.load(source, attn_implementation="eager").eval()
         saved = tmp_path / "saved"
-        model.save_pretrained(saved)
+        model.save(saved)
         assert not any(name.endswith("$") for name in load_file(saved / "model.safetensors"))
         reloaded, info = HYV4VLQModel.loader.load(
             saved, output_loading_info=True, attn_implementation="eager"

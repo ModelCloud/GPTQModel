@@ -42,7 +42,7 @@ def release_layout(tmp_path_factory):
             encoder.layer_scalar.fill_(0.91 + i * 0.05)
             decoder.layer_scalar.fill_(0.99 + i * 0.12)
     source = tmp_path_factory.mktemp("diffusion-gemma-bf16")
-    reference.save_pretrained(source)
+    reference.save(source)
     physical = load_file(source / "model.safetensors")
     assert "model.decoder.layers.1.experts.gate_up_proj" in physical
     assert "model.decoder.layers.1.self_attn.v_proj.weight" not in physical

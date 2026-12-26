@@ -38,7 +38,7 @@ def tiny_config(**kwargs):
 
 
 def hostile_checkpoint(path, config):
-    config.save_pretrained(path)
+    config.save(path)
     payload = json.loads((path / "config.json").read_text())
     payload["auto_map"] = {
         "AutoConfig": "evil.RemoteConfig", "AutoModelForCausalLM": "evil.RemoteModel",
@@ -69,7 +69,7 @@ def test_definition_loader_ignores_hostile_checkpoint_and_retry(tmp_path, monkey
         loader.load(tmp_path, trust_remote_code=trust, local_files_only=True)
     assert not marker.exists()
     original = InternLM2ForCausalLM(loaded).eval()
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     marker = hostile_checkpoint(tmp_path, loaded)
     restored = loader.load(tmp_path, trust_remote_code=trust, code_revision="evil", local_files_only=True)
     assert type(restored) is InternLM2ForCausalLM
@@ -219,7 +219,7 @@ def test_safetensors_save_reload_resave_equivalence(tmp_path, dtype, tied):
     before = model.state_dict()
     for i in range(2):
         path = tmp_path / str(i)
-        model.save_pretrained(path)
+        model.save(path)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin"))
         with safe_open(path / "model.safetensors", framework="pt") as f:
@@ -271,7 +271,7 @@ def test_public_dense_load_never_dispatches_checkpoint_python(tmp_path, monkeypa
         monkeypatch.setenv(BYPASS_ENV, "1")
     c = tiny_config()
     original = InternLM2ForCausalLM(c).eval()
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     write_tokenizer(tmp_path)
     marker = hostile_checkpoint(tmp_path, c)
     loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=trust)
@@ -303,7 +303,7 @@ def test_public_awq_scales_quantizes_packs_and_reloads(tmp_path, heads, bias):
         for name, value in original.named_parameters():
             if "norm" in name:
                 value.uniform_(0.6, 1.4)
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     norms = {k: v.half() for k, v in original.state_dict().items() if k.startswith("model.layers.") and "norm" in k}
     write_tokenizer(tmp_path)
     config = AWQConfig(device="cpu", group_size=16, fallback=None)

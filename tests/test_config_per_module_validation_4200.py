@@ -238,7 +238,7 @@ def test_gguf_quantize_config_json_round_trip_keeps_the_subtype(tmp_path):
     assert not (tmp_path / "quantize_config.json").exists()
 
     config = GGUFConfig(bits=8, format="q8_0")
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
 
     payload = json.loads((tmp_path / "quantize_config.json").read_text())
     assert payload["bits"] == 8

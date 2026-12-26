@@ -200,7 +200,7 @@ def test_awq_quantizes_tiny_deepseek_v4_with_decoupled_rope_types(tmp_path):
     torch.manual_seed(0)
     source = tmp_path / "source"
     DeepseekV4ForCausalLM(config).save_pretrained(source)
-    build_wordlevel_tokenizer(vocab_size=32).save_pretrained(source)
+    build_wordlevel_tokenizer(vocab_size=32).save(source)
 
     model = GPTQModel.load(
         str(source),

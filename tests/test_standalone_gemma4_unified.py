@@ -333,8 +333,8 @@ def test_audio_window_checkpoint_round_trip(tmp_path):
 
     window = Gemma4AudioConfig.AudioWindowConfig(chunk_size=6, context_left=4, context_right=2)
     typed = Gemma4AudioConfig(attention_window=window)
-    typed.save_pretrained(tmp_path)
-    assert Gemma4AudioConfig.from_pretrained(tmp_path).attention_window == window
+    typed.save(tmp_path)
+    assert Gemma4AudioConfig.load(tmp_path).attention_window == window
     for audio in (window.to_checkpoint(), {"attention_window": window}):
         source = {"model_type": "gemma4", "audio_config": audio}
         normalized = model_dimensions(source)
@@ -349,8 +349,8 @@ def test_patch_embedding_config_round_trip(tmp_path):
 
     group = Gemma4UnifiedVisionConfig.PatchEmbeddingConfig(embedding_dim=1920, positions=560)
     typed = Gemma4UnifiedVisionConfig(patch_embedding=group)
-    typed.save_pretrained(tmp_path)
-    assert Gemma4UnifiedVisionConfig.from_pretrained(tmp_path).patch_embedding == group
+    typed.save(tmp_path)
+    assert Gemma4UnifiedVisionConfig.load(tmp_path).patch_embedding == group
     for vision in (group.to_checkpoint(), {"patch_embedding": group}):
         source = {"model_type": "gemma4_unified", "vision_config": vision}
         runtime = model_dimensions(source)

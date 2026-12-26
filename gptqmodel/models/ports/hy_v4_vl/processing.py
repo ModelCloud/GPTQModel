@@ -116,7 +116,7 @@ class HYV4VLProcessor(ProcessorMixin):
         ):
             supplied = kwargs.pop(key, None)
             processor_dict[key] = (
-                supplied if supplied is not None else loader.from_pretrained(pretrained_model_name_or_path, **kwargs)
+                supplied if supplied is not None else loader.load(pretrained_model_name_or_path, **kwargs)
             )
         return processor_dict, kwargs
 

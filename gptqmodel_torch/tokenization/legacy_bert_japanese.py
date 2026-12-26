@@ -103,14 +103,14 @@ class BertJapaneseTokenizer(PythonBackend):
             if not spm_file or not os.path.isfile(spm_file):
                 raise ValueError(
                     f"Can't find a vocabulary file at path '{spm_file}'. To load the vocabulary from a Google"
-                    " pretrained model use `tokenizer = AutoTokenizer.from_pretrained(PRETRAINED_MODEL_NAME)`"
+                    " pretrained model use `tokenizer = AutoTokenizer.load(PRETRAINED_MODEL_NAME)`"
                 )
             self.spm_file = spm_file
         else:
             if not vocab_file or not os.path.isfile(vocab_file):
                 raise ValueError(
                     f"Can't find a vocabulary file at path '{vocab_file}'. To load the vocabulary from a Google"
-                    " pretrained model use `tokenizer = AutoTokenizer.from_pretrained(PRETRAINED_MODEL_NAME)`"
+                    " pretrained model use `tokenizer = AutoTokenizer.load(PRETRAINED_MODEL_NAME)`"
                 )
             self.vocab = load_vocab(vocab_file)
             self.ids_to_tokens = collections.OrderedDict(

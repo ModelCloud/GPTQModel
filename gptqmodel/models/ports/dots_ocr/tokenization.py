@@ -15,7 +15,7 @@ class DotsOCRTokenizer(_OwnedQwen2Tokenizer):
     """Load the package-owned Qwen2 tokenizer provider without checkpoint code."""
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         return load_owned_qwen2_provider(

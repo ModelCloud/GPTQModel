@@ -52,4 +52,4 @@ def write_tiny_tokenizer(path, *, vocab_size: int = 128, texts=None) -> None:
         pad_token="<pad>",
         unk_token="<unk>",
         eos_token="<eos>",
-    ).save_pretrained(path)
+    ).save(path)

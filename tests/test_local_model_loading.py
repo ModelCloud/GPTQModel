@@ -341,7 +341,7 @@ def test_typed_config_construction_uses_package_reader(tmp_path, monkeypatch, so
 
     monkeypatch.setattr(PreTrainedConfig, "get_config_dict", classmethod(reject_framework_config_read))
     source = checkpoint if source_kind == "directory" else config_file
-    config, unused = LlamaConfig.from_pretrained(
+    config, unused = LlamaConfig.load(
         source,
         hidden_size=64,
         local_files_only=True,
@@ -697,7 +697,7 @@ def legacy_owned_checkpoint(tmp_path, monkeypatch):
     )).eval()
     root = tmp_path / "neutral"
     path = root / "nested"
-    model.save_pretrained(path)
+    model.save(path)
     TokenizersBackend(tokenizer_object=Tokenizer(models.WordLevel(
         {f"t{i}": i for i in range(32)}, unk_token="t0",
     )), unk_token="t0").save_pretrained(path)

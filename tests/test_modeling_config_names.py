@@ -28,15 +28,15 @@ def test_model_geometry_precedes_family_normalization_and_round_trips(tmp_path):
     assert modern.items() <= vars(config).items()
     assert legacy.keys().isdisjoint(vars(config))
     assert config.layer_types == ["conv", "conv", "full_attention", "conv"]
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     checkpoint = json.loads((tmp_path / "config.json").read_text())
     assert legacy.items() <= checkpoint.items() and widths.items() <= checkpoint.items()
     assert modern.keys().isdisjoint(checkpoint)
-    assert Lfm3Config.from_pretrained(tmp_path).to_dict() == original.to_dict()
+    assert Lfm3Config.load(tmp_path).to_dict() == original.to_dict()
 
     # An old minimal checkpoint derives its schedule after applying a canonical loader override.
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "lfm3", **legacy, **widths}))
-    overridden = Lfm3Config.from_pretrained(tmp_path, layers_hidden=2)
+    overridden = Lfm3Config.load(tmp_path, layers_hidden=2)
     assert overridden.layers_hidden == len(overridden.layer_types) == 2
 
 
@@ -58,12 +58,12 @@ def test_nested_checkpoint_and_per_layer_names(tmp_path):
 
     foreign = FrameworkLlamaConfig(num_hidden_layers=3, vocab_size=128)
     assert LlavaConfig(text_config=foreign).text_config.layers_hidden == 3
-    composite.save_pretrained(tmp_path)
+    composite.save(tmp_path)
     wire = json.loads((tmp_path / "config.json").read_text())["text_config"]
     assert wire["num_hidden_layers"] == 2 and wire["vocab_size"] == 96
     assert "layers_hidden" not in wire and "vocab" not in wire
-    assert LlavaConfig.from_pretrained(tmp_path).text_config.layers_hidden == 2
-    assert LlavaConfig.from_pretrained(tmp_path, text_config={"layers_hidden": 3}).text_config.layers_hidden == 3
+    assert LlavaConfig.load(tmp_path).text_config.layers_hidden == 2
+    assert LlavaConfig.load(tmp_path, text_config={"layers_hidden": 3}).text_config.layers_hidden == 3
     assert VoxtralConfig(text_config={"layers_hidden": 2, "vocab": 96}).text_config.layers_hidden == 2
 
     for field in ("vocab", "vocab_size"):
@@ -124,11 +124,11 @@ def test_query_and_key_value_counts_survive_save_and_alias_mutation(tmp_path):
         config = Qwen2Config(hidden_size=64, attention_heads=8, key_value_heads=kv)
         assert vars(config)["attention_heads"] == 8 and vars(config)["key_value_heads"] == kv
         assert not {"num_attention_heads", "num_key_value_heads"} & vars(config).keys()
-        config.save_pretrained(tmp_path)
+        config.save(tmp_path)
         wire = json.loads((tmp_path / "config.json").read_text())
         assert wire["num_attention_heads"] == 8 and wire["num_key_value_heads"] == kv
         assert {"attention_heads", "key_value_heads"}.isdisjoint(wire)
-        assert Qwen2Config.from_pretrained(tmp_path).key_value_heads == kv
+        assert Qwen2Config.load(tmp_path).key_value_heads == kv
 
     alias = GPT2Config(attention_heads=4)
     alias.n_head = 8
@@ -187,10 +187,10 @@ def test_nested_geometry_override_precedes_qwen_schedule_construction(tmp_path, 
     text.pop("layer_types", None)
     (tmp_path / "config.json").write_text(json.dumps(payload))
 
-    original = Qwen3_5Config.from_pretrained(tmp_path)
+    original = Qwen3_5Config.load(tmp_path)
     assert len(original.text_config.layer_types) == 4
 
-    overridden = Qwen3_5Config.from_pretrained(tmp_path, text_config={field: 2})
+    overridden = Qwen3_5Config.load(tmp_path, text_config={field: 2})
     expected = Qwen3_5Config.from_dict({**payload, "text_config": {**text, "num_hidden_layers": 2}})
     assert overridden.text_config.to_dict() == expected.text_config.to_dict()
     model = Qwen3_5ForConditionalGeneration(overridden)

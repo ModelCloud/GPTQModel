@@ -50,7 +50,7 @@ def test_pinned_checkpoint_shapes_and_live_plan_ownership(text):
         "text" if text else "composite"
     ]
     config_class = Qwen2VLTextConfig if text else Qwen2VLConfig
-    config = config_class.from_pretrained(FIXTURES / ("released_text_config.json" if text else "released_config.json"))
+    config = config_class.load(FIXTURES / ("released_text_config.json" if text else "released_config.json"))
     with torch.device("meta"):
         model = Qwen2VLQModel.loader.build(config)
     actual = {key: list(value.shape) for key, value in model.state_dict().items()}

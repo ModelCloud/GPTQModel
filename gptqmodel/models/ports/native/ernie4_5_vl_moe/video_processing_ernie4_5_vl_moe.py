@@ -283,7 +283,7 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
 
         return output
 
-    def save_pretrained(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
+    def save(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
         """We additionally save a copy of the font to the `save_directory` (if we found a file there)"""
         os.makedirs(save_directory, exist_ok=True)
 
@@ -293,7 +293,7 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
             except SameFileError:  # already exists which we allow (copy if needed)
                 pass
 
-        return super().save_pretrained(save_directory, push_to_hub, **kwargs)
+        return super().save(save_directory, push_to_hub, **kwargs)
 
     def _standardize_kwargs(
         self,

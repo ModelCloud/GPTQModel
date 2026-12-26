@@ -46,8 +46,8 @@ def test_defaults_and_serialization_match_framework(tmp_path):
         eos_token_id=[1, 2],
         compile_config=CompileConfig(mode="max-autotune"),
     )
-    config.save_pretrained(tmp_path)
-    loaded = GenerationConfig.from_pretrained(str(tmp_path))
+    config.save(tmp_path)
+    loaded = GenerationConfig.load(str(tmp_path))
     assert loaded.compile_config is None
     assert loaded.max_new_tokens == 7
     assert loaded.eos_token_id == [1, 2]
@@ -132,7 +132,7 @@ def test_watermarking_configuration_round_trip(tmp_path):
 
     path = tmp_path / "generation_config.json"
     config.to_json_file(path)
-    loaded = GenerationConfig.from_pretrained(str(tmp_path))
+    loaded = GenerationConfig.load(str(tmp_path))
     assert isinstance(loaded.watermarking_config, SynthIDTextWatermarkingConfig)
     assert loaded.watermarking_config.keys == [1, 2, 3]
 

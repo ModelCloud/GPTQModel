@@ -34,8 +34,8 @@ def test_assistant_checkpoint_and_shared_cache(tmp_path, classes):
             if wrapper.module_plan().find(s).quantize} == {
                 "self_attn.q", "self_attn.out", "mlp.up", "mlp.gate", "mlp.down"
             }
-    model.save_pretrained(tmp_path)
-    loaded = type(wrapper).loader.from_pretrained(tmp_path)
+    model.save(tmp_path)
+    loaded = type(wrapper).loader.load(tmp_path)
     assert loaded.lm_head.weight is loaded.get_input_embeddings().weight
     shared = {kind: tuple(torch.randn(1, 2, 5, 8) for _ in range(2)) for kind in config.text_config.layer_types}
     saved = {kind: tuple(x.clone() for x in values) for kind, values in shared.items()}
@@ -94,7 +94,7 @@ def test_assistant_quantization_roundtrip(tmp_path, kind):
                             "full_attention": {"rope_type": "default", "rope_theta": 10000.0}},
     })
     model = cls(config).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     quant_config = quant(bits=4, group_size=16, device="cpu", offload_to_disk=False)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=quant_config, backend=BACKEND.TORCH, dtype=torch.bfloat16)

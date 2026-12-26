@@ -47,3 +47,17 @@ def test_wrapper_exposes_only_its_own_checkpoint_interface():
     for name in names:
         assert not hasattr(GPTQModel, name)
         assert not hasattr(wrapper, name)
+
+
+def test_native_assets_round_trip(tmp_path):
+    from gptqmodel import ModelConfig, Tokenizer
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from tests.tiny_remote_models import build_wordlevel_tokenizer
+
+    LlamaConfig(vocab_size=128, hidden_size=16, intermediate_size=32, num_hidden_layers=1,
+                num_attention_heads=2, num_key_value_heads=2).save(tmp_path)
+    tokenizer = build_wordlevel_tokenizer()
+    tokenizer.save(tmp_path)
+
+    assert ModelConfig.load(tmp_path).hidden_size == 16
+    assert Tokenizer.load(tmp_path).get_vocab() == tokenizer.get_vocab()

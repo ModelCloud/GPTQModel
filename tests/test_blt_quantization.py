@@ -16,7 +16,7 @@ def test_calibrate_patch_backbone_save_reload(tmp_path, recipe):
     src = tmp_path / "source"
     torch.manual_seed(17)
     model = Reference(ReferenceConfig(**tiny()))
-    model.save_pretrained(src)
+    model.save(src)
     save_tokenizer(src)
     projections = {"q": "q_proj", "k": "k_proj", "v": "v_proj", "out": "o_proj"}
     cross_attention_weights = {}

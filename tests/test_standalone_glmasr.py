@@ -33,7 +33,7 @@ def packed_glmasr(tmp_path_factory):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(9373)
-        oracle = GlmAsrForConditionalGeneration._from_config(config, attn_implementation="sdpa").eval()
+        oracle = GlmAsrForConditionalGeneration.build(config, attn_implementation="sdpa").eval()
     root = tmp_path_factory.mktemp("glmasr")
     source = root / "source"
     source.mkdir()

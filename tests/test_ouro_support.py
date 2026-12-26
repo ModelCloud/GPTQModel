@@ -62,7 +62,7 @@ def test_ouro_declared_loader_constructs_owned_config_without_remote_class_looku
 
     monkeypatch.setattr("transformers.dynamic_module_utils.get_class_from_dynamic_module", denied)
     OuroConfig(hidden_size=32, intermediate_size=64, num_hidden_layers=1,
-               num_attention_heads=4, num_key_value_heads=2, vocab_size=64).save_pretrained(tmp_path)
+               num_attention_heads=4, num_key_value_heads=2, vocab_size=64).save(tmp_path)
     config = OuroQModel.loader.load_config(str(tmp_path), trust_remote_code=True)
     assert type(config) is OuroConfig
     assert config.total_ut_steps == 4

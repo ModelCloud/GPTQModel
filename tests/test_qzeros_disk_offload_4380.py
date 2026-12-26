@@ -254,7 +254,7 @@ def test_offload_bundle_round_trips_through_gptqmodel_load(tmp_path):
         sym=True,
         format=FORMAT.GPTQ,
         offload_to_disk=False,
-    ).save_pretrained(str(checkpoint))
+    ).save(str(checkpoint))
     _save_tokenizer(str(checkpoint))
 
     reloaded = GPTQModel.load(

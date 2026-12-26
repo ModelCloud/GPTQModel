@@ -50,7 +50,7 @@ def _vendored_tokenizer_class(declared_class):
 
 class DeepseekV3Tokenizer:
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         kwargs.pop("config", None)
@@ -58,7 +58,7 @@ class DeepseekV3Tokenizer:
         if "kimi_k2" in (payload.get("model_type"), payload.get("source_model_type")):
             from .tokenization_kimi import TikTokenTokenizer
 
-            return TikTokenTokenizer.from_pretrained(model_id_or_path, **kwargs)
+            return TikTokenTokenizer.load(model_id_or_path, **kwargs)
         config = DeepseekV3Config.from_dict(payload)
         metadata = _tokenizer_metadata(model_id_or_path, kwargs)
         declared_class = metadata.get("tokenizer_class") or getattr(config, "tokenizer_class", None)
@@ -71,7 +71,7 @@ class DeepseekV3Tokenizer:
             # checkpoint's own added_tokens_decoder mapping.
             from .tokenization_kimi import TikTokenTokenizer
 
-            return TikTokenTokenizer.from_pretrained(model_id_or_path, **kwargs)
+            return TikTokenTokenizer.load(model_id_or_path, **kwargs)
         tokenizer_class = TokenizersBackend
         if declared_class not in _FRAMEWORK_BACKENDS:
             tokenizer_class = _vendored_tokenizer_class(declared_class)
@@ -89,7 +89,7 @@ class DeepseekV3Tokenizer:
                 while pending:
                     component = pending.pop()
                     if component.get("type") == "ByteLevel" and specification.get("model", {}).get("type") == "BPE":
-                        return TokenizersBackend.from_pretrained(model_id_or_path, **kwargs)
+                        return TokenizersBackend.load(model_id_or_path, **kwargs)
                     if component.get("type") == "Sequence":
                         pending.extend(component.get("pretokenizers", []))
         if metadata.get("auto_map"):

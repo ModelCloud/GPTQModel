@@ -49,8 +49,8 @@ class Qwen2_5OmniForConditionalGeneration(OmniGeneration, Qwen2_5OmniPreTrainedM
         self.speaker_map.update(torch.load(path, map_location="cpu", weights_only=True))
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
-        model = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+    def load(cls, pretrained_model_name_or_path, *args, **kwargs):
+        model = super().load(pretrained_model_name_or_path, *args, **kwargs)
         path = cached_file(
             pretrained_model_name_or_path,
             "spk_dict.pt",

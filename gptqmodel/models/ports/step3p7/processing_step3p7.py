@@ -48,7 +48,7 @@ class Step3p7Processor(ProcessorMixin):
         self.patch_token_len = self.config.patch_token_len if patch_token_len is None else int(patch_token_len)
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name_or_path,
         config=None,
@@ -57,7 +57,7 @@ class Step3p7Processor(ProcessorMixin):
     ):
         selection = get_config_selection_kwargs(kwargs)
         if config is None:
-            config = Step3p7Config.from_pretrained(
+            config = Step3p7Config.load(
                 pretrained_model_name_or_path, **selection
             )
         if tokenizer is None:
@@ -104,12 +104,12 @@ class Step3p7Processor(ProcessorMixin):
             names.extend(getattr(owner, "model_input_names", []))
         return list(dict.fromkeys(names))
 
-    def save_pretrained(self, save_directory, **kwargs):
+    def save(self, save_directory, **kwargs):
         del kwargs
         directory = Path(save_directory)
         directory.mkdir(parents=True, exist_ok=True)
-        self.image_processor.save_pretrained(directory)
-        self.tokenizer.save_pretrained(directory)
+        self.image_processor.save(directory)
+        self.tokenizer.save(directory)
         config = {
             "processor_class": type(self).__name__,
             "patch_token_len": self.patch_token_len,

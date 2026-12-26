@@ -95,9 +95,9 @@ def packed(request, tmp_path_factory):
         }
         weights["model.layers.1.post_mlp_layernorm.weight"] = torch.linspace(0.7, 1.4, cfg.hidden_size)
         weights["model.layers.0.post_mlp_layernorm.weight"] = torch.zeros(cfg.hidden_size)
-        model.save_pretrained(source, state_dict=weights, max_shard_size="32KB", save_original_format=False)
+        model.save(source, state_dict=weights, max_shard_size="32KB", save_original_format=False)
     else:
-        model.save_pretrained(source, max_shard_size="32KB")
+        model.save(source, max_shard_size="32KB")
     assert (source / "model.safetensors.index.json").exists()
     if kimi:
         file = source / "config.json"
@@ -118,7 +118,7 @@ def packed(request, tmp_path_factory):
             unk_token="[UNK]",
             added_tokens_decoder=special,
             additional_special_tokens=[],
-        ).save_pretrained(source)
+        ).save(source)
     else:
         if sarvam:
             file = source / "config.json"

@@ -33,8 +33,8 @@ def _tiny_pangu_checkpoint(path, *, dtype=torch.float32, **overrides):
     real_assets(path)
     torch.manual_seed(0)
     model = GPTPanguForCausalLM(tiny_config(**overrides)).to(dtype).eval()
-    model.save_pretrained(path)
-    GPTPanguTokenizer(path / "vocab.model", pad_token="<eot>").save_pretrained(path)
+    model.save(path)
+    GPTPanguTokenizer(path / "vocab.model", pad_token="<eot>").save(path)
     return path
 
 
@@ -302,8 +302,8 @@ def test_pangu_last_layer_gptq_beats_rtn(tmp_path):
     hf = GPTPanguForCausalLM(
         tiny_config(vocab_size=128, hidden_size=64, intermediate_size=256, num_layers=4, max_position_embeddings=64)
     ).eval()
-    hf.save_pretrained(path)
-    GPTPanguTokenizer(path / "vocab.model", pad_token="<eot>").save_pretrained(path)
+    hf.save(path)
+    GPTPanguTokenizer(path / "vocab.model", pad_token="<eot>").save(path)
     generator = torch.Generator().manual_seed(0)
 
     def sample():
@@ -447,7 +447,7 @@ def test_last_layer_replay_materializes_lazy_shell(tiny_pangu_2l):
 
     from gptqmodel.models.ports.pangu_alpha import GPTPanguForCausalLM
 
-    reference = GPTPanguForCausalLM.from_pretrained(str(tiny_pangu_2l)).eval()
+    reference = GPTPanguForCausalLM.load(str(tiny_pangu_2l)).eval()
     with torch.no_grad():
         reference_norm = reference.transformer.final_layernorm(hidden)
         reference_custom_query = reference.transformer.wqe(position_ids)

@@ -43,7 +43,7 @@ def _text_model(unified, policy):
 @pytest.mark.parametrize("unified,implementation", [(False, "eager"), (True, "sdpa")], ids=["gemma4", "gemma4_unified"])
 def test_quantize_preserves_text_attention_visibility(tmp_path, unified, implementation):
     source = tmp_path / "source"
-    _text_model(unified, "vision").save_pretrained(source)
+    _text_model(unified, "vision").save(source)
     write_tiny_tokenizer(source, vocab_size=64)
     qmodel = GPTQModel.load(
         str(source),

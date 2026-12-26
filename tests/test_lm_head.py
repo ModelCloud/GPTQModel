@@ -151,7 +151,7 @@ class TestLmHeadQuant(ModelTest):
         self.check_lm_head_loss(model.quant_log)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            model.tokenizer.save_pretrained(tmp_dir)
+            model.tokenizer.save(tmp_dir)
             model.save(tmp_dir)
 
             del model.tokenizer

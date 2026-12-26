@@ -249,7 +249,7 @@ class GotOcr2Model(ImageTokenDecoder, GotOcr2PreTrainedModel):
         super().__init__(config)
         self.vision_tower = GotOcr2VisionEncoder(config.vision_config)
         self.multi_modal_projector = GotOcr2MultiModalProjector(config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.post_init()
 
     @can_return_tuple

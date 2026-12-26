@@ -211,8 +211,8 @@ class SubConfigSpec(_FrameworkSubConfigSpec):
 
 class AutoConfig:
     @staticmethod
-    def from_pretrained(model_id_or_path, **kwargs):
-        return NativeConfig.from_pretrained(model_id_or_path, **kwargs)
+    def load(model_id_or_path, **kwargs):
+        return NativeConfig.load(model_id_or_path, **kwargs)
 
     @staticmethod
     def for_model(model_type, *args, **kwargs):
@@ -225,22 +225,22 @@ def _model_from_config(mapping, config, **kwargs):
     if not isinstance(config, ModelingConfig):
         config = CONFIG_MAPPING[config.model_type].from_framework_config(config)
     model_class = mapping[config.model_type]
-    return model_class._from_config(config, **kwargs)
+    return model_class.build(config, **kwargs)
 
 
 class AutoModel:
     @staticmethod
-    def from_pretrained(model_id_or_path, **kwargs):
-        return NativeModel.from_pretrained(model_id_or_path, **kwargs)
+    def load(model_id_or_path, **kwargs):
+        return NativeModel.load(model_id_or_path, **kwargs)
 
     @staticmethod
-    def from_config(config, **kwargs):
+    def build(config, **kwargs):
         return _model_from_config(MODEL_MAPPING, config, **kwargs)
 
 
 class AutoModelForCausalLM:
     @staticmethod
-    def from_config(config, **kwargs):
+    def build(config, **kwargs):
         return _model_from_config(MODEL_FOR_CAUSAL_LM_MAPPING, config, **kwargs)
 
 
@@ -399,11 +399,11 @@ class NativeConfig:
     """Load the checkpoint config with the vendored config class for its model_type."""
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         source_model_type = _checkpoint_model_type(model_id_or_path, **kwargs)
         model_type = _canonical_model_type(source_model_type)
         config_class = CONFIG_MAPPING[model_type]
-        config = config_class.from_pretrained(model_id_or_path, **kwargs)
+        config = config_class.load(model_id_or_path, **kwargs)
         if getattr(config, "model_type", None) != model_type:
             config.model_type = model_type
         config.gptqmodel_source_model_type = source_model_type
@@ -442,19 +442,15 @@ class _NativeModel:
         return config
 
     @classmethod
-    def _from_config(cls, config, **kwargs):
+    def build(cls, config, **kwargs):
         model_class = cls._model_class(config)
-        return model_class._from_config(cls._task_config(model_class, config), **kwargs)
+        return model_class.build(cls._task_config(model_class, config), **kwargs)
 
     @classmethod
-    def from_config(cls, config, **kwargs):
-        return cls._from_config(config, **kwargs)
-
-    @classmethod
-    def from_pretrained(cls, model_id_or_path, *, config=None, **kwargs):
+    def load(cls, model_id_or_path, *, config=None, **kwargs):
         if config is None:
             selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
-            config = NativeConfig.from_pretrained(model_id_or_path, **selection)
+            config = NativeConfig.load(model_id_or_path, **selection)
         model_class = cls._model_class(config)
         if cls._table is _local.CAUSAL_LM:
             from ....auto import MODEL_MAP
@@ -466,7 +462,7 @@ class _NativeModel:
                 "NativeForCausalLM", model_class.__name__,
             ):
                 loader.validate_checkpoint(config)
-        return model_class.from_pretrained(model_id_or_path, config=cls._task_config(model_class, config), **kwargs)
+        return model_class.load(model_id_or_path, config=cls._task_config(model_class, config), **kwargs)
 
 
 class NativeModel(_NativeModel):
@@ -714,7 +710,7 @@ class NativeTokenizer:
         return default
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, *, model_type=None, **kwargs):
+    def load(cls, model_id_or_path, *, model_type=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
@@ -871,13 +867,13 @@ class NativeProcessor:
         return _resolve(table, model_type, kind)
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, model_id_or_path, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         model_type = getattr(config, "model_type", None) or _checkpoint_model_type(model_id_or_path, **kwargs)
         model_type = _canonical_model_type(model_type)
         if model_type in _local.PROCESSOR_LOADERS:
             processor = _resolve(_local.PROCESSOR_LOADERS, model_type, "processor")
-            return processor.from_pretrained(model_id_or_path, config=config, tokenizer=tokenizer, **kwargs)
+            return processor.load(model_id_or_path, config=config, tokenizer=tokenizer, **kwargs)
         backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
@@ -889,19 +885,19 @@ class NativeProcessor:
             if model_type not in _local.PROCESSOR and model_type in CONFIG_MAPPING:
                 if model_type in _local.FEATURE_EXTRACTOR:
                     extractor = _resolve(_local.FEATURE_EXTRACTOR, model_type, "feature extractor")
-                    return extractor.from_pretrained(model_id_or_path, **kwargs)
+                    return extractor.load(model_id_or_path, **kwargs)
                 if _checkpoint_json(model_id_or_path, "tokenizer_config.json", **kwargs):
-                    return tokenizer if tokenizer is not None else NativeTokenizer.from_pretrained(model_id_or_path, **kwargs)
+                    return tokenizer if tokenizer is not None else NativeTokenizer.load(model_id_or_path, **kwargs)
             processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
         arguments = []
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
-                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.from_pretrained(model_id_or_path, **kwargs))
+                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.load(model_id_or_path, **kwargs))
                 continue
             sub_class = cls.sub_processor_class(
                 processor_class, attribute, model_id_or_path, model_type=model_type, config=config, backend=backend, **kwargs
             )
-            arguments.append(sub_class.from_pretrained(model_id_or_path, **kwargs))
+            arguments.append(sub_class.load(model_id_or_path, **kwargs))
         processor_dict, extra = processor_class.get_processor_dict(model_id_or_path, **kwargs)
         return processor_class.from_args_and_dict(arguments, processor_dict, **extra)
 

@@ -32,7 +32,7 @@ def _load_qwen(path, monkeypatch):
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: _NativeDecoder)
     return (
         load_hf_tokenizer(path, model_config=load_model_config(path)),
-        Qwen2Tokenizer.from_pretrained(path),
+        Qwen2Tokenizer.load(path),
     )
 
 

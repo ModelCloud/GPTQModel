@@ -166,7 +166,7 @@ def test_config_defaults_and_roundtrip(artifact_dir):
     assert reloaded.to_dict() == serialized
 
     directory = artifact_dir / "saved_config"
-    restored.save_pretrained(directory)
+    restored.save(directory)
     loaded = MODEL_MAP["step5"].loader.load_config(directory)
     assert loaded.layer_types == restored.layer_types
     assert loaded.rope_theta == restored.rope_theta

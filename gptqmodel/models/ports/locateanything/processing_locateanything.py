@@ -280,16 +280,16 @@ class LocateAnythingProcessor(ProcessorMixin):
 
     # -- serialization ------------------------------------------------------------------------
 
-    def save_pretrained(self, save_directory, **kwargs):
+    def save(self, save_directory, **kwargs):
         if os.path.isfile(save_directory):
             raise ValueError(f"Provided path ({save_directory}) should be a directory, not a file")
         os.makedirs(save_directory, exist_ok=True)
-        files = super().save_pretrained(save_directory, **kwargs)
-        self.image_processor.save_pretrained(save_directory)
+        files = super().save(save_directory, **kwargs)
+        self.image_processor.save(save_directory)
         return files
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, pretrained_model_name_or_path, **kwargs):
         from ....utils.hf import load_hf_tokenizer
         from ....utils.hub import cached_file
 
@@ -301,13 +301,13 @@ class LocateAnythingProcessor(ProcessorMixin):
             if config is None:
                 from .configuration_locateanything import LocateAnythingConfig
 
-                config = LocateAnythingConfig.from_pretrained(pretrained_model_name_or_path)
+                config = LocateAnythingConfig.load(pretrained_model_name_or_path)
             tokenizer = load_hf_tokenizer(
                 pretrained_model_name_or_path,
                 model_config=config,
                 trust_remote_code=False,
             )
-        image_processor = LocateAnythingImageProcessor.from_pretrained(pretrained_model_name_or_path)
+        image_processor = LocateAnythingImageProcessor.load(pretrained_model_name_or_path)
 
         processor_dict = {}
         processor_file = cached_file(

@@ -269,7 +269,7 @@ class Tokenicer():
         metadata = _tokenizer_metadata(pretrained_model_name_or_path, "tokenizer_config.json", **load_kwargs)
         declared = metadata.get("tokenizer_class")
         if declared == "Emu3Tokenizer":
-            return Emu3Tokenizer.from_pretrained(pretrained_model_name_or_path, **load_kwargs)
+            return Emu3Tokenizer.load(pretrained_model_name_or_path, **load_kwargs)
         native_ernie = load_ernie_vl(pretrained_model_name_or_path, declared_class=declared, **load_kwargs)
         if native_ernie is not None:
             return native_ernie
@@ -310,7 +310,7 @@ class Tokenicer():
             # Keep the package AutoTokenizer path first so standard checkpoints behave unchanged.
             return Tokenicer._resolve_serialized_tokenizer(
                 pretrained_model_name_or_path,
-                AutoTokenizer.from_pretrained(pretrained_model_name_or_path, **load_kwargs),
+                AutoTokenizer.load(pretrained_model_name_or_path, **load_kwargs),
                 load_kwargs,
                 prefer_serialized_tokenizer=prefer_serialized_tokenizer,
             )
@@ -327,7 +327,7 @@ class Tokenicer():
                 )
                 if tokenizer_cls is not None:
                     logger.warning(
-                        "Tokenicer: Retrying tokenizer load via `%s.from_pretrained()` for `%s`.",
+                        "Tokenicer: Retrying tokenizer load via `%s.load()` for `%s`.",
                         tokenizer_cls_name,
                         pretrained_model_name_or_path,
                     )
@@ -470,7 +470,7 @@ class Tokenicer():
         # Rebuild through the normal load path so that intentional normalizations
         # (`fix_mistral_regex`, special tokens, ...) stay applied.
         try:
-            serialized_tokenizer = TokenizersBackend.from_pretrained(
+            serialized_tokenizer = TokenizersBackend.load(
                 pretrained_model_name_or_path,
                 **{key: value for key, value in load_kwargs.items() if key != "config"},
             )

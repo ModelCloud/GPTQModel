@@ -31,10 +31,10 @@ from ..runtime import (
 @requires(backends=("vision", "torch", "torchvision"))
 class Apertus1p5Processor(ProcessorMixin):
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *, tokenizer=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *, tokenizer=None, **kwargs):
         if tokenizer is not None:
             kwargs["tokenizer"] = tokenizer
-        return super().from_pretrained(pretrained_model_name_or_path, **kwargs)
+        return super().load(pretrained_model_name_or_path, **kwargs)
 
     @classmethod
     def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
@@ -48,14 +48,14 @@ class Apertus1p5Processor(ProcessorMixin):
         config = kwargs.pop("config", None)
         tokenizer = kwargs.pop("tokenizer", None)
         if config is None:
-            config = Apertus1p5Config.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            config = Apertus1p5Config.load(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(
                 str(pretrained_model_name_or_path), model_config=config, trust_remote_code=False, **kwargs
             )
         processor_dict.update(
-            image_processor=Apertus1p5ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs),
-            feature_extractor=WavTokenizerFeatureExtractor.from_pretrained(pretrained_model_name_or_path, **kwargs),
+            image_processor=Apertus1p5ImageProcessor.load(pretrained_model_name_or_path, **kwargs),
+            feature_extractor=WavTokenizerFeatureExtractor.load(pretrained_model_name_or_path, **kwargs),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

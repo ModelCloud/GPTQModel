@@ -32,7 +32,7 @@ def packed(request, tmp_path_factory):
     )
     torch.manual_seed(153)
     model = ZambaForCausalLM(cfg).half()
-    model.save_pretrained(root / "dense", max_shard_size="32KB", save_original_format=False)
+    model.save(root / "dense", max_shard_size="32KB", save_original_format=False)
     save_tokenizer(root / "dense")
     out = convert_sharded(root / "dense", root / "packed", request.param)
     keys = json.loads((out / "model.safetensors.index.json").read_text())["weight_map"]

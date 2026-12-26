@@ -25,7 +25,7 @@ class Qwen2Tokenizer(_OwnedQwen2Tokenizer):
     """Load the owned Qwen2 provider with native decode when available."""
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         return load_owned_qwen2_provider(_VendoredQwen2Tokenizer, model_id_or_path, **kwargs)
 
 

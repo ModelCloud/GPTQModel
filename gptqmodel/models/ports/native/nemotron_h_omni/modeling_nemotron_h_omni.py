@@ -56,8 +56,8 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        self.language_model = AutoModelForCausalLM.from_config(config.text_config)
-        self.vision_model = AutoModel.from_config(config.vision_config)
+        self.language_model = AutoModelForCausalLM.build(config.text_config)
+        self.vision_model = AutoModel.build(config.vision_config)
         self.vision_model.input_conditioner = nn.Identity()
         self.downsample_ratio = config.downsample_ratio
         self.image_token_id = config.image_token_id
@@ -69,7 +69,7 @@ class NemotronH_Omni_Reasoning_V3(NativePreTrainedModel, GenerationMixin):
         )
         self.audio_tower = self.embed_audio = None
         if config.audio_config is not None:
-            self.audio_tower = AutoModel.from_config(config.audio_config)
+            self.audio_tower = AutoModel.build(config.audio_config)
             self.embed_audio = NemotronH_Omni_Reasoning_V3MultiModalProjector(
                 config.audio_config.hidden_size, config, config.audio_config.projection_hidden_size
             )

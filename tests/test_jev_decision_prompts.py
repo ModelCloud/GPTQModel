@@ -49,7 +49,7 @@ def test_public_decision_request_ids_and_marks(release, state, tmp_path):
     backbone = {"model_type": "gemma4" if release == "gev" else "qwen3_5"}
     reference = OracleConfig.decision_config(settings, backbone)
     native = JevConfig.decision_config(settings, backbone)
-    native.save_pretrained(tmp_path)
+    native.save(tmp_path)
     native = DecisionConfig.from_pretrained(tmp_path)
     request = {
         "state": state,

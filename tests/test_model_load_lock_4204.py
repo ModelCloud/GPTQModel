@@ -162,7 +162,7 @@ def test_tt_blockfloat_from_config_enters_model_load_lock(tmp_path, monkeypatch)
 
     from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 
-    monkeypatch.setattr(LlamaForCausalLM, "_from_config", classmethod(_fake_from_config))
+    monkeypatch.setattr(LlamaForCausalLM, "build", classmethod(_fake_from_config))
 
     with pytest.raises(_Stop):
         tt_module.build_blockfloat_model(str(checkpoint), dtype=torch.float32)
@@ -291,7 +291,7 @@ def _write_tiny_rtn_checkpoint(tmp_path: Path) -> Path:
         tie_word_embeddings=False,
     )
     torch.manual_seed(0)
-    LlamaForCausalLM(config).half().eval().save_pretrained(str(source))
+    LlamaForCausalLM(config).half().eval().save(str(source))
     # #6386 rejects a tokenizer that cannot encode ordinary text; an
     # all-special `WordLevel` vocabulary is unusable.
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)

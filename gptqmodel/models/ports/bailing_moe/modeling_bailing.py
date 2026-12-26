@@ -577,7 +577,7 @@ class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     @classmethod
-    def _from_config(cls, config, **kwargs):
+    def build(cls, config, **kwargs):
         if not isinstance(config, BailingConfig):
             from ..native.bailing_hybrid.configuration_bailing_hybrid import BailingHybridConfig
             from ..native.bailing_hybrid.modeling_bailing_hybrid import BailingHybridForCausalLM
@@ -585,14 +585,14 @@ class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
             if not isinstance(config, BailingHybridConfig):
                 raise TypeError("Bailing loader requires a Bailing config, not another architecture")
             if not is_native_hybrid(config.to_dict()):
-                return super()._from_config(BailingConfig.from_dict(config.to_dict()), **kwargs)
-            return BailingHybridForCausalLM._from_config(config, **kwargs)
-        return super()._from_config(config, **kwargs)
+                return super().build(BailingConfig.from_dict(config.to_dict()), **kwargs)
+            return BailingHybridForCausalLM.build(config, **kwargs)
+        return super().build(config, **kwargs)
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *args, config=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *args, config=None, **kwargs):
         if config is None:
-            config = BailingConfig.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            config = BailingConfig.load(pretrained_model_name_or_path, **kwargs)
         if not isinstance(config, BailingConfig):
             from ..native.bailing_hybrid.configuration_bailing_hybrid import BailingHybridConfig
             from ..native.bailing_hybrid.modeling_bailing_hybrid import BailingHybridForCausalLM
@@ -601,9 +601,9 @@ class BailingForCausalLM(BailingPreTrainedModel, GenerationMixin):
                 raise TypeError("Bailing loader requires a Bailing config, not another architecture")
             if not is_native_hybrid(config.to_dict()):
                 config = BailingConfig.from_dict(config.to_dict())
-                return super().from_pretrained(pretrained_model_name_or_path, *args, config=config, **kwargs)
-            return BailingHybridForCausalLM.from_pretrained(pretrained_model_name_or_path, *args, config=config, **kwargs)
-        return super().from_pretrained(pretrained_model_name_or_path, *args, config=config, **kwargs)
+                return super().load(pretrained_model_name_or_path, *args, config=config, **kwargs)
+            return BailingHybridForCausalLM.load(pretrained_model_name_or_path, *args, config=config, **kwargs)
+        return super().load(pretrained_model_name_or_path, *args, config=config, **kwargs)
 
     def __init__(self, config):
         super().__init__(config)

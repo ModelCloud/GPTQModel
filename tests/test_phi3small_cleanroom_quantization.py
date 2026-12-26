@@ -65,7 +65,7 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
             mup_use_scaling=True,
         )
         model = Phi3SmallForCausalLM(config).eval()
-        model.save_pretrained(source)
+        model.save(source)
         vocab_path = source / "cl100k_base.tiktoken"
         vocab_path.write_bytes(
             b"".join(
@@ -79,7 +79,7 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
             bos_token="<|endoftext|>",
             eos_token="<|endoftext|>",
         )
-        tokenizer.save_pretrained(source)
+        tokenizer.save(source)
 
         quantize_config = QuantizeConfig(
             bits=4,

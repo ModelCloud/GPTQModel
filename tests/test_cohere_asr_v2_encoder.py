@@ -63,6 +63,6 @@ def test_load_encoder_only(tmp_path, config, encoder, sharded):
     if sharded:
         index = {"weight_map": dict.fromkeys(state, name)}
         (tmp_path / "model.safetensors.index.json").write_text(json.dumps(index))
-    loaded = CohereAsrV2Encoder.from_pretrained(tmp_path)
+    loaded = CohereAsrV2Encoder.load(tmp_path)
     assert not loaded.training
     torch.testing.assert_close(loaded.state_dict(), encoder.state_dict())

@@ -147,7 +147,7 @@ def _build_tiny_phi3(target_dir: str) -> str:
         attn_implementation="eager",
     )
     torch.manual_seed(0)
-    Phi3ForCausalLM(config).save_pretrained(target_dir, safe_serialization=True)
+    Phi3ForCausalLM(config).save(target_dir, safe_serialization=True)
     return target_dir
 
 
@@ -438,7 +438,7 @@ def test_untied_lm_head_quantizes_and_reloads(tmp_path):
     assert model.model.lm_head.bits == 8
 
     saved_dir = tmp_path / "saved"
-    model.tokenizer.save_pretrained(saved_dir)
+    model.tokenizer.save(saved_dir)
     model.save(str(saved_dir))
     quantization_config = json.loads((saved_dir / "config.json").read_text())["quantization_config"]
     assert quantization_config["dynamic"]["lm_head"]["bits"] == 8
@@ -471,7 +471,7 @@ def _quantize_tiny_awq_lm_head(tmp_path, *, dynamic):
     model.quantize(CalibrationConfig(dataset=CALIBRATION_TEXT, batch_size=2))
 
     saved_dir = tmp_path / "saved"
-    model.tokenizer.save_pretrained(saved_dir)
+    model.tokenizer.save(saved_dir)
     model.save(str(saved_dir))
     return model, saved_dir
 

@@ -47,7 +47,7 @@ def packed_moss(tmp_path_factory):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(717)
-        oracle = MossTranscribeDiarizeForConditionalGeneration._from_config(config, attn_implementation="sdpa").eval()
+        oracle = MossTranscribeDiarizeForConditionalGeneration.build(config, attn_implementation="sdpa").eval()
     root = tmp_path_factory.mktemp("moss-transcribe-diarize")
     source = root / "source"
     source.mkdir()

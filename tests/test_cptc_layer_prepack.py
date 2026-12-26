@@ -40,7 +40,7 @@ def _fixture(tmp_path):
         bos_token_id=1,
         eos_token_id=2,
     )
-    Qwen3MoeForCausalLM(config).save_pretrained(tmp_path)
+    Qwen3MoeForCausalLM(config).save(tmp_path)
     tokenizer = Tokenizer(models.WordLevel(unk_token="[UNK]"))
     tokenizer.pre_tokenizer = Whitespace()
     tokenizer.train_from_iterator(
@@ -49,7 +49,7 @@ def _fixture(tmp_path):
     fast = TokenizersBackend(
         tokenizer_object=tokenizer, bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]", pad_token="[PAD]"
     )
-    fast.save_pretrained(tmp_path)
+    fast.save(tmp_path)
     return fast
 
 

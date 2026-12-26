@@ -153,9 +153,9 @@ def test_rope_source_equations_and_save_reload(tiny_config, tmp_path, kind, shar
     ids = torch.tensor([[1, 3, 8, 7, 4, 9]])
     expected, _ = _reference(model, ids)
     torch.testing.assert_close(model(ids, use_cache=False).logits, expected, atol=2e-6, rtol=2e-5)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-    reloaded = MobileLLMForCausalLM.from_pretrained(tmp_path)
+    reloaded = MobileLLMForCausalLM.load(tmp_path)
     torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, atol=2e-6, rtol=2e-5)
     assert reloaded.config.rope_parameters == model.config.rope_parameters
 
@@ -193,14 +193,14 @@ def test_cache_generation_causality_roundtrip(tiny_config, tmp_path, sharing, sh
     beam = model.generate(ids[:1, :3], max_new_tokens=2, num_beams=2, eos_token_id=None)
     uncached_beam = model.generate(ids[:1, :3], max_new_tokens=2, num_beams=2, eos_token_id=None, use_cache=False)
     assert beam.shape == (1, 5) and torch.equal(beam, uncached_beam)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     for _ in range(2):
-        reloaded = MobileLLMForCausalLM.from_pretrained(tmp_path, dtype=dtype, attn_implementation=implementation)
+        reloaded = MobileLLMForCausalLM.load(tmp_path, dtype=dtype, attn_implementation=implementation)
         assert set(reloaded.state_dict()) == set(model.state_dict())
         for key, tensor in model.state_dict().items():
             torch.testing.assert_close(reloaded.state_dict()[key], tensor, atol=0, rtol=0)
         torch.testing.assert_close(reloaded(ids, use_cache=False).logits, whole, atol=0, rtol=0)
-        reloaded.save_pretrained(tmp_path)
+        reloaded.save(tmp_path)
 
 
 def _tokenizer(path):
@@ -223,7 +223,7 @@ def test_public_malicious_checkpoint_never_selects_python(tiny_config, tmp_path,
     from gptqmodel.utils.hf import load_model_config
 
     model = _model(tiny_config, layer_sharing=sharing)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _tokenizer(tmp_path)
     marker = tmp_path / "EXECUTED"
     (tmp_path / "hostile.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('hostile')\n")
@@ -357,13 +357,13 @@ def test_failure_before_cache_mutation_then_repair_retry(tiny_config, tmp_path):
     torch.testing.assert_close(actual.logits, model(ids, use_cache=False).logits[:, 1:], atol=2e-6, rtol=1e-5)
     with pytest.raises(ValueError, match="DynamicCache"):
         model(ids, past_key_values=StaticCache(config=model.config, max_cache_len=16))
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     original = (tmp_path / "model.safetensors").read_bytes()
     (tmp_path / "model.safetensors").write_bytes(b"corrupt")
     with pytest.raises(UnsafeCheckpointError):
-        MobileLLMForCausalLM.from_pretrained(tmp_path)
+        MobileLLMForCausalLM.load(tmp_path)
     (tmp_path / "model.safetensors").write_bytes(original)
-    retry = MobileLLMForCausalLM.from_pretrained(tmp_path)
+    retry = MobileLLMForCausalLM.load(tmp_path)
     torch.testing.assert_close(retry(ids).logits, model(ids).logits, atol=0, rtol=0)
 
 
@@ -452,7 +452,7 @@ def test_pretraining_tp_source_slices_and_bias_semantics(tiny_config, tmp_path, 
     prefix = model(ids[:, :2])
     torch.testing.assert_close(model(ids[:, 2:], past_key_values=prefix.past_key_values).logits,
                                expected[:, 2:], atol=2e-6, rtol=2e-5)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     reloaded = MobileLLMQModel.loader.load(tmp_path, attn_implementation=implementation)
     torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, atol=2e-6, rtol=2e-5)
 
@@ -493,7 +493,7 @@ def test_public_pretraining_tp_quantization_rejects_dense_slice_path_before_pack
     from gptqmodel.utils.backend import BACKEND
 
     model = _model(tiny_config, pretraining_tp=2).half()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
@@ -514,7 +514,7 @@ def test_optional_standard_embedding_tie_safetensors(tiny_config, tmp_path, shar
         assert model.lm_head.weight is model.model.token_embedding.weight
     ids = torch.tensor([[1, 4, 9]])
     expected = model(ids, use_cache=False).logits
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     reloaded = MobileLLMQModel.loader.load(tmp_path)
     assert reloaded.get_output_embeddings().weight is reloaded.model.token_embedding.weight
     assert set(reloaded.state_dict()) == set(model.state_dict())
@@ -526,7 +526,7 @@ def test_partial_checkpoint_keeps_loaded_weights_of_partially_missing_module(tin
     from safetensors.torch import load_file, save_file
 
     model = _model(tiny_config, attention_bias=True)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     state = load_file(tmp_path / "model.safetensors")
     missing = state.pop("model.layers.0.self_attn.q.bias")
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
@@ -546,7 +546,7 @@ def test_low_precision_rotary_frequency_stays_fp32_after_move_and_reload(tiny_co
         torch.testing.assert_close(layer.self_attn.rotary_emb.inv_freq, expected, rtol=0, atol=0)
     ids = torch.tensor([[1, 4, 8, 9, 13, 2]])
     logits = model(ids).logits
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     reloaded = MobileLLMQModel.loader.load(tmp_path, dtype=dtype)
     for layer in reloaded.model.layers:
         assert layer.self_attn.rotary_emb.inv_freq.dtype == torch.float32
@@ -566,7 +566,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tiny_config, 
     source = tmp_path / "source"
     native = _model(tiny_config, layer_sharing=sharing, share_embedding=shared_embedding,
                     num_key_value_heads=kv, attention_bias=bias, mlp_bias=bias).half()
-    native.save_pretrained(source)
+    native.save(source)
     _tokenizer(source)
     native_state = {key: value.clone() for key, value in native.state_dict().items()}
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)

@@ -114,7 +114,7 @@ def _save_tokenizer(path: Path) -> PreTrainedTokenizerFast:
 def _build_checkpoint(path: Path, config: Qwen4ExpTextConfig | None = None):
     config = config or _tiny_text_config()
     model = Qwen4ExpForCausalLM(config)
-    model.save_pretrained(path)
+    model.save(path)
     tokenizer = _save_tokenizer(path)
     return config, tokenizer
 
@@ -336,8 +336,8 @@ def test_custom_attention_interval_survives_config_roundtrip(tmp_path, dimension
         **dimensions, hidden_size=64, moe_intermediate_size=16, shared_expert_intermediate_size=24,
         full_attention_interval=3, eos_token_id=2,
     )
-    config.save_pretrained(tmp_path)
-    restored = Qwen4ExpTextConfig.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = Qwen4ExpTextConfig.load(tmp_path)
     wire = json.loads((tmp_path / "config.json").read_text())
     assert (wire["num_hidden_layers"], wire["vocab_size"]) == (6, 128)
     assert (wire["num_attention_heads"], wire["num_key_value_heads"]) == (4, 2)

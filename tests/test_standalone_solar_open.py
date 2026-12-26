@@ -57,7 +57,7 @@ def packed(request, tmp_path_factory):
             layer.mlp.router.e_score_correction_bias.copy_(torch.tensor([-0.1, 0.04, 0.11, -0.03]))
     source = tmp_path_factory.mktemp("solar-open") / "dense"
     state = model.state_dict()
-    model.save_pretrained(source, state_dict=_split_banks(state) if use_legacy else state,
+    model.save(source, state_dict=_split_banks(state) if use_legacy else state,
                           max_shard_size="32KB", save_original_format=False)
     save_tokenizer(source)
     if use_legacy:

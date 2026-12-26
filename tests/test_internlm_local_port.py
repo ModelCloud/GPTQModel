@@ -165,7 +165,7 @@ def test_internlm_generation_cache_save_reload_and_causality(tmp_path, implement
             uncached = model.generate(ids[:, :3], max_new_tokens=3, num_beams=beams, do_sample=False,
                                        use_cache=False, eos_token_id=None)
             assert torch.equal(generated, uncached)
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         assert list(tmp_path.glob("*.safetensors"))
         assert not list(tmp_path.glob("*.bin"))
         reloaded = InternLMQModel.loader.load(tmp_path, attn_implementation=implementation)
@@ -236,7 +236,7 @@ def _write_release_tokenizer(path):
 def test_internlm_public_dispatch_uses_definition_owned_model(tmp_path, monkeypatch, trust, bypass):
     from gptqmodel import GPTQModel
     model = _model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_release_tokenizer(tmp_path)
     monkeypatch.delenv("GPTQ_BYPASS_SAFETY_CHECKS", raising=False)
     if bypass:
@@ -268,7 +268,7 @@ def test_internlm_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, 
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig
     model = _model(bias=bias)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_release_tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)

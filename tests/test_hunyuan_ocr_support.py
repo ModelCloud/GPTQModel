@@ -12,7 +12,7 @@ from gptqmodel.utils.model import MODALITY
 
 
 def test_hunyuan_vl_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["hunyuan_vl"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["hunyuan_vl"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is HunYuanVLQModel
 

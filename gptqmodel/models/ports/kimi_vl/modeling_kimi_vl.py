@@ -684,7 +684,7 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
             model, state_dict, checkpoint_files, load_config, expected_keys
         )
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
+    def save(self, *args, save_original_format=False, **kwargs):
         if save_original_format:
             state_dict = kwargs.pop("state_dict", None)
             if state_dict is None:
@@ -693,7 +693,7 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
                 checkpoint_key_for_save(name): value
                 for name, value in state_dict.items()
             }
-        return super().save_pretrained(
+        return super().save(
             *args, save_original_format=False, **kwargs
         )
 

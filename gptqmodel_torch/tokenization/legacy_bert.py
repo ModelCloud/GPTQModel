@@ -126,7 +126,7 @@ class RoFormerTokenizer(BertTokenizer):
             _RoFormerWords()
         )
 
-    def _save_pretrained(
+    def _save_assets(
         self, save_directory, file_names, legacy_format=None, filename_prefix=None
     ):
         # External word segmentation is reconstructed from vocab.txt when loading.
@@ -183,7 +183,7 @@ class RoCBertTokenizer(BertTokenizer):
             ]
         return output, encodings
 
-    def _save_pretrained(
+    def _save_assets(
         self, save_directory, file_names, legacy_format=None, filename_prefix=None
     ):
         paths = file_names + tuple(
@@ -334,13 +334,13 @@ class BigBirdTokenizer(_AssetsTokenizer):
                 ]
             )
 
-    def _save_pretrained(
+    def _save_assets(
         self, save_directory, file_names, legacy_format=None, filename_prefix=None
     ):
         if self._uses_original_model:
             return file_names + copy_assets(
                 {"spiece.model": self.vocab_file}, save_directory, filename_prefix
             )
-        return super()._save_pretrained(
+        return super()._save_assets(
             save_directory, file_names, legacy_format, filename_prefix
         )

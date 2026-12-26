@@ -94,7 +94,7 @@ def save_tokenizer(path):
 
 
 def hostile_checkpoint(path, model):
-    model.save_pretrained(path)
+    model.save(path)
     save_tokenizer(path)
     marker = path / "EXECUTED"
     (path / "hostile.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).write_text('executed')\nraise RuntimeError('checkpoint code executed')\n")
@@ -258,9 +258,9 @@ def test_dtype_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, impl
         state = {k: v.clone() for k, v in model.state_dict().items()}
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path)
+            model.save(path)
             assert not list(path.glob("*.bin"))
-            model = NemotronHPuzzleForCausalLM.from_pretrained(path, dtype=dtype, attn_implementation=implementation).eval()
+            model = NemotronHPuzzleForCausalLM.load(path, dtype=dtype, attn_implementation=implementation).eval()
             assert set(model.state_dict()) == set(state)
             for name, value in model.state_dict().items():
                 torch.testing.assert_close(value, state[name], atol=0, rtol=0)
@@ -397,7 +397,7 @@ def test_public_awq_scaled_pack_infer_and_two_reload_cycles(tmp_path, kv_heads, 
     source = varied_model(config, torch.float16)
     # Force unsampled experts: they must still be reached and packed through zero-valued dummy calls.
     source.model.layers[1].mixer.router.e_score_correction_bias.copy_(torch.tensor([5., -5., -5., -5.]))
-    source.save_pretrained(native)
+    source.save(native)
     tokenizer = save_tokenizer(native)
     dense = {k: v.clone() for k, v in source.state_dict().items()}
     mtp_key = "mtp.layers.0.eh_proj.weight"

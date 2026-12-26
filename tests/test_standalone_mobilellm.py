@@ -30,7 +30,7 @@ def mobilellm_checkpoint(request, tmp_path_factory):
     root = tmp_path_factory.mktemp("MobileLLM")
     source, packed = root / "source", root / "packed"
     torch.manual_seed(73)
-    MobileLLMForCausalLM(config).eval().save_pretrained(source)
+    MobileLLMForCausalLM(config).eval().save(source)
     save_tokenizer(source)
     _worker(f"sharded_{mode}", source, "cpu", packed)
     weights = json.loads((packed / "model.safetensors.index.json").read_text())["weight_map"]

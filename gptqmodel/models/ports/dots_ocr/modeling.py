@@ -308,9 +308,9 @@ class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
     def set_output_embeddings(self, new_embeddings):
         self.lm_head = new_embeddings
 
-    def save_pretrained(self, *args, **kwargs):
+    def save(self, *args, **kwargs):
         kwargs.setdefault("save_original_format", False)
-        return super().save_pretrained(*args, **kwargs)
+        return super().save(*args, **kwargs)
 
     def _expand_inputs_for_generation(self, expand_size=1, is_encoder_decoder=False, input_ids=None, **kwargs):
         if kwargs.get("pixel_values") is not None and input_ids is not None:

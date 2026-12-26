@@ -56,8 +56,8 @@ def exl3_source(tmp_path):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(17)
-        Qwen3_5ForCausalLM(config).eval().half().save_pretrained(source, max_shard_size=10_000)
-    build_wordlevel_tokenizer(128).save_pretrained(source)
+        Qwen3_5ForCausalLM(config).eval().half().save(source, max_shard_size=10_000)
+    build_wordlevel_tokenizer(128).save(source)
     expected = _add_auxiliary_weights(source)
 
     qcfg = EXL3Config(bits=3, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload"))

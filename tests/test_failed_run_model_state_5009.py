@@ -54,7 +54,7 @@ def _tiny_model_dir(tmp_path) -> str:
     )
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(tmp_path)
-    build_wordlevel_tokenizer().save_pretrained(tmp_path)
+    build_wordlevel_tokenizer().save(tmp_path)
     return str(tmp_path)
 
 

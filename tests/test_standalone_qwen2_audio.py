@@ -98,7 +98,7 @@ def test_processor_audio_packed_parity(tmp_path, device):
     source.config.tie_word_embeddings = device == "cpu"
     source.config.pad_token_id = 0
     source.config.save_pretrained(tmp_path / "source")
-    processor = Qwen2AudioProcessor.from_pretrained(tmp_path / "source")
+    processor = Qwen2AudioProcessor.load(tmp_path / "source")
     audio = _synthetic_audio()
     for i, wave in enumerate((audio, np.cos(np.arange(5200, dtype=np.float32) * 0.3))):
         inputs = processor(text=["tok5 <|AUDIO|> tok10"], audio=[wave], sampling_rate=16000, return_tensors="pt")
@@ -133,7 +133,7 @@ def test_audio_prefill_accepts_zero_and_one_audio_slots(tmp_path):
 
     source = tmp_path / "source"
     _build_tiny_fixture(source)
-    prepare = Qwen2AudioProcessor.from_pretrained(source)
+    prepare = Qwen2AudioProcessor.load(source)
     model = load_checkpoint(quantize_checkpoint(source, tmp_path / "packed", group_size=16), dtype=torch.float32)
     cases = ((320, f"tok5 {AUDIO_TOKEN} tok10", 0), (321, AUDIO_TOKEN, 1))
     requests = []

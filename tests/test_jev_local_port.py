@@ -32,7 +32,7 @@ def test_decision_logits_and_ranked_loss(labels, tmp_path):
                   "num_options": torch.tensor([[2, 3, 3]]), "question_type_ids": torch.tensor([[0, 2, 1]]), "labels": labels}
     expected = ref(**kwargs)
     canonical = tmp_path / "canonical"
-    model.save_pretrained(canonical)
+    model.save(canonical)
     restored = JevQModel.loader.load(canonical)
     for candidate in [model, restored]:
         actual = candidate(**kwargs)
@@ -44,7 +44,7 @@ def test_decision_logits_and_ranked_loss(labels, tmp_path):
 @pytest.mark.parametrize("primary_has_head_weight", [False, True])
 def test_legacy_sidecars_keep_weights_and_calibration(tmp_path, primary_has_head_weight):
     original = JevForDecision(JevConfig(**config())).eval()
-    original.model.save_pretrained(tmp_path)
+    original.model.save(tmp_path)
     # Public JEV checkpoint layout: base weights have the model prefix and the head ships separately.
     primary = {f"model.{key}": value.contiguous() for key, value in original.model.state_dict().items()}
     sidecar = {f"proj.{key}": value for key, value in original.proj.state_dict().items()}
@@ -114,7 +114,7 @@ def test_public_loads_decision_head_without_checkpoint_code(tmp_path):
     params = config()
     params["text_config"]["model_type"] = "qwen2"
     original = JevForDecision(JevConfig(**params)).eval()
-    original.model.config.save_pretrained(folder)
+    original.model.config.save(folder)
     settings = {"codes": [str(i) for i in range(24)], "attention_mode": "causal", "temperature": 1.0}
     (folder / "decision_config.json").write_text(json.dumps(settings))
     save_file({f"model.{key}": value.contiguous() for key, value in original.model.state_dict().items()},
@@ -139,7 +139,7 @@ def test_public_loads_decision_head_without_checkpoint_code(tmp_path):
 @pytest.mark.parametrize("readout_present", [True, False])
 def test_legacy_readout_sidecar_direct_loader(tmp_path, readout_present):
     original = JevForDecision(JevConfig(**config())).eval()
-    original.model.save_pretrained(tmp_path)
+    original.model.save(tmp_path)
     save_file(
         {"proj.weight": original.proj.weight.detach() + 1, "proj.bias": torch.ones_like(original.proj.bias)},
         tmp_path / "head.safetensors",
@@ -164,9 +164,9 @@ def test_legacy_readout_sidecar_direct_loader(tmp_path, readout_present):
 @pytest.mark.parametrize("legacy", [False, True])
 def test_main_checkpoint_head_wins_over_stale_sidecar(tmp_path, corrupt, legacy):
     original = JevForDecision(JevConfig(**config())).eval()
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     if legacy:
-        original.model.config.save_pretrained(tmp_path)
+        original.model.config.save(tmp_path)
         (tmp_path / "decision_config.json").write_text(json.dumps({
             "codes": [str(i) for i in range(24)], "attention_mode": "causal",
         }))
@@ -186,7 +186,7 @@ def test_main_checkpoint_head_wins_over_stale_sidecar(tmp_path, corrupt, legacy)
 
 def test_checkpoint_payload_cannot_declare_sidecar_files(tmp_path):
     original = JevForDecision(JevConfig(**config())).eval()
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["extra_files"] = ["intruder.safetensors"]
     (tmp_path / "config.json").write_text(json.dumps(payload))

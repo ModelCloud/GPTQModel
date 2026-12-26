@@ -304,7 +304,7 @@ def test_dense_safetensors_two_cycles_assignment_and_repair(tmp_path, dtype, ass
     clone.load_state_dict(source.state_dict(), assign=assign)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        clone.save_pretrained(path, safe_serialization=True)
+        clone.save(path, safe_serialization=True)
         tensors = path / "model.safetensors"
         original = tensors.read_bytes()
         tensors.write_bytes(b"broken tensor header")
@@ -333,7 +333,7 @@ def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatc
     source = tiny_model()
     source.generation_config.eos_token_id = [2, 9]
     source.generation_config.do_sample = True
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
     payload = json.loads((path / "config.json").read_text())
     payload["auto_map"] = {"AutoConfig": "hostile.EvilConfig", "AutoModelForCausalLM": "hostile.EvilModel"}
@@ -357,8 +357,8 @@ def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatc
             assert wrapper.generate(ids, max_new_tokens=2, do_sample=False).shape[1] > ids.shape[1]
         if cycle < 2:
             target = tmp_path / f"saved-{cycle}"
-            wrapper.model.save_pretrained(target, safe_serialization=True)
-            wrapper.tokenizer.save_pretrained(target)
+            wrapper.model.save(target, safe_serialization=True)
+            wrapper.tokenizer.save(target)
             wrapper = GPTQModel.load(
                 str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
             )
@@ -377,7 +377,7 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
             layer.mlp.router.e_score_correction_bias.copy_(
                 torch.tensor([0.000300013, -0.000500017, 0.000700019, -0.000900023])
             )
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
     original = {k: v.clone() for k, v in source.state_dict().items()}
     qcfg = AWQConfig(
@@ -459,7 +459,7 @@ def test_half_precision_load_keeps_router_fp32_and_narrows_mlp_gates(tmp_path, d
     assert router_weights
     assert any(".experts." in name for name in gate_weights)
     assert any(".shared_experts." in name for name in gate_weights)
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
 
     wrapper = GPTQModel.load(str(path), backend=BACKEND.TORCH, device="cpu", dtype=dtype)

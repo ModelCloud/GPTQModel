@@ -59,7 +59,7 @@ def _build_writer(tmp_path: Path, offload_root: Path, value: float) -> LlamaQMod
     source = tmp_path / "source"
     source.mkdir(exist_ok=True)
     model = _TinyModel()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({"norm.weight": model.norm.weight.detach()}, source / "model.safetensors")
     with torch.no_grad():
         model.proj.qweight.fill_(value)

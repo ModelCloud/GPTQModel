@@ -61,7 +61,7 @@ def test_stock_conversion_installs_canonical_weights(family, pairs, tmp_path):
         )
         loaded = GPTQModel.load(str(tmp_path), tokenizer=tokenizer, device="cpu", dtype=torch.float32).model.eval()
     else:
-        loaded = local_model_loader(family).from_pretrained(tmp_path).eval()
+        loaded = local_model_loader(family).load(tmp_path).eval()
     for stock_key, native_key in pairs:
         torch.testing.assert_close(loaded.state_dict()[native_key], stock.state_dict()[stock_key], rtol=0, atol=0)
 
@@ -81,7 +81,7 @@ def test_fused_expert_bank_uses_its_canonical_slot(tmp_path):
     fixture = json.loads((PARITY_FIXTURES / "cohere2_moe.json").read_text())
     config = Cohere2MoeConfig.from_dict(fixture["config"])
     model = Cohere2MoeForCausalLM(config).eval()
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     weights = model.state_dict()
     canonical = "model.layers.1.mlp.experts.down"
     bank = torch.arange(weights[canonical].numel(), dtype=torch.float32).reshape(weights[canonical].shape) / 128

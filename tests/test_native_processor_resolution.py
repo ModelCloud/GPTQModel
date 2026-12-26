@@ -19,10 +19,10 @@ from pathlib import Path
 import pytest
 import torch
 from tokenizers import Tokenizer, models, pre_tokenizers
-from transformers.tokenization_utils_tokenizers import TokenizersBackend
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.ports.native.auto import NativeProcessor, _registry
+from gptqmodel.models.ports.runtime import TokenizersBackend
 
 
 NATIVE = "gptqmodel.models.ports.native."
@@ -73,7 +73,7 @@ def test_qwen3_vl_moe_processor_uses_declared_image_processor(tmp_path):
         image_processor=Qwen2VLImageProcessor(),
         tokenizer=_tokenizer(),
         video_processor=Qwen3VLVideoProcessor(),
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
     _write_config(tmp_path, "qwen3_vl_moe")
 
     processor = _load_through_definition("qwen3_vl_moe", tmp_path)
@@ -93,7 +93,7 @@ def test_qwen3_vl_moe_legacy_fast_declaration(tmp_path):
         image_processor=Qwen2VLImageProcessor(),
         tokenizer=_tokenizer(),
         video_processor=Qwen3VLVideoProcessor(),
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
     _write_config(tmp_path, "qwen3_vl_moe")
     # Released Qwen3-VL-MoE checkpoints: legacy per-file layout naming the Fast class.
     nested = json.loads((tmp_path / "processor_config.json").read_text())
@@ -103,7 +103,7 @@ def test_qwen3_vl_moe_legacy_fast_declaration(tmp_path):
 
     processor = _load_through_definition("qwen3_vl_moe", tmp_path)
     assert type(processor.image_processor) is Qwen2VLImageProcessor
-    pil = NativeProcessor.from_pretrained(str(tmp_path), backend="pil")
+    pil = NativeProcessor.load(str(tmp_path), backend="pil")
     assert type(pil.image_processor).__name__ == "Qwen2VLImageProcessorPil"
     assert _vendored(type(pil.image_processor).__module__)
 
@@ -126,7 +126,7 @@ def test_diffusion_gemma_processor_uses_declared_feature_extractor(tmp_path):
         image_processor=Gemma4ImageProcessor(),
         tokenizer=tokenizer,
         video_processor=Gemma4VideoProcessor(),
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
     _write_config(tmp_path, "diffusion_gemma")
 
     processor = _load_through_definition("diffusion_gemma", tmp_path)
@@ -153,7 +153,7 @@ def test_phi4_audio_processor_roundtrip(tmp_path, layout):
         audio_processor=Phi4MultimodalFeatureExtractor(audio_compression_rate=4),
         tokenizer=_tokenizer({"image_token": "<|image|>", "audio_token": "<|audio|>"}),
     )
-    processor.save_pretrained(tmp_path)
+    processor.save(tmp_path)
     _write_config(tmp_path, "phi4_multimodal")
     config_path = tmp_path / "processor_config.json"
     nested = json.loads(config_path.read_text())
@@ -355,7 +355,7 @@ def _write_quantizable_multimodal_checkpoint(model_type, directory, processor_fa
     transformers.AutoModelForImageTextToText.from_config(config).save_pretrained(directory)
     tokenizer = _tokenizer()
     tokenizer.save_pretrained(directory)
-    processor_factory(tokenizer).save_pretrained(directory)
+    processor_factory(tokenizer).save(directory)
     assert (directory / "processor_config.json").is_file()
 
 

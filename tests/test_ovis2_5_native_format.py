@@ -38,8 +38,8 @@ def test_native_checkpoint_forward_and_generation(source, tmp_path, kind):
     marker, begin, end = (64, 66, 67) if kind == "image" else (65, 68, 69)
     ids = torch.tensor([[1, begin, marker, end, 5, begin, marker, marker, marker, marker, end, 3]])
     media = {"pixel_values" if kind == "image" else "pixel_values_videos": patches, f"{kind}_grid_thw": grid}
-    base = AutoModel.from_pretrained(tmp_path)
-    native = NativeForImageTextToText.from_pretrained(tmp_path)
+    base = AutoModel.load(tmp_path)
+    native = NativeForImageTextToText.load(tmp_path)
     original_layout = Ovis2_5QModel.loader.load(tmp_path)
     assert set(source.state_dict()) == set(native.state_dict())
     for name, weights in source.state_dict().items():
@@ -61,7 +61,7 @@ def test_vision_only_registry_and_window_attention_outputs(source):
         k: v for k, v in source.config.vision_config.to_dict().items() if k != "model_type"
     })
     reference = source.model.vision_tower
-    local = AutoModel.from_config(config).eval()
+    local = AutoModel.build(config).eval()
     local.load_state_dict(reference.state_dict(), strict=True)
     grids = torch.tensor([[1, 4, 4], [1, 2, 2]])
     pixels = torch.arange(20 * 12, dtype=torch.float32).reshape(20, 12) / 240

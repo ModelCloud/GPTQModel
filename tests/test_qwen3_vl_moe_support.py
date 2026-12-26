@@ -10,7 +10,7 @@ from gptqmodel.models.definitions.qwen3_vl import Qwen3_VL_MoeQModel
 def test_qwen3_vl_moe_registry_and_module_tree(tmp_path):
     from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
-    CONFIG_MAPPING["qwen3_vl_moe"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["qwen3_vl_moe"]().save(tmp_path)
 
     assert auto.MODEL_MAP["qwen3_vl_moe"] is Qwen3_VL_MoeQModel
     assert auto.check_and_get_model_definition(str(tmp_path)) is Qwen3_VL_MoeQModel

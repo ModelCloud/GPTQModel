@@ -188,7 +188,7 @@ def test_prefix_cache_read_only_then_commit_and_safetensors(tmp_path, dtype, imp
     state = {k: v.clone() for k, v in model.state_dict().items()}
     for cycle in range(2):
         destination = tmp_path / str(cycle)
-        model.save_pretrained(destination, safe_serialization=True)
+        model.save(destination, safe_serialization=True)
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         model = Definition.loader.load(destination, dtype=dtype, attn_implementation=impl).eval()
         for key, value in model.state_dict().items():
@@ -198,7 +198,7 @@ def test_prefix_cache_read_only_then_commit_and_safetensors(tmp_path, dtype, imp
 
 def hostile_checkpoint(path, model):
     path.mkdir(parents=True, exist_ok=True)
-    model.save_pretrained(path)
+    model.save(path)
     marker = path / "EXECUTED"
     (path / "evil.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('checkpoint code executed')\n")
     config = json.loads((path / "config.json").read_text())

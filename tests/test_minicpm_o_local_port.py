@@ -97,7 +97,7 @@ def tiny_config(version="4.5", kv_heads=2, bias=False, attn="eager", tts=False):
 
 def tiny_model(dtype=torch.float32, **kwargs):
     torch.manual_seed(239)
-    model = MiniCPMO._from_config(tiny_config(**kwargs), dtype=dtype).eval()
+    model = MiniCPMO.build(tiny_config(**kwargs), dtype=dtype).eval()
     torch.nn.init.normal_(model.resampler.query, std=0.1)
     return model
 
@@ -208,8 +208,8 @@ def tiny_processor(version="4.5"):
 
 def write_checkpoint(path, model=None, hostile=False):
     model = model or tiny_model()
-    model.save_pretrained(path)
-    tiny_processor(model.config.version).save_pretrained(path)
+    model.save(path)
+    tiny_processor(model.config.version).save(path)
     marker = path / "CHECKPOINT_PYTHON_EXECUTED"
     if hostile:
         for filename, entries in (
@@ -429,11 +429,11 @@ def test_real_media_conditioning_generation_and_safetensors(tmp_path, version, m
             do_sample=False,
         )
         assert generated.sequences.shape[-1] in (1, 2)
-    model.save_pretrained(tmp_path)
-    processor.save_pretrained(tmp_path)
+    model.save(tmp_path)
+    processor.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-    loaded = MiniCPMO.from_pretrained(tmp_path, dtype=dtype, attn_implementation="eager").eval()
-    reprocessor = MiniCPMOProcessor.from_pretrained(tmp_path, config=loaded.config)
+    loaded = MiniCPMO.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
+    reprocessor = MiniCPMOProcessor.load(tmp_path, config=loaded.config)
     again = media_inputs(reprocessor, media)
     assert torch.equal(data["input_ids"], again["input_ids"])
     assert type(reprocessor) is type(processor)
@@ -464,9 +464,9 @@ def test_audio_position_embedding_checkpoint_initialization(tmp_path, version, s
         expected = positions
     else:
         expected = expected_initial
-    model.save_pretrained(tmp_path, state_dict=state_dict)
+    model.save(tmp_path, state_dict=state_dict)
 
-    reloaded = MiniCPMO.from_pretrained(tmp_path, attn_implementation="eager")
+    reloaded = MiniCPMO.load(tmp_path, attn_implementation="eager")
     weight = reloaded.apm.embed_positions.weight
     torch.testing.assert_close(weight, expected, atol=0, rtol=0)
 
@@ -489,8 +489,8 @@ def test_tts_native_llama_state_cache_and_safetensors(tmp_path, version):
     assert tail.past_key_values.get_seq_length() == 4
     assert model.tts.model.token_embedding.weight.shape == (32000, 16)
     assert model.tts.emb_text.weight.shape == (128, 16)
-    model.save_pretrained(tmp_path)
-    loaded = MiniCPMO.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    model.save(tmp_path)
+    loaded = MiniCPMO.load(tmp_path, attn_implementation="eager").eval()
     for key, value in model.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
     with torch.no_grad():
@@ -558,7 +558,7 @@ def test_streaming_rope_theta_reads_transformers5_rope_parameters():
     config = tiny_config(tts=True)
     config.rope_parameters = {"rope_type": "default", "rope_theta": 123456.0}
     config.tts_config.audio_bos_token_id = config.tts_config.text_eos_token_id = 5
-    model = MiniCPMO._from_config(config).eval()
+    model = MiniCPMO.build(config).eval()
     # Transformers 5 configs no longer expose ``rope_theta`` as an attribute.
     assert not hasattr(model.llm.config, "rope_theta")
     assert model._get_rope_theta() == 123456.0
@@ -621,7 +621,7 @@ def test_failed_config_asset_and_payload_repaired_retry(tmp_path, version):
     save_file(payload, tmp_path / "model.safetensors")
     with pytest.raises((RuntimeError, ValueError)):
         GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
     restored = GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32)
     for key, value in source.state_dict().items():
         torch.testing.assert_close(restored.model.state_dict()[key], value, atol=0, rtol=0)
@@ -746,8 +746,8 @@ def test_public_save_keeps_released_remote_code_metadata(tmp_path):
     )
     source = tmp_path / "source"
     out = tmp_path / "out"
-    tiny_model(version="2.6").save_pretrained(source)
-    tiny_processor("2.6").save_pretrained(source)
+    tiny_model(version="2.6").save(source)
+    tiny_processor("2.6").save(source)
 
     # save_pretrained writes the runtime class name; restore the released
     # metadata the checkpoint actually ships.

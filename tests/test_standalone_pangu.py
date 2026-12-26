@@ -37,9 +37,9 @@ def packed_pangu(request, tmp_path_factory):
         model.transformer.final_layernorm.weight.uniform_(0.45, 1.55)
         model.transformer.final_layernorm.bias.uniform_(-0.08, 0.08)
         model.transformer.wqe.weight.mul_(2.0)
-    model.save_pretrained(dense, max_shard_size="48KB")
+    model.save(dense, max_shard_size="48KB")
     vocabulary = write_test_piece_model(dense / "vocab.model")
-    GPTPanguTokenizer(vocabulary, eos_token="</s>", pad_token="<unk>").save_pretrained(dense)
+    GPTPanguTokenizer(vocabulary, eos_token="</s>", pad_token="<unk>").save(dense)
     output = convert_sharded(dense, root / "packed", request.param)
     assert (output / "vocab.model").read_bytes() == (dense / "vocab.model").read_bytes()
     return output

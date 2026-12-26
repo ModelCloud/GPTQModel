@@ -182,7 +182,7 @@ def run_eval(
     from gptqmodel import GPTQModel
     from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(model_id)
+    tok = AutoTokenizer.load(model_id)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     model = GPTQModel.load(model_id, device="cpu", dtype=torch.float32).model

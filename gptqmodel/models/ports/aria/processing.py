@@ -109,7 +109,7 @@ class AriaProcessor(ProcessorMixin):
         for key, loader in (("image_processor", AriaImageProcessor), ("tokenizer", NativeTokenizer)):
             value = kwargs.pop(key, None)
             processor_dict[key] = (
-                value if value is not None else loader.from_pretrained(pretrained_model_name_or_path, **kwargs)
+                value if value is not None else loader.load(pretrained_model_name_or_path, **kwargs)
             )
         return processor_dict, kwargs
 

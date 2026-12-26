@@ -47,7 +47,7 @@ def packed(request, tmp_path_factory):
                 gate, up = gate_up[j].chunk(2, dim=0)
                 for proj, matrix in (("gate_proj", gate), ("up_proj", up), ("down_proj", down[j])):
                     weights[f"{prefix}.{j}.{proj}.weight"] = matrix.clone()
-    model.save_pretrained(root / "dense", max_shard_size="32KB", state_dict=weights, save_original_format=False)
+    model.save(root / "dense", max_shard_size="32KB", state_dict=weights, save_original_format=False)
     save_tokenizer(root / "dense")
     return convert_sharded(root / "dense", root / "packed", request.param)
 

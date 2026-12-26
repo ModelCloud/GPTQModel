@@ -276,7 +276,7 @@ def run(args: argparse.Namespace) -> int:
         )
         print(json.dumps(rows[-1], sort_keys=True), flush=True)
 
-    seconds, tokenizer = _timed(device, lambda: AutoTokenizer.from_pretrained(args.model))
+    seconds, tokenizer = _timed(device, lambda: AutoTokenizer.load(args.model))
     record("tokenizer_load", seconds)
 
     seconds, calibration = _timed(

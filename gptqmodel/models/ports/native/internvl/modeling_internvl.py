@@ -219,7 +219,7 @@ class InternVLModel(ImageTokenDecoder, InternVLPreTrainedModel):
         super().__init__(config)
         self.vision_tower = InternVLVisionModel(config.vision_config)
         self.multi_modal_projector = InternVLMultiModalProjector(config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.post_init()
 
     def pixel_shuffle(self, vision_features, scale_factor=0.5):

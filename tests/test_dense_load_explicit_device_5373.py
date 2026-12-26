@@ -40,7 +40,7 @@ def _tiny_dense(directory: Path) -> Path:
     config._attn_implementation = "eager"
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(directory)
-    build_wordlevel_tokenizer().save_pretrained(directory)
+    build_wordlevel_tokenizer().save(directory)
     return directory
 
 

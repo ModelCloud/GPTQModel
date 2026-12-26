@@ -48,7 +48,7 @@ def test_speech_padding_and_cache():
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_audio_quantization(tmp_path, method):
     model = tiny_model()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     (tmp_path / "processor_config.json").write_text(json.dumps({"feature_extractor": {"feature_size": 16}}))
     cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)

@@ -61,10 +61,10 @@ def test_gemma3n_altup_runtime_and_checkpoint_round_trip(tmp_path):
     assert combined.to_dict()["hidden_size_per_layer_input"] == 8
     modern.altup_active_idx = 2
     assert modern.altup.active_index == 2
-    modern.save_pretrained(tmp_path)
+    modern.save(tmp_path)
     data = json.loads((tmp_path / "config.json").read_text())
     assert "altup" not in data and data["altup_active_idx"] == 2
-    assert Gemma3nTextConfig.from_pretrained(tmp_path).altup == modern.altup
+    assert Gemma3nTextConfig.load(tmp_path).altup == modern.altup
 
     partial = {"model_type": "gemma3n_text", "altup_active_idx": 1}
     normalized = model_dimensions(partial)
@@ -86,8 +86,8 @@ def test_qwen4_indexer_checkpoint_and_runtime(family, tmp_path):
     cfg = cls(indexer=indexer)
     assert not wire.keys() & vars(cfg).keys()
     assert cfg.to_dict() == cls(**wire).to_dict()
-    cfg.save_pretrained(tmp_path)
-    reloaded = cls.from_pretrained(tmp_path, indexer={"budget": 18})
+    cfg.save(tmp_path)
+    reloaded = cls.load(tmp_path, indexer={"budget": 18})
     assert reloaded.indexer.group_budget == 6 and reloaded.indexer_budget == 18
     assert reloaded.to_dict()["indexer_n_heads"] == 3 and "indexer" not in reloaded.to_dict()
     source = {"model_type": cls.model_type, **wire}

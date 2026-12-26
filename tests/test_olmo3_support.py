@@ -40,7 +40,7 @@ def _tiny_olmo3_model():
 
 
 def test_olmo3_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["olmo3"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["olmo3"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is Olmo3QModel
 

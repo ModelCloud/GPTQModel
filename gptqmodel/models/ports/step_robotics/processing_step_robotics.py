@@ -110,7 +110,7 @@ class Step3VLProcessor(ProcessorMixin):
         return int(token_id)
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name_or_path,
         *,
@@ -177,7 +177,7 @@ class Step3VLProcessor(ProcessorMixin):
                 _raise_exceptions_for_missing_entries=False,
                 **transport,
             ) is not None:
-                config = StepRoboticsConfig.from_pretrained(
+                config = StepRoboticsConfig.load(
                     pretrained_model_name_or_path, **transport
                 )
             if config is not None:
@@ -188,7 +188,7 @@ class Step3VLProcessor(ProcessorMixin):
                     **transport,
                 )
             else:
-                tokenizer = Step3VLTokenizer.from_pretrained(
+                tokenizer = Step3VLTokenizer.load(
                     str(pretrained_model_name_or_path), **transport
                 )
         if chat_template is None:

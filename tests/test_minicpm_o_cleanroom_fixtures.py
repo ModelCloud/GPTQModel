@@ -334,15 +334,15 @@ def test_minicpmo_26_save_load_decodes_like_fresh(tmp_path):
     config = tiny_config(version="2.6", tts=True)
     config.tts_config.num_vq = 4
     torch.manual_seed(5)
-    fresh = MiniCPMO._from_config(config).eval()
+    fresh = MiniCPMO.build(config).eval()
     tts_weights = _recipe().load("tts")
     fresh.tts.dvae.load_state_dict({k[5:]: v for k, v in tts_weights.items() if k.startswith("dvae.")}, strict=True)
     codes = _tensors("tts_io")["mel.a.codes"]
     expected = fresh.tts.decode_to_mel_specs(codes)
     torch.testing.assert_close(expected, _tensors("tts_io")["mel.a.out"], **EXACT)
 
-    fresh.save_pretrained(tmp_path)
-    loaded = MiniCPMO.from_pretrained(tmp_path, attn_implementation="eager").eval()
+    fresh.save(tmp_path)
+    loaded = MiniCPMO.load(tmp_path, attn_implementation="eager").eval()
     fresh_buffers = dict(fresh.tts.dvae.vq_layer.quantizer.named_buffers())
     for name, buffer in loaded.tts.dvae.vq_layer.quantizer.named_buffers():
         assert torch.equal(buffer, fresh_buffers[name]), name

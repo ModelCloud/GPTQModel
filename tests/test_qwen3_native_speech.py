@@ -87,8 +87,8 @@ def test_qwen3_omni_generates_codec_groups_and_waveform(tmp_path, sample):
         if ".experts." in name:
             torch.nn.init.normal_(parameter, std=0.02)
     reference.save_pretrained(tmp_path)
-    model = Qwen3OmniMoeForConditionalGeneration.from_pretrained(
-        tmp_path, config=Qwen3OmniMoeConfig.from_pretrained(tmp_path), attn_implementation="eager"
+    model = Qwen3OmniMoeForConditionalGeneration.load(
+        tmp_path, config=Qwen3OmniMoeConfig.load(tmp_path), attn_implementation="eager"
     ).eval()
     prompt = torch.tensor([[90, 79, 12, 13, 91, 90, 78, 12, 13, 14, 91, 90, 77, 12]])
     options = {

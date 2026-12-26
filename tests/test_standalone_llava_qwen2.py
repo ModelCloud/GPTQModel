@@ -29,10 +29,10 @@ def _source(root, tower):
         kwargs = {"s2": True, "s2_scales": "16,32", "mm_hidden_size": 64}
         tower = "clip"
     model = _model(tower, **kwargs).half().eval()
-    model.save_pretrained(root / "source", max_shard_size="64KB")
+    model.save(root / "source", max_shard_size="64KB")
     tok = _write_tokenizer(root / "source")
     proc = LlavaQwen2QModel.loader.load_processor(root / "source", config=model.config, tokenizer=tok)
-    proc.save_pretrained(root / "source")
+    proc.save(root / "source")
     for i, (h, w) in enumerate(((21, 30), (22, 34), (20, 31))):
         raw = torch.randint(0, 256, (h, w, 3), dtype=torch.uint8)
         prompt = proc(

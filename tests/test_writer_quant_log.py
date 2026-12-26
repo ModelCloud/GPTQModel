@@ -43,7 +43,7 @@ def writer(tmp_path: Path) -> LlamaQModel:
     source = tmp_path / "source"
     source.mkdir()
     model = _TinyModel()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file({"norm.weight": model.norm.weight.detach()}, source / "model.safetensors")
     return LlamaQModel(
         model=model,

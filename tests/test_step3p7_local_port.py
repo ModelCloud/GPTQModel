@@ -117,7 +117,7 @@ def _assert_finite_close(actual, expected, *, atol=ATOL, rtol=RTOL):
 
 
 def test_config_fixture_and_released_normalization_roundtrips():
-    tiny = Step3p7Config.from_pretrained(FIXTURES)
+    tiny = Step3p7Config.load(FIXTURES)
     assert tiny.model_type == "step3p7"
     assert tiny.image_token_id == 63
     assert tiny.image_token_len == 4
@@ -750,7 +750,7 @@ def test_tokenizer_backend_selection_and_hostile_auto_map_ignored(tmp_path):
     tokenizer = Step3p7QModel.loader.load_tokenizer(str(source))
     assert type(tokenizer).__name__ == "TokenizersBackend"
 
-    config = Step3p7Config.from_pretrained(source)
+    config = Step3p7Config.load(source)
     for name_or_path in (
         "stepfun-ai/Step-3.7-Flash",
         "StepFun-AI/Step-3.7-Flash",
@@ -806,7 +806,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     model = tiny_model(tmp_path / "load")
     ids = CASES["ids"]
     saved = tmp_path / "saved"
-    model.save_pretrained(saved, safe_serialization=True)
+    model.save(saved, safe_serialization=True)
     saved_state = load_file(str(saved / "model.safetensors"))
     for key in (
         "model.language_model.token_embedding.weight",
@@ -871,7 +871,7 @@ def test_canonical_save_reload_and_mtp_strict_boundaries(tmp_path):
     mtp_model = Step3p7QModel.loader.build(
         mtp_config, dtype=torch.float32
     )
-    mtp_model.save_pretrained(mtp_source, safe_serialization=True)
+    mtp_model.save(mtp_source, safe_serialization=True)
     state = load_file(str(mtp_source / "model.safetensors"))
     mtp_key = "model.layers.45.input_layernorm.weight"
     state[mtp_key] = torch.ones(32)

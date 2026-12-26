@@ -51,7 +51,7 @@ def packed(request, tmp_path_factory):
                 weight.uniform_(-0.35, 0.35)
             elif name.endswith(".bias"):
                 weight.uniform_(-0.03, 0.03)
-        model.save_pretrained(path / "dense", max_shard_size="44KB")
+        model.save(path / "dense", max_shard_size="44KB")
     save_tokenizer(path / "dense")
     return convert_sharded(path / "dense", path / "packed", "calibrate_gptq_v2" if released else "convert")
 

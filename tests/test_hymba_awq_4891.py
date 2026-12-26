@@ -426,7 +426,7 @@ def test_owned_hymba_public_awq_scale_search_quantizes_and_reloads(tmp_path, mon
 
     # AWQ kernels need 16-column groups: widen the experts' 24-wide inner dim.
     model = tiny_model(intermediate_size=32, num_memory_tokens=0, **options)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(
         {f"t{i}": i for i in range(37)}, unk_token="t0")), unk_token="t0", pad_token="t0").save_pretrained(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)

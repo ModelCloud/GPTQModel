@@ -62,7 +62,7 @@ def shuffled(rows, seed, size):
 def build(*, model, out, seed=42, shuffle_buffer=100_000, source='HuggingFaceFW/fineweb-edu',
           subset='sample-10BT', progress_every=2000):
     total = TRAIN_SEQUENCES + VALIDATION_SEQUENCES + GPTQ_SEQUENCES
-    tokenizer = AutoTokenizer.from_pretrained(model)
+    tokenizer = AutoTokenizer.load(model)
     stream = load_dataset(source, subset, local_only=False, split='train', streaming=True)
     stream = shuffled(stream, seed, shuffle_buffer)
 

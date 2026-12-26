@@ -284,8 +284,8 @@ class ErgoOutputProjection(ErgoFP32Linear):
 class ErgoForCausalLM(ErgoPreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
-        return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
+    def save(self, *args, save_original_format=False, **kwargs):
+        return super().save(*args, save_original_format=save_original_format, **kwargs)
 
     @staticmethod
     def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):

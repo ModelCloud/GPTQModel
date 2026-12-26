@@ -166,7 +166,7 @@ def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypat
 
     # AwqTorchLinear needs a group size of 16 that divides every input width.
     model = _routed_tiny_model(dense_layers, intermediate_size=32, moe_intermediate_size=16)
-    model.save_pretrained(tmp_path / "source", safe_serialization=True)
+    model.save(tmp_path / "source", safe_serialization=True)
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({"[PAD]": 0, "[EOS]": 1, "[BOS]": 2, "[UNK]": 3}, unk_token="[UNK]")),
         pad_token="[PAD]",

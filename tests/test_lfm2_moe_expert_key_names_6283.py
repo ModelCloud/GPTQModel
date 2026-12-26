@@ -122,7 +122,7 @@ def quantized_lfm2_moe(tmp_path_factory):
     native = root / "native"
     native.mkdir()
     torch.manual_seed(6283)
-    Lfm2MoeForCausalLM(_tiny_config()).eval().save_pretrained(native)
+    Lfm2MoeForCausalLM(_tiny_config()).eval().save(native)
     tokenizer = TokenizersBackend(
         tokenizer_object=Tokenizer(
             WordLevel({f"tok{i}": i for i in range(99)}, unk_token="tok3")
@@ -132,7 +132,7 @@ def quantized_lfm2_moe(tmp_path_factory):
         eos_token="tok2",
         unk_token="tok3",
     )
-    tokenizer.save_pretrained(native)
+    tokenizer.save(native)
 
     quantize_config = QuantizeConfig(
         bits=4,

@@ -24,7 +24,7 @@ def xing_source(tmp_path_factory):
     )
     folder = tmp_path_factory.mktemp("xing4") / "source"
     folder.mkdir()
-    native.config.save_pretrained(folder)
+    native.config.save(folder)
     config = json.loads((folder / "config.json").read_text())
     config.update(
         architectures=["Xing4_0ForCausalLM"],

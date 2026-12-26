@@ -20,7 +20,7 @@ def _source(path, version):
     config = MiniCPMOConfig(**settings)
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(6517)
-        model = MiniCPMO._from_config(config, attn_implementation="eager").eval()
+        model = MiniCPMO.build(config, attn_implementation="eager").eval()
         torch.nn.init.normal_(model.resampler.query, std=0.1)
     path.mkdir()
     (path / "config.json").write_text(json.dumps(config.to_dict() | {"architectures": ["MiniCPMO"]}))

@@ -207,7 +207,7 @@ def main():
     torch.cuda.set_device(args.device)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = AutoTokenizer.load(args.model)
     calibration = calibration_texts(tokenizer, args.calib_seqlen, args.calib_samples)
     eval_chunks = token_chunks(tokenizer, "test", args.eval_seqlen, args.eval_chunks)
     args.output_dir.mkdir(parents=True, exist_ok=True)

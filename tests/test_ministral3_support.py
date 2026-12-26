@@ -6,7 +6,7 @@ from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
 
 def test_ministral3_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["ministral3"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["ministral3"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is Ministral3GPTQ
 

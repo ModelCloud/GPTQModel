@@ -51,7 +51,7 @@ def save_tokenizer(path):
 
     tokenizer = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[UNK]": 2, "a": 3, "b": 4}, unk_token="[UNK]"))
     TokenizersBackend(tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]",
-                      unk_token="[UNK]").save_pretrained(path)
+                      unk_token="[UNK]").save(path)
 
 
 def malicious_checkpoint(path, alias):
@@ -223,8 +223,8 @@ def test_legacy_rope_metadata_folds_into_rope_parameters_without_deprecation(tmp
         config = DeciLMConfig(**config_kwargs(rope_theta=5e5, rope_scaling={"type": "dynamic", "factor": 2.0}))
         expected = {"rope_type": "dynamic", "factor": 2.0, "rope_theta": 5e5}
         assert config.rope_parameters == expected
-        config.save_pretrained(tmp_path)
-        assert DeciLMConfig.from_pretrained(tmp_path).rope_parameters == expected
+        config.save(tmp_path)
+        assert DeciLMConfig.load(tmp_path).rope_parameters == expected
 
 
 @pytest.mark.parametrize("alias", ["deci", "nemotron-nas"])
@@ -268,7 +268,7 @@ def test_cache_chunk_generation_and_reset(alias, dtype):
 @torch.inference_mode()
 def test_safetensors_reload_owns_all_weights_and_ignores_remote(tmp_path, monkeypatch, alias, trust, bypass):
     model = tiny(alias)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     marker = malicious_checkpoint(tmp_path / "evil", alias)
     payload["auto_map"] = json.loads((tmp_path / "evil/config.json").read_text())["auto_map"]
@@ -293,7 +293,7 @@ def test_safetensors_reload_owns_all_weights_and_ignores_remote(tmp_path, monkey
     public = GPTQModel.load(str(tmp_path), trust_remote_code=trust, device="cpu", dtype=torch.float32)
     assert isinstance(public, DeciLMQModel) and public.trust_remote_code is False
     torch.testing.assert_close(model(ids).logits, public.model(ids).logits, rtol=0, atol=0)
-    loaded.save_pretrained(tmp_path / "again")
+    loaded.save(tmp_path / "again")
     twice = DeciLMQModel.loader.load(tmp_path / "again")
     torch.testing.assert_close(model(ids).logits, twice(ids).logits, rtol=0, atol=0)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.rglob("*.bin"))
@@ -533,7 +533,7 @@ def test_awq_scaled_policy_quantizes_and_packs_every_linear(tmp_path, alias, fal
 
     model = tiny(alias, hidden_size=64, intermediate_size=128)
     expected = sum(isinstance(module, torch.nn.Linear) for layer in model.model.layers for module in layer.modules())
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     save_tokenizer(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback)
     loaded = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)

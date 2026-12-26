@@ -214,9 +214,9 @@ def test_runtime_cache_processor_and_tokenizer_work_without_transformers(tmp_pat
             chat_template="{{ messages[0]['content'] }}",
         )
         assert is_processor(processor)
-        processor.save_pretrained(sys.argv[1])
+        processor.save(sys.argv[1])
         assert (Path(sys.argv[1]) / "processor_config.json").is_file()
-        restored = TinyProcessor.from_pretrained(
+        restored = TinyProcessor.load(
             sys.argv[1],
             image_processor=processor.image_processor,
         )
@@ -606,8 +606,8 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         assert tokenizer_class_from_name("MissingTokenizer") is None
 
         for load in (
-            lambda: NativeTokenizer.from_pretrained(qwen_path),
-            lambda: AutoTokenizer.from_pretrained(qwen_path),
+            lambda: NativeTokenizer.load(qwen_path),
+            lambda: AutoTokenizer.load(qwen_path),
             lambda: load_hf_tokenizer(qwen_path),
         ):
             tokenizer = load()
@@ -615,7 +615,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
 
         config = load_model_config(qwen_path)
         assert config.model_type == "qwen2"
-        assert AutoConfig.from_pretrained(qwen_path).model_type == "qwen2"
+        assert AutoConfig.load(qwen_path).model_type == "qwen2"
         assert resolve_trust_remote_code(qwen_path, trust_remote_code=True) is False
 
         tokenizer = load_hf_tokenizer(qwen_path, model_config=config, trust_remote_code=True)
@@ -627,7 +627,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
         assert tokenizer("a b")["input_ids"]
 
         try:
-            AutoTokenizer.from_pretrained(unported_path)
+            AutoTokenizer.load(unported_path)
         except ValueError as exc:
             message = str(exc)
             assert "not package-owned" in message, message
@@ -641,7 +641,7 @@ def test_package_tokenizer_loads_without_transformers(tmp_path):
             ({"mistral_format": "tekken"}, "mistral_format"),
         ):
             try:
-                AutoTokenizer.from_pretrained(qwen_path, **kwargs)
+                AutoTokenizer.load(qwen_path, **kwargs)
             except ValueError as exc:
                 assert option in str(exc), str(exc)
             else:

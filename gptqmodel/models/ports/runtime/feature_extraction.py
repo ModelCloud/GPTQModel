@@ -167,8 +167,8 @@ class PushToHubMixin:
             revision=revision,
         )
 
-    def save_pretrained(self, *args, **kwargs):
-        raise NotImplementedError(f"{self.__class__.__name__} must implement `save_pretrained` to use `push_to_hub`.")
+    def save(self, *args, **kwargs):
+        raise NotImplementedError(f"{self.__class__.__name__} must implement `save` to use `push_to_hub`.")
 
     def push_to_hub(
         self,
@@ -187,7 +187,7 @@ class PushToHubMixin:
         model_card = _create_and_tag_model_card(repo_id, tags, token=token)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            self.save_pretrained(tmp_dir, max_shard_size=max_shard_size)
+            self.save(tmp_dir, max_shard_size=max_shard_size)
             model_card.save(os.path.join(tmp_dir, "README.md"))
             return self._upload_modified_files(
                 tmp_dir,
@@ -359,7 +359,7 @@ class FeatureExtractionMixin(PushToHubMixin):
                 raise err
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls: type[SpecificFeatureExtractorType],
         pretrained_model_name_or_path: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
@@ -387,7 +387,7 @@ class FeatureExtractionMixin(PushToHubMixin):
 
         return cls.from_dict(feature_extractor_dict, **kwargs)
 
-    def save_pretrained(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
+    def save(self, save_directory: str | os.PathLike, push_to_hub: bool = False, **kwargs):
         if os.path.isfile(save_directory):
             raise AssertionError(f"Provided path ({save_directory}) should be a directory, not a file")
 

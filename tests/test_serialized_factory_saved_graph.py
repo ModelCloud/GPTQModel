@@ -35,7 +35,7 @@ def test_telechat_serialized_factory_uses_the_owned_saved_graph(tmp_path, monkey
     from gptqmodel.models.ports.telechat2.tokenization_telechat2 import TelechatTokenizerFactory
 
     _write_serialized(tmp_path)
-    tokenizer = TelechatTokenizerFactory.from_pretrained(tmp_path)
+    tokenizer = TelechatTokenizerFactory.load(tmp_path)
 
     assert type(tokenizer).__module__.startswith("gptqmodel_torch.tokenization")
     _assert_saved_graph(tokenizer, monkeypatch)
@@ -53,7 +53,7 @@ def test_deepseek_serialized_factory_uses_the_owned_saved_graph(tmp_path, monkey
         "num_attention_heads": 2,
         "num_key_value_heads": 2,
     })
-    tokenizer = DeepseekV3Tokenizer.from_pretrained(tmp_path)
+    tokenizer = DeepseekV3Tokenizer.load(tmp_path)
 
     assert type(tokenizer).__module__.startswith("gptqmodel_torch.tokenization")
     _assert_saved_graph(tokenizer, monkeypatch)

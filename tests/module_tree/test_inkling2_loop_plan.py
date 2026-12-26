@@ -161,7 +161,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
     config.text_config.eos_token_id = 3
     config.vision_config.patch_size = 2
     config.auto_map = {"AutoConfig": "missing.BadConfig", "AutoModelForMultimodalLM": "missing.BadModel"}
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     _write_tiny_tokenizer(tmp_path)
     (tmp_path / "processor_config.json").write_text(json.dumps({
         "processor_class": "Inkling2Processor",
@@ -199,7 +199,7 @@ def test_inkling2_loop_public_loader_uses_local_code_and_checkpoint_keys(tmp_pat
 def test_inkling2_config_preserves_unused_kwargs_with_expert_manifest(tmp_path):
     configuration, _ = _inkling2_modules()
     config_dir = tmp_path / "submodel"
-    _tiny_config(configuration).save_pretrained(config_dir)
+    _tiny_config(configuration).save(config_dir)
     manifest = {
         "model": {
             "parameter_groups": [
@@ -213,13 +213,13 @@ def test_inkling2_config_preserves_unused_kwargs_with_expert_manifest(tmp_path):
     (config_dir / configuration.QUANT_MANIFEST).write_text(json.dumps(manifest), encoding="utf-8")
 
     config_class = configuration.Inkling2LoopConfig
-    loaded, unused = config_class.from_pretrained(
+    loaded, unused = config_class.load(
         tmp_path,
         subfolder="submodel",
         return_unused_kwargs=True,
         test_argument="retained",
     )
-    plain = config_class.from_pretrained(tmp_path, subfolder="submodel")
+    plain = config_class.load(tmp_path, subfolder="submodel")
     assert unused["test_argument"] == "retained"
     assert isinstance(loaded, config_class)
     assert loaded.text_config.experts_formats == ["nvfp4"] + [None] * 11
@@ -230,9 +230,9 @@ def test_inkling2_concrete_model_loads_without_explicit_config(tmp_path):
     configuration, modeling = _inkling2_modules()
     model_class = modeling.Inkling2LoopForConditionalGeneration
     model = model_class(_tiny_config(configuration))
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
 
-    loaded = model_class.from_pretrained(tmp_path)
+    loaded = model_class.load(tmp_path)
     assert loaded.config.text_config.hidden_size == model.config.text_config.hidden_size
     torch.testing.assert_close(loaded.state_dict(), model.state_dict(), rtol=0, atol=0)
 

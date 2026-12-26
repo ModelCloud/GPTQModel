@@ -111,7 +111,7 @@ def _construction_context(dtype, model_class_name: str | None = None):
             torch.set_default_dtype(original_dtype)
 
 
-def from_config(cls, config, **kwargs):
+def build(cls, config, **kwargs):
     """Construct ``cls`` from an already-normalized config."""
 
     dtype = kwargs.pop("dtype", getattr(config, "dtype", None))
@@ -923,7 +923,7 @@ def _log_loading_report(model, pretrained_model_name_or_path, ignore_mismatched_
         error_msg = "\n\t".join(loading_info.error_msgs)
         if "size mismatch" in error_msg:
             error_msg += (
-                "\n\tYou may consider adding `ignore_mismatched_sizes=True` to `from_pretrained(...)` if appropriate."
+                "\n\tYou may consider adding `ignore_mismatched_sizes=True` to `load(...)` if appropriate."
             )
         raise RuntimeError(f"Error(s) in loading state_dict for {model.__class__.__name__}:\n\t{error_msg}")
 
@@ -978,7 +978,7 @@ def _finalize_model_loading(model, load_config, loading_info):
     return loading_info
 
 
-def from_pretrained(
+def load(
     cls,
     pretrained_model_name_or_path,
     *model_args,
@@ -1080,9 +1080,9 @@ def from_pretrained(
         config_class = cls.config_class
         if config_class is None:
             raise ValueError(
-                f"{cls.__name__} does not define `config_class`; pass an explicit config to `from_pretrained`."
+                f"{cls.__name__} does not define `config_class`; pass an explicit config to `load`."
             )
-        config, model_kwargs = config_class.from_pretrained(
+        config, model_kwargs = config_class.load(
             config_path, return_unused_kwargs=True, **download_kwargs, **kwargs
         )
     else:
@@ -1377,7 +1377,7 @@ def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None,
     return model_embeds
 
 
-def save_pretrained(
+def save(
     model,
     save_directory,
     is_main_process=True,
@@ -1394,9 +1394,9 @@ def save_pretrained(
     """Save the model's config, generation config and safetensors weights."""
 
     if push_to_hub:
-        raise NotImplementedError("GPT-QModel does not upload checkpoints from `save_pretrained`.")
+        raise NotImplementedError("GPT-QModel does not upload checkpoints from `save`.")
     if distributed_checkpoint:
-        raise NotImplementedError("GPT-QModel does not write distributed checkpoints from `save_pretrained`.")
+        raise NotImplementedError("GPT-QModel does not write distributed checkpoints from `save`.")
     save_directory = os.fspath(save_directory)
     if os.path.isfile(save_directory):
         raise ValueError(f"Provided path ({save_directory}) should be a directory, not a file")
@@ -1404,9 +1404,9 @@ def save_pretrained(
 
     model.config.dtype = str(model.dtype).split(".")[1]
     model.config.architectures = [model.__class__.__name__]
-    model.config.save_pretrained(save_directory)
+    model.config.save(save_directory)
     if model.can_generate():
-        model.generation_config.save_pretrained(save_directory)
+        model.generation_config.save(save_directory)
 
     if state_dict is None:
         state_dict = model.state_dict()

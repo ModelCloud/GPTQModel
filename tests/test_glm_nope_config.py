@@ -13,9 +13,9 @@ def test_glm_nope_roundtrip(tmp_path: Path, explicit_nope_flag: bool) -> None:
     if explicit_nope_flag:
         text_config["mla_use_nope"] = True
     config = module.Glm5NextConfig(text_config=text_config)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     saved = json.loads((tmp_path / "config.json").read_text())
-    restored = module.Glm5NextConfig.from_pretrained(tmp_path)
+    restored = module.Glm5NextConfig.load(tmp_path)
     assert saved.get("rope_parameters") is None
     assert saved["text_config"].get("rope_parameters") is None
     assert getattr(restored, "rope_parameters", None) is None

@@ -88,8 +88,8 @@ def test_omni_embedding_replacements_reach_the_next_token_forward(family, tmp_pa
         model = Qwen2_5OmniForConditionalGeneration(config).eval()
     else:
         model = _tiny_qwen3_omni(device="cpu")
-    model.save_pretrained(tmp_path)
-    model = type(model).from_pretrained(tmp_path).eval()
+    model.save(tmp_path)
+    model = type(model).load(tmp_path).eval()
     text_model = thinker_text_model(model)
     original_input = model.get_input_embeddings()
     original_output = model.get_output_embeddings()

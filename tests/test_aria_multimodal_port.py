@@ -88,8 +88,8 @@ def test_real_image_generation_and_checkpoint_layout(tmp_path, original):
         )
         assert not any(status.values())
         proc = image_processor()
-        proc.save_pretrained(tmp_path)
-        restored = AriaProcessor.from_pretrained(tmp_path)
+        proc.save(tmp_path)
+        restored = AriaProcessor.load(tmp_path)
         batch = restored(images=[photo], text=["[BOS] <|img|> 4"], return_tensors="pt")
         assert batch.input_ids.tolist() == [[1, 9, 9, 9, 9, 4]]
         ref_img = ref.get_image_features(batch.pixel_values, batch.pixel_mask)
@@ -114,7 +114,7 @@ def test_image_calibration_packs_decoder_and_reloads(tmp_path, processor_rows):
     src, dst = tmp_path / "source", tmp_path / "packed"
     RefModel(tiny_config()).save_pretrained(src, save_original_format=True)
     proc = image_processor()
-    proc.save_pretrained(src)
+    proc.save(src)
     cfg = AWQConfig(
         device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
     )

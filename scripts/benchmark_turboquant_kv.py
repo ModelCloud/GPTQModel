@@ -227,7 +227,7 @@ def main() -> None:
     dtype = getattr(torch, args.dtype)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.from_pretrained(
+    tokenizer = AutoTokenizer.load(
         args.model, local_files_only=args.local_files_only
     )
     tokens = _load_tokens(tokenizer, "test", args.eval_rows, args.eval_seq_len)

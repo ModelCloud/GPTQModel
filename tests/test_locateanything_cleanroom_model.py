@@ -36,7 +36,7 @@ def test_save_reload_is_exact_and_safetensors_only(tmp_path, variant, dtype):
     states = []
     for round_ in range(2):
         out = tmp_path / f"save{round_}"
-        model.save_pretrained(out)
+        model.save(out)
         files = sorted(p.name for p in out.iterdir())
         assert "model.safetensors" in files and not any(name.endswith((".bin", ".pt", ".pth")) for name in files)
         model = LocateAnythingQModel.loader.load(out, dtype=dtype, attn_implementation="eager").eval()
@@ -179,8 +179,8 @@ def test_awq_quantize_save_reload(tmp_path, variant):
     from gptqmodel.models.ports.locateanything.processing_locateanything import LocateAnythingProcessor
 
     LocateAnythingProcessor(
-        LocateAnythingImageProcessor(patch_size=2), TokenizersBackend.from_pretrained(str(FIXTURES / "processor"))
-    ).save_pretrained(target)
+        LocateAnythingImageProcessor(patch_size=2), TokenizersBackend.load(str(FIXTURES / "processor"))
+    ).save(target)
     generator = torch.Generator().manual_seed(7)
     conversations = []
     for size in ((8, 8), (8, 12)):
@@ -222,6 +222,6 @@ def test_native_lora_checkpoint_round_trip(tmp_path):
         torch.testing.assert_close(layer(x), expected)
         assert any(k.startswith("base_model.model.") and k.endswith(".lora_B.default.weight") for k in branch.state_dict())
     logits = _tokens(model, [1, 2])
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     restored = LocateAnythingQModel.loader.load(tmp_path, dtype=torch.float32).eval()
     torch.testing.assert_close(_tokens(restored, [1, 2]), logits)

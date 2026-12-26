@@ -78,7 +78,7 @@ def test_upstream_safetensors_have_identical_loaded_logits_and_cache(tmp_path, f
         for key, value in local.state_dict().items():
             torch.testing.assert_close(shell.state_dict()[key], value, atol=0, rtol=0)
         # Saving preserves the layout the caller supplied.
-        local.save_pretrained(tmp_path / "roundtrip")
+        local.save(tmp_path / "roundtrip")
         with safe_open(tmp_path / "model.safetensors", framework="pt") as before:
             with safe_open(tmp_path / "roundtrip/model.safetensors", framework="pt") as after:
                 assert before.keys() == after.keys()
@@ -141,7 +141,7 @@ def test_exaone_native_base_model_safetensors(tmp_path):
     cfg.pop("model_type")
     ref = AutoModel.from_config(AutoConfig.for_model("exaone", **cfg)).eval()
     ref.save_pretrained(tmp_path, save_original_format=False)
-    local, report = ExaoneModel.from_pretrained(tmp_path, output_loading_info=True)
+    local, report = ExaoneModel.load(tmp_path, output_loading_info=True)
     assert not any(report.values()), report
     ids = torch.tensor([[3, 5, 7]])
     with torch.inference_mode():

@@ -1807,7 +1807,7 @@ class ModelTest(unittest.TestCase):
             processor = None
         if processor is not None:
             return processor
-        return NativeProcessor.from_pretrained(
+        return NativeProcessor.load(
             model_id_or_path,
             trust_remote_code=trust_remote_code,
         )

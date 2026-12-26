@@ -124,11 +124,11 @@ def test_self_conditioning_width_is_normalized_before_model_construction(tmp_pat
     config.save_pretrained(tmp_path)
     save_file({"model.decoder.self_conditioning.gate.weight": torch.zeros(3)}, tmp_path / "model.safetensors")
     with pytest.raises(ValueError, match="gate matrix"):
-        NativeConfig.from_pretrained(tmp_path)
-    loaded = NativeConfig.from_pretrained(tmp_path, self_conditioning_intermediate_size=12)
+        NativeConfig.load(tmp_path)
+    loaded = NativeConfig.load(tmp_path, self_conditioning_intermediate_size=12)
     assert loaded.self_conditioning_intermediate_size == 12
-    loaded.save_pretrained(tmp_path)
-    assert NativeConfig.from_pretrained(tmp_path).self_conditioning_intermediate_size == 12
+    loaded.save(tmp_path)
+    assert NativeConfig.load(tmp_path).self_conditioning_intermediate_size == 12
 
 
 def test_diffusion_gemma_module_tree_covers_dense_and_packed_experts():

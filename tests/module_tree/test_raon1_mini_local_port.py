@@ -77,7 +77,7 @@ def test_all_19434_released_tensor_shapes_and_storage_dtypes_match_exact_meta_ow
     expected = read_port_json(PORT / "released_tensors.json")
     assert len(expected) == 19434
     with torch.device("meta"):
-        model = Raon1MiniForCausalLM._from_config(config, dtype=torch.bfloat16)
+        model = Raon1MiniForCausalLM.build(config, dtype=torch.bfloat16)
     dtype_names = {torch.bfloat16: "BF16", torch.float32: "F32", torch.float8_e4m3fn: "F8_E4M3", torch.uint8: "U8"}
     actual = {
         name: {"shape": list(value.shape), "dtype": dtype_names[value.dtype]}

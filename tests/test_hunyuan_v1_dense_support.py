@@ -15,7 +15,7 @@ from gptqmodel_torch import defusing as defuser
 
 
 def test_hunyuan_v1_dense_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["hunyuan_v1_dense"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["hunyuan_v1_dense"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is HunYuanDenseV1QModel
 
@@ -32,7 +32,7 @@ def test_hunyuan_v1_dense_module_tree_skips_qk_norms():
 
 
 def test_hunyuan_v1_moe_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["hunyuan_v1_moe"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["hunyuan_v1_moe"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is HunYuanMoEV1QModel
 

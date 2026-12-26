@@ -67,7 +67,7 @@ class KimiVLImageProcessor:
         self.max_patches = int(max_patches)
 
     @classmethod
-    def from_config(cls, config):
+    def build(cls, config):
         vision = config.vision_config
         return cls(
             patch_size=vision.patch_size,
@@ -75,7 +75,7 @@ class KimiVLImageProcessor:
         )
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, pretrained_model_name_or_path, **kwargs):
         from .configuration_kimi_vl import KimiVLConfig
 
         root = Path(pretrained_model_name_or_path)
@@ -91,17 +91,17 @@ class KimiVLImageProcessor:
                         )}
                     )
         if "patch_size" not in data:
-            config = KimiVLConfig.from_pretrained(
+            config = KimiVLConfig.load(
                 pretrained_model_name_or_path, **kwargs
             )
-            return cls.from_config(config)
+            return cls.build(config)
         return cls(
             patch_size=data.get("patch_size", 14),
             merge_kernel_size=tuple(data.get("merge_kernel_size", (2, 2))),
             max_patches=data.get("max_patches", 4096),
         )
 
-    def save_pretrained(self, save_directory):
+    def save(self, save_directory):
         root = Path(save_directory)
         root.mkdir(parents=True, exist_ok=True)
         (root / "preprocessor_config.json").write_text(

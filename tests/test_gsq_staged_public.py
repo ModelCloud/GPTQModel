@@ -374,7 +374,7 @@ def test_staged_awq_gpu_survives_post_quantize_views(tmp_path, monkeypatch):
                          num_attention_heads=4, num_key_value_heads=4, num_hidden_layers=2)
     config._attn_implementation = "eager"
     model = LlamaForCausalLM(config).half().eval()
-    model.save_pretrained(tmp_path / "dense")
+    model.save(tmp_path / "dense")
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(128)}, unk_token="0")),
         unk_token="0", pad_token="0")
@@ -451,7 +451,7 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
                              teacher_weights=teacher_weights, output_mask=output_mask)
 
     monkeypatch.setattr(gsq_mod, "reconstruction_stage_loss", check_dense_teacher)
-    model.save_pretrained(tmp_path / "dense")
+    model.save(tmp_path / "dense")
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(128)}, unk_token="0")),
         unk_token="0", pad_token="0")

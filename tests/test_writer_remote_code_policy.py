@@ -71,7 +71,7 @@ def test_native_definition_wins_over_trust_remote_code(tmp_path):
         architectures = ["Lfm2MoeForCausalLM"]
         dtype = None
 
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             (Path(save_dir) / "config.json").write_text(
                 json.dumps(
                     {

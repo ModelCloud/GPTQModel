@@ -21,7 +21,7 @@ def test_bloom_tensor_parallel_partial_sums_have_explicit_plan_and_roundtrip(tmp
                          pretraining_tp=2, slow_but_exact=exact)
     source = tmp_path / "source"
     original = BloomForCausalLM(config).eval().half()
-    original.save_pretrained(source)
+    original.save(source)
     save_tokenizer(source)
     config_type, packed_type = (AWQConfig, AwqTorchLinear) if method == "awq" else (GPTQConfig, TorchLinear)
     quantize_config = config_type(bits=4, device="cpu", group_size=32, fallback=None)

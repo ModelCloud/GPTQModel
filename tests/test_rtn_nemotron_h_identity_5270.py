@@ -114,7 +114,7 @@ def test_tiny_nemotron_h_rtn_quantize_completes(tmp_path):
     # The non-latent layout is the one that builds `nn.Identity` placeholders.
     moe = model.model.layers[1].mixer
     assert isinstance(moe.fc1_latent_proj, nn.Identity)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
 
     vocabulary = {"[UNK]": 0, "hello": 1, "world": 2}
     backend = tokenizers.Tokenizer(

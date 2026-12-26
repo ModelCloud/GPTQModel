@@ -33,7 +33,7 @@ class Step3p5LocalModelLoader(LocalModelLoader):
             return None
         try:
             with torch.device("meta"):
-                model = _local_class(self.model_class)._from_config(config)
+                model = _local_class(self.model_class).build(config)
             runtime = set(model.state_dict())
         except Exception:
             return None

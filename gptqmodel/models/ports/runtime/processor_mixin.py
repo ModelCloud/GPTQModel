@@ -733,7 +733,7 @@ class ProcessorMixin(PushToHubMixin):
         attributes_repr = "\n".join(attributes_repr)
         return f"{self.__class__.__name__}:\n{attributes_repr}\n\n{self.to_json_string()}"
 
-    def save_pretrained(self, save_directory, push_to_hub: bool = False, **kwargs):
+    def save(self, save_directory, push_to_hub: bool = False, **kwargs):
         """
         Saves the attributes of this processor (feature extractor, tokenizer...) in the specified directory so that it
         can be reloaded using the [`~ProcessorMixin.from_pretrained`] method.
@@ -762,10 +762,10 @@ class ProcessorMixin(PushToHubMixin):
                 attribute._set_processor_class(self.__class__.__name__)
                 # Save the tokenizer in its own vocab file. The other attributes are saved as part of `processor_config.json`
                 if attribute_name == modality:
-                    attribute.save_pretrained(save_directory)
+                    attribute.save(save_directory)
                 else:
                     # if a model has multiple tokenizers, save the additional tokenizers in their own folders.
-                    attribute.save_pretrained(os.path.join(save_directory, attribute_name))
+                    attribute.save(os.path.join(save_directory, attribute_name))
             elif attribute._auto_class is not None:
                 custom_object_save(attribute, save_directory, config=attribute)
 
@@ -1058,7 +1058,7 @@ class ProcessorMixin(PushToHubMixin):
 
             audio_tokenizer_class = cls.get_possibly_dynamic_module(audio_tokenizer_dict["audio_tokenizer_class"])
             audio_tokenizer_path = audio_tokenizer_dict["audio_tokenizer_name_or_path"]
-            processor_dict["audio_tokenizer"] = audio_tokenizer_class.from_pretrained(
+            processor_dict["audio_tokenizer"] = audio_tokenizer_class.load(
                 audio_tokenizer_path, **audio_tokenizer_kwargs
             )
 
@@ -1290,7 +1290,7 @@ class ProcessorMixin(PushToHubMixin):
         return output_kwargs
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls: type[SpecificProcessorType],
         pretrained_model_name_or_path: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
@@ -1381,14 +1381,14 @@ class ProcessorMixin(PushToHubMixin):
 
         if sub_processor_type == "tokenizer":
             # Primary tokenizer: load from root
-            tokenizer = auto_processor_class.from_pretrained(
+            tokenizer = auto_processor_class.load(
                 pretrained_model_name_or_path, subfolder=subfolder, **kwargs
             )
         else:
             # Additional tokenizer: load from subfolder (e.g., "decoder_tokenizer")
             tokenizer_subfolder = os.path.join(subfolder, sub_processor_type) if subfolder else sub_processor_type
             try:
-                tokenizer = auto_processor_class.from_pretrained(
+                tokenizer = auto_processor_class.load(
                     pretrained_model_name_or_path, subfolder=tokenizer_subfolder, **kwargs
                 )
             except (OSError, ValueError):
@@ -1398,7 +1398,7 @@ class ProcessorMixin(PushToHubMixin):
                     f"Falling back to loading from {fallback_folder}. "
                     f"This behavior is deprecated and will be removed in a future version."
                 )
-                tokenizer = auto_processor_class.from_pretrained(
+                tokenizer = auto_processor_class.load(
                     pretrained_model_name_or_path, subfolder=subfolder, **kwargs
                 )
         return tokenizer
@@ -1454,7 +1454,7 @@ class ProcessorMixin(PushToHubMixin):
                         )
                         sub_processor_class = cls.get_possibly_dynamic_module(declared)
 
-                sub_processor = sub_processor_class.from_pretrained(
+                sub_processor = sub_processor_class.load(
                     pretrained_model_name_or_path,
                     **{**kwargs, "return_unused_kwargs": True},
                 )

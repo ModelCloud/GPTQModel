@@ -340,7 +340,7 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
     ).to(dtype)
     # Independent native layout: for three layers, first dense 3/1/2 gives
     # respectively all-dense / dense+MoE+MoE / dense+dense+MoE.
-    native = NativeModel._from_config(tiny_config(
+    native = NativeModel.build(tiny_config(
         q_lora_rank=q_rank, num_hidden_layers=3, first_k_dense_replace=native_dense,
         norm_topk_prob=False, initializer_range=0.2,
     ), experts_implementation="eager").eval().to(dtype)
@@ -372,7 +372,7 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
     rtol, atol = {torch.float32: (2e-5, 2e-6), torch.float16: (2e-3, 2e-3), torch.bfloat16: (2e-2, 2e-2)}[dtype]
     torch.testing.assert_close(actual, native(ids, use_cache=False).logits, rtol=rtol, atol=atol)
     hf_model.save_pretrained(tmp_path, safe_serialization=True)
-    restored = DeepseekV2ForCausalLM.from_pretrained(tmp_path, dtype=dtype, experts_implementation="eager").eval()
+    restored = DeepseekV2ForCausalLM.load(tmp_path, dtype=dtype, experts_implementation="eager").eval()
     assert set(restored.state_dict()) == set(hf_model.state_dict())
     for name, tensor in hf_model.state_dict().items():
         torch.testing.assert_close(restored.state_dict()[name], tensor, rtol=0, atol=0)
@@ -676,7 +676,7 @@ def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, cons
         hf_model = DeepseekV2ForCausalLM(cfg).eval()
         hf_model.half() if dtype == torch.float16 else hf_model.bfloat16()
     else:
-        hf_model = DeepseekV2ForCausalLM._from_config(cfg, dtype=dtype).eval()
+        hf_model = DeepseekV2ForCausalLM.build(cfg, dtype=dtype).eval()
     ids = torch.tensor([[1, 4, 7, 9, 12, 13]])
     positions = torch.tensor([[0, 11, 127, 1024, 10000, 30000]])
     expected = hf_model(ids, position_ids=positions, use_cache=False).logits
@@ -690,7 +690,7 @@ def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, cons
     reference.model.rotary_emb = NativeRotaryEmbedding(config=native_cfg)
     torch.testing.assert_close(expected, reference(ids, position_ids=positions, use_cache=False).logits, rtol=0, atol=0)
     hf_model.save_pretrained(tmp_path, safe_serialization=True)
-    restored = DeepseekV2ForCausalLM.from_pretrained(tmp_path, dtype=dtype).eval()
+    restored = DeepseekV2ForCausalLM.load(tmp_path, dtype=dtype).eval()
     actual = restored(ids, position_ids=positions, use_cache=False).logits
     assert torch.isfinite(expected).all()
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)

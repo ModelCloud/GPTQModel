@@ -170,7 +170,7 @@ def test_public_load_save_preserves_native_w4a_tensors(tmp_path, mode, dtype, sh
     core.config.save_pretrained(source)
     _tokenizer().save_pretrained(source)
     QuantizeConfig(bits=4, group_size=128, desc_act=False, sym=True,
-                   activation=mode).save_pretrained(str(source))
+                   activation=mode).save(str(source))
     wrapper = GPTQModel.load(str(source), device="cuda", dtype=dtype)
     wrapper.save(str(saved))
     actual = load_file(str(saved / "model.safetensors"))

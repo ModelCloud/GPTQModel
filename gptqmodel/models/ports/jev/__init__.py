@@ -75,7 +75,7 @@ class JevConfig(ModelingConfig):
         return None
 
     @classmethod
-    def from_pretrained(cls, path, **kwargs):
+    def load(cls, path, **kwargs):
         data, _ = cls.get_config_dict(path, **kwargs)
         if data.get("model_type") != cls.model_type:
             from ....utils.hf import get_config_selection_kwargs
@@ -84,7 +84,7 @@ class JevConfig(ModelingConfig):
             if config is None:
                 raise ValueError("Expected a JEV config or decision-head metadata")
             return config
-        return super().from_pretrained(path, **kwargs)
+        return super().load(path, **kwargs)
 
 
 @dataclass
@@ -122,15 +122,15 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = AutoModel.from_config(config.text_config)
+        self.model = AutoModel.build(config.text_config)
         self.proj = nn.Linear(config.hidden_size, config.verbalizers)
         self.post_init()
 
     @classmethod
-    def _from_config(cls, config, **kwargs):
+    def build(cls, config, **kwargs):
         if not isinstance(config, JevConfig):
             config = JevConfig(text_config=config, hidden_size=config.get_text_config().hidden_size)
-        return super()._from_config(config, **kwargs)
+        return super().build(config, **kwargs)
 
     @staticmethod
     def _normalize_checkpoint_state_dict(state_dict):
@@ -152,7 +152,7 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
         return JevConfig(text_config=payload, **settings), JevConfig.decision_config(settings, payload)
 
     @classmethod
-    def from_pretrained(cls, path, *args, config=None, decision_config=None, **kwargs):
+    def load(cls, path, *args, config=None, decision_config=None, **kwargs):
         from ....utils.hf import get_config_selection_kwargs
 
         selection = get_config_selection_kwargs(kwargs)
@@ -171,8 +171,8 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
             if config is None:
                 config = JevConfig.from_dict(payload)
             if decision_config is None:
-                decision_config = DecisionConfig.from_pretrained(path, **selection)
-        return super().from_pretrained(
+                decision_config = DecisionConfig.load(path, **selection)
+        return super().load(
             path, *args, config=config, decision_config=decision_config, _checkpoint_sidecar=sidecar, **kwargs
         )
 
@@ -216,7 +216,7 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
 
 class JevProcessor:
     @classmethod
-    def from_pretrained(cls, path, *, config=None, **kwargs):
+    def load(cls, path, *, config=None, **kwargs):
         if config is None:
-            config = JevConfig.from_pretrained(path, **kwargs)
-        return NativeProcessor.from_pretrained(path, config=config.text_config, **kwargs)
+            config = JevConfig.load(path, **kwargs)
+        return NativeProcessor.load(path, config=config.text_config, **kwargs)

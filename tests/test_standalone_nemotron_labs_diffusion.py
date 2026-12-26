@@ -26,7 +26,7 @@ def source(request, tmp_path_factory):
             "original_max_position_embeddings": 8, "llama_4_scaling_beta": 0.1,
         },
     )
-    model.save_pretrained(directory)
+    model.save(directory)
     return directory, model.config
 
 

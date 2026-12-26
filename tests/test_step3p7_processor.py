@@ -221,8 +221,8 @@ def test_image_processor_pads_small_extreme_aspect_bottom_right_black():
 
 def test_processor_expands_local_groups_then_global_and_preserves_ids(tmp_path):
     _write_tokenizer(tmp_path)
-    tokenizer = TokenizersBackend.from_pretrained(str(tmp_path))
-    config = Step3p7Config.from_pretrained(FIXTURES)
+    tokenizer = TokenizersBackend.load(str(tmp_path))
+    config = Step3p7Config.load(FIXTURES)
     processor = Step3p7Processor(Step3p7ImageProcessor(), tokenizer, config=config)
     out = processor(
         text="w3 <im_patch> w4",
@@ -249,8 +249,8 @@ def test_processor_expands_local_groups_then_global_and_preserves_ids(tmp_path):
 
 def test_processor_release_grid_inserts_newlines_and_multi_image_order(tmp_path):
     _write_tokenizer(tmp_path)
-    tokenizer = TokenizersBackend.from_pretrained(str(tmp_path))
-    config = Step3p7Config.from_pretrained(FIXTURES)
+    tokenizer = TokenizersBackend.load(str(tmp_path))
+    config = Step3p7Config.load(FIXTURES)
     config.patch_token_len = 81
     config.image_token_len = 169
     processor = Step3p7Processor(Step3p7ImageProcessor(), tokenizer, config=config)
@@ -277,8 +277,8 @@ def test_processor_release_grid_inserts_newlines_and_multi_image_order(tmp_path)
 
 def test_processor_rejects_placeholder_count_mismatch(tmp_path):
     _write_tokenizer(tmp_path)
-    tokenizer = TokenizersBackend.from_pretrained(str(tmp_path))
-    config = Step3p7Config.from_pretrained(FIXTURES)
+    tokenizer = TokenizersBackend.load(str(tmp_path))
+    config = Step3p7Config.load(FIXTURES)
     processor = Step3p7Processor(Step3p7ImageProcessor(), tokenizer, config=config)
     with pytest.raises(ValueError, match="placeholder|image"):
         processor(text="no marker", images=_rgb_image(), return_tensors="pt")
@@ -316,7 +316,7 @@ def test_processor_from_pretrained_save_chat_template_and_hostile_auto_map(tmp_p
         "raise AssertionError('checkpoint Python executed')\n"
     )
 
-    processor = Step3p7Processor.from_pretrained(
+    processor = Step3p7Processor.load(
         str(source), trust_remote_code=True
     )
     assert processor.patch_token_len == 81
@@ -329,8 +329,8 @@ def test_processor_from_pretrained_save_chat_template_and_hostile_auto_map(tmp_p
     assert rendered == "user:w3"
 
     destination = tmp_path / "saved"
-    processor.save_pretrained(destination)
-    reloaded = Step3p7Processor.from_pretrained(str(destination))
+    processor.save(destination)
+    reloaded = Step3p7Processor.load(str(destination))
     assert reloaded.patch_token_len == 81
     assert reloaded.image_token_len == 169
     assert reloaded.chat_template == template

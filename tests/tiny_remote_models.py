@@ -115,8 +115,8 @@ def _build_tiny_ported_model(
     config = _local_class(loader.config_class).from_dict(payload)
     config._attn_implementation = "eager"
     model = loader.build(config).to(dtype=dtype).eval()
-    model.save_pretrained(target)
-    build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save_pretrained(target)
+    model.save(target)
+    build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save(target)
     return target
 
 
@@ -170,8 +170,8 @@ def build_tiny_remote_model(
 
     model = model_cls(config)
     model = model.to(dtype=dtype).eval()
-    model.save_pretrained(target)
-    build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save_pretrained(target)
+    model.save(target)
+    build_wordlevel_tokenizer(int(getattr(config, "vocab_size", 128))).save(target)
     return target
 
 
@@ -193,7 +193,7 @@ def build_tiny_qwen2_vl(source: str | Path, target: str | Path) -> Path:
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
 
-    config = Qwen2VLConfig.from_pretrained(source)
+    config = Qwen2VLConfig.load(source)
     text = config.text_config
     text.hidden_size = 128
     text.intermediate_size = 256
@@ -221,8 +221,8 @@ def build_tiny_qwen2_vl(source: str | Path, target: str | Path) -> Path:
     vision.num_heads = 4
     config._attn_implementation = "eager"
 
-    Qwen2VLForConditionalGeneration(config).eval().save_pretrained(target)
-    build_wordlevel_tokenizer(128).save_pretrained(target)
+    Qwen2VLForConditionalGeneration(config).eval().save(target)
+    build_wordlevel_tokenizer(128).save(target)
     for name in ("preprocessor_config.json", "chat_template.json"):
         fixture = source / name
         if fixture.is_file():

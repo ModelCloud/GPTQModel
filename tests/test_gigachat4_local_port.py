@@ -1199,7 +1199,7 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
     attn = "self_attn"
     mlp = "mlp"
     path = tmp_path / f"source-{method}"
-    source.save_pretrained(path)
+    source.save(path)
     write_tokenizer(path)
     original = {key: value.clone() for key, value in source.state_dict().items()}
     generator = torch.Generator().manual_seed(27)

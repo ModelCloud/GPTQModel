@@ -22,14 +22,14 @@ def mixed_rotation_checkpoint(tmp_path_factory):
         num_attention_heads=2, num_key_value_heads=1, max_position_embeddings=64,
         pad_token_id=0, bos_token_id=1, eos_token_id=2, tie_word_embeddings=False,
     )
-    LlamaForCausalLM(config).half().eval().save_pretrained(source)
+    LlamaForCausalLM(config).half().eval().save(source)
     vocab = {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "hello": 4, "world": 5}
     tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
     TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="[PAD]", bos_token="[BOS]",
         eos_token="[EOS]", unk_token="[UNK]",
-    ).save_pretrained(source)
+    ).save(source)
     cfg = QuantizeConfig(bits=4, group_size=16, desc_act=False, format=FORMAT.GPTQ_V2,
                          rotation="hadamard", offload_to_disk=False, pack_impl="original", device="cpu")
     model = GPTQModel.load(str(source), quantize_config=cfg, backend=BACKEND.TORCH, dtype=torch.float16)

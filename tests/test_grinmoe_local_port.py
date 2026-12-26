@@ -36,7 +36,7 @@ def tiny_model(**kwargs):
 
 def poisoned_checkpoint(path, **kwargs):
     model = tiny_model(**kwargs)
-    model.save_pretrained(path)
+    model.save(path)
     # Publish the released routed-expert spellings; the definition boundary
     # must map them back to canonical gate/up/down on load.
     from safetensors.torch import load_file, save_file
@@ -320,7 +320,7 @@ def test_safetensors_reload_resave_and_initialized_state_dict_load(tmp_path, tie
     reference = model(ids).logits
     for index in range(2):
         path = tmp_path / str(index)
-        model.save_pretrained(path)
+        model.save(path)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin")) and not list(path.glob("*.pt"))
         model = GrinMoeQModel.loader.load(path)
@@ -440,7 +440,7 @@ def test_released_gate_router_loads_into_canonical_router(tmp_path):
                 torch.linspace(-0.5, 0.5, layer.mlp.router.weight.numel())
                 .reshape_as(layer.mlp.router.weight) + index
             )
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
     payload = tmp_path / "model.safetensors"
     released = {}
     for name, tensor in load_file(payload).items():

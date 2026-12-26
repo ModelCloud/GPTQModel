@@ -216,15 +216,15 @@ def test_media_native_parity_cache_and_greedy_beam(dtype, attention, kind):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("assign", [False, True])
 def test_dense_two_cycles_assignment_failure_repair_retry(tmp_path, dtype, assign):
-    original = QwenDriveForConditionalGeneration._from_config(tiny_config(), dtype=dtype).eval()
-    copied = QwenDriveForConditionalGeneration._from_config(tiny_config(), dtype=dtype).eval()
+    original = QwenDriveForConditionalGeneration.build(tiny_config(), dtype=dtype).eval()
+    copied = QwenDriveForConditionalGeneration.build(tiny_config(), dtype=dtype).eval()
     copied.load_state_dict(original.state_dict(), assign=assign, strict=True)
     inputs = media_inputs(dtype=dtype)
     with torch.inference_mode():
         expected = original(**inputs, use_cache=False).logits
     for index in range(2):
         directory = tmp_path / str(index)
-        copied.save_pretrained(directory, safe_serialization=True)
+        copied.save(directory, safe_serialization=True)
         assert not list(directory.glob("*.bin"))
         payload = directory / "model.safetensors"
         if index == 0:
@@ -243,7 +243,7 @@ def test_dense_two_cycles_assignment_failure_repair_retry(tmp_path, dtype, assig
 
 def test_root_generation_policy_load_save_and_consumer(tmp_path):
     model = QwenDriveForConditionalGeneration(tiny_config()).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     GenerationConfig(bos_token_id=2, eos_token_id=[3, 9], pad_token_id=0, max_new_tokens=2,
                      do_sample=False, return_dict_in_generate=True, output_scores=True).save_pretrained(tmp_path)
     for index in range(2):
@@ -254,7 +254,7 @@ def test_root_generation_policy_load_save_and_consumer(tmp_path):
             generated = model.generate(torch.tensor([[1, 7]]))
         assert 1 <= len(generated.scores) <= 2
         tmp_path = tmp_path / str(index)
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
 
 
 @pytest.mark.parametrize("where,foreign", [("root", "llama"), ("text_config", "qwen2"), ("vision_config", "clip")])
@@ -272,7 +272,7 @@ def test_wrong_layout_rejected_without_mutating_caller_config(where, foreign):
 
 def write_checkpoint(path, layout="hybrid", kv_heads=2):
     model = QwenDriveForConditionalGeneration(tiny_config(layout, kv_heads)).eval()
-    model.save_pretrained(path)
+    model.save(path)
     tokenizer = Tokenizer(WordLevel({"[PAD]": 0, "[UNK]": 1, "[BOS]": 2, "[EOS]": 3,
                                     "a": 4, "b": 5, "c": 6, "d": 7}, unk_token="[UNK]"))
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, pad_token="[PAD]", unk_token="[UNK]",
@@ -468,8 +468,8 @@ def test_real_released_tokenizer_public_ids_chat_media_and_two_reloads(tmp_path,
     config.vlm_config.vision_start_token_id = 248053
     config.vlm_config.vision_end_token_id = 248054
     source = tmp_path / "source"
-    model = QwenDriveForConditionalGeneration._from_config(config, dtype=torch.float16).eval()
-    model.save_pretrained(source)
+    model = QwenDriveForConditionalGeneration.build(config, dtype=torch.float16).eval()
+    model.save(source)
     for name, sha256 in RELEASED_ASSETS_SHA256.items():
         data = read_port_asset(FIXTURES / name)
         assert hashlib.sha256(data).hexdigest() == sha256
@@ -509,7 +509,7 @@ def test_real_released_tokenizer_public_ids_chat_media_and_two_reloads(tmp_path,
                 assert loaded.generate(**inputs, max_new_tokens=1, do_sample=False).shape == (1, 6)
         if cycle < 2:
             destination = tmp_path / str(cycle)
-            loaded.model.save_pretrained(destination, safe_serialization=True)
-            loaded.tokenizer.save_pretrained(destination)
+            loaded.model.save(destination, safe_serialization=True)
+            loaded.tokenizer.save(destination)
             source = destination
     assert not marker.exists()

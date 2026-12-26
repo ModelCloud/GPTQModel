@@ -64,7 +64,7 @@ def tiny_model(version="2.1", **overrides):
 
 def hostile_checkpoint(path, version="2.1"):
     model = tiny_model(version)
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     config = json.loads((path / "config.json").read_text())
     config["auto_map"] = dict.fromkeys(
         ("AutoConfig", "AutoModel", "AutoModelForCausalLM", "AutoTokenizer"), "evil.CheckpointCode"
@@ -533,7 +533,7 @@ def test_public_explicit_version_and_hostile_maps(tmp_path, monkeypatch, version
     ids = torch.tensor([[2, 3, 5, 6]])
     with torch.no_grad():
         torch.testing.assert_close(loaded.model(ids).logits, original(ids).logits, rtol=1e-5, atol=2e-7)
-    loaded.model.config.save_pretrained(tmp_path / "config_only")
+    loaded.model.config.save(tmp_path / "config_only")
     assert LLaDA2MoeQModel.loader.load_config(tmp_path / "config_only").llada_version == version
 
 
@@ -546,14 +546,14 @@ def test_safetensors_dtype_roundtrip_and_failed_retry(tmp_path, version, dtype):
 
     model = tiny_model(version)
     # Check strict FP32 on load, not on .to(dtype), which intentionally casts all buffers.
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     first = LLaDA2MoeQModel.loader.load(tmp_path, dtype=dtype).eval()
     assert first.model.layers[1].mlp.router.expert_bias.dtype == torch.float32
     ids = torch.tensor([[2, 3, 5, 6]])
     expected = first(ids).logits
     assert torch.isfinite(expected).all()
     destination = tmp_path / "roundtrip"
-    first.save_pretrained(destination, safe_serialization=True)
+    first.save(destination, safe_serialization=True)
     second = LLaDA2MoeQModel.loader.load(destination, dtype=dtype).eval()
     assert first.state_dict().keys() == second.state_dict().keys()
     for key, value in first.state_dict().items():
@@ -628,7 +628,7 @@ def test_public_awq_scaled_all_owners_pack_infer_and_two_reloads(tmp_path, versi
             if hasattr(layer.mlp, "router"):
                 layer.mlp.router.weight.normal_(std=0.5)
                 layer.mlp.router.expert_bias.copy_(torch.tensor([0.001, -0.0008, 0.0013, -0.0004]))
-    reference.save_pretrained(tmp_path, safe_serialization=True)
+    reference.save(tmp_path, safe_serialization=True)
     write_tokenizer(tmp_path)
     # Force the same API-only dispatch path as ambiguous published configs.
     data = json.loads((tmp_path / "config.json").read_text())
@@ -716,7 +716,7 @@ def test_ambiguous_metadata_and_unsupported_overrides_fail_closed_then_retry(tmp
         torch.testing.assert_close(loaded.model(ids).logits, reference(ids).logits, rtol=1e-5, atol=2e-7)
     assert not marker.exists()
     signature = tiny_config("2.2")
-    signature.save_pretrained(tmp_path / "signature")
+    signature.save(tmp_path / "signature")
     with pytest.raises(ValueError, match="metadata requires"):
         LLaDA2MoeQModel.loader.build(
             LLaDA2MoeQModel.loader.load_config(tmp_path / "signature", llada_version="2.1")
@@ -813,7 +813,7 @@ def test_default_lazy_offload_preserves_strict_fp32_nonzero_bias(tmp_path, dtype
     bias = reference.state_dict()[bias_name]
     bias.copy_(torch.tensor([0.001234567, -0.000987654, 0.001345678, -0.000456789]))
     reference.model.layers[1].mlp.router.weight.data.normal_(std=0.5)
-    reference.save_pretrained(tmp_path, safe_serialization=True)
+    reference.save(tmp_path, safe_serialization=True)
     write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(
         str(tmp_path),

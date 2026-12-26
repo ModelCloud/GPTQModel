@@ -57,7 +57,7 @@ def packed(request, tmp_path_factory):
                 layer.temporal_block.conv_1d.bias.uniform_(-0.1, 0.1)
             else:
                 layer.temporal_block.out.bias.uniform_(-0.1, 0.1)
-    model.save_pretrained(source, max_shard_size="12KB")
+    model.save(source, max_shard_size="12KB")
     save_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 

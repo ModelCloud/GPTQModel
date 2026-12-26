@@ -27,7 +27,7 @@ def test_vendored_internvl_ovis_provider_uses_owned_decode(tmp_path, monkeypatch
     checkpoint = tmp_path / "checkpoint"
     path = _write_qwen_bpe(checkpoint, model_type, "Qwen2Tokenizer")
     if config_builder is not None:
-        config_builder().save_pretrained(checkpoint)
+        config_builder().save(checkpoint)
     config = load_model_config(path)
     probes = []
 
@@ -41,7 +41,7 @@ def test_vendored_internvl_ovis_provider_uses_owned_decode(tmp_path, monkeypatch
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: NativeDecoder)
     tokenizer = load_hf_tokenizer(path, model_config=config)
-    reference = VendoredQwen2Tokenizer.from_pretrained(path)
+    reference = VendoredQwen2Tokenizer.load(path)
     assert type(tokenizer) is tokenization_qwen2.Qwen2Tokenizer
     kwargs = {"return_offsets_mapping": True, "return_special_tokens_mask": True}
     assert tokenizer("ab a", "a b", **kwargs).data == reference("ab a", "a b", **kwargs).data
@@ -74,14 +74,14 @@ def test_ovis2_5_retains_authoritative_serialized_graph(tmp_path, monkeypatch):
 
     checkpoint = tmp_path / "checkpoint"
     path = _write_qwen_bpe(checkpoint, "ovis2_5", "Qwen2TokenizerFast", prefix=True)
-    ovis2_5_config().save_pretrained(checkpoint)
+    ovis2_5_config().save(checkpoint)
 
     def reject_vendored_decoder(_pieces):
         pytest.fail("the serialized provider must own decoding")
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: reject_vendored_decoder)
     tokenizer = load_hf_tokenizer(path, model_config=load_model_config(path))
-    reference = TokenizersBackend.from_pretrained(path)
+    reference = TokenizersBackend.load(path)
     assert type(tokenizer) is TokenizersBackend
     assert tokenizer("a", return_offsets_mapping=True).data == reference("a", return_offsets_mapping=True).data
     assert tokenizer.decode([1, 5] * 64) == reference.decode([1, 5] * 64)

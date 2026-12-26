@@ -86,7 +86,7 @@ def tokenizer(path):
 
 def hostile_checkpoint(path, **kwargs):
     original = model(**kwargs)
-    original.save_pretrained(path)
+    original.save(path)
     tokenizer(path)
     marker = path / "EXECUTED"
     for filename in ("configuration_evil.py", "modeling_evil.py", "tokenization_evil.py"):
@@ -416,9 +416,9 @@ def test_cache_prefill_single_chunk_generation_and_safetensors(tmp_path, dtype, 
         torch.testing.assert_close(greedy, manual)
         beam = m.generate(IDS[:1, :3], max_new_tokens=2, num_beams=2, eos_token_id=None)
         assert beam.shape == (1, 5)
-    m.save_pretrained(tmp_path)
+    m.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
-    loaded = NanbeigeForCausalLM.from_pretrained(tmp_path, dtype=dtype, attn_implementation=attention)
+    loaded = NanbeigeForCausalLM.load(tmp_path, dtype=dtype, attn_implementation=attention)
     assert loaded.config._attn_implementation == attention
     for key, value in m.state_dict().items():
         torch.testing.assert_close(loaded.state_dict()[key], value, atol=0, rtol=0)
@@ -584,7 +584,7 @@ def test_public_awq_all_physical_owners_capture_pack_two_safetensors_cycles(tmp_
     }[variant]
     path = tmp_path / "source"
     source = model(**options).half()
-    source.save_pretrained(path)
+    source.save(path)
     tokenizer(path)
     original = {key: value.clone() for key, value in source.state_dict().items()}
     qconfig = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
@@ -737,8 +737,8 @@ def test_source_physical_depth_metadata_preserves_checkpoint_owners_after_legacy
         torch.testing.assert_close(normalized(IDS).logits, original(IDS).logits, atol=0, rtol=0)
         cached = normalized(IDS[:, :3], use_cache=True)
         assert len(cached.past_key_values.layers) == 6
-    normalized.save_pretrained(tmp_path)
-    reloaded = NanbeigeForCausalLM.from_pretrained(tmp_path)
+    normalized.save(tmp_path)
+    reloaded = NanbeigeForCausalLM.load(tmp_path)
     assert reloaded.config.num_physical_layers == 2
     assert len(reloaded.model.layers) == 2
     with pytest.raises(ValueError, match="num_physical_layers"):
@@ -815,11 +815,11 @@ def test_ngram_embedding_group_round_trips_and_matches_flat_model(tmp_path):
     assert not fields.keys() & vars(grouped.config).keys()
     with torch.inference_mode():
         torch.testing.assert_close(grouped(IDS).logits, flat(IDS).logits, atol=0, rtol=0)
-    grouped.config.save_pretrained(tmp_path)
+    grouped.config.save(tmp_path)
     saved = json.loads((tmp_path / "config.json").read_text())
     assert {wire: saved[wire] for wire in fields} == fields
     assert "ngram_embedding" not in saved
-    assert NanbeigeConfig.from_pretrained(tmp_path).ngram_embedding == group
+    assert NanbeigeConfig.load(tmp_path).ngram_embedding == group
     for source in ({"model_type": "nanbeige"}, {"model_type": "nanbeige", **fields}):
         runtime = model_dimensions(source)
         assert runtime["ngram_embedding"].enabled == ("emb_neighbor_num" in source)

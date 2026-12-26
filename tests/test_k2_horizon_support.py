@@ -33,7 +33,7 @@ def test_k2_horizon_model_type_selects_definition(tmp_path, trust_remote_code):
     # The definition-owned loader reads config.json directly; AutoConfig is never consulted.
     from gptqmodel.models.ports.k2_horizon import K2HorizonConfig
 
-    K2HorizonConfig(num_hidden_layers=1, num_experts=0).save_pretrained(tmp_path)
+    K2HorizonConfig(num_hidden_layers=1, num_experts=0).save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=trust_remote_code) is K2HorizonQModel
 

@@ -106,8 +106,8 @@ def test_falcon_h1_reload_preserves_loaded_mixer_parameters(tmp_path):
             layer.mamba.D.fill_(d_sentinel)
             layer.mamba.dt_bias.fill_(dt_bias_sentinel)
 
-    model.save_pretrained(tmp_path)
-    loaded = FalconH1ForCausalLM.from_pretrained(tmp_path)
+    model.save(tmp_path)
+    loaded = FalconH1ForCausalLM.load(tmp_path)
 
     for layer in loaded.model.layers:
         torch.testing.assert_close(layer.mamba.A_log, torch.full_like(layer.mamba.A_log, a_log_sentinel))

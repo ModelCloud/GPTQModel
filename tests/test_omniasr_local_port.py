@@ -123,8 +123,8 @@ def make_processor(ctc=False):
 @pytest.mark.parametrize("ctc", [False, True])
 def test_processor_save_load_and_waveform_parity(tmp_path, ctc):
     processor = make_processor(ctc)
-    processor.save_pretrained(tmp_path)
-    reloaded = type(processor).from_pretrained(tmp_path, trust_remote_code=True)
+    processor.save(tmp_path)
+    reloaded = type(processor).load(tmp_path, trust_remote_code=True)
     audio = [np.linspace(-1, 1, 23, dtype=np.float32), np.linspace(1, -1, 13, dtype=np.float32)]
     oracle_features = oracle.OmniASRFeatureExtractor()(audio, sampling_rate=16000)
     batch = reloaded(audio, sampling_rate=16000)
@@ -161,8 +161,8 @@ def test_public_awq_audio_calibration_decoder_only_and_roundtrip(tmp_path, monke
     torch.manual_seed(221)
     source = tmp_path / "original"
     model = omniasr.OmniASRForConditionalGeneration(omniasr.OmniASRConfig(**speech_spec())).eval()
-    model.save_pretrained(source)
-    make_processor().save_pretrained(source)
+    model.save(source)
+    make_processor().save(source)
     config = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None)
     wrapper = GPTQModel.load(str(source), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16)
     waveform = np.sin(np.arange(71, dtype=np.float32) * 0.2)

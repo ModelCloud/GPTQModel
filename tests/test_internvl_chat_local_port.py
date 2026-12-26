@@ -146,7 +146,7 @@ def save_tiny_checkpoint(path, architecture="Qwen3ForCausalLM", **kwargs):
     kwargs["llm"] = llm
     kwargs.setdefault("template", json.loads((assets / "config.json").read_text())["template"])
     model = InternVLChatModel(tiny_config(architecture, **kwargs)).eval()
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     for name in TOKENIZER_ASSETS[architecture]["files"]:
         if name != "config.json":
             shutil.copyfile(assets / name, path / name)
@@ -160,7 +160,7 @@ def test_pinned_real_tokenizer_source_ids_and_roundtrip(architecture, text, tmp_
     from gptqmodel.utils.hf import load_hf_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
-    config = InternVLChatConfig.from_pretrained(assets)
+    config = InternVLChatConfig.load(assets)
     tokenizer = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True)
     expected = source_token_ids(architecture, text)
     assert tokenizer(text)["input_ids"] == expected
@@ -171,8 +171,8 @@ def test_pinned_real_tokenizer_source_ids_and_roundtrip(architecture, text, tmp_
         expected_id = next(int(i) for i, value in metadata["added_tokens_decoder"].items() if value["content"] == name)
         assert tokenizer.convert_tokens_to_ids(name) == expected_id
     decoded = tokenizer.decode(expected, skip_special_tokens=False)
-    tokenizer.save_pretrained(tmp_path)
-    config.save_pretrained(tmp_path)
+    tokenizer.save(tmp_path)
+    config.save(tmp_path)
     reloaded = load_hf_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
     assert reloaded(text)["input_ids"] == expected
     assert reloaded.decode(expected, skip_special_tokens=False) == decoded
@@ -193,11 +193,11 @@ def test_source_fast_sentencepiece_whitespace_and_serialized_pipeline(architectu
     if importlib.util.find_spec("sentencepiece") is not None:
         assert source_token_ids(architecture, text) == expected
     assets = tokenizer_asset_dir(architecture)
-    config = InternVLChatConfig.from_pretrained(assets)
+    config = InternVLChatConfig.load(assets)
     tokenizer = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True)
     assert tokenizer(text)["input_ids"] == expected
-    tokenizer.save_pretrained(tmp_path)
-    config.save_pretrained(tmp_path)
+    tokenizer.save(tmp_path)
+    config.save(tmp_path)
     restored = load_hf_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
     assert restored(text)["input_ids"] == expected
 
@@ -211,7 +211,7 @@ def test_historical_sentencepiece_profile_explicit_caller_optout(architecture, n
     from gptqmodel.utils.hf import load_hf_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
-    config = InternVLChatConfig.from_pretrained(assets)
+    config = InternVLChatConfig.load(assets)
     text = "  spaces\n中文 café 🐍 123"
     historical_ids = SOURCE_FAST_REFERENCE[architecture]["source_fast_ids"][text]
     assert native_ids != historical_ids
@@ -221,8 +221,8 @@ def test_historical_sentencepiece_profile_explicit_caller_optout(architecture, n
     assert default(text)["input_ids"] == historical_ids
     # A pipeline deliberately authored with the opt-out remains authoritative,
     # including when reloaded under this definition's default opt-in profile.
-    opted_out.save_pretrained(tmp_path)
-    config.save_pretrained(tmp_path)
+    opted_out.save(tmp_path)
+    config.save(tmp_path)
     restored = load_hf_tokenizer(str(tmp_path), model_config=config, local_files_only=True)
     assert restored(text)["input_ids"] == native_ids
 
@@ -238,7 +238,7 @@ def test_bounded_internvl_llama_uses_native_decode_after_normalization(tmp_path)
     if not (hasattr(encoder, "_try_decode_compact_strict") or hasattr(encoder, "decode_small_batch")):
         pytest.skip("TokeNicer compact decoder unavailable")
     assets = tokenizer_asset_dir("Phi3ForCausalLM")
-    config = InternVLChatConfig.from_pretrained(assets)
+    config = InternVLChatConfig.load(assets)
     tokenizer = load_hf_tokenizer(assets, model_config=config, local_files_only=True)
     reference = load_hf_tokenizer(assets, model_config=config, local_files_only=True).backend_tokenizer
     ids = tokenizer.encode("  spaces\n中文 café 🐍 123 " * 20, add_special_tokens=False)
@@ -248,8 +248,8 @@ def test_bounded_internvl_llama_uses_native_decode_after_normalization(tmp_path)
         state = getattr(tokenizer, "_owned_decode", None)
         assert state is not None and callable(state.get_warm(skip))
 
-    tokenizer.save_pretrained(tmp_path)
-    config.save_pretrained(tmp_path)
+    tokenizer.save(tmp_path)
+    config.save(tmp_path)
     restored = load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)
     assert restored.decode(ids) == reference.decode(ids, skip_special_tokens=False)
     raw = restored.backend_tokenizer
@@ -263,7 +263,7 @@ def test_historical_profile_leaves_internlm_and_native_qwen_unchanged(architectu
     from gptqmodel.utils.hf import load_hf_tokenizer
 
     assets = tokenizer_asset_dir(architecture)
-    config = InternVLChatConfig.from_pretrained(assets)
+    config = InternVLChatConfig.load(assets)
     for enabled in (False, True):
         tokenizer = load_hf_tokenizer(str(assets), model_config=config, local_files_only=True, normalize_sentencepiece=enabled)
         for text in ("Hello 世界!", "  spaces\n中文 café 🐍 123", "<img><IMG_CONTEXT></img>"):
@@ -321,8 +321,8 @@ def test_real_tokenizer_public_security_and_model_image_reload(architecture, tru
     with torch.no_grad():
         expected = wrapper.model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"], pixel_values=batch["pixel_values"]).logits
     saved = tmp_path / "saved"
-    wrapper.model.save_pretrained(saved, safe_serialization=True)
-    wrapper.tokenizer.save_pretrained(saved)
+    wrapper.model.save(saved, safe_serialization=True)
+    wrapper.tokenizer.save(saved)
     reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert len(normalized) == 2 and reloaded.tokenizer is normalized[1][0]
     assert normalized[1][1]["normalize_sentencepiece"] is True
@@ -385,7 +385,7 @@ def test_real_tokenizer_public_selected_subfolder_and_root_decoy(architecture, t
     save_tiny_checkpoint(selected, architecture)
     # Root discovery would choose unselected config and a forbidden tokenizer;
     # only the selected folder contains the actual tiny checkpoint tensors.
-    tiny_config("Qwen3ForCausalLM").save_pretrained(tmp_path)
+    tiny_config("Qwen3ForCausalLM").save(tmp_path)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "ForeignTokenizer"}))
     wrapper = GPTQModel.load(str(tmp_path), subfolder="selected", local_files_only=True, device="cpu", dtype=torch.float32)
     assert wrapper.model.config.llm_config.architectures == [architecture]
@@ -520,7 +520,7 @@ def test_real_decoder_multimodal_oracle_cache_generation_and_reload(architecture
         assert torch.equal(beam, direct_beam)
         assert model(input_ids=torch.tensor([[7, 8]]), labels=torch.tensor([[7, 8]])).loss.isfinite()
         assert isinstance(model(input_ids=ids, return_dict=False), tuple)
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     assert not list(tmp_path.glob("*.bin"))
     saved = load_file(tmp_path / "model.safetensors")
     if architecture != "Qwen3MoeForCausalLM":
@@ -543,7 +543,7 @@ def test_tied_embedding_checkpoint_aliases_reload_without_renaming(architecture,
     assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
     ids = torch.tensor([[7, 8, 9]])
     expected = model(input_ids=ids).logits
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     restored, info = InternVLChatQModel.loader.load(tmp_path, output_loading_info=True, dtype=torch.float32)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     assert restored.get_input_embeddings().weight is restored.get_output_embeddings().weight

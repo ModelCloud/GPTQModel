@@ -31,8 +31,8 @@ def test_projection_geometry_config(cls, tmp_path):
         config.delta_net = {"key_heads": 7, "value_heads": 8}
     assert config.delta_net.key_heads == 5
     config.linear_conv_kernel_dim = 2
-    config.save_pretrained(tmp_path)
-    assert cls.from_pretrained(tmp_path).delta_net == config.delta_net
+    config.save(tmp_path)
+    assert cls.load(tmp_path).delta_net == config.delta_net
     with pytest.raises(ValueError, match="Conflicting"):
         cls(delta_net=fields, linear_key_head_dim=9)
     source = {"model_type": cls.model_type, **wires}

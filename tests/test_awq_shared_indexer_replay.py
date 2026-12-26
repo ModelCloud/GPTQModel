@@ -87,7 +87,7 @@ def _tiny_glm_moe_dsa_checkpoint(tmp_path, *, n_group=1):
     model_dir = tmp_path / "tiny_glm_moe_dsa"
     model_dir.mkdir()
     GlmMoeDsaForCausalLM(config).to(torch.float16).eval().save_pretrained(model_dir)
-    build_wordlevel_tokenizer(128).save_pretrained(model_dir)
+    build_wordlevel_tokenizer(128).save(model_dir)
     return model_dir
 
 
@@ -151,8 +151,8 @@ def _tiny_glm5_next_checkpoint(tmp_path, *, n_group=1):
     model_dir.mkdir()
     model = Glm5NextForConditionalGeneration(config)
     _attach_glm5_next_mtp(model)
-    model.to(torch.float16).eval().save_pretrained(model_dir)
-    build_wordlevel_tokenizer(128).save_pretrained(model_dir)
+    model.to(torch.float16).eval().save(model_dir)
+    build_wordlevel_tokenizer(128).save(model_dir)
     # The multimodal processor is required at load time even for text-only use.
     json.dump(
         {

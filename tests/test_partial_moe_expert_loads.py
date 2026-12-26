@@ -222,9 +222,9 @@ def _fill_sentinels(model, prefix, fields):
 def test_full_expert_bank_load_preserves_sentinels(family, tmp_path):
     cls, model, prefix, fields = _make_model(family)
     state = _fill_sentinels(model, prefix, fields)
-    model.save_pretrained(tmp_path, state_dict=state, save_original_format=False)
+    model.save(tmp_path, state_dict=state, save_original_format=False)
 
-    reloaded = cls.from_pretrained(tmp_path)
+    reloaded = cls.load(tmp_path)
     loaded = reloaded.state_dict()
     for field in fields:
         assert torch.equal(loaded[prefix + field], state[prefix + field]), field
@@ -236,9 +236,9 @@ def test_partial_expert_bank_load_preserves_siblings(family, omit, tmp_path):
     state = _fill_sentinels(model, prefix, fields)
     expected = {field: state[prefix + field].clone() for field in fields}
     del state[prefix + omit]
-    model.save_pretrained(tmp_path, state_dict=state, save_original_format=False)
+    model.save(tmp_path, state_dict=state, save_original_format=False)
 
-    reloaded = cls.from_pretrained(tmp_path)
+    reloaded = cls.load(tmp_path)
     loaded = reloaded.state_dict()
     for field in fields:
         actual = loaded[prefix + field]

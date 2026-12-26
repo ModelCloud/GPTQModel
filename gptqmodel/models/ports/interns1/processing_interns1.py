@@ -80,7 +80,7 @@ class InternS1Processor(ProcessorMixin):
     tokenizer_class = "AutoTokenizer"
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, pretrained_model_name_or_path, **kwargs):
         from ....utils.hub import cached_file
         from ..native.got_ocr2.image_processing_got_ocr2 import GotOcr2ImageProcessor
         from .configuration_interns1 import InternS1Config
@@ -90,7 +90,7 @@ class InternS1Processor(ProcessorMixin):
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
         if config is None:
-            config = InternS1Config.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            config = InternS1Config.load(pretrained_model_name_or_path, **kwargs)
         tokenizer = kwargs.pop("tokenizer", None)
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
@@ -101,8 +101,8 @@ class InternS1Processor(ProcessorMixin):
                 trust_remote_code=False,
                 **kwargs,
             )
-        image_processor = GotOcr2ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
-        video_processor = InternS1VideoProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
+        image_processor = GotOcr2ImageProcessor.load(pretrained_model_name_or_path, **kwargs)
+        video_processor = InternS1VideoProcessor.load(pretrained_model_name_or_path, **kwargs)
         template_path = cached_file(pretrained_model_name_or_path, "chat_template.jinja", **{
             key: value for key, value in kwargs.items()
             if key in ("cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder")

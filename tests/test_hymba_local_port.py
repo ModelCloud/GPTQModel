@@ -47,7 +47,7 @@ def tiny_model(**overrides):
 
 
 def _malicious_checkpoint(path, model):
-    model.save_pretrained(path)
+    model.save(path)
     config_path = path / "config.json"
     config = json.loads(config_path.read_text())
     config["auto_map"] = {"AutoConfig": "evil_config.EvilConfig", "AutoModelForCausalLM": "evil_model.EvilModel"}
@@ -388,7 +388,7 @@ def test_safetensors_save_reload_resave_equivalence(tmp_path, tied):
     expected = model(ids, use_cache=False).logits
     for index in range(2):
         destination = tmp_path / str(index)
-        model.save_pretrained(destination, max_shard_size="5KB")
+        model.save(destination, max_shard_size="5KB")
         assert list(destination.glob("*.safetensors"))
         assert not list(destination.glob("*.bin")) and not list(destination.glob("*.pt"))
         loaded = HymbaQModel.loader.load(destination)

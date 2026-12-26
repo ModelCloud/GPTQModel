@@ -48,7 +48,7 @@ def quantized(tmp_path_factory):
     config._attn_implementation = "eager"
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(dense)
-    build_wordlevel_tokenizer().save_pretrained(dense)
+    build_wordlevel_tokenizer().save(dense)
 
     model = GPTQModel.load(str(dense), QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))

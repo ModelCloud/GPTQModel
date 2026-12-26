@@ -66,7 +66,7 @@ def load_release_bytelevel(path, options, *, metadata=None, graph=None):
         if builder is not None or saved_graph_supported()
         else _RustTokenizersBackend
     )
-    tokenizer = provider.from_pretrained(path, **kwargs)
+    tokenizer = provider.load(path, **kwargs)
     if builder is not None:
         tokenizer._enable_owned_decode(builder)
     return tokenizer

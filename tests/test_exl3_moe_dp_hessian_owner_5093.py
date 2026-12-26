@@ -71,7 +71,7 @@ def _build_fixture(model_dir: Path) -> None:
     model = build_native_model(
         "qwen3_moe", dict(_CONFIG_ARGS), moe_intermediate_size=128
     )
-    model.save_pretrained(model_dir)
+    model.save(model_dir)
     _build_local_tokenizer(model_dir)
 
 

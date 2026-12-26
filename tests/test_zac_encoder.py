@@ -48,7 +48,7 @@ def test_checkpoint_and_overlap(tmp_path, monkeypatch):
     state[key] = state.pop(ZacEncoder.checkpoint_key(key)).bfloat16()
     (tmp_path / "config.json").write_text(json.dumps(cfg))
     safetensors_save_file(state, str(tmp_path / "model.safetensors"))
-    model = ZacEncoder.from_pretrained(tmp_path)
+    model = ZacEncoder.load(tmp_path)
     weight = model.encoder.semantic_model.encoder.layers[0].self_attn.q.weight
     assert weight.dtype == torch.float32
     torch.testing.assert_close(weight, state[key].float())

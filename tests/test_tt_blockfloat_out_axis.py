@@ -153,7 +153,7 @@ class _Tok:
         ids = torch.tensor([[ord(c) % 256 for c in text]])
         return type("E", (), {"input_ids": ids})()
 
-    def save_pretrained(self, *_args, **_kwargs):
+    def save(self, *_args, **_kwargs):
         return None
 
 

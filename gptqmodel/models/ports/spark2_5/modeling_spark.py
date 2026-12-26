@@ -304,12 +304,12 @@ class Spark2_5PreTrainedModel(TypedPreTrainedModel):
     _can_record_outputs = {"hidden_states": Spark2_5DecoderLayer, "attentions": Spark2_5Attention}  # noqa: RUF012
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *args, key_mapping=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *args, key_mapping=None, **kwargs):
         projection_keys = {
             rf"\.self_attn\.{name}\.": f".self_attn.{projection}."
             for name, projection in FUSED_PROJECTION_ALIASES.items()
         }
-        return super().from_pretrained(
+        return super().load(
             pretrained_model_name_or_path, *args, key_mapping={**projection_keys, **(key_mapping or {})}, **kwargs,
         )
 

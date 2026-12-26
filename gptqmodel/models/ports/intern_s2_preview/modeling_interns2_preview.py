@@ -596,10 +596,10 @@ class InternS2PreviewModel(InternS2PreviewPreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.visual = InternS2PreviewVisionModel._from_config(config.vision_config)
-        self.language_model = InternS2PreviewTextModel._from_config(config.text_config)
+        self.visual = InternS2PreviewVisionModel.build(config.vision_config)
+        self.language_model = InternS2PreviewTextModel.build(config.text_config)
         self.rope_deltas = None  # cache rope_deltas here
-        self.time_series = InternS2PreviewTimeSeriesModel._from_config(config.ts_config)
+        self.time_series = InternS2PreviewTimeSeriesModel.build(config.ts_config)
 
         # Initialize weights and apply final processing
         self.post_init()

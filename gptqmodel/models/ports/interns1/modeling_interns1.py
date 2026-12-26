@@ -531,10 +531,10 @@ class InternS1Model(InternS1PreTrainedModel):
 
     def __init__(self, config: InternS1Config):
         super().__init__(config)
-        self.vision_tower = InternS1VisionModel._from_config(config.vision_config)
+        self.vision_tower = InternS1VisionModel.build(config.vision_config)
 
         self.multi_modal_projector = InternS1MultiModalProjector(config)
-        self.language_model = (Qwen3Model if config.text_config.model_type == "qwen3" else InternS1MoeModel)._from_config(config.text_config)
+        self.language_model = (Qwen3Model if config.text_config.model_type == "qwen3" else InternS1MoeModel).build(config.text_config)
 
         self.is_moe_model = config.text_config.model_type == "qwen3_moe"
 

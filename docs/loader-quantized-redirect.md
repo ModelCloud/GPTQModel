@@ -35,3 +35,16 @@ For configuration-only access, call `QuantizeConfig.load(directory)` and
 `config.save(directory)`. Models use `LocalModelLoader.build(config)` for
 an unpopulated shell and `LocalModelLoader.load(path)` for a populated model.
 Downstream Transformers callers continue to own their own integration APIs.
+
+Load individual assets from a local directory without constructing the network.
+Use a checkpoint with processor metadata for the processor example.
+
+```python
+from gptqmodel import ModelConfig, Processor, Tokenizer
+
+config = ModelConfig.load(directory)
+tokenizer = Tokenizer.load(directory)
+processor = Processor.load(directory, config=config, tokenizer=tokenizer)
+config.save(output)
+processor.save(output)
+```

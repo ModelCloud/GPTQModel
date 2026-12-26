@@ -47,7 +47,7 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
         pad_token_id=0, bos_token_id=1, eos_token_id=2, tie_word_embeddings=False,
     )
     torch.manual_seed(0)
-    Gemma3ForCausalLM(config).eval().save_pretrained(tmp_path)
+    Gemma3ForCausalLM(config).eval().save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=128)
     cfg = QuantizeConfig(bits=4, group_size=32, device="cuda:0", offload_to_disk=False,
                          calibration_data_device="cpu", auto_forward_data_parallel=parallel)

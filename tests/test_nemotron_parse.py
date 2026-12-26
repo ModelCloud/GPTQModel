@@ -50,7 +50,7 @@ def test_release_layout(tied, rows, digest):
 
 def test_release_keys(tmp_path):
     cfg = tiny_config(False)
-    cfg.save_pretrained(tmp_path)
+    cfg.save(tmp_path)
     state = NemotronParseForConditionalGeneration(cfg).state_dict()
     keys = [
         "encoder.model_encoder.radio_model.model.patch_generator.cls_token.token",
@@ -107,10 +107,10 @@ def test_document_quantization(tmp_path, method, tied):
     model = NemotronParseForConditionalGeneration(tiny_config(tied)).eval()
     write_tiny_tokenizer(tmp_path, vocab_size=128)
     processor = NemotronParseProcessor(
-        NemotronParseImageProcessor(size={"height": 32, "width": 24}), TokenizersBackend.from_pretrained(tmp_path)
+        NemotronParseImageProcessor(size={"height": 32, "width": 24}), TokenizersBackend.load(tmp_path)
     )
-    model.save_pretrained(tmp_path)
-    processor.save_pretrained(tmp_path)
+    model.save(tmp_path)
+    processor.save(tmp_path)
     data = processor(images=Image.new("RGB", (22, 30)), text="a b c " * 10)
     cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
     wrapped = GPTQModel.load(str(tmp_path), quantize_config=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)

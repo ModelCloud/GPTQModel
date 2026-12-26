@@ -877,8 +877,8 @@ def _fixture_source(work_dir, prefix="1"):
     )
     weights = load_file(FIXTURE / f"{prefix}-weights.safetensors")
     save_file(_released_weights(weights), source / "model.safetensors")
-    tokenizer = Plamo3Tokenizer.from_pretrained(FIXTURE)
-    tokenizer.save_pretrained(source)
+    tokenizer = Plamo3Tokenizer.load(FIXTURE)
+    tokenizer.save(source)
     return source, config
 
 
@@ -892,14 +892,14 @@ def test_local_loader_released_checkpoint_save_reload_and_gptqmodel_load(work_di
     with torch.no_grad():
         assert_close(loaded(INPUT, use_cache=False).logits, expected["logits"], FORWARD_TOL)
 
-    direct = Plamo3ForCausalLM.from_pretrained(
+    direct = Plamo3ForCausalLM.load(
         source, dtype=torch.float32, attn_implementation="eager"
     ).eval()
     with torch.no_grad():
         assert_close(direct(INPUT, use_cache=False).logits, expected["logits"], FORWARD_TOL)
 
     saved = work_dir / "saved"
-    loaded.save_pretrained(saved, safe_serialization=True)
+    loaded.save(saved, safe_serialization=True)
     saved_tensors = load_file(saved / "model.safetensors")
     assert set(saved_tensors) == set(loaded.state_dict())
     assert "model.token_embedding.weight" in saved_tensors
@@ -976,8 +976,8 @@ def _quantization_source(work_dir):
         {key: value.contiguous() for key, value in model.state_dict().items()},
         source / "model.safetensors",
     )
-    tokenizer = Plamo3Tokenizer.from_pretrained(FIXTURE)
-    tokenizer.save_pretrained(source)
+    tokenizer = Plamo3Tokenizer.load(FIXTURE)
+    tokenizer.save(source)
     return source
 
 
@@ -1202,10 +1202,10 @@ def test_direct_loader_preserves_existing_padded_lm_head(work_dir):
     model = Plamo3ForCausalLM(config)
     head_weight = torch.arange(48 * config.hidden_size, dtype=torch.float32).reshape(48, -1) / 1000
     checkpoint = {**model.state_dict(), "lm_head.weight": head_weight}
-    config.save_pretrained(work_dir)
+    config.save(work_dir)
     save_file(checkpoint, work_dir / "model.safetensors")
 
-    restored = Plamo3ForCausalLM.from_pretrained(work_dir, dtype=torch.float32)
+    restored = Plamo3ForCausalLM.load(work_dir, dtype=torch.float32)
     torch.testing.assert_close(restored.lm_head.weight, head_weight)
     assert restored(INPUT).logits.shape[-1] == 37
 

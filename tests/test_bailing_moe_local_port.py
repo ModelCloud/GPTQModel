@@ -78,7 +78,7 @@ def test_real_forward_cache_generation_and_safetensors(layout, dtype, tmp_path):
         generated = model.generate(ids, attention_mask=mask, max_new_tokens=3, do_sample=False, eos_token_id=None)
         uncached = model.generate(ids, attention_mask=mask, max_new_tokens=3, do_sample=False, use_cache=False, eos_token_id=None)
         assert torch.equal(generated, uncached)
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         assert not list(tmp_path.glob("*.bin"))
         payload = load_file(str(tmp_path / "model.safetensors"))
         assert payload.keys() == model.state_dict().keys()
@@ -87,7 +87,7 @@ def test_real_forward_cache_generation_and_safetensors(layout, dtype, tmp_path):
         for key, value in model.state_dict().items():
             torch.testing.assert_close(reloaded.state_dict()[key], value, rtol=0, atol=0)
         torch.testing.assert_close(reloaded(ids, attention_mask=mask, use_cache=False).logits, full)
-        reloaded.save_pretrained(tmp_path / "again")
+        reloaded.save(tmp_path / "again")
         again = BailingMoeQModel.loader.load(tmp_path / "again").eval()
         torch.testing.assert_close(again(ids, attention_mask=mask, use_cache=False).logits, full)
 
@@ -98,7 +98,7 @@ def test_real_forward_cache_generation_and_safetensors(layout, dtype, tmp_path):
 def test_public_config_and_definition_ignore_malicious_auto_map(layout, trust, bypass, tmp_path, monkeypatch):
     config = tiny_config(layout)
     config.auto_map = {"AutoConfig": "evil.Config", "AutoModelForCausalLM": "evil.Model"}
-    BailingForCausalLM(config).save_pretrained(tmp_path)
+    BailingForCausalLM(config).save(tmp_path)
     marker = tmp_path / "executed"
     (tmp_path / "evil.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('executed')\n")
     if bypass:
@@ -131,7 +131,7 @@ def test_genuine_native_hybrid_is_not_replaced_by_the_port(tmp_path):
         num_mtp_layers=0, architectures=["BailingHybridForCausalLM"],
         auto_map={"AutoConfig": "evil.Config", "AutoModelForCausalLM": "evil.Model"},
     )
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     loaded = load_model_config(tmp_path, trust_remote_code=False)
     assert type(loaded) is BailingHybridConfig
     with torch.device("meta"):
@@ -143,7 +143,7 @@ def test_genuine_native_hybrid_is_not_replaced_by_the_port(tmp_path):
     with torch.no_grad():
         expected = native(ids, use_cache=False).logits
         assert torch.isfinite(expected).all()
-        native.save_pretrained(tmp_path)
+        native.save(tmp_path)
         restored = BailingMoeQModel.loader.load(tmp_path, trust_remote_code=True).eval()
         assert type(restored) is BailingHybridForCausalLM
         torch.testing.assert_close(restored(ids, use_cache=False).logits, expected)
@@ -281,7 +281,7 @@ def test_mtp_owned_weights_and_loss_survive_round_trip(tmp_path):
         assert len(output.mtp_logits) == len(output.mtp_loss) == 1
         assert torch.isfinite(output.loss)
         assert model.model.layers[2].is_mtp
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         restored = BailingMoeQModel.loader.load(tmp_path).eval()
         torch.testing.assert_close(restored(ids, labels=ids, use_cache=False).mtp_logits[0], output.mtp_logits[0])
 
@@ -313,7 +313,7 @@ def test_scaled_rope_survives_safetensors_reload(rope_type, tmp_path):
     with torch.no_grad():
         reference = model(ids, use_cache=False).logits
         assert torch.isfinite(reference).all()
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         restored = BailingMoeQModel.loader.load(tmp_path).eval()
         torch.testing.assert_close(restored(ids, use_cache=False).logits, reference)
 
@@ -498,7 +498,7 @@ def test_native_config_with_retained_checkpoint_metadata_uses_mla(tmp_path):
     with torch.no_grad():
         expected = _checkpoint_oracle(model.config, model.state_dict(), ids, torch.ones_like(ids))
         torch.testing.assert_close(model(ids, use_cache=False).logits, expected, atol=1e-6, rtol=1e-5)
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         restored = BailingMoeQModel.loader.load(tmp_path).eval()
         assert type(restored) is BailingForCausalLM
         torch.testing.assert_close(restored(ids, use_cache=False).logits, expected, atol=1e-6, rtol=1e-5)

@@ -33,7 +33,7 @@ def test_public_quantize_judge_and_reload(tmp_path, backbone):
         )
     judge = JevForDecision(JevConfig(**payload)).eval()
     if backbone == "qwen2":
-        judge.model.config.save_pretrained(source)
+        judge.model.config.save(source)
         save_file(
             {f"model.{key}": value.contiguous() for key, value in judge.model.state_dict().items()},
             source / "model.safetensors",
@@ -44,7 +44,7 @@ def test_public_quantize_judge_and_reload(tmp_path, backbone):
             json.dumps({"codes": labels, "temperature": 1.4, "attention_mode": "causal"})
         )
     elif backbone == "qwen3_5_text":
-        judge.model.config.save_pretrained(source)
+        judge.model.config.save(source)
         save_file(
             {f"model.{key}": value.contiguous() for key, value in judge.model.state_dict().items()},
             source / "model.safetensors",
@@ -69,7 +69,7 @@ def test_public_quantize_judge_and_reload(tmp_path, backbone):
         )
         (source / "calibration.json").write_text(json.dumps({"per_kind": {"score": 1.7}}))
     else:
-        judge.save_pretrained(source)
+        judge.save(source)
     save_tokenizer(source)
     quant = GPTQConfig(
         bits=4, group_size=16, device="cpu", offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")

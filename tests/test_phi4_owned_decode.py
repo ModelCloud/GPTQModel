@@ -17,7 +17,7 @@ def test_phi4_owned_decode_uses_same_serialized_tokenizer(tmp_path, monkeypatch)
     path = _write_qwen_bpe(tmp_path / "checkpoint", "phi4mm", "TokenizersBackend")
     (Path(path) / "preprocessor_config.json").write_text("{}", encoding="utf-8")
     assert Phi4MMTokenizer is TokenizersBackend
-    reference = Phi4MMTokenizer.from_pretrained(path)
+    reference = Phi4MMTokenizer.load(path)
     calls = []
 
     class Decoder:
@@ -31,7 +31,7 @@ def test_phi4_owned_decode_uses_same_serialized_tokenizer(tmp_path, monkeypatch)
     monkeypatch.setattr(owned_serialized, "_native_decoder_builder", lambda: Decoder)
     config = load_model_config(path)
     normal = load_hf_tokenizer(path, model_config=config)
-    processor = Phi4MMProcessor.from_pretrained(path)
+    processor = Phi4MMProcessor.load(path)
     ids = [1, 5, reference.eos_token_id] * 64
     for tokenizer in (normal, processor.tokenizer):
         assert tokenizer.decode(ids) == reference.decode(ids)
@@ -40,9 +40,9 @@ def test_phi4_owned_decode_uses_same_serialized_tokenizer(tmp_path, monkeypatch)
     explicit = load_hf_tokenizer(path, model_config=config, tokenizer_file=str(Path(path) / "tokenizer.json"))
     assert type(explicit) is TokenizersBackend
     assert explicit.decode(ids) == reference.decode(ids)
-    explicit_processor = Phi4MMProcessor.from_pretrained(path, tokenizer=reference)
+    explicit_processor = Phi4MMProcessor.load(path, tokenizer=reference)
     assert explicit_processor.tokenizer is reference
-    pipeline_processor = Phi4MMProcessor.from_pretrained(path, decoder=decoders.Fuse())
+    pipeline_processor = Phi4MMProcessor.load(path, decoder=decoders.Fuse())
     assert type(pipeline_processor.tokenizer) is TokenizersBackend
     assert pipeline_processor.tokenizer.decode(ids) == reference.decode(ids)
     assert calls == [tuple(ids), tuple(ids)]

@@ -179,9 +179,9 @@ def test_falcon_mamba_partial_checkpoint_preserves_supplied_mixer_slots(tmp_path
     state = dict(model.state_dict())
     for name in missing:
         del state[name]
-    model.save_pretrained(tmp_path, state_dict=state)
+    model.save(tmp_path, state_dict=state)
 
-    loaded = FalconMambaForCausalLM.from_pretrained(tmp_path).eval()
+    loaded = FalconMambaForCausalLM.load(tmp_path).eval()
     loaded_state = loaded.state_dict()
 
     for name, value in state.items():

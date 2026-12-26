@@ -23,7 +23,7 @@ def _create_source(root):
             for weight in native.model.audio_encoder.downsample.parameters():
                 weight.mul_(8)
         native.config.auto_map = {"AutoModelForMultimodalLM": "missing.Model"}
-        native.save_pretrained(source, max_shard_size="16KB")
+        native.save(source, max_shard_size="16KB")
         processor = tiny_processor()
         codec = LiquidCodecConfig(
             encoder_dim=16, encoder_conv_dim=8, stft_n_fft=16, stft_win_length=16,
@@ -31,7 +31,7 @@ def _create_source(root):
             fsq_levels=[2, 4], decoder_window=4,
         )
         processor.audio_tokenizer = LiquidCodecModel(codec).eval()
-        processor.save_pretrained(source)
+        processor.save(source)
         # The two speech inputs produce three and two encoder frames. Distinct
         # image/video patches and replayed speech codes occupy separate slots.
         values = {

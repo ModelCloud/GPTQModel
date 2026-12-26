@@ -36,7 +36,7 @@ class InternVLTokenizerFactory:
     """
 
     @classmethod
-    def from_pretrained(cls, path, **kwargs):
+    def load(cls, path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
@@ -44,7 +44,7 @@ class InternVLTokenizerFactory:
         config = config if config is not None else model_config
         hub_kwargs = {key: value for key, value in kwargs.items() if key in _HUB_KEYS}
         if config is None:
-            config = InternVLChatConfig.from_pretrained(path, **hub_kwargs)
+            config = InternVLChatConfig.load(path, **hub_kwargs)
         if not isinstance(config, InternVLChatConfig):
             raise ValueError("InternVL tokenizer requires a package-owned InternVLChatConfig")
         config = InternVLChatConfig(**config.to_dict())

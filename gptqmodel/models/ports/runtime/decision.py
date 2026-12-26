@@ -69,7 +69,7 @@ class DecisionConfig:
         return cls(**{key: value for key, value in config.items() if key in {f.name for f in fields(cls)}})
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls, pretrained_model_name_or_path: str | Path, config_name: str = DECISION_CONFIG_NAME, **kwargs
     ) -> DecisionConfig:
         if not pretrained_model_name_or_path:
@@ -82,7 +82,7 @@ class DecisionConfig:
             config.chat_template = Path(template).read_text(encoding="utf-8")
         return config
 
-    def save_pretrained(self, save_directory: str | Path):
+    def save(self, save_directory: str | Path):
         path, config = Path(save_directory), asdict(self)
         path.mkdir(parents=True, exist_ok=True)
         if (template := config.pop("chat_template")) is not None:
@@ -337,15 +337,15 @@ class DecisionMixin:
     """The ``decide`` of the ``XxxForDecision`` models, with their ``decision_config``."""
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *args, config=None, decision_config=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *args, config=None, decision_config=None, **kwargs):
         if not isinstance(config, cls.config_class):
             head_config, decision_config = cls.checkpoint_config(pretrained_model_name_or_path, **kwargs)
             if head_config is None and config is not None:
                 raise ValueError(f"{pretrained_model_name_or_path} has no {cls.__name__} head next to its weights.")
             config = head_config or config
-        model = super().from_pretrained(pretrained_model_name_or_path, *args, config=config, **kwargs)
+        model = super().load(pretrained_model_name_or_path, *args, config=config, **kwargs)
         if decision_config is None:
-            decision_config = DecisionConfig.from_pretrained(pretrained_model_name_or_path, **_hub_kwargs(kwargs))
+            decision_config = DecisionConfig.load(pretrained_model_name_or_path, **_hub_kwargs(kwargs))
         model.decision_config = decision_config
         return model
 
@@ -375,10 +375,10 @@ class DecisionMixin:
         super().post_init()
         self.decision_config = DecisionConfig()
 
-    def save_pretrained(self, save_directory, *args, **kwargs):
-        super().save_pretrained(save_directory, *args, **kwargs)
+    def save(self, save_directory, *args, **kwargs):
+        super().save(save_directory, *args, **kwargs)
         if kwargs.get("is_main_process", True):
-            self.decision_config.save_pretrained(save_directory)
+            self.decision_config.save(save_directory)
 
     @torch.no_grad()
     def decide(

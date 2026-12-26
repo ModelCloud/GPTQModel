@@ -207,7 +207,7 @@ class ModelingConfig(PreTrainedConfig):
         return read_pretrained_config_dict(model_id_or_path, **kwargs)
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         """Construct from GPT-QModel's validated checkpoint metadata reader."""
         config_dict, remaining = cls._read_pretrained_config_dict(model_id_or_path, **kwargs)
         if cls.base_config_key and cls.base_config_key in config_dict:

@@ -54,7 +54,7 @@ def test_release_defaults_and_cached_generation_from_saved_weights(family, tmp_p
         prompt = model(tokens[:, :-1], use_cache=True)
         torch.testing.assert_close(model(tokens[:, -1:], cache=prompt.cache).logits, reference[:, -1:], atol=1e-6, rtol=1e-5)
         torch.testing.assert_close(model.generate(tokens, max_new_tokens=2), oracle.generate(tokens, max_new_tokens=2))
-    model.save_pretrained(tmp_path / "roundtrip")
+    model.save(tmp_path / "roundtrip")
     restored = loader.load(tmp_path / "roundtrip", attn_implementation="eager").eval()
     with torch.inference_mode():
         torch.testing.assert_close(restored(tokens).logits, reference, atol=0, rtol=0)

@@ -317,7 +317,7 @@ def test_loader_rejects_a_cpu_only_budget_with_an_accelerator_device(tmp_path):
         "method": "gptq", "quant_method": "gptq", "bits": 4,
         "group_size": 32, "sym": True, "desc_act": False,
     }
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
 
     with pytest.raises(ValueError, match="has no accelerator entry"):
         GPTQModel.load(str(tmp_path), device="cuda:0", placement=Placement.budget({"cpu": "10GiB"}))

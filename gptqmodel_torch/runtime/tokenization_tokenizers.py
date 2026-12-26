@@ -566,7 +566,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
 
         return (out_vocab_file,)
 
-    def save_pretrained(
+    def save(
         self,
         save_directory: str | os.PathLike,
         legacy_format: bool | None = None,
@@ -624,7 +624,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
 
             return save_files
 
-        return super().save_pretrained(
+        return super().save(
             save_directory,
             legacy_format=legacy_format,
             filename_prefix=filename_prefix,
@@ -1197,7 +1197,7 @@ class TokenizersBackend(PreTrainedTokenizerBase):
 
         return text
 
-    def _save_pretrained(
+    def _save_assets(
         self,
         save_directory: str | os.PathLike,
         file_names: tuple[str, ...],

@@ -25,7 +25,7 @@ def packed(request, tmp_path_factory):
     )
     torch.manual_seed(213)
     source = root / "dense"
-    Telechat2ForCausalLM(config).half().eval().save_pretrained(source, max_shard_size="32KB")
+    Telechat2ForCausalLM(config).half().eval().save(source, max_shard_size="32KB")
     _assets(source)
     return convert_sharded(source, root / "packed", request.param)
 

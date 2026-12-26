@@ -205,8 +205,8 @@ def test_save_vocabulary_and_reload(work_dir):
         tokenizer.save_vocabulary(str(work_dir / "not-a-directory"))
 
     saved_dir = work_dir / "saved-tokenizer"
-    tokenizer.save_pretrained(saved_dir)
-    reloaded = Phi3SmallTokenizer.from_pretrained(saved_dir)
+    tokenizer.save(saved_dir)
+    reloaded = Phi3SmallTokenizer.load(saved_dir)
     text = "<|user|>hello \u4e16\u754c<|end|>"
     encoded = reloaded.encode(text, allowed_special="all")
     assert encoded == tokenizer.encode(text, allowed_special="all")

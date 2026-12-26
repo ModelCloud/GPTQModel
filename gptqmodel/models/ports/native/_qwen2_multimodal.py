@@ -158,8 +158,8 @@ class CompositeModel(Qwen2PreTrainedModel):
     def __init__(self, config):
         normalize_video_timing(config.vision_config)
         super().__init__(config)
-        self.visual = self.vision_class._from_config(config.vision_config)
-        self.language_model = self.text_class._from_config(config.text_config)
+        self.visual = self.vision_class.build(config.vision_config)
+        self.language_model = self.text_class.build(config.text_config)
         self.rope_deltas = None
         self.post_init()
 

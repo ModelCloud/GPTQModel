@@ -18,20 +18,20 @@ class MusicgenProcessor:
         self.melody = melody
 
     @classmethod
-    def from_pretrained(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
         path = Path(directory) / subfolder / "preprocessor_config.json"
         settings = json.loads(path.read_text())
         if tokenizer is None:
-            tokenizer = TokenizersBackend.from_pretrained(directory, subfolder=subfolder, **kwargs)
+            tokenizer = TokenizersBackend.load(directory, subfolder=subfolder, **kwargs)
         melody = (config.model_type == "musicgen_melody" if config is not None else
                   settings.get("feature_extractor_type") == "MusicgenMelodyFeatureExtractor")
         return cls(tokenizer, settings, melody=melody)
 
-    def save_pretrained(self, directory, **kwargs):
+    def save(self, directory, **kwargs):
         root = Path(directory)
         root.mkdir(parents=True, exist_ok=True)
         (root / "preprocessor_config.json").write_text(json.dumps(self.settings, indent=2) + "\n")
-        return self.tokenizer.save_pretrained(directory, **kwargs)
+        return self.tokenizer.save(directory, **kwargs)
 
     def _chroma(self, audio):
         n_fft = self.settings["n_fft"]

@@ -80,7 +80,7 @@ def test_public_loader_strict_and_canonical_roundtrip(tmp_path, case):
     assert "model.layers.0.self_attn.q_proj.weight" not in state
 
     destination = tmp_path / "saved"
-    model.save_pretrained(str(destination))
+    model.save(str(destination))
     with safe_open(
         str(destination / "model.safetensors"), framework="pt", device="cpu"
     ) as reader:

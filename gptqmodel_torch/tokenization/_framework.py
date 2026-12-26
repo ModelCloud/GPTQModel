@@ -91,7 +91,7 @@ class _LeafAutoConfig:
     """Minimal standalone config loader; the integrated package registers its own."""
 
     @staticmethod
-    def from_pretrained(model_id_or_path, **kwargs):
+    def load(model_id_or_path, **kwargs):
         from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
         selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
@@ -162,7 +162,7 @@ def _unsupported_checkpoint_reason(path, kwargs):
     return None
 
 
-def _leaf_tokenizer_from_pretrained(path, kwargs):
+def _load_leaf_tokenizer(path, kwargs):
     from ._hf_assets import load_provider
 
     tokenizer_config = _tokenizer_config(path, kwargs)
@@ -186,10 +186,10 @@ class _PackageAutoTokenizer:
     """Package-owned ``AutoTokenizer`` that only resolves package-owned classes."""
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *inputs, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *inputs, **kwargs):
         if inputs:
             raise ValueError(
-                "AutoTokenizer.from_pretrained does not accept positional initializer arguments: "
+                "Tokenizer.load does not accept positional initializer arguments: "
                 "tokenizer classes are package-owned. Port the tokenizer class into "
                 "`gptqmodel_torch.tokenization` or load it through `trust_remote_code=True` / "
                 "`get_class_from_dynamic_module`."
@@ -202,8 +202,8 @@ class _PackageAutoTokenizer:
                 "`trust_remote_code=True` / `get_class_from_dynamic_module`."
             )
         if _NATIVE_TOKENIZER is not None:
-            return _NATIVE_TOKENIZER.from_pretrained(pretrained_model_name_or_path, **kwargs)
-        return _leaf_tokenizer_from_pretrained(pretrained_model_name_or_path, kwargs)
+            return _NATIVE_TOKENIZER.load(pretrained_model_name_or_path, **kwargs)
+        return _load_leaf_tokenizer(pretrained_model_name_or_path, kwargs)
 
 
 AutoTokenizer = _PackageAutoTokenizer

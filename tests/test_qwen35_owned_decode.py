@@ -24,7 +24,7 @@ def test_qwen35_normal_provider_keeps_metadata_and_owns_decode(tmp_path, monkeyp
             return decoders.ByteLevel().decode([self.pieces[token_id] for token_id in ids])
 
     monkeypatch.setattr(owned_bytelevel, "_native_decoder_builder", lambda: NativeDecoder)
-    reference = Qwen3_5Tokenizer.from_pretrained(path)
+    reference = Qwen3_5Tokenizer.load(path)
 
     def load(**kwargs):
         return load_hf_tokenizer(path, model_config=load_model_config(path), **kwargs)

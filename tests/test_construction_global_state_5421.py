@@ -212,7 +212,7 @@ def test_concurrent_native_construction_does_not_break_quantized_loads(tmp_path)
     torch.manual_seed(0)
     source = tmp_path / "dense"
     config = _tiny_config()
-    Qwen2ForCausalLM(config).to(torch.float16).save_pretrained(source)
+    Qwen2ForCausalLM(config).to(torch.float16).save(source)
     # #6386 rejects a checkpoint with no tokenizer files.
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
@@ -235,7 +235,7 @@ def test_concurrent_native_construction_does_not_break_quantized_loads(tmp_path)
     def parallel_construction():
         while not stop.is_set():
             try:
-                loaded = Qwen2ForCausalLM.from_pretrained(
+                loaded = Qwen2ForCausalLM.load(
                     source, dtype=torch.bfloat16
                 )
                 del loaded

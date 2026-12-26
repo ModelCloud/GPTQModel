@@ -175,7 +175,7 @@ def test_quantized_checkpoint_reloads_with_tied_decoder(tmp_path, monkeypatch):
     source.mkdir()
 
     model = DiffusionGemmaQModel.loader.build(_tiny_diffusion_gemma_config(), dtype=torch.bfloat16)
-    model.save_pretrained(source)
+    model.save(source)
     # #6386 rejects a checkpoint without a usable tokenizer. Sixty tokens keep
     # every tokenizer id below the config's image/boi/eoi ids (60-62).
     write_tiny_tokenizer(source, vocab_size=60)

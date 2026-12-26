@@ -79,7 +79,7 @@ def checkpoint(path, bias_scale=1, mtp=False, **overrides):
     from safetensors.torch import save_file
 
     path.mkdir(parents=True, exist_ok=True)
-    model.config.save_pretrained(path)
+    model.config.save(path)
     save_file(state, path / "model.safetensors", metadata={"format": "pt"})
     tokenizer = Tokenizer(models.WordLevel({f"t{i}": i for i in range(64)}, unk_token="t0"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
@@ -153,13 +153,13 @@ def test_native_checkpoint_load_ignores_only_mtp_namespace(tmp_path):
     from safetensors.torch import save_file
 
     model = native(layers_block_type=["attention"])
-    model.config.save_pretrained(tmp_path)
+    model.config.save(tmp_path)
     tensors = {name: weight.contiguous() for name, weight in model.state_dict().items()}
     tensors["mtp.layers.0.norm.weight"] = torch.ones(model.config.hidden_size)
     tensors["mtp_extra.weight"] = torch.ones(1)
     save_file(tensors, tmp_path / "model.safetensors", metadata={"format": "pt"})
 
-    _, info = NemotronHForCausalLM.from_pretrained(tmp_path, output_loading_info=True)
+    _, info = NemotronHForCausalLM.load(tmp_path, output_loading_info=True)
     assert set(info["unexpected_keys"]) == {"mtp_extra.weight"}
     assert not info["missing_keys"]
 
@@ -246,7 +246,7 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path, mixed_pr
             leaf = f"layers.3.mixer.experts.{index}.{bank}.weight"
             state[f"model.{leaf}"] = state.pop(f"backbone.{leaf}")
     released = tmp_path / "released"
-    model.config.save_pretrained(released)
+    model.config.save(released)
     save_file(state, str(released / "model.safetensors"), metadata={"format": "pt"})
 
     loaded, info = NemotronHQModel.loader.load(
@@ -261,7 +261,7 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path, mixed_pr
 
     incomplete = tmp_path / "incomplete"
     incomplete.mkdir()
-    model.config.save_pretrained(incomplete)
+    model.config.save(incomplete)
     save_file(
         {key: value for key, value in state.items() if ".experts.3." not in key},
         str(incomplete / "model.safetensors"),
@@ -283,7 +283,7 @@ def test_released_backbone_split_experts_pack_into_fused_bank(tmp_path, mixed_pr
         for name, value in fused.state_dict().items()
     }
     fused_dir = tmp_path / "fused"
-    fused.config.save_pretrained(fused_dir)
+    fused.config.save(fused_dir)
     save_file(fused_state, str(fused_dir / "model.safetensors"), metadata={"format": "pt"})
     fused_loaded, fused_info = NemotronHQModel.loader.load(
         str(fused_dir), output_loading_info=True, attn_implementation="eager"
@@ -445,7 +445,7 @@ def test_native_safetensors_two_roundtrips_assignment_and_failed_load_retry(tmp_
         expected = source(ids).logits
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            source.save_pretrained(path, safe_serialization=True)
+            source.save(path, safe_serialization=True)
             payload = path / "model.safetensors"
             original = payload.read_bytes()
             payload.write_bytes(b"incomplete safetensors")

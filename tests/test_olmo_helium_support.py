@@ -16,7 +16,7 @@ CASES = [("olmo", "Olmo"), ("helium", "Helium")]
 
 @pytest.mark.parametrize("model_type,_prefix", CASES)
 def test_registry_selects_llama_definition(model_type, _prefix, tmp_path):
-    CONFIG_MAPPING[model_type]().save_pretrained(tmp_path)
+    CONFIG_MAPPING[model_type]().save(tmp_path)
 
     assert auto.MODEL_MAP[model_type] is LlamaQModel
     assert auto.check_and_get_model_definition(str(tmp_path), trust_remote_code=True) is LlamaQModel

@@ -44,7 +44,7 @@ def test_weight_norm_reload(tmp_path):
         if name.endswith("_v"):
             weights[name] = weights[name] * 2
     safetensors_save_file(weights, str(tmp_path / "model.safetensors"))
-    loaded = YuE2VAE.from_pretrained(tmp_path)
+    loaded = YuE2VAE.load(tmp_path)
     audio = torch.randn(1, 2, 100)
     assert loaded.encode(audio).shape == (1, 10, 2)
     assert loaded(audio).shape == (1, 2, 98)

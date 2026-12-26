@@ -274,8 +274,8 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
     def __init__(self, config):
         normalize_video_timing(config.vision_config)
         Ernie4_5_VLMoePreTrainedModel.__init__(self, config)
-        self.language_model = Ernie4_5_VLMoeTextModel._from_config(config.text_config)
-        self.vision_tower = Ernie4_5_VLMoeVisionTransformerPretrainedModel._from_config(config.vision_config)
+        self.language_model = Ernie4_5_VLMoeTextModel.build(config.text_config)
+        self.vision_tower = Ernie4_5_VLMoeVisionTransformerPretrainedModel.build(config.vision_config)
         self.resampler_model = Ernie4_5_VLMoeVariableResolutionResamplerModel(config)
         self.rope_deltas = None
         self.post_init()

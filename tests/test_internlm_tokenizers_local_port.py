@@ -121,7 +121,7 @@ def test_tokenicer_parses_released_sentencepiece_vocabularies():
 ])
 def test_release_golden_ids(release, text, expected):
     family, path = release
-    tokenizer = CLASSES[family][2].from_pretrained(path, local_files_only=True)
+    tokenizer = CLASSES[family][2].load(path, local_files_only=True)
     assert tokenizer.encode(text) == expected
     assert tokenizer.decode(tokenizer.encode(text), skip_special_tokens=True) == text.replace("<s>", "").replace("</s>", "")
     assert tokenizer.decode(expected) == (" <s><s> hi</s>" if text == "<s>hi</s>" else " <s>" + text)
@@ -129,7 +129,7 @@ def test_release_golden_ids(release, text, expected):
 
 def test_release_distinct_vocab_chat_and_specials(release):
     family, path = release
-    tokenizer = CLASSES[family][2].from_pretrained(path, local_files_only=True)
+    tokenizer = CLASSES[family][2].load(path, local_files_only=True)
     expected = ([1, 387, 20858, 12772, 364, 68242, 68316, 98739] if family == "internlm" else
                 [1, 387, 20858, 12772, 364, 69093, 69167, 243, 162, 156, 133])
     text = "  leading spaces\n中文测试🙂"
@@ -154,7 +154,7 @@ def test_release_distinct_vocab_chat_and_specials(release):
 def test_real_assets_public_tokenizer_security_and_reload(release, tmp_path, monkeypatch, trust, bypass):
     family, path = release
     config_cls, _, tokenizer_cls, _ = CLASSES[family]
-    config_cls(hidden_size=8, num_attention_heads=2, num_hidden_layers=1, intermediate_size=16).save_pretrained(path)
+    config_cls(hidden_size=8, num_attention_heads=2, num_hidden_layers=1, intermediate_size=16).save(path)
     marker = poison(path)
     monkeypatch.delenv(BYPASS_ENV, raising=False)
     if bypass:
@@ -166,8 +166,8 @@ def test_real_assets_public_tokenizer_security_and_reload(release, tmp_path, mon
     assert tokenizer.encode("Hello world!") == [1, 9843, 2028, 346]
     assert tokenizer.pad_token_id == 0 and tokenizer.padding_side == "left"  # Tokenicer policy.
     saved = tmp_path / "saved"
-    tokenizer.save_pretrained(saved)
-    config.save_pretrained(saved)
+    tokenizer.save(saved)
+    config.save(saved)
     assert not list(saved.glob("*.py"))
     assert hashlib.sha256((saved / "tokenizer.model").read_bytes()).hexdigest() == HASHES[family]["tokenizer.model"]
     restored = load_hf_tokenizer(saved, model_config=config, trust_remote_code=trust, local_files_only=True)
@@ -183,7 +183,7 @@ def test_real_assets_public_tokenizer_security_and_reload(release, tmp_path, mon
 def test_real_assets_full_public_dense_load_and_generate(tmp_path, monkeypatch, family, trust, bypass):
     release = RELEASES[0 if family == "internlm" else 1]
     original = tiny_model(family)
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     copy_release_assets(tmp_path, release)
     marker = poison(tmp_path)
     monkeypatch.delenv(BYPASS_ENV, raising=False)
@@ -205,7 +205,7 @@ def test_real_assets_full_public_dense_load_and_generate(tmp_path, monkeypatch, 
 def test_old_binding_reproduces_release_failure_then_retry(tmp_path, monkeypatch, family):
     copy_release_assets(tmp_path, RELEASES[0 if family == "internlm" else 1])
     config = tiny_model(family, vocab_size=32).config
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     marker = poison(tmp_path)
     definition = CLASSES[family][3]
     original = definition.loader
@@ -222,7 +222,7 @@ def test_old_binding_reproduces_release_failure_then_retry(tmp_path, monkeypatch
             # the release tokenizer on NUL bytes: the reason the definition binds it.
             generic = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False, local_files_only=True)
             assert type(generic).__name__ == "TokenizersBackend"
-            release = bound.from_pretrained(tmp_path, local_files_only=True)
+            release = bound.load(tmp_path, local_files_only=True)
             assert generic.encode("Hello world!") == release.encode("Hello world!")
             assert generic.encode("a\x00b") != release.encode("a\x00b")
     assert type(load_hf_tokenizer(tmp_path, model_config=config, local_files_only=True)) is bound
@@ -236,25 +236,25 @@ def test_missing_and_corrupt_asset_repairs_same_path(tmp_path, family):
     data = (tmp_path / "tokenizer.model").read_bytes()
     (tmp_path / "tokenizer.model").unlink()
     with pytest.raises((OSError, TypeError, ValueError)):
-        tokenizer_class.from_pretrained(tmp_path, local_files_only=True)
+        tokenizer_class.load(tmp_path, local_files_only=True)
     (tmp_path / "tokenizer.model").write_bytes(b"invalid sentencepiece data")
     with pytest.raises(RuntimeError, match="[Pp]arse"):
-        tokenizer_class.from_pretrained(tmp_path, local_files_only=True)
+        tokenizer_class.load(tmp_path, local_files_only=True)
     (tmp_path / "tokenizer.model").write_bytes(data)
-    tokenizer = tokenizer_class.from_pretrained(tmp_path, local_files_only=True)
+    tokenizer = tokenizer_class.load(tmp_path, local_files_only=True)
     assert tokenizer.encode("Hello world!") == [1, 9843, 2028, 346]
     texts = ["Hello world!", "\x00", "a\x00b", "  中文🙂\n", "<s>hi</s>"]
     expected = [tokenizer.encode(text) for text in texts]
     decoded = [tokenizer.decode(ids) for ids in expected]
     (tmp_path / "tokenizer.model").unlink()
     rescued = tmp_path / "rescued"
-    tokenizer.save_pretrained(rescued)
+    tokenizer.save(rescued)
     assert (rescued / "tokenizer.model").read_bytes() == data
-    restored = tokenizer_class.from_pretrained(rescued, local_files_only=True)
+    restored = tokenizer_class.load(rescued, local_files_only=True)
     assert [restored.encode(text) for text in texts] == expected
     assert [restored.decode(ids) for ids in expected] == decoded
     saved_again = tmp_path / "rescued_again"
-    restored.save_pretrained(saved_again)
+    restored.save(saved_again)
     assert (saved_again / "tokenizer.model").read_bytes() == data
 
 
@@ -264,7 +264,7 @@ def test_missing_and_corrupt_asset_repairs_same_path(tmp_path, family):
 def test_public_asset_failure_repair_and_retry(tmp_path, monkeypatch, family, trust, bypass):
     copy_release_assets(tmp_path, RELEASES[0 if family == "internlm" else 1])
     config = tiny_model(family, vocab_size=32).config
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     marker = poison(tmp_path)
     monkeypatch.delenv(BYPASS_ENV, raising=False)
     if bypass:
@@ -288,7 +288,7 @@ def test_public_asset_failure_repair_and_retry(tmp_path, monkeypatch, family, tr
 def test_flags_pair_masks_and_save_reload(tmp_path, family, bos, eos):
     copy_release_assets(tmp_path, RELEASES[0 if family == "internlm" else 1])
     tokenizer_cls = CLASSES[family][2]
-    tokenizer = tokenizer_cls.from_pretrained(tmp_path, add_bos_token=bos, add_eos_token=eos, local_files_only=True)
+    tokenizer = tokenizer_cls.load(tmp_path, add_bos_token=bos, add_eos_token=eos, local_files_only=True)
     actual = tokenizer("hello", "world", return_special_tokens_mask=True, return_token_type_ids=True)
     core = tokenizer.encode("hello", add_special_tokens=False) + tokenizer.encode("world", add_special_tokens=False)
     assert actual["input_ids"] == ([1] if bos else []) + core + ([2] if eos else [])
@@ -296,8 +296,8 @@ def test_flags_pair_masks_and_save_reload(tmp_path, family, bos, eos):
     assert actual["token_type_ids"] == [0] * len(actual["input_ids"])
     assert tokenizer.get_special_tokens_mask(actual["input_ids"], already_has_special_tokens=True) == actual["special_tokens_mask"]
     saved = tmp_path / "flags"
-    tokenizer.save_pretrained(saved)
-    restored = tokenizer_cls.from_pretrained(saved, local_files_only=True)
+    tokenizer.save(saved)
+    restored = tokenizer_cls.load(saved, local_files_only=True)
     assert restored("hello", "world", return_special_tokens_mask=True, return_token_type_ids=True) == actual
     prefixed = tokenizer.save_vocabulary(saved, filename_prefix="prefixed")
     assert Path(prefixed[0]).name == "prefixed-tokenizer.model" and Path(prefixed[0]).is_file()

@@ -165,7 +165,7 @@ def test_native_checkpoint_cache_generation_and_safetensors_roundtrip(tmp_path, 
     with torch.inference_mode():
         torch.testing.assert_close(model(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
     saved = tmp_path / "saved"
-    model.save_pretrained(saved, safe_serialization=True)
+    model.save(saved, safe_serialization=True)
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     reloaded = DeepSeekV3QModel.loader.load(saved, attn_implementation="eager").eval()
     with torch.inference_mode():
@@ -261,7 +261,7 @@ def test_canonical_kimi_provenance_survives_serialization_and_does_not_mutate_in
     before = copy.deepcopy(payload)
     config = PackagedConfig.from_dict(payload)
     assert payload == before
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     saved = json.loads((tmp_path / "config.json").read_text())
     assert saved["model_type"] == "deepseek_v3"
     assert saved["source_model_type"] == "kimi_k2"
@@ -627,8 +627,8 @@ def test_kimi_tokenizer_save_reload_and_failure_retry(tmp_path, monkeypatch, rea
     shutil.copyfile(real_tokenizer_assets["kimi_k2"] / "tiktoken.model", tmp_path / "tiktoken.model")
     tokenizer = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=True, local_files_only=True)
     saved = tmp_path / "saved"
-    tokenizer.save_pretrained(saved)
-    config.save_pretrained(saved)
+    tokenizer.save(saved)
+    config.save(saved)
     assert hashlib.sha256((saved / "tiktoken.model").read_bytes()).hexdigest() == TOKENIZER_ASSETS["kimi_k2"][2]["tiktoken.model"]
     assert load_model_config(saved).source_model_type == "kimi_k2"
     reloaded = load_hf_tokenizer(saved, model_config=load_model_config(saved), local_files_only=True)

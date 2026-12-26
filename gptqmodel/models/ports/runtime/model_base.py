@@ -767,21 +767,21 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
         return _get_dtype_plan(self, dtype)
 
     @classmethod
-    def _from_config(cls, config, **kwargs):
-        from .checkpoint_io import from_config
+    def build(cls, config, **kwargs):
+        from .checkpoint_io import build
 
-        return from_config(cls, config, **kwargs)
+        return build(cls, config, **kwargs)
 
     @classmethod
-    def from_pretrained(cls, *args, **kwargs):
-        from .checkpoint_io import from_pretrained
+    def load(cls, *args, **kwargs):
+        from .checkpoint_io import load
 
-        return from_pretrained(cls, *args, **kwargs)
+        return load(cls, *args, **kwargs)
 
-    def save_pretrained(self, *args, **kwargs):
-        from .checkpoint_io import save_pretrained
+    def save(self, *args, **kwargs):
+        from .checkpoint_io import save
 
-        return save_pretrained(self, *args, **kwargs)
+        return save(self, *args, **kwargs)
 
     @staticmethod
     def _normalize_checkpoint_state_dict(state_dict):

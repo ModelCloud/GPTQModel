@@ -240,8 +240,8 @@ def test_reformer_axial_config_round_trip(tmp_path):
     assert config.axial_position == normalized["axial_position"]
     assert config.axial_position.wire_fields.keys().isdisjoint(vars(config))
     assert checkpoint_dimensions(normalized, source=source) == source
-    config.save_pretrained(tmp_path)
-    assert ReformerConfig.from_pretrained(tmp_path).axial_position == config.axial_position
+    config.save(tmp_path)
+    assert ReformerConfig.load(tmp_path).axial_position == config.axial_position
     with pytest.raises(ValueError, match="every axis"):
         ReformerConfig(axial_position={**nested, "widths": [32]})
 
@@ -256,7 +256,7 @@ def test_reformer_chunk_groups_preserve_defaults_and_wire_keys(tmp_path):
     assert typed.local_chunks.dropout == 0.05 and standalone["local_chunks"].dropout == 0.0
     assert typed.lsh_chunks == standalone["lsh_chunks"]
     assert checkpoint_dimensions(standalone, source=source) == source
-    typed.save_pretrained(tmp_path)
-    restored = ReformerConfig.from_pretrained(tmp_path)
+    typed.save(tmp_path)
+    restored = ReformerConfig.load(tmp_path)
     assert restored.local_chunks == typed.local_chunks
     assert restored.lsh_chunks == typed.lsh_chunks

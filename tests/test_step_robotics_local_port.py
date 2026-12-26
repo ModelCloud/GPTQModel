@@ -130,7 +130,7 @@ def _expected():
 
 
 def test_fixture_config_round_trips_and_marks_image_token():
-    config = StepRoboticsConfig.from_pretrained(str(FIXTURES))
+    config = StepRoboticsConfig.load(str(FIXTURES))
     assert config.model_type == "step_robotics"
     assert config.image_token_id == 63
     assert config.text_config.hidden_size == 32
@@ -469,7 +469,7 @@ def test_save_reload_round_trip_exports_canonical_checkpoint_keys():
     _write_fixture_checkpoint(source)
     model, _ = _load_fixture_checkpoint(source)
     saved = source / "saved"
-    model.save_pretrained(saved)
+    model.save(saved)
     saved_state = load_file(str(saved / "model.safetensors"))
     assert "model.language_model.layers.0.self_attn.q.weight" in saved_state
     assert "model.vision_model.layers.0.self_attn.fused_qkv.weight" in saved_state
@@ -479,7 +479,7 @@ def test_save_reload_round_trip_exports_canonical_checkpoint_keys():
     reloaded, info = _load_fixture_checkpoint(saved)
     assert not info["missing_keys"]
     assert not info["unexpected_keys"]
-    direct = Step3VL10BForCausalLM.from_pretrained(
+    direct = Step3VL10BForCausalLM.load(
         saved, dtype=torch.float32, attn_implementation="eager"
     )
     assert set(direct.state_dict()) == set(model.state_dict())
@@ -839,9 +839,9 @@ def test_processor_from_pretrained_preserves_tokenizer_and_template():
     tokenizer = _synthetic_tokenizer()
     tokenizer.chat_template = "TOKENIZER_TEMPLATE"
     tokenizer.save_pretrained(path)
-    StepRoboticsConfig.from_pretrained(str(FIXTURES)).save_pretrained(path)
+    StepRoboticsConfig.load(str(FIXTURES)).save(path)
 
-    processor = Step3VLProcessor.from_pretrained(path)
+    processor = Step3VLProcessor.load(path)
     assert processor.chat_template == "TOKENIZER_TEMPLATE"
     assert processor.tokenizer.chat_template == "TOKENIZER_TEMPLATE"
     image_token_id = processor.tokenizer.convert_tokens_to_ids("<im_patch>")
@@ -853,8 +853,8 @@ def test_processor_from_pretrained_preserves_tokenizer_and_template():
     image = _black_image(160, 390)
     expected = processor(image, text="<im_patch>")
     saved = path / "saved"
-    processor.save_pretrained(saved)
-    reloaded = Step3VLProcessor.from_pretrained(saved)
+    processor.save(saved)
+    reloaded = Step3VLProcessor.load(saved)
     actual = reloaded(image, text="<im_patch>")
     assert torch.equal(actual["pixel_values"], expected["pixel_values"])
     assert torch.equal(actual["patch_pixel_values"], expected["patch_pixel_values"])
@@ -883,7 +883,7 @@ def test_tiny_gptq_calibration_pack_save_reload_and_generation():
         image_processor=Step3VLImageProcessor(image_mean=(0.5, 0.5, 0.5)),
         chat_template="STEP_ROBOTICS_TEMPLATE",
     )
-    processor.save_pretrained(source)
+    processor.save(source)
 
     quantize_config = GPTQConfig(
         bits=4,

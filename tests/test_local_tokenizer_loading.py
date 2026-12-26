@@ -48,7 +48,7 @@ def _write_tokenizer(path):
         eos_token="</s>",
         unk_token="<unk>",
     )
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
 
 
 def _config():
@@ -119,9 +119,9 @@ def owned(monkeypatch):
 
     class OwnedTokenizer(TokenizersBackend):
         @classmethod
-        def from_pretrained(cls, path, **kwargs):
+        def load(cls, path, **kwargs):
             calls.append((path, dict(kwargs)))
-            return super().from_pretrained(path, **kwargs)
+            return super().load(path, **kwargs)
 
     module.OwnedTokenizer = OwnedTokenizer
     monkeypatch.setitem(sys.modules, module_name, module)
@@ -231,13 +231,13 @@ def test_every_definition_owned_tokenizer_uses_tokenicer_provider(monkeypatch):
 def test_public_tokenizer_uses_owned_class_and_normalizes(tmp_path, monkeypatch, owned, trust, bypass, path_kind):
     _, tokenizer_class, calls = owned
     config = _config()
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _hostile_metadata(tmp_path)
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")
     _ban_auto(monkeypatch)
-    selected = InternLMConfig.from_pretrained(tmp_path)
+    selected = InternLMConfig.load(tmp_path)
     # The selected outer definition, not nested tokenizer hints, owns dispatch.
     selected.text_config = PreTrainedConfig(
         bos_token_id=1,
@@ -276,7 +276,7 @@ def test_local_model_without_owned_tokenizer_cannot_import_checkpoint_python(tmp
     # release tokenizer InternLM itself declares.
     monkeypatch.setattr(InternLMQModel, "loader", replace(InternLMQModel.loader, tokenizer_class=None))
     reference = InternLMForCausalLM(_config()).eval()
-    reference.save_pretrained(tmp_path)
+    reference.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _hostile_metadata(tmp_path)
     # Preserve the actual native tokenizer class while adding a hostile map.
@@ -298,7 +298,7 @@ def test_local_model_without_owned_tokenizer_cannot_import_checkpoint_python(tmp
 def test_owned_constructor_receives_preloaded_legacy_tokens(tmp_path, monkeypatch, owned):
     _, tokenizer_class, calls = owned
     config = _config()
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _hostile_metadata(tmp_path)
     path = tmp_path / "tokenizer_config.json"
@@ -329,7 +329,7 @@ def test_owned_constructor_receives_preloaded_legacy_tokens(tmp_path, monkeypatc
 def test_public_model_load_uses_owned_tokenizer(tmp_path, monkeypatch, owned, trust, bypass):
     _, tokenizer_class, _ = owned
     reference = InternLMForCausalLM(_config()).eval()
-    reference.save_pretrained(tmp_path)
+    reference.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _hostile_metadata(tmp_path)
     if bypass:
@@ -359,7 +359,7 @@ def test_public_model_load_uses_owned_tokenizer(tmp_path, monkeypatch, owned, tr
 def test_caller_tokenizer_keeps_identity_and_normalization_overrides(tmp_path, monkeypatch, owned):
     _, tokenizer_class, calls = owned
     _write_tokenizer(tmp_path)
-    supplied = TokenizersBackend.from_pretrained(tmp_path, padding_side="left", model_max_length=79)
+    supplied = TokenizersBackend.load(tmp_path, padding_side="left", model_max_length=79)
     config = _config()
     _ban_auto(monkeypatch)
     loaded = load_hf_tokenizer(
@@ -386,7 +386,7 @@ def test_quantized_reload_retains_once_normalized_wrapper(tmp_path, monkeypatch,
     config = _config()
     config.intermediate_size = 32
     reference = InternLMForCausalLM(config).eval()
-    reference.save_pretrained(tmp_path)
+    reference.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _hostile_metadata(tmp_path)
     monkeypatch.setenv(BYPASS_ENV, "1")
@@ -444,12 +444,12 @@ def test_quantized_reload_retains_once_normalized_wrapper(tmp_path, monkeypatch,
 @pytest.mark.parametrize("broken_asset", ["missing", "malformed", "config"])
 def test_broken_owned_tokenizer_fails_then_repairs_without_auto_fallback(tmp_path, monkeypatch, owned, broken_asset):
     _, tokenizer_class, calls = owned
-    _config().save_pretrained(tmp_path)
+    _config().save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _hostile_metadata(tmp_path)
     monkeypatch.setenv(BYPASS_ENV, "1")
     _ban_auto(monkeypatch)
-    selected = InternLMConfig.from_pretrained(tmp_path)
+    selected = InternLMConfig.load(tmp_path)
     asset = tmp_path / ("tokenizer_config.json" if broken_asset == "config" else "tokenizer.json")
     good = asset.read_bytes()
     if broken_asset == "missing":
@@ -502,7 +502,7 @@ def test_local_tokenizer_direct_dispatch_strips_code_options(tmp_path, owned):
 
 def test_same_checkpoint_class_name_uses_each_definitions_full_path(tmp_path, monkeypatch, owned):
     first_loader, first_class, _ = owned
-    _config().save_pretrained(tmp_path)
+    _config().save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _hostile_metadata(tmp_path)
     module_name = "gptqmodel._second_scientific_tokenizer_fixture"
@@ -510,8 +510,8 @@ def test_same_checkpoint_class_name_uses_each_definitions_full_path(tmp_path, mo
 
     class OwnedTokenizer(TokenizersBackend):
         @classmethod
-        def from_pretrained(cls, path, **kwargs):
-            result = super().from_pretrained(path, **kwargs)
+        def load(cls, path, **kwargs):
+            result = super().load(path, **kwargs)
             # Same declared class name, different scientific vocabulary ABI.
             backend = Tokenizer(WordLevel({**VOCAB, "hello": 4, "science": 3}, unk_token="<unk>"))
             backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
@@ -601,7 +601,7 @@ def test_ordinary_models_preserve_tokenicers_serialized_preference(tmp_path, mon
         )
     )
     config = LlamaConfig(bos_token_id=1, eos_token_id=2, pad_token_id=None)
-    serialized = TokenizersBackend.from_pretrained(tmp_path)
+    serialized = TokenizersBackend.load(tmp_path)
     legacy = LlamaTokenizer.from_pretrained(tmp_path)
     probes = ["Hello world, this is a scientific test.", "  leading and repeated whitespace "]
 
@@ -640,8 +640,8 @@ def test_siglip_uses_tokenicer_after_save_reload_and_pickle(tmp_path):
     vocab = Path(__file__).parent / "fixtures/tokenizer_engines/interns1.model"
     tokenizer = SiglipTokenizer(str(vocab), do_lower_case=False)
     expected = tokenizer.encode("CCO")
-    tokenizer.save_pretrained(tmp_path)
-    restored = SiglipTokenizer.from_pretrained(tmp_path, local_files_only=True)
+    tokenizer.save(tmp_path)
+    restored = SiglipTokenizer.load(tmp_path, local_files_only=True)
     for candidate in (tokenizer, restored, pickle.loads(pickle.dumps(restored))):
         assert isinstance(candidate.sp_model, SentencePieceProcessor)
         assert candidate.encode("CCO") == expected

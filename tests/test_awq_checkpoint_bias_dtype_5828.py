@@ -71,11 +71,11 @@ def _build_awq_checkpoint(path: Path) -> None:
         if not name.endswith(".qzeros_format")
     }
     config.quantization_config = qcfg.to_dict()
-    config.save_pretrained(path)
+    config.save(path)
     qcfg.save(path)
     save_file(state, str(path / "model.safetensors"), metadata={"format": "pt"})
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "x": 1}, unk_token="[UNK]"))
-    TokenizersBackend(tokenizer_object=tokenizer, unk_token="[UNK]").save_pretrained(path)
+    TokenizersBackend(tokenizer_object=tokenizer, unk_token="[UNK]").save(path)
 
 
 def _load_bf16(path: Path):

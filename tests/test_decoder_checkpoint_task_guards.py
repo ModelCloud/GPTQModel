@@ -21,8 +21,8 @@ from gptqmodel.models.ports.native.auto import NativeConfig, NativeForCausalLM
 def test_reject_wrong_checkpoint_task_before_reading_weights(tmp_path, model_type, architecture, settings):
     config = AutoConfig.for_model(model_type, architectures=[architecture], **settings)
     config.save_pretrained(tmp_path)
-    native_config = NativeConfig.from_pretrained(tmp_path)
-    for entry in (MODEL_MAP[model_type].loader.load, NativeForCausalLM.from_pretrained):
+    native_config = NativeConfig.load(tmp_path)
+    for entry in (MODEL_MAP[model_type].loader.load, NativeForCausalLM.load):
         for kwargs in ({}, {"config": native_config}):
             with pytest.raises(ValueError, match="checkpoint|Checkpoint"):
                 entry(tmp_path, **kwargs)
@@ -37,7 +37,7 @@ def test_standalone_decoder_loads_trained_head_through_both_factories(tmp_path):
     ids = torch.tensor([[2, 3, 4]])
     with torch.inference_mode():
         expected = reference(ids).logits
-        for entry in (MODEL_MAP["bert"].loader.load, NativeForCausalLM.from_pretrained):
+        for entry in (MODEL_MAP["bert"].loader.load, NativeForCausalLM.load):
             local, info = entry(tmp_path, output_loading_info=True)
             assert not info["missing_keys"] and not info["unexpected_keys"]
             torch.testing.assert_close(local(ids).logits, expected, rtol=1e-5, atol=1e-6)

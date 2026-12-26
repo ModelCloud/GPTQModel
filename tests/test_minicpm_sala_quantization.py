@@ -39,7 +39,7 @@ def _write_source(path: Path) -> None:
         bos_token="1",
         eos_token="2",
         chat_template=_CHAT_TEMPLATE,
-    ).save_pretrained(path)
+    ).save(path)
 
 
 def _expected_packed() -> set[str]:

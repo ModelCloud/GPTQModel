@@ -171,14 +171,14 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, overrides)
     for key, value in source.items():
         torch.testing.assert_close(loaded.state_dict()[defused(key)], value, rtol=0, atol=0)
     output = tmp_path / "resaved"
-    loaded.save_pretrained(output, safe_serialization=True)
+    loaded.save(output, safe_serialization=True)
     assert (output / "model.safetensors").is_file()
     assert not list(output.glob("*.bin")) and not list(output.glob("*.pt"))
     reloaded = AfMoeQModel.loader.load(output).eval()
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids).logits, expected, rtol=1e-5, atol=1e-6)
     second_output = tmp_path / "resaved_again"
-    reloaded.save_pretrained(second_output, safe_serialization=True)
+    reloaded.save(second_output, safe_serialization=True)
     final = AfMoeQModel.loader.load(second_output).eval()
     final_convert = _checkpoint_key_converter(AfMoeQModel, final, to_runtime=True)
     for key, value in reference.state_dict().items():

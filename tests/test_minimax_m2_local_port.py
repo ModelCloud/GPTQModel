@@ -249,7 +249,7 @@ def test_source_decoder_equations(model_type, kv, shared, postnorm):
 
 def test_original_partial_rope_changes_native_logits():
     model = tiny_model("minimax", layout="full")
-    native = AutoModelForCausalLM.from_config(tiny_config("minimax", layout="full")).eval()
+    native = AutoModelForCausalLM.build(tiny_config("minimax", layout="full")).eval()
     native.load_state_dict(model.state_dict())
     with torch.inference_mode():
         actual = model(IDS, use_cache=False).logits
@@ -287,7 +287,7 @@ def test_native_cache_causality_generation_and_safetensors(tmp_path, model_type,
         assert torch.equal(generated, manual)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        model.save_pretrained(path, safe_serialization=True)
+        model.save(path, safe_serialization=True)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         config = load_model_config(path)
         restored = MODEL_MAP[model_type].loader.load(path, config=config, dtype=dtype).eval()
@@ -318,7 +318,7 @@ def hostile_checkpoint(path, model_type, **kwargs):
     if model_type == "minimax_m2":
         for layer in model.model.layers:
             layer.mlp.e_score_correction_bias.copy_(torch.tensor([0.001234567, -0.01234567, 0.00345678]))
-    model.save_pretrained(path)
+    model.save(path)
     save_file(source_state(model), path / "model.safetensors", metadata={"format": "pt"})
     local_tokenizer(path)
     marker = path / "EXECUTED"

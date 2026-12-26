@@ -53,8 +53,8 @@ def _tiny_source(path):
         eos_token_id=3,
         pad_token_id=1,
     )
-    LlamaForCausalLM(config).save_pretrained(path)
-    _tokenizer().save_pretrained(path)
+    LlamaForCausalLM(config).save(path)
+    _tokenizer().save(path)
 
 
 @pytest.mark.parametrize(

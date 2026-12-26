@@ -13,8 +13,8 @@ def test_liquid_checkpoint_overrides_precede_layer_construction(tmp_path):
     assert config.num_attention_heads_per_layer == [8, 8]
     assert config.ffn_width == 64
     assert config.attention_gate_mode == "per-element"
-    config.save_pretrained(tmp_path)
-    restored = Lfm2Config.from_pretrained(tmp_path)
+    config.save(tmp_path)
+    restored = Lfm2Config.load(tmp_path)
     assert (restored.ffn_width, restored.attention_gate_mode) == (64, "per-element")
     assert Lfm3Config.from_dict({}, use_attention_gate=False, gating="per-element").attention_gate_mode is None
 

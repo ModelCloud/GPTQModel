@@ -411,7 +411,7 @@ class DreamTokenizer:
     """
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if _has_serialized_tokenizer(model_id_or_path, kwargs):
@@ -420,7 +420,7 @@ class DreamTokenizer:
 
             tokenizer = Tokenicer.load_provider(TokenizersBackend, model_id_or_path, **kwargs)
             return enable_owned_serialized_decode(tokenizer, TokenizersBackend, kwargs)
-        return DreamBPETokenizer.from_pretrained(model_id_or_path, **kwargs)
+        return DreamBPETokenizer.load(model_id_or_path, **kwargs)
 
 
 _DOWNLOAD_KEYS = {"cache_dir", "force_download", "local_files_only", "token", "revision", "subfolder", "_commit_hash"}

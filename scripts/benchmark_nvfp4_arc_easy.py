@@ -104,7 +104,7 @@ def main() -> None:
     torch.cuda.set_device(device)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.from_pretrained(args.dense)
+    tokenizer = AutoTokenizer.load(args.dense)
     dataset = load_dataset("allenai/ai2_arc", "ARC-Easy", local_only=False, split="test")
     rows = dataset.select(range(min(args.samples, len(dataset))))
 

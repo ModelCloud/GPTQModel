@@ -179,7 +179,7 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
         state = {k: v.clone() for k, v in model.state_dict().items()}
         for cycle in range(2):
             dest = tmp_path / str(cycle)
-            model.save_pretrained(dest, safe_serialization=True)
+            model.save(dest, safe_serialization=True)
             assert list(dest.glob("*.safetensors"))
             assert not list(dest.glob("*.bin"))
             model = FalconQModel.loader.load(dest, dtype=dtype, attn_implementation=backend).eval()
@@ -233,7 +233,7 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
     torch.manual_seed(943)
     config = tiny_config(layout)
     model = FalconQModel.loader.build(config).eval()
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                     **{f"t{i}": i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
@@ -413,7 +413,7 @@ def test_source_defaults_old_embed_and_canonical_config_save(tmp_path, alias):
     assert config.vocab_size == 250880
     assert config.num_kv_heads == 6
     assert config.bos_token_id == 1 and config.eos_token_id == 2
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     restored = load_model_config(tmp_path)
     assert type(restored) is FalconConfig
     assert restored.model_type == "falcon"

@@ -43,7 +43,7 @@ def _tiny_causal_lm():
 
 class _ConfigOnlyModel:
     class _Config:
-        def save_pretrained(self, save_dir):
+        def save(self, save_dir):
             from pathlib import Path
 
             (Path(save_dir) / "config.json").write_text(
@@ -166,7 +166,7 @@ def test_loaded_absent_do_sample_roundtrips_without_do_sample(tmp_path):
     assert cfg.do_sample is not True
 
     output = tmp_path / "output"
-    cfg.save_pretrained(output)
+    cfg.save(output)
     payload = json.loads((output / "generation_config.json").read_text(encoding="utf-8"))
     assert "do_sample" not in payload
 
@@ -192,7 +192,7 @@ class _StrictOnlyGenerationConfig:
             "`do_sample=False` is incompatible with `temperature=0.7`."
         )
 
-    def save_pretrained(self, save_dir):
+    def save(self, save_dir):
         raise self.error
 
 

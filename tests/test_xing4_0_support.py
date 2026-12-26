@@ -13,7 +13,7 @@ from gptqmodel.models.definitions.xing4_0 import Xing4_0QModel
 def test_xing4_0_registry_and_loader_contract(tmp_path):
     from gptqmodel.models.ports.xing4_0.configuration_xing4_0 import Xing4_0Config
 
-    Xing4_0Config().save_pretrained(tmp_path)
+    Xing4_0Config().save(tmp_path)
 
     assert auto.MODEL_MAP["xing4_0"] is Xing4_0QModel
     for trust in (False, True):

@@ -39,7 +39,7 @@ def _tiny_zamba2_config() -> Zamba2Config:
 
 
 def test_zamba2_model_type_selects_definition(tmp_path):
-    _tiny_zamba2_config().save_pretrained(tmp_path)
+    _tiny_zamba2_config().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is Zamba2QModel
 
@@ -200,8 +200,8 @@ def test_recurrent_geometry_round_trips_grouped_and_flat_inputs(tmp_path):
     modern.mamba_ngroups = 3
     modern.n_mamba_heads = 6
     assert modern.mixer.groups == 3 and modern.mixer.heads == 6
-    old.save_pretrained(tmp_path)
-    restored = Zamba2Config.from_pretrained(tmp_path, mixer={"groups": 2, "state_size": 5})
+    old.save(tmp_path)
+    restored = Zamba2Config.load(tmp_path, mixer={"groups": 2, "state_size": 5})
     assert restored.mixer.state_channels == 10
     assert restored.to_dict()["mamba_ngroups"] == 2 and "mixer" not in restored.to_dict()
     source = {"model_type": "zamba2", "n_mamba_heads": 16, "mamba_d_state": 48}

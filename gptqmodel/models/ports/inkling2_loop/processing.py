@@ -27,10 +27,10 @@ class Inkling2Processor(ProcessorMixin):
         kwargs.pop("code_revision", None)
         tokenizer = kwargs.pop("tokenizer", None)
         if tokenizer is None:
-            tokenizer = NativeTokenizer.from_pretrained(
+            tokenizer = NativeTokenizer.load(
                 pretrained_model_name_or_path, config=config, **kwargs
             )
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
-        image_processor = Inkling2ImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs)
+        image_processor = Inkling2ImageProcessor.load(pretrained_model_name_or_path, **kwargs)
         processor_dict.update(image_processor=image_processor, tokenizer=tokenizer)
         return processor_dict, kwargs

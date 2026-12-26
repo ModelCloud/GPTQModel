@@ -73,7 +73,7 @@ def test_native_minimax_loads_shared_experts_layouts(tmp_path, layout):
 
     checkpoint_path = tmp_path / layout
     checkpoint_path.mkdir()
-    source.config.save_pretrained(checkpoint_path)
+    source.config.save(checkpoint_path)
     if layout == "released":
         disk_state = {
             name.replace(".shared_experts.", ".shared_mlp."): tensor.contiguous().clone()

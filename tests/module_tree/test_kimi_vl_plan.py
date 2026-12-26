@@ -40,7 +40,7 @@ EXPECTED_BLOCKS = [
 
 
 def _tiny_model():
-    config = KimiVLConfig.from_pretrained(str(FIXTURE_DIR))
+    config = KimiVLConfig.load(str(FIXTURE_DIR))
     return config, KimiVLQModel.loader.build(config)
 
 

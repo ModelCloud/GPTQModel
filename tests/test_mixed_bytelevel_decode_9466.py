@@ -131,9 +131,9 @@ def test_mixed_bytelevel_decode_uses_the_configured_error_policy(tmp_path):
     _write_dream_tokenizer(tmp_path / "dream")
     from gptqmodel.models.ports.dream.tokenization_dream import DreamBPETokenizer
 
-    lenient = DreamBPETokenizer.from_pretrained(str(tmp_path / "dream"), errors="ignore")
+    lenient = DreamBPETokenizer.load(str(tmp_path / "dream"), errors="ignore")
     assert lenient.convert_tokens_to_string(["Ã"]) == ""
-    strict = DreamBPETokenizer.from_pretrained(str(tmp_path / "dream"), errors="strict")
+    strict = DreamBPETokenizer.load(str(tmp_path / "dream"), errors="strict")
     with pytest.raises(UnicodeDecodeError):
         strict.convert_tokens_to_string(["Ã"])
 

@@ -2713,7 +2713,7 @@ def test_sinq_quantize_save_reload_round_trip(
     )
     torch.manual_seed(0)
     Qwen2ForCausalLM(config).save_pretrained(source_dir)
-    build_wordlevel_tokenizer().save_pretrained(source_dir)
+    build_wordlevel_tokenizer().save(source_dir)
 
     qcfg = SINQConfig(
         bits=bits,

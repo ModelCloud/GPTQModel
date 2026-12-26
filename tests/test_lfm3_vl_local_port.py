@@ -52,7 +52,7 @@ def tiny_config(kv_heads=2, bias=False, gate=True, sandwich=True):
 
 def native_model(**kwargs):
     torch.manual_seed(571)
-    return Lfm3VlForConditionalGeneration._from_config(tiny_config(**kwargs), attn_implementation="eager").eval()
+    return Lfm3VlForConditionalGeneration.build(tiny_config(**kwargs), attn_implementation="eager").eval()
 
 
 def tiny_processor():
@@ -121,8 +121,8 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     original = native_model()
-    original.save_pretrained(tmp_path, safe_serialization=True)
-    tiny_processor().save_pretrained(tmp_path)
+    original.save(tmp_path, safe_serialization=True)
+    tiny_processor().save(tmp_path)
     marker = hostile_metadata(tmp_path)
     assert not LFM3VLQModel.require_trust_remote_code
     assert resolve_trust_remote_code(tmp_path, trust_remote_code=trust) is False
@@ -141,8 +141,8 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype):
     initial = tmp_path / "initial"
-    native_model().save_pretrained(initial, safe_serialization=True)
-    model = Lfm3VlForConditionalGeneration.from_pretrained(initial, dtype=dtype,
+    native_model().save(initial, safe_serialization=True)
+    model = Lfm3VlForConditionalGeneration.load(initial, dtype=dtype,
                                                          attn_implementation="eager").eval()
     processor = tiny_processor()
     inputs = media_inputs(processor, modality).to(dtype=dtype)
@@ -164,11 +164,11 @@ def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype
         key = "pixel_values" if modality == "image" else "pixel_values_videos"
         changed[key] = inputs[key] + 2.0
         assert not torch.equal(model(**changed, use_cache=False).logits, expected)
-    model.save_pretrained(tmp_path, safe_serialization=True)
-    processor.save_pretrained(tmp_path)
+    model.save(tmp_path, safe_serialization=True)
+    processor.save(tmp_path)
     assert (tmp_path / "model.safetensors").exists()
     assert not list(tmp_path.glob("*.bin"))
-    restored = Lfm3VlForConditionalGeneration.from_pretrained(tmp_path, dtype=dtype,
+    restored = Lfm3VlForConditionalGeneration.load(tmp_path, dtype=dtype,
                                                             attn_implementation="eager").eval()
     with torch.inference_mode():
         torch.testing.assert_close(restored(**inputs, use_cache=False).logits, expected, rtol=0, atol=0)
@@ -190,10 +190,10 @@ def legacy_checkpoint_state(model):
 
 def test_legacy_checkpoint_conversion_is_complete_and_exact(tmp_path):
     model = native_model()
-    model.config.save_pretrained(tmp_path)
+    model.config.save(tmp_path)
     state = legacy_checkpoint_state(model)
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    restored, info = Lfm3VlForConditionalGeneration.from_pretrained(
+    restored, info = Lfm3VlForConditionalGeneration.load(
         tmp_path, dtype=torch.float32, attn_implementation="eager", output_loading_info=True,
     )
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
@@ -214,9 +214,9 @@ def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
 
     source = tmp_path / "source"
     model = native_model()
-    model.config.save_pretrained(source)
+    model.config.save(source)
     save_file(legacy_checkpoint_state(model), source / "model.safetensors", metadata={"format": "pt"})
-    tiny_processor().save_pretrained(source)
+    tiny_processor().save(source)
 
     qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
     assert qcfg.offload_to_disk is True
@@ -244,7 +244,7 @@ def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
 @pytest.mark.parametrize("failure", ["missing_tokenizer", "audio_component", "malformed_json"])
 def test_processor_failure_then_clean_retry(tmp_path, failure):
     processor = tiny_processor()
-    processor.save_pretrained(tmp_path)
+    processor.save(tmp_path)
     metadata_path = tmp_path / "processor_config.json"
     metadata = metadata_path.read_text()
     kwargs = {"tokenizer": processor.tokenizer}
@@ -298,8 +298,8 @@ def test_pinned_native_media_metadata_against_pixel_and_grid_oracles(tmp_path):
 @pytest.mark.parametrize("kv_heads,bias", [(1, False), (4, True)])
 def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, bias):
     source = tmp_path / "source"
-    native_model(kv_heads=kv_heads, bias=bias).save_pretrained(source, safe_serialization=True)
-    tiny_processor().save_pretrained(source)
+    native_model(kv_heads=kv_heads, bias=bias).save(source, safe_serialization=True)
+    tiny_processor().save(source)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
     wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH,
                             dtype=torch.float16, attn_implementation="eager")

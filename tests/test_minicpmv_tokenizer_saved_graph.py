@@ -20,7 +20,7 @@ def _checkpoint(path):
         num_key_value_heads=2,
         vocab_size=16,
     )
-    config.save_pretrained(path)
+    config.save(path)
     (path / "tokenizer_config.json").write_text(
         json.dumps({
             "tokenizer_class": "MiniCPMVTokenizerFast",

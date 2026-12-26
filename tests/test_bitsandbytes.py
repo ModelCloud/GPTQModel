@@ -1532,7 +1532,7 @@ def test_gptqmodel_load_reloads_bitsandbytes_4bit_checkpoint(tmp_path):
         block_size=block_size,
         compress_statistics=True,
     )
-    quant_config.save_pretrained(str(model_dir))
+    quant_config.save(str(model_dir))
     config.architectures = ["LlamaForCausalLM"]
     config.quantization_config = quant_config.to_dict()
     config.save_pretrained(str(model_dir))

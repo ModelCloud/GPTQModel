@@ -293,7 +293,7 @@ def test_half_precision_load_keeps_router_fp32_and_narrows_mlp_gates(tmp_path, b
     from tests.test_llama_local_port import save_tokenizer
 
     source = tmp_path / "source"
-    build_model().save_pretrained(source)
+    build_model().save(source)
     save_tokenizer(source)
 
     wrapper = GPTQModel.load(str(source), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)

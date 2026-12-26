@@ -65,10 +65,6 @@ def test_framework_seam_routes_converters_through_package():
 
 
 def test_owned_tokenizer_registry_is_package_only():
-    from transformers.models.auto.tokenization_auto import (
-        TOKENIZER_MAPPING_NAMES as framework_names,
-    )
-
     from gptqmodel_torch.tokenization._tokenizer_classes import (
         TOKENIZER_MAPPING_NAMES,
         package_tokenizer_class_from_name,
@@ -77,10 +73,12 @@ def test_owned_tokenizer_registry_is_package_only():
 
     # The standalone registry includes independent ports and excludes
     # mistral_large4, which has no package tokenizer mapping.
-    expected = dict(framework_names)
-    expected.pop("mistral_large4", None)
-    expected.update(step3p7="TokenizersBackend", plamo3="Plamo3Tokenizer", iquestloopcoder="TokenizersBackend")
-    assert TOKENIZER_MAPPING_NAMES == expected
+    assert "mistral_large4" not in TOKENIZER_MAPPING_NAMES
+    assert TOKENIZER_MAPPING_NAMES["step3p7"] == "TokenizersBackend"
+    assert TOKENIZER_MAPPING_NAMES["plamo3"] == "Plamo3Tokenizer"
+    assert TOKENIZER_MAPPING_NAMES["iquestloopcoder"] == "TokenizersBackend"
+    for name in set(TOKENIZER_MAPPING_NAMES.values()) - {None}:
+        assert package_tokenizer_class_from_name(name) is not None, name
     for name in (
         "LlamaTokenizer",
         "LlamaTokenizerFast",
@@ -127,7 +125,7 @@ def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch)
 
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", classmethod(fail))
     path = _write_tokenizer_checkpoint(tmp_path / "qwen2", "qwen2", "Qwen2Tokenizer")
-    tokenizer = _framework.AutoTokenizer.from_pretrained(str(path))
+    tokenizer = _framework.AutoTokenizer.load(str(path))
     assert type(tokenizer).__module__.startswith("gptqmodel.models.ports.")
     assert tokenizer("a b")["input_ids"] == [4, 5]
 
@@ -135,7 +133,7 @@ def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch)
 def test_package_auto_tokenizer_rejects_unported_class_and_options(tmp_path):
     path = _write_tokenizer_checkpoint(tmp_path / "unported", "bert", "UnportedTokenizer")
     with pytest.raises(ValueError, match="not package-owned") as excinfo:
-        _framework.AutoTokenizer.from_pretrained(str(path))
+        _framework.AutoTokenizer.load(str(path))
     message = str(excinfo.value)
     assert "UnportedTokenizer" in message
     assert "trust_remote_code" in message
@@ -143,11 +141,11 @@ def test_package_auto_tokenizer_rejects_unported_class_and_options(tmp_path):
 
     qwen = _write_tokenizer_checkpoint(tmp_path / "qwen2", "qwen2", "Qwen2Tokenizer")
     with pytest.raises(ValueError, match="tokenizer_type"):
-        _framework.AutoTokenizer.from_pretrained(str(qwen), tokenizer_type="bert")
+        _framework.AutoTokenizer.load(str(qwen), tokenizer_type="bert")
     with pytest.raises(ValueError, match="mistral_format"):
-        _framework.AutoTokenizer.from_pretrained(str(qwen), mistral_format="tekken")
+        _framework.AutoTokenizer.load(str(qwen), mistral_format="tekken")
     with pytest.raises(ValueError, match="positional initializer arguments"):
-        _framework.AutoTokenizer.from_pretrained(str(qwen), "positional")
+        _framework.AutoTokenizer.load(str(qwen), "positional")
 
 
 def test_tokenization_package_imports_transformers_only_through_the_seam():
@@ -183,7 +181,7 @@ def test_native_asset_provider_skips_non_backend_tokenizers():
     assert wrapped._convert_from_sentencepiece.__func__ is _hf_assets._sentencepiece
 
 
-def test_native_asset_provider_leaves_framework_backend_unwrapped(tmp_path):
+def test_native_asset_provider_reads_framework_checkpoint(tmp_path):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
@@ -203,5 +201,7 @@ def test_native_asset_provider_leaves_framework_backend_unwrapped(tmp_path):
         eos_token="</s>",
     )
     tokenizer.save_pretrained(tmp_path)
-    loaded = _hf_assets.load_provider(PreTrainedTokenizerFast, str(tmp_path))
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
+    loaded = _hf_assets.load_provider(TokenizersBackend, str(tmp_path))
     assert loaded("hello", add_special_tokens=False)["input_ids"] == [3]

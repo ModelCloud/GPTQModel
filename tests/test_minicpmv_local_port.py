@@ -48,7 +48,7 @@ def tokenizer_fixture(path=None):
     tokenizer.add_special_tokens({"additional_special_tokens": tokens[4:10]})
     tokenizer.chat_template = "{% for message in messages %}{{ message['role'] + ': ' + message['content'] + '\\n' }}{% endfor %}{% if add_generation_prompt %}assistant: {% endif %}"
     if path is not None:
-        tokenizer.save_pretrained(path)
+        tokenizer.save(path)
     return tokenizer
 
 
@@ -59,7 +59,7 @@ def processor_fixture(config, path=None):
                                              slice_mode=config.slice_mode, use_image_id=config.use_image_id)
     processor = MiniCPMVProcessor(image_processor, tokenizer)
     if path is not None:
-        processor.save_pretrained(path)
+        processor.save(path)
     return processor
 
 
@@ -100,8 +100,8 @@ def test_real_images_cache_generate_and_safetensors(tmp_path, version, implement
         changed = dict(inputs)
         changed["pixel_values"] = [[-x for x in inputs["pixel_values"][0]]]
         assert (model(**changed).logits - full).abs().max() > 1e-5
-    model.save_pretrained(tmp_path, safe_serialization=True)
-    processor.save_pretrained(tmp_path)
+    model.save(tmp_path, safe_serialization=True)
+    processor.save(tmp_path)
     restored = MiniCPMVQModel.loader.load(tmp_path, attn_implementation=implementation, dtype=dtype).eval()
     reprocessor = MiniCPMVQModel.loader.load_processor(tmp_path, config=restored.config, tokenizer=processor.tokenizer)
     reinputs = media_fixture(reprocessor)
@@ -161,7 +161,7 @@ def test_public_hostile_checkpoint_processor_and_retry(tmp_path, monkeypatch, tr
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     config = tiny_config(version)
-    MiniCPMV(config).save_pretrained(tmp_path, safe_serialization=True)
+    MiniCPMV(config).save(tmp_path, safe_serialization=True)
     processor = processor_fixture(config, tmp_path)
     for filename in ["config.json", "tokenizer_config.json", "preprocessor_config.json", "processor_config.json"]:
         path = tmp_path / filename
@@ -214,7 +214,7 @@ def test_tokenizer_asset_failure_repair_and_subfolder(tmp_path):
     folder = tmp_path / "weights"
     folder.mkdir()
     config = tiny_config()
-    config.save_pretrained(folder)
+    config.save(folder)
     tokenizer_fixture(folder)
     metadata = json.loads((folder / "tokenizer_config.json").read_text())
     metadata.update(tokenizer_class="MiniCPMVTokenizerFast", auto_map={"AutoTokenizer": ["evil.Evil", "evil.Evil"]})
@@ -433,7 +433,7 @@ def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, versio
     config = tiny_config(version, intermediate_size=128)
     source = MiniCPMVQModel.loader.build(config, dtype=torch.float16).eval()
     path = tmp_path / "source"
-    source.save_pretrained(path, safe_serialization=True)
+    source.save(path, safe_serialization=True)
     processor_fixture(config, path)
     qcfg = AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload"), fallback=None)

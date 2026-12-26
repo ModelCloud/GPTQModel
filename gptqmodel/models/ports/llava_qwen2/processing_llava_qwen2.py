@@ -60,11 +60,11 @@ class LlavaQwen2Processor(ProcessorMixin):
         self.config = config
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, pretrained_model_name_or_path, *, config=None, tokenizer=None, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         if config is None:
-            config = LlavaConfig.from_pretrained(pretrained_model_name_or_path, **kwargs)
+            config = LlavaConfig.load(pretrained_model_name_or_path, **kwargs)
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
             tokenizer = load_hf_tokenizer(pretrained_model_name_or_path, model_config=config,

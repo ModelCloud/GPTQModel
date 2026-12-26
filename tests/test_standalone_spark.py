@@ -41,7 +41,7 @@ def spark_checkpoint(request, tmp_path_factory):
     }
     save_file(legacy, source / "model.safetensors")
     (source / "config.json").write_text(json.dumps(config.to_dict() | {"architectures": ["Spark2_5ForCausalLM"]}))
-    restored = Spark2_5ForCausalLM.from_pretrained(source)
+    restored = Spark2_5ForCausalLM.load(source)
     for name, value in restored.state_dict().items():
         torch.testing.assert_close(value, state[name], atol=0, rtol=0)
 

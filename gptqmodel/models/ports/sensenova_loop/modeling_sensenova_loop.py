@@ -283,8 +283,8 @@ class SenseNovaLoopModel(Qwen3_5Model):
     def __init__(self, config):
         Qwen3_5PreTrainedModel.__init__(self, config)
         plan = execution_plan(config)
-        self.visual = Qwen3_5VisionModel._from_config(config.vision_config)
-        self.language_model = SenseNovaLoopTextModel._from_config(config.text_config, loop_plan=plan, mhc=config.mhc)
+        self.visual = Qwen3_5VisionModel.build(config.vision_config)
+        self.language_model = SenseNovaLoopTextModel.build(config.text_config, loop_plan=plan, mhc=config.mhc)
         self.rope_deltas = None
         self.post_init()
 

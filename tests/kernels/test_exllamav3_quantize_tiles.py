@@ -249,7 +249,7 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(17)
         LlamaForCausalLM(config).eval().half().save_pretrained(source)
-    build_wordlevel_tokenizer(128).save_pretrained(source)
+    build_wordlevel_tokenizer(128).save(source)
     projection = "model.layers.0.self_attn.q"
     control = "model.layers.0.self_attn.k"
     mixed = codebook == "q4nx"

@@ -48,7 +48,7 @@ def tiny_ftq_checkpoint(tmp_path_factory):
         eos_token_id=2,
         pad_token_id=0,
     )
-    Qwen2ForCausalLM(config).save_pretrained(source)
+    Qwen2ForCausalLM(config).save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
     qcfg = FTQConfig(bits=3.125, device="cpu", offload_to_disk=False)
     wrapper = GPTQModel.load(str(source), qcfg, dtype=torch.float32)
@@ -132,7 +132,7 @@ def test_ftq_tiny_model_looper(tmp_path):
     expected_bias = torch.linspace(-0.125, 0.125, 32)
     with torch.no_grad():
         dense.model.layers[0].self_attn.q.bias.copy_(expected_bias)
-    dense.save_pretrained(source)
+    dense.save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
     qcfg = FTQConfig(bits=3.125, device="cpu", offload_to_disk=False, dynamic={"+:.*self_attn\\.q$": {"bits": 4.25}})
     wrapper = GPTQModel.load(str(source), qcfg, dtype=torch.float32)
@@ -180,7 +180,7 @@ def test_ftq_legacy_model_checkpoint_uses_legacy_fine_step(tmp_path):
         eos_token_id=2,
         pad_token_id=0,
     )
-    Qwen2ForCausalLM(config).save_pretrained(source)
+    Qwen2ForCausalLM(config).save(source)
     write_tiny_tokenizer(source, vocab_size=config.vocab_size)
 
     qcfg = FTQConfig(bits=8, device="cpu", offload_to_disk=False, fine_delta_mode="legacy")

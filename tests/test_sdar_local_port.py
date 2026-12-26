@@ -103,7 +103,7 @@ def write_tiny_tokenizer(path):
         eos_token="<eos>",
         unk_token="<pad>",
     )
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
 
 
 def block_mask(length, block_size):
@@ -114,7 +114,7 @@ def block_mask(length, block_size):
 
 
 def test_config_normalization_and_validation():
-    config = SDARConfig.from_pretrained(FIXTURE)
+    config = SDARConfig.load(FIXTURE)
     assert config.model_type == "sdar"
     assert config.vocab == config.vocab_size == 128
     assert config.hidden_size == 256
@@ -135,7 +135,7 @@ def test_config_normalization_and_validation():
     assert config.tie_word_embeddings is False
     assert config.pad_token_id == 151643
 
-    released = SDARConfig.from_pretrained(RELEASE)
+    released = SDARConfig.load(RELEASE)
     assert (released.vocab, released.hidden_size, released.intermediate_size) == (151936, 2048, 6144)
     assert (released.layers_hidden, released.attention_heads, released.key_value_heads) == (28, 16, 8)
     assert released.head_dim == 128 and released.rope_theta == 1e6
@@ -176,7 +176,7 @@ def test_config_normalization_and_validation():
 
 
 def test_released_inventory_digest_and_shapes():
-    config = SDARConfig.from_pretrained(RELEASE)
+    config = SDARConfig.load(RELEASE)
     with torch.device("meta"):
         model = SDARForCausalLM(config)
     released = {
@@ -211,7 +211,7 @@ def test_strict_load_canonical_roundtrip_and_sentinels(tmp_path):
     assert model.model.layers[0].self_attn.k_norm.weight.shape == (128,)
 
     exported = tmp_path / "exported"
-    model.save_pretrained(exported)
+    model.save(exported)
     with safe_open(str(exported / "model.safetensors"), framework="pt") as handle:
         exported_keys = set(handle.keys())
     required = {
@@ -519,7 +519,7 @@ def test_filter_scores():
 
 
 def test_released_tokenizer_chat_and_literal_cases():
-    tokenizer = Qwen2Tokenizer.from_pretrained(str(RELEASE))
+    tokenizer = Qwen2Tokenizer.load(str(RELEASE))
     chat = json.loads((FIXTURE / "chat.json").read_text())
     messages = [{"role": "user", "content": "Hi"}]
     text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
@@ -630,7 +630,7 @@ def test_generation_validation_and_partial_blocks():
 def test_gptqmodel_generate_accepts_tensor_and_tokenized_prompt(tmp_path):
     from gptqmodel import BACKEND, GPTQModel
 
-    tiny_model().save_pretrained(tmp_path)
+    tiny_model().save(tmp_path)
     write_tiny_tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), backend=BACKEND.TORCH, device="cpu")
     text = "hello world"
@@ -751,7 +751,7 @@ def test_awq_plain_quantization_without_folds(tmp_path):
     from gptqmodel.quantization.config import AWQConfig
 
     source = tmp_path / "awq-source"
-    tiny_model().save_pretrained(source)
+    tiny_model().save(source)
     write_tiny_tokenizer(source)
     settings = AWQConfig(
         bits=4, group_size=16, device="cpu", offload_to_disk=False, fallback=None
@@ -816,7 +816,7 @@ def test_awq_plain_quantization_without_folds(tmp_path):
 
 def test_sdar_loads_without_transformers(tmp_path):
     source = tmp_path / "no-transformers-source"
-    tiny_model().save_pretrained(source)
+    tiny_model().save(source)
     write_tiny_tokenizer(source)
     script = textwrap.dedent(
         """
@@ -884,7 +884,7 @@ def test_gptq_load_hostile_auto_map_and_tiny_quantization(tmp_path):
     from gptqmodel.nn_modules.qlinear import BaseQuantLinear
 
     source = tmp_path / "source"
-    tiny_model().save_pretrained(source)
+    tiny_model().save(source)
     write_tiny_tokenizer(source)
     marker = source / "CHECKPOINT_PYTHON_EXECUTED"
     (source / "checkpoint_python.py").write_text(

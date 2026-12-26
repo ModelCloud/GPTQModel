@@ -148,7 +148,7 @@ def _tiny_qwen2_vl_config() -> Qwen2VLConfig:
 
 
 def test_native_composite_qwen2_vl_embedding_replacement_reaches_forward():
-    model = Qwen2VLForConditionalGeneration._from_config(_tiny_qwen2_vl_config(), attn_implementation="eager").eval()
+    model = Qwen2VLForConditionalGeneration.build(_tiny_qwen2_vl_config(), attn_implementation="eager").eval()
     old = model.get_input_embeddings()
     assert old is model.model.language_model.token_embedding
     assert model.model.get_input_embeddings() is old

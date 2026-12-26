@@ -75,7 +75,7 @@ def test_public_fp16_awq_with_fp32_compressor(tmp_path, offload):
     model = native_model("compressed_sparse_attention", "hash_moe")
     with torch.no_grad():
         model.model.norm.weight.copy_(torch.linspace(0.75, 1.25, model.config.hidden_size))
-    model.save_pretrained(model_dir)
+    model.save(model_dir)
     save_tokenizer(model_dir)
     wrapper = GPTQModel.load(
         str(model_dir),
@@ -163,7 +163,7 @@ def source_checkpoint(model):
 @pytest.fixture
 def checkpoint(tmp_path):
     model = native_model()
-    model.save_pretrained(tmp_path, safe_serialization=True)
+    model.save(tmp_path, safe_serialization=True)
     save_tokenizer(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["auto_map"] = {
@@ -236,7 +236,7 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
     reference = native_model(attention, mlp)
     source = tmp_path / "source"
     source.mkdir()
-    reference.config.save_pretrained(source)
+    reference.config.save(source)
     save_file(source_checkpoint(reference), source / "model.safetensors", metadata={"format": "pt"})
     converted, info = DeepSeekV4QModel.loader.load(source, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
@@ -269,7 +269,7 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
         torch.testing.assert_close(
             reference(perturbed, use_cache=False).logits[:, :-2], expected[:, :-2], rtol=1e-5, atol=1e-6,
         )
-    reference.save_pretrained(tmp_path, safe_serialization=True)
+    reference.save(tmp_path, safe_serialization=True)
     assert (tmp_path / "model.safetensors").is_file()
     assert not list(tmp_path.glob("*.bin")) and not list(tmp_path.glob("*.pt"))
     reloaded, info = DeepSeekV4QModel.loader.load(tmp_path, output_loading_info=True)
@@ -278,7 +278,7 @@ def test_native_cache_generation_defusion_and_safetensors(tmp_path, attention, m
     with torch.inference_mode():
         torch.testing.assert_close(reloaded(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
     second = tmp_path / "again"
-    converted.save_pretrained(second, safe_serialization=True, save_original_format=True)
+    converted.save(second, safe_serialization=True, save_original_format=True)
     final, info = DeepSeekV4QModel.loader.load(second, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     final.eval()
@@ -357,7 +357,7 @@ def test_mixed_native_layers_and_grouped_head_variant(tmp_path, dtype):
         mlp_layer_types=["hash_moe", "moe", "moe"], hc_mult=4,
         num_attention_heads=4, o_groups=1, q_lora_rank=12,
     )
-    reference.save_pretrained(tmp_path, safe_serialization=True)
+    reference.save(tmp_path, safe_serialization=True)
     model = DeepSeekV4QModel.loader.load(tmp_path, dtype=dtype).eval()
     owner = object.__new__(DeepSeekV4QModel)
     owner.after_model_load(model)

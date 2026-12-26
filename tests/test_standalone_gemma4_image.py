@@ -71,8 +71,8 @@ def test_patches_config_round_trip(tmp_path):
 
     group = Gemma4VisionConfig.VisionPatchConfig(edge=8, pooling_kernel=1, positions=5120)
     typed = Gemma4VisionConfig(patches=group)
-    typed.save_pretrained(tmp_path)
-    assert Gemma4VisionConfig.from_pretrained(tmp_path).patches == group
+    typed.save(tmp_path)
+    assert Gemma4VisionConfig.load(tmp_path).patches == group
     for vision in (group.to_checkpoint(), {"patches": group}):
         source = {"model_type": "gemma4", "vision_config": vision}
         runtime = model_dimensions(source)

@@ -62,8 +62,8 @@ def test_glm5_next_schedule_normalizes_checkpoint_prefix_before_modeling(tmp_pat
     config_class = _vendored_glm5_next().Glm5NextTextConfig
     config = config_class(num_hidden_layers=4, first_k_dense_replace=1)
     assert config.mlp_layer_types == ["dense", "sparse", "sparse", "sparse"]
-    config.save_pretrained(tmp_path)
-    assert config_class.from_pretrained(tmp_path).mlp_layer_types == config.mlp_layer_types
+    config.save(tmp_path)
+    assert config_class.load(tmp_path).mlp_layer_types == config.mlp_layer_types
     schedule = ["sparse", "dense", "sparse", "dense"]
     assert config_class(num_hidden_layers=4, first_k_dense_replace=1, mlp_layer_types=schedule).mlp_layer_types == schedule
 
@@ -75,7 +75,7 @@ def test_glm5_next_rejects_invalid_schedule_before_modeling(schedule):
 
 
 def test_glm5_next_model_type_selects_definition(tmp_path):
-    CONFIG_MAPPING["glm5_next"]().save_pretrained(tmp_path)
+    CONFIG_MAPPING["glm5_next"]().save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is Glm5NextQModel
 
@@ -210,7 +210,7 @@ def test_glm5_next_lazy_turtle_materializes_defused_experts(tmp_path):
     packed_experts = source.model.language_model.layers[3].mlp.experts
     expected_gate, expected_up = packed_experts.gate_up_proj[0].detach().chunk(2, dim=0)
     expected_down = packed_experts.down_proj[0].detach().clone()
-    source.save_pretrained(tmp_path)
+    source.save(tmp_path)
 
     with torch.device("meta"):
         shell = Glm5NextQModel.loader.build(config).eval()

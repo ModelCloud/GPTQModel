@@ -40,17 +40,17 @@ class Ovis26Processor(ProcessorMixin):
         self.visual_tokenizer = adapter
 
     @classmethod
-    def from_pretrained(cls, path, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, path, *, config=None, tokenizer=None, **kwargs):
         if config is None or tokenizer is None:
             raise ValueError("Ovis26Processor requires the selected config and normalized tokenizer")
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        image_processor = SiglipImageProcessor.from_pretrained(path, **kwargs)
+        image_processor = SiglipImageProcessor.load(path, **kwargs)
         return cls(config, tokenizer, image_processor)
 
-    def save_pretrained(self, path, **kwargs):
-        self.image_processor.save_pretrained(path, **kwargs)
-        self.tokenizer.save_pretrained(path, **kwargs)
+    def save(self, path, **kwargs):
+        self.image_processor.save(path, **kwargs)
+        self.tokenizer.save(path, **kwargs)
 
     def __call__(self, messages, **kwargs):
         ids, pixels, grids = self.preprocess_inputs(messages, **kwargs)

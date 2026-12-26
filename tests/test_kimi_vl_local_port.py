@@ -219,7 +219,7 @@ def test_config_defaults_and_fixture_ingress():
     assert tuple(config.vision_config.merge_kernel_size) == (2, 2)
     assert config.vision_config.dtype == torch.bfloat16
 
-    loaded = KimiVLConfig.from_pretrained(str(FIXTURE_DIR))
+    loaded = KimiVLConfig.load(str(FIXTURE_DIR))
     assert loaded.text_config.layers_hidden == 2
     assert loaded.text_config.attention_heads == 4
     assert loaded.text_config.experts == 4
@@ -247,7 +247,7 @@ def test_image_processor_fixture_and_geometry_contracts():
     from gptqmodel.models.ports.kimi_vl.configuration_kimi_vl import KimiVLConfig
     from gptqmodel.models.ports.kimi_vl.image_processing_kimi_vl import KimiVLImageProcessor
 
-    config = KimiVLConfig.from_pretrained(str(FIXTURE_DIR))
+    config = KimiVLConfig.load(str(FIXTURE_DIR))
     processor = KimiVLImageProcessor.from_config(config)
     inputs = _fixture_tensors("inputs.safetensors")
     expected = _fixture_tensors("expected.safetensors")
@@ -286,7 +286,7 @@ def test_processor_chat_fixture_expansion_and_validation():
     from gptqmodel.models.ports.kimi_vl.image_processing_kimi_vl import KimiVLImageProcessor
     from gptqmodel.models.ports.kimi_vl.processing_kimi_vl import KimiVLProcessor
 
-    config = KimiVLConfig.from_pretrained(str(FIXTURE_DIR))
+    config = KimiVLConfig.load(str(FIXTURE_DIR))
     image_processor = KimiVLImageProcessor.from_config(config)
     tokenizer = _StubTokenizer()
     processor = KimiVLProcessor(image_processor=image_processor, tokenizer=tokenizer, config=config)
@@ -455,9 +455,9 @@ def test_tokenizer_tiktoken_roundtrip_literals_and_save_reload(work_root):
     assert tokenizer.decode(tokenizer.encode("月亮 aa")) == "月亮 aa"
 
     saved = work_root / "saved_tokenizer"
-    tokenizer.save_pretrained(saved)
+    tokenizer.save(saved)
     assert (saved / "tiktoken.model").is_file()
-    reloaded = KimiVLTokenizer.from_pretrained(str(saved))
+    reloaded = KimiVLTokenizer.load(str(saved))
     assert reloaded.encode(text, allow_special_tokens=True) == ids
     assert reloaded.decode(ids) == text
     assert reloaded.encode(text, allow_special_tokens=False) == ordinary
@@ -693,7 +693,7 @@ def test_model_strict_sentinel_save_reload_and_auto_map_isolation(work_root):
         _load_fixture_model(extra)
 
     saved = work_root / "saved"
-    model.save_pretrained(saved)
+    model.save(saved)
     reloaded = _load_fixture_model(saved)
     assert set(reloaded.state_dict()) == set(model.state_dict())
     for name, tensor in model.state_dict().items():

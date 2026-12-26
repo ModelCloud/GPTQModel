@@ -966,7 +966,7 @@ def test_gguf_auto_dtype_resolves_to_float32(tmp_path):
     config, model = _tiny_llama()
     path = _write_tiny_llama_gguf(tmp_path / "tiny.gguf", model)
 
-    loaded = modeling_llama.LlamaForCausalLM.from_pretrained(
+    loaded = modeling_llama.LlamaForCausalLM.load(
         str(path.parent), config=config, gguf_file="tiny.gguf", dtype="auto"
     )
 

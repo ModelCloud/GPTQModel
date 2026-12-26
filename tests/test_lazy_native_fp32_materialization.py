@@ -31,7 +31,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
         source.model.layers[1].mlp.expert_bias = bias.clone()
         source.model.layers[1].mlp.router.weight.normal_(std=0.5)
     native = tmp_path / "native"
-    source.save_pretrained(native, safe_serialization=True)
+    source.save(native, safe_serialization=True)
     torch.testing.assert_close(load_file(native / "model.safetensors")[bias_name], bias, rtol=0, atol=0)
     tokenizer = _build_local_tokenizer(native)
     calibration = _build_calibration_dataset(tokenizer)

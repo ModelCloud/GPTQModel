@@ -26,7 +26,7 @@ def test_quantization_releases_its_auxiliary_rotation_matrix(tmp_path, monkeypat
         num_attention_heads=2, num_key_value_heads=1, max_position_embeddings=64,
         pad_token_id=0, bos_token_id=1, eos_token_id=2, tie_word_embeddings=False,
     )
-    LlamaForCausalLM(config).half().eval().save_pretrained(tmp_path)
+    LlamaForCausalLM(config).half().eval().save(tmp_path)
     tokenize = Tokenizer(models.WordLevel(
         {"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3, "hello": 4, "world": 5},
         unk_token="[UNK]",
@@ -34,7 +34,7 @@ def test_quantization_releases_its_auxiliary_rotation_matrix(tmp_path, monkeypat
     tokenize.pre_tokenizer = pre_tokenizers.Whitespace()
     TokenizersBackend(
         tokenizer_object=tokenize, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
     qmodel = GPTQModel.load(str(tmp_path), quantize_config=QuantizeConfig(
         bits=4, group_size=16, desc_act=False, device=device, format=FORMAT.GPTQ_V2,
         rotation="hadamard", offload_to_disk=False, pack_impl="original",

@@ -34,7 +34,7 @@ def _vision_inputs(checkpoint):
             "pixel_values": torch.randn(6, 40, 40, 3),
             "image_grid_thw": torch.tensor([[1, 2, 3]]),
         },
-        "processor_pair": Inkling2ImageProcessor.from_pretrained(
+        "processor_pair": Inkling2ImageProcessor.load(
             checkpoint, local_files_only=True
         )([Image.new("RGB", (79, 38), (17, 79, 244)), Image.new("RGB", (140, 70), (140, 10, 90))],
           return_tensors="pt"),
@@ -133,7 +133,7 @@ def main():
     torch.set_num_threads(8)
     torch.manual_seed(12)
     with torch.inference_mode():
-        model = Inkling2LoopForConditionalGeneration.from_pretrained(
+        model = Inkling2LoopForConditionalGeneration.load(
             args.checkpoint, dtype=torch.bfloat16, local_files_only=True, attn_implementation="eager",
         ).eval()
         tower = model.model.vision_tower
@@ -142,7 +142,7 @@ def main():
         print(json.dumps({"phase": "baseline_vision", "cases": list(cases)}), flush=True)
         paired = {}
         if not args.vision_only:
-            tokenizer = NativeTokenizer.from_pretrained(args.checkpoint, local_files_only=True)
+            tokenizer = NativeTokenizer.load(args.checkpoint, local_files_only=True)
             text_ids = tokenizer("Describe the colors.", return_tensors="pt").input_ids
             image_inputs = cases["processor_pair"]
             image_tokens = int(image_inputs["image_grid_thw"].prod(-1).sum())

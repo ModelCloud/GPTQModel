@@ -28,7 +28,7 @@ owned = owned_fixture
 def test_public_profile_preserves_caller_and_provider(tmp_path, monkeypatch, owned, caller, provider):
     loader, tokenizer_class, constructors = owned
     config = _config()
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     _write_tokenizer(tmp_path)
     if provider == "owned":
         marker = _hostile_metadata(tmp_path)
@@ -38,7 +38,7 @@ def test_public_profile_preserves_caller_and_provider(tmp_path, monkeypatch, own
     selected = replace(loader, tokenicer_options=(("normalize_sentencepiece", True),),
                        **({"tokenizer_class": None} if provider == "native" else {}))
     monkeypatch.setattr(InternLMQModel, "loader", selected)
-    source = tokenizer_class.from_pretrained(tmp_path) if provider == "instance" else tmp_path
+    source = tokenizer_class.load(tmp_path) if provider == "instance" else tmp_path
     constructors.clear()
     calls = []
     original = Tokenicer.load

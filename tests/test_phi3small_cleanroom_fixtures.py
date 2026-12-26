@@ -733,7 +733,7 @@ def test_canonical_save_and_strict_reload(work_dir, cleanroom):
     assert not any("up_proj" in key for key in state_keys)
 
     canonical = work_dir / "saved-canonical"
-    model.save_pretrained(canonical)
+    model.save(canonical)
     canonical_keys = set(load_file(canonical / "model.safetensors"))
     assert "model.token_embedding.weight" in canonical_keys
     assert "model.layers.0.self_attn.fused_qkv.weight" in canonical_keys
@@ -761,7 +761,7 @@ def test_canonical_save_and_strict_reload(work_dir, cleanroom):
     assert torch.equal(original.logits, canonical_outputs.logits)
 
     original_format = work_dir / "saved-original-format"
-    model.save_pretrained(original_format, save_original_format=True)
+    model.save(original_format, save_original_format=True)
     released_keys = set(load_file(original_format / "model.safetensors"))
     assert "model.embed_tokens.weight" in released_keys
     assert "model.layers.0.self_attn.query_key_value.weight" in released_keys

@@ -176,9 +176,9 @@ def main(argv: list) -> int:
     # float32 doubled its resident size and slowed the calibration replay
     # without changing the solve: the Hessian is float32 either way.
     dtype = resolve_blockfloat_dtype(
-        args.dtype, AutoConfig.from_pretrained(args.model)
+        args.dtype, AutoConfig.load(args.model)
     )
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = AutoTokenizer.load(args.model)
     model = GPTQModel.load(args.model, device="cpu", dtype=dtype).model
     print(f"[Q] source dtype: {dtype}", flush=True)
 

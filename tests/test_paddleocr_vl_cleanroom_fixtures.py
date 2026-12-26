@@ -211,7 +211,7 @@ def test_strict_load_grouped_ingress_sentinels_and_roundtrip(tmp_path, fixture_t
     )
 
     saved = tmp_path / "saved"
-    model.save_pretrained(saved)
+    model.save(saved)
     saved_weights = load_file(str(saved / "model.safetensors"))
     assert set(saved_weights) == set(state)
     assert "modality_projector.linear_2.weight" in saved_weights

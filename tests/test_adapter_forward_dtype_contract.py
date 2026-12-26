@@ -303,7 +303,7 @@ def fp32_adapter_gptq_checkpoint(tmp_path_factory):
     torch.manual_seed(6109)
     LlamaForCausalLM(_tiny_llama_config()).to(torch.bfloat16).save_pretrained(base)
     tokenizer = build_wordlevel_tokenizer(vocab_size=_TINY_VOCAB)
-    tokenizer.save_pretrained(base)
+    tokenizer.save(base)
 
     texts = [
         "the quick brown fox jumps over the lazy dog and keeps running through the field",

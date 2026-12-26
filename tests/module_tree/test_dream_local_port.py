@@ -103,7 +103,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     from gptqmodel.looper import awq_processor
 
     torch.manual_seed(29)
-    DreamModel(model_config()).eval().save_pretrained(tmp_path)
+    DreamModel(model_config()).eval().save(tmp_path)
     vocab = {"<pad>": 0, "<unk>": 1} | {f"t{index}": index for index in range(2, 31)}
     PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(vocab, unk_token="<unk>")),
                             pad_token="<pad>", unk_token="<unk>").save_pretrained(tmp_path)

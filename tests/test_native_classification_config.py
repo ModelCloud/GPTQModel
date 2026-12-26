@@ -48,8 +48,8 @@ def test_token_classification_config_round_trip(family, tmp_path):
         ({"hidden_dropout": 0.25, "classifier_dropout": 0.0}, 0.0),
     ]:
         config = config_class.from_dict({**spec["config"], **overrides, "token_classification_bias": False})
-        config.save_pretrained(tmp_path)
-        restored = config_class.from_pretrained(tmp_path)
+        config.save(tmp_path)
+        restored = config_class.load(tmp_path)
         assert restored.classifier_dropout == expected
         assert restored.token_classification_bias is False
         assert model_class(restored).dropout.p == expected

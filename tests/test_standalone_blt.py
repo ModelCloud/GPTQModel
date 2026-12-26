@@ -93,7 +93,7 @@ def test_blt_weight_only_generation_without_transformers(source, tmp_path, fmt, 
 
     output = tmp_path / "packed"
     subprocess.run([sys.executable, "-m", __name__, str(source), str(output), fmt, device], check=True, timeout=180)
-    config = BltConfig.from_pretrained(source, attn_implementation="eager")
+    config = BltConfig.load(source, attn_implementation="eager")
     dense = BltForCausalLM(config).to(device).eval()
     dense.load_state_dict(unpack_weights(dict(checkpoint_tensors(output)), fmt, 16, torch.float32), strict=True)
     ids = torch.tensor([_FIRST, _SECOND], device=device)

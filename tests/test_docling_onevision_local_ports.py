@@ -134,7 +134,7 @@ def test_black_box_multimodal_logits_cache_generate_and_checkpoint(tmp_path, fam
                 ),
                 generated,
             )
-            model.save_pretrained(tmp_path)
+            model.save(tmp_path)
             restored = owner(family).loader.load(tmp_path, attn_implementation=backend)
             torch.testing.assert_close(restored(**args).logits, actual.logits, atol=0, rtol=0)
 
@@ -171,7 +171,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
     config = local_config(family, configuration(family))
     src = tmp_path / "source"
     model = cls.loader.build(config, attn_implementation="eager")
-    model.save_pretrained(src)
+    model.save(src)
     image_token = "<image>" if granite else "<|image_pad|>"
     vocab = {"<unk>": 0, "<bos>": 1, "<eos>": 2, "doc": 3, image_token: 97, "<|video_pad|>": 98}
     backend = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
@@ -213,7 +213,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
             tokenizer=tok,
             chat_template=template,
         )
-    proc.save_pretrained(src)
+    proc.save(src)
     if not granite:
         assert cls.loader.load_processor(src, config=config).video_processor.fps == 7.0
     from safetensors.torch import load_file, save_file

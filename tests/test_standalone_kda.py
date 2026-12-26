@@ -67,7 +67,7 @@ def solar_checkpoint(request, tmp_path_factory):
         kda_gate_lower_bound=-20.0 if full else -0.3,
         linear_attn_config={"head_dim": 8, "num_heads": 4, "num_kv_heads": 2, "short_conv_kernel_size": 3},
     ).half()
-    model.save_pretrained(source, max_shard_size="4KB")
+    model.save(source, max_shard_size="4KB")
     write_tokenizer(source)
     mode = "convert_gptq_v2" if full else "convert"
     return convert_sharded(source, root / "packed", mode)
@@ -178,7 +178,7 @@ def kimi_checkpoint(request, tmp_path_factory):
     with torch.no_grad():
         model.model.layers[1].mlp.gate.e_score_correction_bias.copy_(torch.tensor([0.20, 0.08, -0.10, -0.25]))
     source = root / "source"
-    model.save_pretrained(source, max_shard_size="6KB", save_original_format=False)
+    model.save(source, max_shard_size="6KB", save_original_format=False)
     if request.param:
         state = dict(checkpoint_tensors(source))
         prefix = "model.layers.0.self_attn."

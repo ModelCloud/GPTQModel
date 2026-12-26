@@ -83,7 +83,7 @@ def main():
     device = args.device
     cuda = _is_cuda(device)
     torch.manual_seed(0)
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = AutoTokenizer.load(args.model)
     calibration = calibration_texts(tokenizer, args.calib_seqlen, args.calib_samples)
     eval_chunks = token_chunks(tokenizer, "test", args.eval_seqlen, args.eval_chunks)
     print(

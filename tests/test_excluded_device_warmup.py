@@ -496,7 +496,7 @@ def _tiny_olmoe_dir(tmp_path: Path) -> Path:
             pad_token_id=0,
         )
     ).to(torch.float16).eval().save_pretrained(model_dir)
-    build_wordlevel_tokenizer(vocab_size=256).save_pretrained(model_dir)
+    build_wordlevel_tokenizer(vocab_size=256).save(model_dir)
     return model_dir
 
 

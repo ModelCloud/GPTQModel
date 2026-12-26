@@ -82,7 +82,7 @@ def bench(model: GPTQModel, tokenizer, args: argparse.Namespace) -> float:
 def main() -> None:
     args = parse_args()
     dtype = getattr(torch, args.dtype)
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = AutoTokenizer.load(args.model)
 
     sinq = build(
         args.model,

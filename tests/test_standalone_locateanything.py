@@ -144,7 +144,7 @@ def test_locateanything_dependency_blocked_packed_dispatch(tmp_path, format, dev
     shutil.copytree(_FIXTURES / "qwen2_gqa", source)
     (source / "chat_template.json").write_text('{"chat_template":"{{ messages[0].content }}"}\n')
     subprocess.run([sys.executable, "-m", __name__, str(source), str(destination), format, device], check=True, timeout=180)
-    config = LocateAnythingConfig.from_pretrained(source, attn_implementation="eager")
+    config = LocateAnythingConfig.load(source, attn_implementation="eager")
     oracle = LocateAnythingForConditionalGeneration(config).to(device).eval()
     oracle.load_state_dict(unpack_weights(dict(checkpoint_tensors(destination)), format, 16, torch.float32), strict=True)
     fixture = load_file(source / "expected.safetensors")

@@ -49,7 +49,7 @@ def test_shared_sparse_kv_prefill_cached_decoding_and_reload(tmp_path, backend, 
         {Kolibri1_1QModel.checkpoint_key_for_load(name): value for name, value in reference.state_dict().items()},
         strict=True,
     )
-    port.save_pretrained(tmp_path)
+    port.save(tmp_path)
     restored = Kolibri1_1QModel.loader.load(tmp_path, dtype=dtype, attn_implementation=backend).eval()
     ids = torch.tensor([[0, 0, 4, 6, 8, 4, 3, 7, 9, 4, 8], [2, 1, 4, 6, 8, 4, 3, 7, 9, 4, 8]])
     reference_cache = local_cache = None
@@ -87,7 +87,7 @@ def test_public_quantization_replays_producer_and_pool(tmp_path, offload):
     source = tmp_path / "source"
     cfg = Kolibri1_1Config(**{**tiny(), "num_experts_per_tok": 3})
     m = Kolibri1_1QModel.loader.build(cfg).eval()
-    m.save_pretrained(source)
+    m.save(source)
     vocab = {"<pad>": 0, **{str(i): i for i in range(1, cfg.vocab_size)}}
     tok = Tokenizer(models.WordLevel(vocab, unk_token="<pad>"))
     PreTrainedTokenizerFast(tokenizer_object=tok, pad_token="<pad>").save_pretrained(source)

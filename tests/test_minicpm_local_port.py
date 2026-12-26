@@ -55,7 +55,7 @@ def _model(**kwargs):
 def _checkpoint(path, **kwargs):
     path.mkdir(exist_ok=True)
     model = _model(**kwargs)
-    model.save_pretrained(path)
+    model.save(path)
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel(
             {"[PAD]": 0, "[UNK]": 1, "[BOS]": 2, "[EOS]": 3, "a": 4, "b": 5, "c": 6, "d": 7},
@@ -310,7 +310,7 @@ def test_legacy_sentencepiece_bpe_is_not_rewritten_as_mistral_bytelevel(tmp_path
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(metadata))
     config = _config(vocab_size=len(vocab))
     source = MiniCPMForCausalLM(config).eval()
-    source.save_pretrained(tmp_path, safe_serialization=True)
+    source.save(tmp_path, safe_serialization=True)
     payload = config.to_dict()
     payload.pop("model_type")
     payload["transformers_version"] = "4.36.0"
@@ -403,7 +403,7 @@ def test_modern_cache_generation_causality_and_safetensors_roundtrip(tmp_path, m
             assert torch.equal(generated, uncached)
         for cycle in range(2):
             destination = tmp_path / str(cycle)
-            model.save_pretrained(destination)
+            model.save(destination)
             assert list(destination.glob("*.safetensors"))
             assert not list(destination.glob("*.bin"))
             assert not list(destination.glob("*.py"))
@@ -544,7 +544,7 @@ def test_tied_checkpoint_public_load_and_save_keep_one_exact_owner(tmp_path, moe
     source = source.to(dtype)
     for destination in (tmp_path / "source", tmp_path / "again"):
         if destination.name == "again":
-            source.save_pretrained(destination)
+            source.save(destination)
             for asset in (tmp_path / "source").glob("*token*.json"):
                 shutil.copyfile(asset, destination / asset.name)
         loaded = GPTQModel.load(str(destination), device="cpu", dtype=dtype, attn_implementation="eager")

@@ -113,11 +113,11 @@ class _NonPersistentBufferModel(PreTrainedModel):
 
 def test_from_pretrained_restores_init_owned_non_persistent_buffers(tmp_path):
     config = _BufferConfig()
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     loaded_weight = torch.full((config.hidden_size, config.hidden_size), 0.5)
     save_file({"loaded.weight": loaded_weight}, tmp_path / "model.safetensors")
 
-    model = _NonPersistentBufferModel.from_pretrained(tmp_path)
+    model = _NonPersistentBufferModel.load(tmp_path)
 
     expected_ids = torch.arange(config.num_positions)[None]
     assert torch.equal(model.holder.position_ids, expected_ids)
@@ -167,11 +167,11 @@ class _AliasedBufferModel(PreTrainedModel):
 
 def test_from_pretrained_preserves_shared_non_persistent_aliases(tmp_path):
     config = _BufferConfig(num_positions=8)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     loaded = torch.full((config.num_positions,), 9.0)
     save_file({"holder.persistent_source": loaded}, tmp_path / "model.safetensors")
 
-    model = _AliasedBufferModel.from_pretrained(tmp_path)
+    model = _AliasedBufferModel.load(tmp_path)
 
     expected = torch.arange(config.num_positions, dtype=torch.float32)
     assert torch.equal(model.holder.position_ids, expected)

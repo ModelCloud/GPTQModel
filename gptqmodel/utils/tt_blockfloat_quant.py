@@ -2278,7 +2278,7 @@ def save_blockfloat_model(
         handle.write(modeling_source)
 
     if tokenizer is not None:
-        tokenizer.save_pretrained(output_dir)
+        tokenizer.save(output_dir)
 
     return {
         "layers": len(bits_per_layer),
@@ -2451,11 +2451,11 @@ def _build_blockfloat_shell(model_class, config):
     with model_load_lock():
         try:
             with torch.device("meta"):
-                model = model_class._from_config(config)
+                model = model_class.build(config)
         except (RuntimeError, NotImplementedError) as exc:
             if not _is_meta_shell_build_error(exc) and "Cannot copy out of meta tensor" not in str(exc):
                 raise
-            return model_class._from_config(config)
+            return model_class.build(config)
 
         for module_path, module in model.named_modules():
             buffers = {
@@ -2467,11 +2467,11 @@ def _build_blockfloat_shell(model_class, config):
                 continue
             template = _build_module_init_template(module, owner_path=module_path, target_model=model)
             if template is None:
-                return model_class._from_config(config)
+                return model_class.build(config)
             for name in buffers:
                 source = template._buffers.get(name)
                 if source is None or source.is_meta:
-                    return model_class._from_config(config)
+                    return model_class.build(config)
                 module.register_buffer(name, source, persistent=False)
         return model
 
@@ -2516,7 +2516,7 @@ def build_blockfloat_model(
     if not state:
         raise ValueError(f"{checkpoint_dir} has no tensors in its index")
 
-    config = NativeConfig.from_pretrained(checkpoint_dir)
+    config = NativeConfig.load(checkpoint_dir)
     dtype = resolve_blockfloat_dtype(dtype, config)
     quantization_config = getattr(config, "quantization_config", None) or {}
     if not isinstance(quantization_config, dict):

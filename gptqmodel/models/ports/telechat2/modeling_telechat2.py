@@ -196,9 +196,9 @@ class Telechat2ForCausalLM(TelechatPreTrainedModel, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     @classmethod
-    def from_pretrained(cls, *args, **kwargs) -> Any:
+    def load(cls, *args, **kwargs) -> Any:
         output_loading_info = kwargs.pop("output_loading_info", False)
-        result: Any = super().from_pretrained(*args, output_loading_info=True, **kwargs)
+        result: Any = super().load(*args, output_loading_info=True, **kwargs)
         model, info = result
         if info.get("missing_keys"):
             raise RuntimeError(f"TeleChat causal checkpoint is missing required weights: {info['missing_keys']}")

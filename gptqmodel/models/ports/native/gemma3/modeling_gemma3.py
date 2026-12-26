@@ -248,7 +248,7 @@ class Gemma3Model(Gemma3PreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.vision_tower = AutoModel.from_config(config.vision_config)
+        self.vision_tower = AutoModel.build(config.vision_config)
         self.multi_modal_projector = Gemma3MultiModalProjector(config)
         self.language_model = Gemma3TextModel(config.text_config)
         self.vocab_size = config.text_config.vocab

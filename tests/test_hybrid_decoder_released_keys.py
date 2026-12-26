@@ -182,7 +182,7 @@ def test_reformer_preserves_checkpoint_decoder_bias(tmp_path, bias_layout, lazy)
     assert legacy_key not in model.state_dict()
     if not lazy and bias_layout == "legacy":
         exported = tmp_path / "exported"
-        model.save_pretrained(exported, save_original_format=False)
+        model.save(exported, save_original_format=False)
         restored = MODEL_MAP["reformer"].loader.load(exported, dtype=torch.float16)
         assert legacy_key not in restored.state_dict()
         torch.testing.assert_close(restored.lm_head.decoder.bias, bias, rtol=0, atol=0)

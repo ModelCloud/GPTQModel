@@ -12,7 +12,7 @@ from gptqmodel.models.definitions.nemotron_h_puzzle import NemotronHPuzzleQModel
 def test_nemotron_h_puzzle_model_type_selects_definition(tmp_path):
     from gptqmodel.models.ports.nemotron_h_puzzle import NemotronHPuzzleConfig
 
-    NemotronHPuzzleConfig().save_pretrained(tmp_path)
+    NemotronHPuzzleConfig().save(tmp_path)
     assert auto.check_and_get_model_definition(str(tmp_path)) is NemotronHPuzzleQModel
 
 

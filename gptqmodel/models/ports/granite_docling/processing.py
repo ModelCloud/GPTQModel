@@ -132,14 +132,14 @@ class GraniteDoclingProcessor(ProcessorMixin):
         from .configuration import GraniteDoclingConfig
 
         kwargs.pop("trust_remote_code", None)
-        config = kwargs.pop("config", None) or GraniteDoclingConfig.from_pretrained(
+        config = kwargs.pop("config", None) or GraniteDoclingConfig.load(
             pretrained_model_name_or_path, **kwargs
         )
         tokenizer = kwargs.pop("tokenizer", None) or load_hf_tokenizer(
             str(pretrained_model_name_or_path), model_config=config, trust_remote_code=False, **kwargs
         )
         processor_dict.update(
-            image_processor=GraniteDoclingImageProcessor.from_pretrained(pretrained_model_name_or_path, **kwargs),
+            image_processor=GraniteDoclingImageProcessor.load(pretrained_model_name_or_path, **kwargs),
             tokenizer=tokenizer,
         )
         return processor_dict, kwargs

@@ -99,7 +99,7 @@ def test_reference_checkpoint_forward_cache_generation_and_reload(tmp_path, fami
                 torch.testing.assert_close(*next_steps, atol=tolerance, rtol=tolerance)
         kw = {"attention_mask": mask, "max_new_tokens": 2, "do_sample": False}
         assert torch.equal(local.generate(ids, **kw), oracle.generate(ids, **kw))
-    local.save_pretrained(tmp_path / "saved")
+    local.save(tmp_path / "saved")
     restored = loader.load(tmp_path / "saved", dtype=dtype, attn_implementation=attn)
     for name, weight in restored.state_dict().items():
         torch.testing.assert_close(weight, local.state_dict()[name], atol=0, rtol=0)

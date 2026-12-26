@@ -34,7 +34,7 @@ def packed(tmp_path_factory, request):
     root = tmp_path_factory.mktemp("hy3")
     source = root / "source"
     torch.manual_seed(8613)
-    HYV3ForCausalLM(HYV3Config(**_TINY)).save_pretrained(source, max_shard_size="64KB")
+    HYV3ForCausalLM(HYV3Config(**_TINY)).save(source, max_shard_size="64KB")
     save_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 

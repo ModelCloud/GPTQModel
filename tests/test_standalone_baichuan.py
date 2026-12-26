@@ -38,14 +38,14 @@ def packed(request, tmp_path_factory):
             # the initial table is generated independently in float32.
             for layer in model.model.layers:
                 layer.self_attn.rotary_emb.inv_freq.mul_(1.25)
-        model.save_pretrained(dense, max_shard_size="40KB")
+        model.save(dense, max_shard_size="40KB")
     if kind == "rope" and not normalize:
         config_path = dense / "config.json"
         raw = json.loads(config_path.read_text())
         raw["architectures"] = ["BaiChuanForCausalLM"]
         config_path.write_text(json.dumps(raw))
     path = write_test_piece_model(dense / "tokenizer.model")
-    BaichuanTokenizer(str(path)).save_pretrained(dense)
+    BaichuanTokenizer(str(path)).save(dense)
     return convert_sharded(dense, root / "packed", "calibrate_gptq_v2" if normalize else "convert")
 
 

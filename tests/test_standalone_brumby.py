@@ -39,7 +39,7 @@ def test_packed_brumby_prefill_continuation_and_dispatch(tmp_path, monkeypatch, 
         reference = BrumbyForCausalLM(config).eval()
     source = tmp_path / "source"
     source.mkdir()
-    config.save_pretrained(source)
+    config.save(source)
     original = reference.state_dict()
     save_file(original, source / "model.safetensors")
 

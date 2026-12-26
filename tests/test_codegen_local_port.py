@@ -106,7 +106,7 @@ def test_official_legacy_metadata_and_serialization(name, tmp_path):
     config = CodeGenConfig(**payload)
     expected = 8 if name in {"codegen2-1B_P", "codegen2-3_7B_P"} else 4
     assert config.qkv_partitions == expected
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     restored = CodeGenQModel.loader.load_config(tmp_path)
     assert restored.qkv_layout == config.qkv_layout
     assert getattr(restored, "head_dim", None) == payload.get("head_dim")
@@ -197,7 +197,7 @@ def test_invalid_metadata_fails_before_weights_and_retry_recovers(tmp_path, over
     (tmp_path / "config.json").write_text(json.dumps(payload))
     with pytest.raises(ValueError, match=match):
         CodeGenQModel.loader.load(tmp_path)
-    tiny_config().save_pretrained(tmp_path)
+    tiny_config().save(tmp_path)
     model = CodeGenQModel.loader.build(CodeGenQModel.loader.load_config(tmp_path))
     assert model(torch.tensor([[1, 3, 5]]), use_cache=False).logits.isfinite().all()
 
@@ -234,7 +234,7 @@ def test_full_model_numerics_and_layout_regression(partitions, rotary_dim, n_hea
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_cache_generation_and_safetensors_roundtrips(tmp_path, partitions, dtype):
     torch.manual_seed(85)
-    model = CodeGenForCausalLM._from_config(tiny_config(partitions), dtype=dtype).eval()
+    model = CodeGenForCausalLM.build(tiny_config(partitions), dtype=dtype).eval()
     ids = torch.tensor([[1, 3, 5, 8, 7], [1, 6, 4, 10, 9]])
     with torch.inference_mode():
         full = model(ids, use_cache=False).logits
@@ -246,7 +246,7 @@ def test_cache_generation_and_safetensors_roundtrips(tmp_path, partitions, dtype
         torch.testing.assert_close(tail, full[:, 2:], atol=1e-6 if dtype == torch.float32 else .003, rtol=.01)
         cached_tokens = model.generate(ids[:, :2], max_new_tokens=3, do_sample=False, use_cache=True)
         torch.testing.assert_close(cached_tokens, model.generate(ids[:, :2], max_new_tokens=3, do_sample=False, use_cache=False))
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert (tmp_path / "model.safetensors").exists()
     assert not list(tmp_path.glob("*.bin"))
     stored = load_file(tmp_path / "model.safetensors")
@@ -258,7 +258,7 @@ def test_cache_generation_and_safetensors_roundtrips(tmp_path, partitions, dtype
     restored = CodeGenQModel.loader.load(tmp_path, dtype=dtype).eval()
     with torch.inference_mode():
         torch.testing.assert_close(restored(ids, use_cache=False).logits, full, rtol=0, atol=0)
-    restored.save_pretrained(tmp_path / "second")
+    restored.save(tmp_path / "second")
     again = CodeGenQModel.loader.load(tmp_path / "second", dtype=dtype).eval()
     with torch.inference_mode():
         torch.testing.assert_close(again(ids, use_cache=False).logits, full, rtol=0, atol=0)
@@ -267,7 +267,7 @@ def test_cache_generation_and_safetensors_roundtrips(tmp_path, partitions, dtype
 def write_checkpoint(path, partitions, model=None):
     if model is None:
         model = CodeGenForCausalLM(tiny_config(partitions)).eval()
-    model.save_pretrained(path)
+    model.save(path)
     tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel({f"t{i}": i for i in range(model.config.vocab_size)}, unk_token="t0")),
                                         unk_token="t0", pad_token="t0", bos_token="t1", eos_token="t2")
     tokenizer.save_pretrained(path)
@@ -327,7 +327,7 @@ def test_postconstruction_cast_save_public_reload_and_cast_back(tmp_path, partit
     torch.testing.assert_close(model.transformer.rotary_emb.embed_positions, original_table, rtol=0, atol=0)
     with torch.inference_mode():
         torch.testing.assert_close(model(ids, position_ids=positions, use_cache=False).logits, before, rtol=0, atol=0)
-    model.save_pretrained(tmp_path / "second")
+    model.save(tmp_path / "second")
     again = CodeGenQModel.loader.load(tmp_path / "second", dtype=dtype).eval()
     with torch.inference_mode():
         torch.testing.assert_close(again(ids, position_ids=positions, use_cache=False).logits, before, rtol=0, atol=0)
@@ -342,7 +342,7 @@ def test_low_dtype_construction_uses_original_fp32_rotary_math(partitions, dtype
     # Native formula evaluated outside the low-default-dtype HF constructor.
     original = create_sinusoidal_positions(2048, 16)
     assert original.dtype == torch.float32
-    model = CodeGenForCausalLM._from_config(config, dtype=dtype).eval()
+    model = CodeGenForCausalLM.build(config, dtype=dtype).eval()
     ids = torch.tensor([[18, 14, 17]])
     positions = torch.tensor([[1900, 1901, 1902]])
     with torch.inference_mode():
@@ -394,7 +394,7 @@ def test_failed_dtype_conversion_preserves_rotary_and_retry(partitions):
     torch.testing.assert_close(model.transformer.rotary_emb.embed_positions, original, rtol=0, atol=0)
     model.bfloat16()
     state = model.state_dict()
-    reference = CodeGenForCausalLM._from_config(tiny_config(partitions), dtype=torch.bfloat16).eval()
+    reference = CodeGenForCausalLM.build(tiny_config(partitions), dtype=torch.bfloat16).eval()
     reference.load_state_dict(state, strict=True)
     ids = torch.tensor([[1, 7, 4, 9]])
     with torch.inference_mode():
@@ -425,12 +425,12 @@ def test_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, partitions
 
 def test_legacy_causal_mask_is_explicitly_discarded(tmp_path):
     model = CodeGenForCausalLM(tiny_config()).eval()
-    model.config.save_pretrained(tmp_path)
+    model.config.save(tmp_path)
     state = dict(model.state_dict())
     for i in range(model.config.n_layer):
         state[f"transformer.h.{i}.attn.causal_mask"] = torch.ones(1, 1, 32, 32, dtype=torch.bool).tril()
     save_file(state, tmp_path / "model.safetensors", metadata={"format": "pt"})
-    restored, info = CodeGenForCausalLM.from_pretrained(tmp_path, output_loading_info=True)
+    restored, info = CodeGenForCausalLM.load(tmp_path, output_loading_info=True)
     assert not info["missing_keys"]
     assert not info["unexpected_keys"]
     ids = torch.tensor([[1, 7, 3]])

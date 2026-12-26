@@ -30,7 +30,7 @@ def _source(root):
     torch.manual_seed(841)
     model = FuyuForCausalLM(config).half().eval()
     source = root / "source"
-    model.save_pretrained(source, max_shard_size="16KB")
+    model.save(source, max_shard_size="16KB")
     # Adept's released language dimensions are present on the outer config.
     raw = json.loads((source / "config.json").read_text())
     raw["text_config"] = {"model_type": "persimmon"}
@@ -50,7 +50,7 @@ def _source(root):
         unk_token="<unk>",
     )
     processor = FuyuProcessor(FuyuImageProcessor(patch_size={"height": 4, "width": 4}), tokenizer)
-    processor.save_pretrained(source)
+    processor.save(source)
     for i, (h, w) in enumerate(((8, 12), (9, 6), (7, 4))):
         pix = torch.randint(0, 256, (3, h, w), dtype=torch.uint8)
         p = processor(images=[pix], text=["dog"], return_legacy_image_output=i % 2 == 0, return_tensors="pt")

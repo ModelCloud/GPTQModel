@@ -54,7 +54,7 @@ def _tiny_model():
         tie_word_embeddings=False,
     )
     torch.manual_seed(0)
-    return MiMoV2ForCausalLM._from_config(
+    return MiMoV2ForCausalLM.build(
         config, dtype=torch.float32, attn_implementation="eager"
     ).eval()
 

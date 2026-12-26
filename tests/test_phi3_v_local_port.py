@@ -41,7 +41,7 @@ def test_release_inventory():
 def sample(tmp_path):
     model = Phi3VForCausalLM(tiny_config()).eval()
     write_tiny_tokenizer(tmp_path, vocab_size=64)
-    tokenizer = TokenizersBackend.from_pretrained(tmp_path)
+    tokenizer = TokenizersBackend.load(tmp_path)
     processor = Phi3VProcessor(Phi3VImageProcessor(num_crops=2, image_size=8, patch_size=2), tokenizer)
     data = processor("a<|image_1|>b<|image_2|>c", [Image.new("RGB", (16, 8), "red"), Image.new("RGB", (8, 16))])
     return model, processor, data
@@ -68,7 +68,7 @@ def test_published_vision_names(tmp_path):
     from safetensors.torch import save_file
 
     cfg = tiny_config()
-    cfg.save_pretrained(tmp_path)
+    cfg.save(tmp_path)
     state = Phi3VForCausalLM(cfg).state_dict()
     keys = [
         "model.vision_embed_tokens.img_processor.vision_model.encoder.layers.0.self_attn.k_proj.weight",
@@ -88,8 +88,8 @@ def test_published_vision_names(tmp_path):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_quantized_vision_round_trip(sample, tmp_path, method):
     model, processor, data = sample
-    model.save_pretrained(tmp_path)
-    processor.save_pretrained(tmp_path)
+    model.save(tmp_path)
+    processor.save(tmp_path)
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
     wrapped = GPTQModel.load(str(tmp_path), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.bfloat16)
     ids = torch.arange(1, 32)[None]

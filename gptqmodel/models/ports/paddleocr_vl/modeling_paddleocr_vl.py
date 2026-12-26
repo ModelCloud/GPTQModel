@@ -680,8 +680,8 @@ class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, Generation
             },
         )
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
-        return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
+    def save(self, *args, save_original_format=False, **kwargs):
+        return super().save(*args, save_original_format=save_original_format, **kwargs)
 
     def get_input_embeddings(self):
         return self.model.token_embedding

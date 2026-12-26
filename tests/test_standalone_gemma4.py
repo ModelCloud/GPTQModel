@@ -82,7 +82,7 @@ def test_dense_oracle_and_shared_cache_ownership(checkpoint):
     if model.ple_width:
         from gptqmodel.models.ports.native.gemma4.modeling_gemma4 import Gemma4ForCausalLM
 
-        native = Gemma4ForCausalLM.from_pretrained(checkpoint / "source", dtype=torch.float32).eval()
+        native = Gemma4ForCausalLM.load(checkpoint / "source", dtype=torch.float32).eval()
         native_embeds = native.get_input_embeddings()(ids)
         torch.testing.assert_close(
             native(inputs_embeds=native_embeds).logits, native(input_ids=ids).logits, atol=0, rtol=0

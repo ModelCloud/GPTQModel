@@ -45,7 +45,7 @@ def _reference_model(config):
     from gptqmodel.models.ports.native.dots3_note.configuration_dots3_note import Dots3NoteConfig
     from gptqmodel.models.ports.native.dots3_note.modeling_dots3_note import Dots3NoteForConditionalGeneration
 
-    model = Dots3NoteForConditionalGeneration._from_config(Dots3NoteConfig(**config), attn_implementation="eager")
+    model = Dots3NoteForConditionalGeneration.build(Dots3NoteConfig(**config), attn_implementation="eager")
     model.set_experts_implementation("eager")
     return model.eval()
 

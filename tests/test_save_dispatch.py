@@ -56,7 +56,7 @@ def tiny_dense(tmp_path: Path) -> Path:
     config._attn_implementation = "eager"
     torch.manual_seed(0)
     LlamaForCausalLM(config).save_pretrained(destination)
-    build_wordlevel_tokenizer().save_pretrained(destination)
+    build_wordlevel_tokenizer().save(destination)
     return destination
 
 
@@ -76,7 +76,7 @@ def test_save_dense_delegates_to_transformers_saver(tmp_path):
     calls = {}
 
     class _NativeModel:
-        def save_pretrained(self, save_dir, **kwargs):
+        def save(self, save_dir, **kwargs):
             calls["save_dir"] = save_dir
             calls["kwargs"] = kwargs
             return "native-result"
@@ -138,7 +138,7 @@ def test_dense_save_match_the_native_transformers_saver(
     assert wrapper.quantized is False
 
     native_dir = tmp_path / "native"
-    wrapper.model.save_pretrained(str(native_dir))
+    wrapper.model.save(str(native_dir))
     native_keys = _saved_tensor_keys(native_dir)
     native_state = LlamaForCausalLM.from_pretrained(str(native_dir)).state_dict()
 

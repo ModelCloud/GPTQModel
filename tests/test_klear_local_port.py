@@ -31,7 +31,7 @@ def tiny_config(**kwargs):
 
 def poison_checkpoint(path, model_type="Klear"):
     model = KlearMoeForCausalLM(tiny_config()).eval()
-    model.save_pretrained(path, safe_serialization=True)
+    model.save(path, safe_serialization=True)
     marker = path / "EXECUTED"
     (path / "evil.py").write_text(
         "from pathlib import Path\n"
@@ -218,7 +218,7 @@ def test_safetensors_roundtrip_outputs_and_direct_state_replacement(tmp_path, dt
     assert model.lm_head.weight is model.model.token_embedding.weight if tied else model.lm_head.weight is not model.model.token_embedding.weight
     for attempt in range(2):
         path = tmp_path / str(attempt)
-        model.save_pretrained(path, safe_serialization=True)
+        model.save(path, safe_serialization=True)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin")) and not list(path.glob("*.pt"))
         restored = KlearQModel.loader.load(path, dtype=dtype, attn_implementation="eager").eval()
@@ -340,7 +340,7 @@ def test_public_awq_scaled_quantize_pack_save_reload(tmp_path, layout):
             if hasattr(layer.mlp, "expert_bias"):
                 layer.mlp.expert_bias.copy_(torch.tensor([0.00391319, -0.002332191, 0.001397211]))
     path = tmp_path / "native"
-    source.save_pretrained(path, safe_serialization=True)
+    source.save(path, safe_serialization=True)
     tokenizer = _build_local_tokenizer(path)
     calibration = _build_calibration_dataset(tokenizer)
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False, fallback=None)

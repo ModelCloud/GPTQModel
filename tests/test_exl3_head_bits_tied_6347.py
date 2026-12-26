@@ -75,7 +75,7 @@ def _build_tiny_llama(path, *, tied: bool) -> str:
     config._attn_implementation = "eager"
     torch.manual_seed(6347)
     LlamaForCausalLM(config).to(torch.bfloat16).eval().save_pretrained(path)
-    build_wordlevel_tokenizer().save_pretrained(path)
+    build_wordlevel_tokenizer().save(path)
     return str(path)
 
 

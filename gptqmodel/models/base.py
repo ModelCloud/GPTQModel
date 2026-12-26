@@ -5968,7 +5968,7 @@ class BaseQModel(nn.Module):
                         eora_path=eora_path,
                         split_by=split_by)
             else:
-                return self.model.save_pretrained(save_dir, max_shard_size=max_shard_size, **kwargs)
+                return self.model.save(save_dir, max_shard_size=max_shard_size, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
             # modules stay on meta with an offload hook that reads them, so an
@@ -10109,7 +10109,7 @@ class BaseQModel(nn.Module):
 
     def __getattr__(self, item):
         # Never expose the wrapped network's checkpoint API on the quantization wrapper.
-        if item in {"from_pretrained", "from_quantized", "from_config", "save_pretrained",
+        if item in {"load", "build", "from_pretrained", "from_quantized", "from_config", "save_pretrained",
                     "save_quantized", "save_quantized_embeddings"}:
             raise AttributeError(item)
         try:

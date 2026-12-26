@@ -84,7 +84,7 @@ def test_activation_policy_round_trip(tmp_path):
     )
     assert cfg.activation_mode == "w4afp8"
     assert backend_for_activation(cfg.activation_mode, BACKEND.AUTO) == BACKEND.GPTQ_W4AFP8
-    cfg.save_pretrained(str(tmp_path))
+    cfg.save(str(tmp_path))
     loaded = QuantizeConfig.load(str(tmp_path))
     assert loaded.activation == {"mode": "w4afp8"}
     assert loaded.pack_dtype == torch.int32

@@ -37,14 +37,14 @@ def packed(request, tmp_path_factory):
     )
     torch.manual_seed(391)
     model = YoutuForCausalLM(config).half().eval()
-    model.save_pretrained(root / "dense", max_shard_size="32KB")
+    model.save(root / "dense", max_shard_size="32KB")
     TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel({str(i): i for i in range(96)}, unk_token="0")),
         unk_token="0",
         pad_token="0",
         bos_token="1",
         eos_token="2",
-    ).save_pretrained(root / "dense")
+    ).save(root / "dense")
     return convert_sharded(root / "dense", root / "packed", request.param), request.param
 
 

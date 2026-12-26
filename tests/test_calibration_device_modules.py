@@ -198,7 +198,7 @@ def _tiny_tied_lfm2_vl_checkpoint(path):
     # the side-module release offloads relative to `model.language_model`.
     assert config.tie_word_embeddings and config.text_config.tie_word_embeddings
     torch.manual_seed(0)
-    MODEL_MAP["lfm2_vl"].loader.build(config).save_pretrained(path)
+    MODEL_MAP["lfm2_vl"].loader.build(config).save(path)
 
     tokenizer = Tokenizer(models.WordLevel(unk_token="<unk>"))
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
@@ -208,7 +208,7 @@ def _tiny_tied_lfm2_vl_checkpoint(path):
     )
     TokenizersBackend(
         tokenizer_object=tokenizer, pad_token="<pad>", bos_token="<s>", eos_token="</s>",
-    ).save_pretrained(path)
+    ).save(path)
     (Path(path) / "preprocessor_config.json").write_text(json.dumps({
         "image_processor_type": "Lfm2VlImageProcessorFast",
         "processor_class": "Lfm2VlProcessor",

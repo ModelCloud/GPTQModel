@@ -125,7 +125,7 @@ def _synthetic_audio(sample_rate: int = 16000) -> np.ndarray:
 def test_qwen2_audio_model_type_selects_definition(tmp_path):
     from gptqmodel.models.ports.native.auto import CONFIG_MAPPING
 
-    CONFIG_MAPPING["qwen2_audio"](**_tiny_qwen2_audio_config().to_diff_dict()).save_pretrained(tmp_path)
+    CONFIG_MAPPING["qwen2_audio"](**_tiny_qwen2_audio_config().to_diff_dict()).save(tmp_path)
 
     assert auto.check_and_get_model_definition(str(tmp_path)) is Qwen2AudioGPTQ
     assert auto.MODEL_MAP["qwen2_audio"] is Qwen2AudioGPTQ

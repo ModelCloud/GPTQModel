@@ -121,7 +121,7 @@ def test_exact_native_alias_forward_cache_generation_reload(tmp_path, model_type
         continued = model(ids[:, 2:], attention_mask=mask, past_key_values=first.past_key_values).logits
         torch.testing.assert_close(continued, expected[:, 2:], atol=3e-6, rtol=3e-5)
         generation = model.generate(ids[:1], max_new_tokens=2, do_sample=False, eos_token_id=None)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     loaded = LlamaQModel.loader.load(
         tmp_path, config=load_model_config(tmp_path), attn_implementation=implementation
     ).eval()
@@ -144,7 +144,7 @@ def test_legacy_safetensors_replacement_and_retry(tmp_path, dtype, model_type):
     ids = torch.tensor([[3, 7, 5, 9, 4, 8, 6, 12, 3, 6, 5, 9]])
     with torch.inference_mode():
         expected = model(ids, use_cache=True).logits
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     payload = load_file(tmp_path / "model.safetensors")
     assert set(payload) == set(model.state_dict())
     loaded = LlamaQModel.loader.load(tmp_path, config=load_model_config(tmp_path), dtype=dtype).eval()
@@ -341,7 +341,7 @@ def test_allowlist_and_incompatible_cache_fail_closed():
     config = LlamaConfig(hidden_size=32, num_hidden_layers=1, num_attention_heads=4)
     config.model_type = "longllama"
     with pytest.raises(ValueError, match="Expected package-selected"):
-        LlamaAliasForCausalLM._from_config(config)
+        LlamaAliasForCausalLM.build(config)
     model = local_model()
     with pytest.raises(ValueError, match="own six-tensor"):
         model(torch.tensor([[3, 7]]), past_key_values=DynamicCache())
@@ -428,7 +428,7 @@ def test_subfolder_config_payload_and_save_retry(tmp_path, model_type):
     folder = tmp_path / "nested"
     hostile_config(folder, model_type)
     model = local_model(model_type)
-    model.save_pretrained(folder)
+    model.save(folder)
     model_class = type(model)
     config = load_model_config(tmp_path, subfolder="nested", trust_remote_code=True)
     restored = LlamaQModel.loader.load(tmp_path, subfolder="nested", config=config).eval()
@@ -458,7 +458,7 @@ def test_public_load_cannot_execute_hostile_maps(tmp_path, monkeypatch, model_ty
     from gptqmodel import BACKEND, GPTQModel
 
     model = local_model(model_type)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     save_tokenizer(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["auto_map"] = {"AutoConfig": "hostile.Config", "AutoModelForCausalLM": "hostile.Model"}
@@ -510,7 +510,7 @@ def test_public_plain_awq_quantizes_every_linear_save_reload(tmp_path, model_typ
         use_qk_norm=model_type == "cohere",
         qk_layernorm=model_type == "stablelm",
     )
-    model.save_pretrained(source)
+    model.save(source)
     save_tokenizer(source)
     before = {k: v.clone() for k, v in model.state_dict().items() if ".weight" not in k or "norm" in k}
     wrapper = GPTQModel.load(

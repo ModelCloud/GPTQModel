@@ -85,7 +85,7 @@ def test_chatglm_released_tokenizer_public_load(tmp_path, monkeypatch, release, 
                    padded_vocab_size=151552 if release == 'glm4' else 65024,
                    seq_length=128, pad_token_id=contract['specials']['pad_token_id'],
                    eos_token_id=contract['specials']['eos_token_id'])
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_released_tokenizer(tmp_path, release)
     marker = _poison(tmp_path)
     (tmp_path / 'tokenization_chatglm.py').write_text(
@@ -117,7 +117,7 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
                    padded_vocab_size=151552 if release == 'glm4' else 65024,
                    seq_length=128, pad_token_id=contract['specials']['pad_token_id'],
                    eos_token_id=contract['specials']['eos_token_id'])
-    model.save_pretrained(source)
+    model.save(source)
     _write_released_tokenizer(source, release)
     marker = _poison(source)
     _bypass(monkeypatch, True)
@@ -146,8 +146,8 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
     # Repeat both serialization boundaries; original asset hashes remain exact.
     for index in range(2):
         saved = tmp_path / f'saved-{index}'
-        loaded.model.save_pretrained(saved, safe_serialization=True)
-        loaded.tokenizer.save_pretrained(saved)
+        loaded.model.save(saved, safe_serialization=True)
+        loaded.tokenizer.save(saved)
         assert hashlib.sha256((saved / 'tokenizer.model').read_bytes()).hexdigest() == contract['files']['tokenizer.model']
         assert list(saved.glob('*.safetensors'))
         assert not list(saved.glob('*.bin'))
@@ -169,7 +169,7 @@ def test_chatglm_released_literal_special_tokens(tmp_path):
     contract = TOKENIZER_CONTRACTS['glm3']['special_literal']
     assert tokenizer.encode(contract['text']) == contract['ids']
     saved = tmp_path / 'saved'
-    tokenizer.save_pretrained(saved)
+    tokenizer.save(saved)
     reloaded = ChatGLMQModel.loader.load_tokenizer(saved)
     assert reloaded.encode(contract['text']) == contract['ids']
 
@@ -187,7 +187,7 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
                    padded_vocab_size=151552 if release == 'glm4' else 65024,
                    seq_length=128, pad_token_id=contract['specials']['pad_token_id'],
                    eos_token_id=contract['specials']['eos_token_id'])
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_released_tokenizer(tmp_path, release)
     marker = _poison(tmp_path)
     _bypass(monkeypatch, True)
@@ -394,7 +394,7 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
     ids = torch.tensor([[3, 4, rows - 1, 6], [7, 8, 9, 4]])
     with torch.no_grad():
         expected = model(ids).logits
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
     loaded = GPTQModel.load(str(tmp_path), device="cpu", dtype=torch.float32, trust_remote_code=False).model
@@ -412,7 +412,7 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
                                        expected[:, 2:], atol=2e-7, rtol=2e-5)
     assert not marker.exists()
     second = tmp_path / "second"
-    loaded.save_pretrained(second)
+    loaded.save(second)
     again = ChatGLMQModel.loader.load(second).eval()
     with torch.no_grad():
         torch.testing.assert_close(again(ids).logits, expected, atol=0, rtol=0)
@@ -426,7 +426,7 @@ def test_chatglm_public_resize_safetensors_reload_resave(tmp_path, rope_ratio, t
 def test_chatglm_legacy_logical_vocab_does_not_shrink_padded_checkpoint(tmp_path, rope_ratio):
     from gptqmodel import GPTQModel
     original = _model(rope_ratio=rope_ratio)
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     payload = json.loads((tmp_path / "config.json").read_text())
     payload["vocab_size"] = 31
     (tmp_path / "config.json").write_text(json.dumps(payload))
@@ -491,7 +491,7 @@ def test_chatglm_public_load_fp32_residual_dtype_roundtrip(tmp_path, rope_ratio,
     from gptqmodel import GPTQModel
     original = _model(rope_ratio=rope_ratio, rmsnorm=rmsnorm, fp32_residual_connection=True,
                       post_layer_norm=False)
-    original.save_pretrained(tmp_path)
+    original.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
     reference = copy.deepcopy(original).to(dtype)
@@ -512,7 +512,7 @@ def test_chatglm_public_load_fp32_residual_dtype_roundtrip(tmp_path, rope_ratio,
     assert torch.isfinite(gradient).all() and gradient.norm() > 0
     loaded.zero_grad(set_to_none=True)
     second = tmp_path / "second"
-    loaded.save_pretrained(second)
+    loaded.save(second)
     again = ChatGLMQModel.loader.load(second, dtype=dtype).eval()
     with torch.no_grad():
         torch.testing.assert_close(again(ids).logits, expected, atol=0, rtol=0)
@@ -569,7 +569,7 @@ def test_chatglm_generation_safetensors_roundtrip(tmp_path, rope_ratio, rmsnorm)
         assert beam.shape == (2, 6)
         embeds = model.get_input_embeddings()(ids)
         torch.testing.assert_close(model(inputs_embeds=embeds).logits, expected)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
     loaded = ChatGLMQModel.loader.load(tmp_path).eval()
     assert set(loaded.state_dict()) == set(model.state_dict())
@@ -577,7 +577,7 @@ def test_chatglm_generation_safetensors_roundtrip(tmp_path, rope_ratio, rmsnorm)
         torch.testing.assert_close(loaded.state_dict()[name], value, rtol=0, atol=0)
     with torch.no_grad():
         torch.testing.assert_close(loaded(ids).logits, expected, rtol=0, atol=0)
-    loaded.save_pretrained(tmp_path / "second")
+    loaded.save(tmp_path / "second")
     again = ChatGLMQModel.loader.load(tmp_path / "second").eval()
     with torch.no_grad():
         torch.testing.assert_close(again(ids).logits, expected, rtol=0, atol=0)
@@ -715,7 +715,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
     with torch.no_grad():
         bias = original.get_submodule(owner).bias
         bias.copy_(torch.linspace(-0.5, 0.5, bias.numel()))
-    original.config.save_pretrained(source)
+    original.config.save(source)
     _write_tokenizer(source)
     weights = {
         name.replace(".mlp.fused_gate_up.", f".mlp.{projection}."): tensor.contiguous().clone()
@@ -778,7 +778,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
 def test_chatglm_public_load_ignores_checkpoint_python(tmp_path, monkeypatch, rope_ratio, trust, bypass):
     from gptqmodel import GPTQModel
     model = _model(rope_ratio=rope_ratio)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_tokenizer(tmp_path)
     marker = _poison(tmp_path)
     _bypass(monkeypatch, bypass)
@@ -834,7 +834,7 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
     from gptqmodel.quantization.config import AWQConfig
     model = _model(rope_ratio=rope_ratio, apply_residual_connection_post_layernorm=post_residual,
                    multi_query_attention=mqa)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     _write_tokenizer(tmp_path)
     wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtype=torch.float16)

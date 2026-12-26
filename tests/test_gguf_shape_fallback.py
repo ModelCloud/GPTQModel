@@ -314,7 +314,7 @@ def test_saved_fallback_rule_does_not_shadow_prefix_neighbor(tmp_path: Path):
     )
 
     _record_gguf_block_fallbacks(owner, config)
-    config.save_pretrained(str(tmp_path))
+    config.save(str(tmp_path))
     reloaded = QuantizeConfig.load(str(tmp_path))
 
     assert reloaded.dynamic[NAME] == {"bits": 4, "format": "q_k_m", "mse": 0.0}

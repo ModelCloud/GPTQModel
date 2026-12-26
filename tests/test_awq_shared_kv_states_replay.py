@@ -435,7 +435,7 @@ def test_gemma4_kv_shared_awq_quantize_keeps_consumer_projections_quantized(tmp_
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization.config import AWQConfig, CalibrationConfig
 
-    _tiny_gemma4().save_pretrained(tmp_path)
+    _tiny_gemma4().save(tmp_path)
     _write_tiny_tokenizer(tmp_path)
 
     qmodel = GPTQModel.load(

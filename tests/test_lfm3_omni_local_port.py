@@ -112,8 +112,8 @@ def tiny_processor():
 
 def write_checkpoint(path, model=None, hostile=False):
     model = model or tiny_model()
-    model.save_pretrained(path)
-    tiny_processor().save_pretrained(path)
+    model.save(path)
+    tiny_processor().save(path)
     marker = path / "CHECKPOINT_PYTHON_EXECUTED"
     if hostile:
         for filename, entries in (
@@ -183,7 +183,7 @@ def test_partial_load_initializes_missing_audio_projection_with_nested_config():
     del state_dict[prefix + ".weight"]
 
     torch.manual_seed(971)
-    reloaded = Lfm3OmniForConditionalGeneration.from_pretrained(None, config=config, state_dict=state_dict)
+    reloaded = Lfm3OmniForConditionalGeneration.load(None, config=config, state_dict=state_dict)
     projection = reloaded.get_submodule(prefix)
 
     torch.testing.assert_close(projection.bias, bias, rtol=0, atol=0)
@@ -302,7 +302,7 @@ def test_multimodal_forward_and_safetensors_roundtrip(tmp_path):
         baseline = model(**inputs).logits
         changed = {**inputs, "input_features": inputs["input_features"] + 2}
         assert not torch.equal(model(**changed).logits, baseline)
-        model.save_pretrained(tmp_path)
+        model.save(tmp_path)
         reloaded, info = LFM3OmniQModel.loader.load(
             tmp_path, output_loading_info=True, attn_implementation="eager")
         assert not any(info.values()), info
@@ -404,8 +404,8 @@ def test_processor_real_image_video_audio_and_roundtrip(tmp_path):
     assert (video_inputs["input_ids"] == 56).sum() == 2
     with torch.no_grad():
         assert torch.isfinite(tiny_model()(**video_inputs).logits).all()
-    processor.save_pretrained(tmp_path)
-    restored = Lfm3OmniProcessor.from_pretrained(tmp_path, tokenizer=processor.tokenizer)
+    processor.save(tmp_path)
+    restored = Lfm3OmniProcessor.load(tmp_path, tokenizer=processor.tokenizer)
     repeated = restored(text="token4 <|image|> <|audio|>", images=image, audio=audio,
                         audio_kwargs={"sampling_rate": 16000}, return_tensors="pt")
     assert set(repeated) == set(inputs)
@@ -444,7 +444,7 @@ def test_codec_real_encode_decode_stream_legacy_safetensors_and_processor_reload
         assert torch.equal(codec.encode(waveform).audio_codes, codes)
     processor = tiny_processor()
     processor.audio_tokenizer = codec
-    processor.save_pretrained(tmp_path)
+    processor.save(tmp_path)
     # The real released codec header uses these older owner names. Conversion
     # is per load; it must not alter Transformers' global conversion registry.
     codec_dir = tmp_path / "audio_tokenizer"
@@ -457,7 +457,7 @@ def test_codec_real_encode_decode_stream_legacy_safetensors_and_processor_reload
     values["auto_map"] = {"AutoConfig": "poison.Config", "AutoModel": "poison.Model"}
     (codec_dir / "config.json").write_text(json.dumps(values))
     (codec_dir / "poison.py").write_text("raise RuntimeError('codec checkpoint Python executed')")
-    restored = Lfm3OmniProcessor.from_pretrained(tmp_path, tokenizer=processor.tokenizer)
+    restored = Lfm3OmniProcessor.load(tmp_path, tokenizer=processor.tokenizer)
     assert type(restored.audio_tokenizer) is LiquidCodecModel
     for key, value in saved.items():
         torch.testing.assert_close(restored.audio_tokenizer.state_dict()[key], value, atol=0, rtol=0)
@@ -468,10 +468,10 @@ def test_codec_real_encode_decode_stream_legacy_safetensors_and_processor_reload
     bad["audio_tokenizer_subfolder"] = "../untrusted_codec"
     (tmp_path / "processor_config.json").write_text(json.dumps(bad))
     with pytest.raises(ValueError, match="audio_tokenizer subfolder"):
-        Lfm3OmniProcessor.from_pretrained(tmp_path, tokenizer=processor.tokenizer)
+        Lfm3OmniProcessor.load(tmp_path, tokenizer=processor.tokenizer)
     bad["audio_tokenizer_subfolder"] = "audio_tokenizer"
     (tmp_path / "processor_config.json").write_text(json.dumps(bad))
-    assert type(Lfm3OmniProcessor.from_pretrained(tmp_path, tokenizer=processor.tokenizer).audio_tokenizer) is LiquidCodecModel
+    assert type(Lfm3OmniProcessor.load(tmp_path, tokenizer=processor.tokenizer).audio_tokenizer) is LiquidCodecModel
 
 
 @pytest.mark.parametrize("kv_heads,bias", [(4, False), (1, True)])

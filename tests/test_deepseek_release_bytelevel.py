@@ -27,7 +27,7 @@ def test_deepseek_release_bytelevel_bos_defaults(tmp_path, config_class, monkeyp
     graph.post_processor = processors.ByteLevel(trim_offsets=False)
     graph.save(str(tmp_path / "tokenizer.json"))
     config = config_class(vocab_size=len(vocab), bos_token_id=4, eos_token_id=5, pad_token_id=5)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({
         "tokenizer_class": "LlamaTokenizerFast",
         "add_bos_token": True,
@@ -71,8 +71,8 @@ def test_deepseek_release_bytelevel_bos_defaults(tmp_path, config_class, monkeyp
     assert getattr(explicit, "_owned_decode", None) is None
 
     destination = tmp_path / "saved"
-    default.save_pretrained(destination)
-    config.save_pretrained(destination)
+    default.save(destination)
+    config.save(destination)
     saved = load_hf_tokenizer(destination, model_config=config, local_files_only=True)
     assert saved.encode(text) == [4, *ids]
 

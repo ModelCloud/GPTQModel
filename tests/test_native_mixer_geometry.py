@@ -10,6 +10,6 @@ def test_zamba2_mixer_load_overrides_and_explicit_width(tmp_path):
     assert inferred.mamba_inner_size == 384
     assert inferred.mamba_headdim == 48
     explicit = Zamba2Config.from_dict(raw, mamba_inner_size=96, hidden_mamba_act="relu")
-    explicit.save_pretrained(tmp_path)
-    restored = Zamba2Config.from_pretrained(tmp_path)
+    explicit.save(tmp_path)
+    restored = Zamba2Config.load(tmp_path)
     assert (restored.mamba_inner_size, restored.hidden_mamba_act) == (96, "relu")

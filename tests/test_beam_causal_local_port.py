@@ -25,7 +25,7 @@ def test_public_causal_loader_rejects_beam_classifier_checkpoint(tmp_path, offlo
             dtype=torch.float32,
         )
     with pytest.raises(ValueError, match="BeamForTokenClassification"):
-        BeamForCausalLM.from_pretrained(tmp_path)
+        BeamForCausalLM.load(tmp_path)
     assert beam_token_classifier_loader.load(tmp_path).score.out_features == config.num_labels
 
 

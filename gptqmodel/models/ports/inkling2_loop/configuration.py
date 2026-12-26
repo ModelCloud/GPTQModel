@@ -206,8 +206,8 @@ class Inkling2LoopTextConfig(GroupedConfigMixin, ModelingConfig):
         return formats[layer_idx]
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
-        loaded = super().from_pretrained(pretrained_model_name_or_path, **kwargs)
+    def load(cls, pretrained_model_name_or_path, **kwargs):
+        loaded = super().load(pretrained_model_name_or_path, **kwargs)
         config = loaded[0] if isinstance(loaded, tuple) else loaded
         _read_text_layout(config, pretrained_model_name_or_path, kwargs.get("subfolder"), "model")
         return loaded
@@ -256,8 +256,8 @@ class Inkling2LoopConfig(ModelingConfig):
                 self.text_config.experts_formats = formats
 
     @classmethod
-    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
-        loaded = super().from_pretrained(pretrained_model_name_or_path, **kwargs)
+    def load(cls, pretrained_model_name_or_path, **kwargs):
+        loaded = super().load(pretrained_model_name_or_path, **kwargs)
         config = loaded[0] if isinstance(loaded, tuple) else loaded
         _read_text_layout(config.text_config, pretrained_model_name_or_path, kwargs.get("subfolder"), "model.language_model")
         return loaded

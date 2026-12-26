@@ -86,7 +86,7 @@ def _build_qmodel(tmp_path: Path, quantize_config) -> LlamaQModel:
     config._attn_implementation = "eager"
     torch.manual_seed(1234)
     model = LlamaForCausalLM(config).eval()
-    model.save_pretrained(source)
+    model.save(source)
 
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(

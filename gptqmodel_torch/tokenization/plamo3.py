@@ -552,7 +552,7 @@ class Plamo3Tokenizer(PythonBackend):
         return (str(path),)
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name_or_path: str | os.PathLike,
         *inputs,
@@ -565,7 +565,7 @@ class Plamo3Tokenizer(PythonBackend):
         **kwargs,
     ):
         if inputs:
-            raise ValueError("Plamo3Tokenizer.from_pretrained accepts keyword arguments only")
+            raise ValueError("Plamo3Tokenizer.load accepts keyword arguments only")
         path = Path(pretrained_model_name_or_path)
         subfolder = kwargs.pop("subfolder", None)
         if not path.exists() and not path.is_absolute() and kwargs.get("vocab_file") is None:
@@ -667,7 +667,7 @@ class Plamo3Tokenizer(PythonBackend):
         init_kwargs.update(kwargs)
         return cls(**init_kwargs)
 
-    def save_pretrained(
+    def save(
         self,
         save_directory: str | os.PathLike,
         legacy_format: bool | None = None,
@@ -675,7 +675,7 @@ class Plamo3Tokenizer(PythonBackend):
         push_to_hub: bool = False,
         **kwargs,
     ):
-        files = super().save_pretrained(
+        files = super().save(
             save_directory,
             legacy_format=legacy_format,
             filename_prefix=filename_prefix,

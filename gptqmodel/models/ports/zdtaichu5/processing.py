@@ -57,20 +57,20 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
     tokenizer_class = ("AutoTokenizer")
 
     @classmethod
-    def from_pretrained(cls, model_id_or_path, config=None, tokenizer=None, **kwargs):
+    def load(cls, model_id_or_path, config=None, tokenizer=None, **kwargs):
         from .configuration import ZDTaichu5_0_Config
         from .image_processing import ZDTaichu5_0_ImageProcessor
 
         selected = {key: kwargs[key] for key in (
             "cache_dir", "revision", "token", "local_files_only", "subfolder", "force_download",
         ) if key in kwargs}
-        config = config or ZDTaichu5_0_Config.from_pretrained(model_id_or_path, **selected)
+        config = config or ZDTaichu5_0_Config.load(model_id_or_path, **selected)
         if tokenizer is None:
             from ....utils.hf import load_hf_tokenizer
             from ...definitions.zdtaichu5 import ZDTaichu5QModel
             native = ZDTaichu5QModel.loader.load_tokenizer(model_id_or_path, **selected)
             tokenizer = load_hf_tokenizer(native, config=config, trust_remote_code=False)
-        image = ZDTaichu5_0_ImageProcessor.from_pretrained(
+        image = ZDTaichu5_0_ImageProcessor.load(
             model_id_or_path, image_size=config.force_image_size, patch_size=config.vision_config.patch_size,
             downsample_ratio=config.downsample_ratio, **selected,
         )
@@ -78,15 +78,15 @@ class ZDTaichu5_0_Processor(ProcessorMixin):
         result.config = config
         return result
 
-    def save_pretrained(self, save_directory, **kwargs):
+    def save(self, save_directory, **kwargs):
         from pathlib import Path
 
         path = Path(save_directory)
         path.mkdir(parents=True, exist_ok=True)
-        self.image_processor.save_pretrained(path)
-        self.tokenizer.save_pretrained(path)
+        self.image_processor.save(path)
+        self.tokenizer.save(path)
         if hasattr(self, "config") and not (path / "config.json").exists():
-            self.config.save_pretrained(path)
+            self.config.save(path)
         return []
 
     def __init__(self, image_processor=None, tokenizer=None, chat_template=None, **kwargs):

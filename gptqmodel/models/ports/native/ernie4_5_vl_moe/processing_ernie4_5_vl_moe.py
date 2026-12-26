@@ -55,7 +55,7 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
 
         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template)
 
-    def save_pretrained(self, save_directory, push_to_hub: bool = False, **kwargs):
+    def save(self, save_directory, push_to_hub: bool = False, **kwargs):
         """We additionally save a copy of the font to the `save_directory` (if we found a file there)"""
         os.makedirs(save_directory, exist_ok=True)
 
@@ -65,7 +65,7 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
             except SameFileError:  # already exists which we allow (copy if needed)
                 pass
 
-        return super().save_pretrained(save_directory, push_to_hub, **kwargs)
+        return super().save(save_directory, push_to_hub, **kwargs)
 
     @auto_docstring
     def __call__(
@@ -173,7 +173,7 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
         return MultiModalData(**vision_data)
 
     @classmethod
-    def from_pretrained(
+    def load(
         cls,
         pretrained_model_name_or_path: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
@@ -205,7 +205,7 @@ class Ernie4_5_VLMoeProcessor(ProcessorMixin):
         if "video_processor" not in original_kwargs:
             # `VideoProcessor.from_dict()`` doesn't work for this model
             # so load it `from_pretrained` unless user passes their own video-processor
-            processor_dict["video_processor"] = Ernie4_5_VLMoeVideoProcessor.from_pretrained(
+            processor_dict["video_processor"] = Ernie4_5_VLMoeVideoProcessor.load(
                 pretrained_model_name_or_path, **original_kwargs
             )
         processor_dict, kwargs = cls._resolve_subprocessors(

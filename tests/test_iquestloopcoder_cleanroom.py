@@ -479,7 +479,7 @@ def test_released_inventory_hash_and_canonical_export(tmp_path):
 
     model, _, _, _, _ = _integrated("single", "eager")
     output = tmp_path / "export"
-    model.save_pretrained(output, safe_serialization=True)
+    model.save(output, safe_serialization=True)
     _write_tokenizer(output)
     exported = load_file(output / "model.safetensors")
     assert set(exported) == set(model.state_dict())

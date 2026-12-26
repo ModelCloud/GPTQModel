@@ -52,4 +52,4 @@ def test_registered_task_has_a_local_implementation(task, model_type):
     module, name = getattr(_local_registry, task)[model_type]
     cls = getattr(import_module(module), name)
     assert cls.__module__.startswith("gptqmodel.models.ports.")
-    assert callable(cls.from_pretrained)
+    assert callable(cls.load)

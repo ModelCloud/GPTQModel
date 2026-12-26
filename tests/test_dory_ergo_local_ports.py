@@ -134,7 +134,7 @@ def test_release_schema_and_two_roundtrips(tmp_path, family, definition):
         with torch.inference_mode():
             torch.testing.assert_close(model(ids).logits, ref(ids).logits, atol=2e-6, rtol=1e-5)
         folder = tmp_path / f"roundtrip-{i}"
-        model.save_pretrained(folder)
+        model.save(folder)
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda:1"])

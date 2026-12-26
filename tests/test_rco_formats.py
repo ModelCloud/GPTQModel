@@ -685,7 +685,7 @@ def test_measure_allocate_quantize_and_reload(tmp_path, method):
     model_dir = tmp_path / 'dense'
     # Keep every GGUF K-quant option aligned with its 256-element block so the
     # allocated type is also the packed type (no llama.cpp block fallback).
-    tiny_model(layers=1, with_g_proj=False, hidden=256).save_pretrained(model_dir)
+    tiny_model(layers=1, with_g_proj=False, hidden=256).save(model_dir)
     tokenizer = Tokenizer(WordLevel({str(i): i for i in range(64)}, unk_token='0'))
     tokenizer.pre_tokenizer = Whitespace()
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token='0', pad_token='0').save_pretrained(model_dir)

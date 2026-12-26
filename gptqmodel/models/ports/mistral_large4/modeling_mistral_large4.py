@@ -1235,8 +1235,8 @@ class MistralLarge4PreTrainedModel(NativePreTrainedModel):
     def _can_set_experts_implementation(cls):
         return False
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
-        return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
+    def save(self, *args, save_original_format=False, **kwargs):
+        return super().save(*args, save_original_format=save_original_format, **kwargs)
 
     def _init_weights(self, module: nn.Module) -> None:
         if isinstance(module, MistralLarge4RotaryEmbedding):
@@ -2070,13 +2070,13 @@ class MistralLarge4ForConditionalGeneration(
             self, tower_paths={"model.language_model": "text", "model.vision_tower": "vision"}
         )
 
-    def save_pretrained(self, *args, save_original_format=False, state_dict=None, **kwargs):
+    def save(self, *args, save_original_format=False, state_dict=None, **kwargs):
         if save_original_format:
             from .checkpoint import to_external_state_dict
 
             source = self.state_dict() if state_dict is None else state_dict
             state_dict = to_external_state_dict(source)
-        return super().save_pretrained(*args, state_dict=state_dict, **kwargs)
+        return super().save(*args, state_dict=state_dict, **kwargs)
 
     def get_input_embeddings(self):
         return self.model.language_model.get_input_embeddings()

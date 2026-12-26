@@ -72,7 +72,7 @@ def test_speech_decoder_and_alignment(config):
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
 def test_speech_quantization_roundtrip(tmp_path, config, method):
     model = CohereAsrV2ForConditionalGeneration(config).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab)
     (tmp_path / "processor_config.json").write_text(json.dumps({
         "feature_extractor": {"feature_size": 16, "sampling_rate": 16000, "n_fft": 512, "win_length": 400,

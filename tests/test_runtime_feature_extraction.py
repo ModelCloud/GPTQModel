@@ -125,16 +125,16 @@ def test_feature_extraction_mixin_save_load_roundtrip(tmp_path):
 
     extractor = OwnedFeatureExtractor(feature_size=16, extra_flag=True)
     assert isinstance(extractor, PushToHubMixin)
-    files = extractor.save_pretrained(tmp_path)
+    files = extractor.save(tmp_path)
     assert files == [str(tmp_path / "preprocessor_config.json")]
 
-    loaded = OwnedFeatureExtractor.from_pretrained(tmp_path)
+    loaded = OwnedFeatureExtractor.load(tmp_path)
     assert isinstance(loaded, OwnedFeatureExtractor)
     assert loaded.feature_size == 16
     assert loaded.sampling_rate == 16000
     assert loaded.extra_flag is True
 
-    loaded_dict, unused = OwnedFeatureExtractor.from_pretrained(
+    loaded_dict, unused = OwnedFeatureExtractor.load(
         tmp_path, return_unused_kwargs=True, feature_size=32, unknown=1
     )
     assert loaded_dict.feature_size == 32

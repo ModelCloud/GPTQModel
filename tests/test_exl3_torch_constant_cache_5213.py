@@ -179,7 +179,7 @@ def tiny_exl3_checkpoint(tmp_path_factory):
     config._attn_implementation = "eager"
     torch.manual_seed(5213)
     LlamaForCausalLM(config).save_pretrained(native)
-    build_wordlevel_tokenizer().save_pretrained(native)
+    build_wordlevel_tokenizer().save(native)
 
     generator = torch.Generator().manual_seed(5213)
     calibration = [

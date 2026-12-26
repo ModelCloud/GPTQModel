@@ -62,7 +62,7 @@ def packed(tmp_path_factory, request):
         for name, parameter in model.named_parameters():
             if name.endswith("norm.weight"):
                 parameter.uniform_(0.5, 1.5)
-        model.save_pretrained(dense, max_shard_size="24KB")
+        model.save(dense, max_shard_size="24KB")
     save_tokenizer(dense)
     modes = {"plain": "convert", "sinks": "convert_gptq_v2", "deci_nas": "calibrate_gptq_v2"}
     return convert_sharded(dense, root / "packed", modes[request.param])

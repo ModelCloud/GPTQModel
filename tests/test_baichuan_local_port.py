@@ -197,7 +197,7 @@ def test_local_selection_ignores_malicious_auto_map_and_security_toggles(tmp_pat
     # neither its value nor API trust may override definition-owned modeling.
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1" if bypass else "0")
     model = tiny_model(position, normalized)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     config_path = tmp_path / "config.json"
     payload = json.loads(config_path.read_text())
     payload["auto_map"] = {"AutoConfig": "evil.EvilConfig", "AutoModelForCausalLM": "evil.EvilModel"}
@@ -227,7 +227,7 @@ def test_safetensors_roundtrip_exact_ownership_and_failed_load_retry(tmp_path, p
         expected = model(torch.tensor([[1, 4, 5, 6, 7]])).logits
     for key, value in model.state_dict().items():
         torch.testing.assert_close(value, before[key], rtol=0, atol=0)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     assert (tmp_path / "model.safetensors").exists()
     assert not list(tmp_path.glob("*.bin"))
     # A config/checkpoint mismatch fails cleanly; corrected config can retry.
@@ -239,7 +239,7 @@ def test_safetensors_roundtrip_exact_ownership_and_failed_load_retry(tmp_path, p
     with pytest.raises(RuntimeError):
         BaiChuanQModel.loader.load(tmp_path, local_files_only=True)
     config_path.write_text(original)
-    loaded, info = BaichuanForCausalLM.from_pretrained(tmp_path, local_files_only=True, output_loading_info=True)
+    loaded, info = BaichuanForCausalLM.load(tmp_path, local_files_only=True, output_loading_info=True)
     assert not info["missing_keys"] and not info["unexpected_keys"] and not info["mismatched_keys"]
     assert loaded.config.position_embedding_type == position
     assert loaded.config.normalize_lm_head == normalized

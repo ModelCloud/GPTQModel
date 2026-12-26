@@ -129,7 +129,7 @@ def tiny_scientific_tokenizer(path):
     tokenizer.add_tokens(special, special_tokens=True)
     tokenizer.add_tokens(domains, special_tokens=False)
     tokenizer.chat_template = "{% for message in messages %}{{ '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>\n' }}{% endfor %}"
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
     return tokenizer
 
 
@@ -145,9 +145,9 @@ def save_tiny_owned_checkpoint(path):
     # nonuniform routers to exercise every expert during calibration.
     for layer in model.model.language_model.layers:
         torch.nn.init.normal_(layer.mlp.router.weight, std=0.1)
-    model.save_pretrained(path)
+    model.save(path)
     media = tiny_processor()
-    InternS2PreviewProcessor(media.image_processor, tokenizer, media.video_processor).save_pretrained(path)
+    InternS2PreviewProcessor(media.image_processor, tokenizer, media.video_processor).save(path)
     return model, tokenizer
 
 
@@ -158,9 +158,9 @@ def test_missing_owned_asset_identifies_filename_and_retries(tmp_path, asset):
     content = path.read_bytes()
     path.unlink()
     with pytest.raises(RuntimeError, match=asset):
-        InternS1Tokenizer.from_pretrained(tmp_path, local_files_only=True)
+        InternS1Tokenizer.load(tmp_path, local_files_only=True)
     path.write_bytes(content)
-    restored = InternS1Tokenizer.from_pretrained(tmp_path, local_files_only=True)
+    restored = InternS1Tokenizer.load(tmp_path, local_files_only=True)
     text = "<SMILES>CCO</SMILES>"
     assert restored(text)["input_ids"] == tokenizer(text)["input_ids"]
 
@@ -186,15 +186,15 @@ def test_scientific_tokenizer_real_domain_ids_rendering_save_reload_and_retry(tm
     assert tokenizer.apply_chat_template(messages, tokenize=False) == rendered
     assert tokenizer.apply_chat_template(messages, return_dict=False) == tokenizer(rendered)["input_ids"]
     saved = tmp_path / "saved"
-    tokenizer.save_pretrained(saved)
+    tokenizer.save(saved)
     for asset in tokenizer.vocab_files_names.values():
         assert (saved / asset).is_file()
     xna = saved / "tokenizer_XNA.model"
     xna.rename(saved / "hold.model")
     with pytest.raises((OSError, RuntimeError), match="tokenizer_XNA.model"):
-        InternS1Tokenizer.from_pretrained(saved, local_files_only=True)
+        InternS1Tokenizer.load(saved, local_files_only=True)
     (saved / "hold.model").rename(xna)
-    restored = InternS1Tokenizer.from_pretrained(saved, local_files_only=True)
+    restored = InternS1Tokenizer.load(saved, local_files_only=True)
     for text in (protein, dna, "<SMILES>CCO</SMILES>", rendered, "café e\u0301"):
         assert restored(text)["input_ids"] == tokenizer(text)["input_ids"]
         assert restored.decode(restored(text)["input_ids"]) == tokenizer.decode(tokenizer(text)["input_ids"])
@@ -204,10 +204,10 @@ def test_scientific_tokenizer_real_domain_ids_rendering_save_reload_and_retry(tm
 @torch.no_grad()
 def test_real_media_processor_forward_generation_and_reload(tmp_path, kind):
     processor = tiny_processor()
-    processor.save_pretrained(tmp_path)
-    tiny_config().save_pretrained(tmp_path)
+    processor.save(tmp_path)
+    tiny_config().save(tmp_path)
     restored = InternS2PreviewQModel.loader.load_processor(
-        tmp_path, tokenizer=TokenizersBackend.from_pretrained(tmp_path), local_files_only=True,
+        tmp_path, tokenizer=TokenizersBackend.load(tmp_path), local_files_only=True,
     )
     assert type(restored.image_processor) is Qwen2VLImageProcessor
     assert type(restored.video_processor) is Qwen3VLVideoProcessor

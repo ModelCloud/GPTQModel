@@ -226,4 +226,4 @@ def load_legacy_tokenizer(path, *, model_config=None, metadata=None, **kwargs):
         for key, value in kwargs.items()
         if key not in {"config", "trust_remote_code", "code_revision"}
     }
-    return provider.from_pretrained(path, **values)
+    return provider.load(path, **values)

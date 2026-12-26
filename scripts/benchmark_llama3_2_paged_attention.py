@@ -245,7 +245,7 @@ def build_stream_workload(
     prompt_targets: list[int],
     shared_prefix_tokens: int,
 ) -> list[StreamRequest]:
-    decoder = AutoTokenizer.from_pretrained(str(artifact_dir), trust_remote_code=False)
+    decoder = AutoTokenizer.load(str(artifact_dir), trust_remote_code=False)
     shared_prefix = build_shared_prefix(decoder, shared_prefix_tokens)
     requests = []
     for index in range(request_count):

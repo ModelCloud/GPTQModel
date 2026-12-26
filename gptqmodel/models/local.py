@@ -124,14 +124,14 @@ class LocalModelLoader:
     def load_config(self, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        config = _local_class(self.config_class).from_pretrained(model_id_or_path, **kwargs)
+        config = _local_class(self.config_class).load(model_id_or_path, **kwargs)
         self.validate_checkpoint(config)
         return config
 
     def build(self, config, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        return _local_class(self.model_class)._from_config(config, **kwargs)
+        return _local_class(self.model_class).build(config, **kwargs)
 
     def load(self, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
@@ -150,7 +150,7 @@ class LocalModelLoader:
             )
             if key_mapping:
                 kwargs["key_mapping"] = key_mapping
-        return _local_class(self.model_class).from_pretrained(model_id_or_path, **kwargs)
+        return _local_class(self.model_class).load(model_id_or_path, **kwargs)
 
     def _native_key_mapping(self, model_id_or_path, config, *, subfolder=None):
         """Exact legacy -> canonical renames for a direct Transformers load.
@@ -174,7 +174,7 @@ class LocalModelLoader:
             return None
         try:
             with torch.device("meta"):
-                model = _local_class(self.model_class)._from_config(config)
+                model = _local_class(self.model_class).build(config)
             runtime = set(model.state_dict())
         except Exception:
             return None
@@ -197,7 +197,7 @@ class LocalModelLoader:
             raise ValueError("This local model loader does not declare a processor class")
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        return _local_class(self.processor_class).from_pretrained(model_id_or_path, **kwargs)
+        return _local_class(self.processor_class).load(model_id_or_path, **kwargs)
 
     def load_tokenizer(self, model_id_or_path, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer

@@ -55,7 +55,7 @@ def cohere_compass_checkpoint(request, tmp_path_factory):
                 parameter.uniform_(0.5, 1.5)
             elif name.endswith(".bias"):
                 parameter.uniform_(-0.04, 0.04)
-        model.save_pretrained(dense, max_shard_size="40KB")
+        model.save(dense, max_shard_size="40KB")
     vocab = {str(i): i for i in range(config.vocab_size)}
     TokenizersBackend(
         tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="0")),
@@ -63,7 +63,7 @@ def cohere_compass_checkpoint(request, tmp_path_factory):
         pad_token="0",
         bos_token="1",
         eos_token="2",
-    ).save_pretrained(dense)
+    ).save(dense)
     _worker(request.param, dense, "cpu", packed)
     return packed
 

@@ -452,7 +452,7 @@ class MtpModel(PreTrainedModel):
         return weight_conversions
 
     @classmethod
-    def from_pretrained(cls, main_model: PreTrainedModel, device_map=None, **kwargs) -> "MtpModel":
+    def load(cls, main_model: PreTrainedModel, device_map=None, **kwargs) -> "MtpModel":
         pretrained_model_name_or_path = main_model.config.name_or_path
         mtp_regex = cls.get_mtp_weights_regex(main_model)
 

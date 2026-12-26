@@ -245,7 +245,7 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
         assert torch.equal(greedy, manual)
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save_pretrained(path, max_shard_size="20KB")
+            model.save(path, max_shard_size="20KB")
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OuroQModel.loader.load(path, dtype=dtype, attn_implementation=backend).eval()
             for key, value in model.state_dict().items():
@@ -263,7 +263,7 @@ def test_padded_cache_continuation_generation_and_safetensors(tmp_path, dtype, b
 def write_checkpoint(path, **config_kwargs):
     path.mkdir(parents=True, exist_ok=True)
     model = tiny_model(**config_kwargs)
-    model.save_pretrained(path)
+    model.save(path)
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from transformers import PreTrainedTokenizerFast
@@ -398,7 +398,7 @@ def test_weight_assignment_logits_slices_and_embedding_inputs(assign, tied):
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
 def test_source_full_head_rope_near_released_context_after_load(tmp_path, dtype):
     model = tiny_model(head_dim=128, max_position_embeddings=65536)
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     loaded = OuroQModel.loader.load(tmp_path, dtype=dtype).eval()
     rotary = loaded.model.rotary_emb
     inv = 1.0 / (10000.0 ** (torch.arange(0, 128, 2, dtype=torch.float32) / 128))

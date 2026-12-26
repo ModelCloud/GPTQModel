@@ -26,7 +26,7 @@ def _install_fake_dense_load(monkeypatch, tmp_path, captured, pool_sizes):
 
     CONFIG_MAPPING["llama"](
         hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2, vocab_size=32
-    ).save_pretrained(tmp_path)
+    ).save(tmp_path)
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
 
     class _Definition:

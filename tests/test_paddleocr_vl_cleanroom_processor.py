@@ -202,8 +202,8 @@ def test_image_processor_save_roundtrip(tmp_path):
         image_mean=(0.4, 0.5, 0.6),
         image_std=(0.2, 0.2, 0.2),
     )
-    processor.save_pretrained(tmp_path)
-    loaded = PaddleOCRVLImageProcessor.from_pretrained(tmp_path)
+    processor.save(tmp_path)
+    loaded = PaddleOCRVLImageProcessor.load(tmp_path)
     assert loaded.to_dict() == processor.to_dict()
 
 
@@ -321,24 +321,24 @@ def test_placeholder_expansion_batch_decode_and_errors(inputs):
 
 def test_processor_save_and_load(tmp_path):
     write_tiny_tokenizer(tmp_path, vocab_size=128)
-    tokenizer = TokenizersBackend.from_pretrained(str(tmp_path))
+    tokenizer = TokenizersBackend.load(str(tmp_path))
     image_processor = PaddleOCRVLImageProcessor(patch_size=14, merge_size=2)
     processor = PaddleOCRVLProcessor(image_processor, tokenizer)
-    processor.save_pretrained(tmp_path)
-    loaded = PaddleOCRVLProcessor.from_pretrained(str(tmp_path))
+    processor.save(tmp_path)
+    loaded = PaddleOCRVLProcessor.load(str(tmp_path))
     assert loaded.image_processor.to_dict() == image_processor.to_dict()
     sample = processor.tokenizer("hello world", return_tensors="pt")
     transferred = loaded.tokenizer("hello world", return_tensors="pt")
     assert torch.equal(sample["input_ids"], transferred["input_ids"])
     with pytest.raises(NotImplementedError):
-        processor.save_pretrained(tmp_path, push_to_hub=True)
+        processor.save(tmp_path, push_to_hub=True)
 
 
 def test_saved_resample_and_call_override(tmp_path, inputs):
     image = _rgb_image(inputs)
     nearest = Image.Resampling.NEAREST
-    PaddleOCRVLImageProcessor(resample=nearest).save_pretrained(tmp_path)
-    loaded = PaddleOCRVLImageProcessor.from_pretrained(tmp_path)
+    PaddleOCRVLImageProcessor(resample=nearest).save(tmp_path)
+    loaded = PaddleOCRVLImageProcessor.load(tmp_path)
     expected = PaddleOCRVLImageProcessor()(image, resample=nearest, return_tensors="pt")["pixel_values"]
     actual = loaded(image, return_tensors="pt")["pixel_values"]
     override = loaded(image, resample=Image.Resampling.BICUBIC, return_tensors="pt")["pixel_values"]

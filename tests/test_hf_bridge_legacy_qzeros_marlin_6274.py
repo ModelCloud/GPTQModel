@@ -42,7 +42,7 @@ def _save_tokenizer(directory):
     # a tokenizer that cannot encode text (#6386).
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
-    build_wordlevel_tokenizer(vocab_size=VOCAB).save_pretrained(directory)
+    build_wordlevel_tokenizer(vocab_size=VOCAB).save(directory)
 
 
 def _tiny_llama():

@@ -190,13 +190,13 @@ def _write_hunyuan_checkpoint(path: Path) -> None:
     # The hub checkpoint stores the router weight as F32.
     for layer in model.model.layers:
         layer.mlp.router.wg.to(torch.float32)
-    model.save_pretrained(path)
+    model.save(path)
     _tiny_tokenizer(path)
 
 
 def _write_zamba_checkpoint(path: Path) -> None:
     torch.manual_seed(0)
-    ZambaForCausalLM(_tiny_zamba_config()).eval().to(torch.bfloat16).save_pretrained(path)
+    ZambaForCausalLM(_tiny_zamba_config()).eval().to(torch.bfloat16).save(path)
     _tiny_tokenizer(path)
 
 
@@ -209,7 +209,7 @@ def _write_qwen2_5_omni_checkpoint(path: Path) -> None:
         if not name.startswith("token2wav."):
             parameter.data = parameter.data.to(torch.bfloat16)
     model.config.dtype = torch.bfloat16
-    model.save_pretrained(path)
+    model.save(path)
     _tiny_tokenizer(path, vocab_size=256)
     torch.save({"Chelsie": {}}, path / "spk_dict.pt")
 

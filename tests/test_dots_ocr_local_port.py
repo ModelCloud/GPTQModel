@@ -177,7 +177,7 @@ def test_released_defaults_and_tiny_config():
     assert vision.init_merger_std == 0.02
     assert vision._attn_implementation == "sdpa"
 
-    tiny = DotsOCRConfig.from_pretrained(FIXTURES)
+    tiny = DotsOCRConfig.load(FIXTURES)
     assert tiny.vocab == 64
     assert tiny.hidden_size == 32
     assert tiny.vision_config.embed_dim == 24
@@ -517,7 +517,7 @@ def test_checkpoint_keys_round_trip_and_sentinel_values():
 
     with _artifact_dir("dots-ocr-roundtrip") as path:
         saved = path / "saved"
-        model.save_pretrained(saved)
+        model.save(saved)
         saved_weights = load_file(str(saved / "model.safetensors"))
         assert set(saved_weights) == set(state)
         for key, value in state.items():
@@ -550,11 +550,11 @@ def test_partial_vision_checkpoint_preserves_loaded_conv_weight():
 
 
 def test_configured_tied_head_survives_canonical_save_and_reload():
-    config = DotsOCRConfig.from_pretrained(FIXTURES, tie_word_embeddings=True)
+    config = DotsOCRConfig.load(FIXTURES, tie_word_embeddings=True)
     model = DotsOCRForCausalLM(config)
     assert model.lm_head.weight is model.model.token_embedding.weight
     with _artifact_dir("dots-ocr-tied") as path:
-        model.save_pretrained(path)
+        model.save(path)
         saved = load_file(str(path / "model.safetensors"))
         assert "lm_head.weight" not in saved
         assert torch.equal(saved["model.token_embedding.weight"], model.model.token_embedding.weight)
@@ -864,7 +864,7 @@ def test_local_qwen2_tokenizer_wrapper_loads_synthetic_bpe():
                 }
             )
         )
-        tokenizer = DotsOCRTokenizer.from_pretrained(
+        tokenizer = DotsOCRTokenizer.load(
             path, trust_remote_code=True, code_revision="ignored"
         )
         assert tokenizer.eos_token == "<|endoftext|>"

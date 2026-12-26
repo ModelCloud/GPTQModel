@@ -27,6 +27,6 @@ def test_ernie_vl_restores_dense_gate_and_both_modality_routers(tmp_path):
             stock.get_parameter(source).add_(index / 32)
     stock.save_pretrained(tmp_path)
 
-    loaded = local_model_loader("ernie4_5_vl_moe").from_pretrained(tmp_path)
+    loaded = local_model_loader("ernie4_5_vl_moe").load(tmp_path)
     for source, target in pairs:
         torch.testing.assert_close(loaded.get_parameter(target), stock.get_parameter(source), atol=0, rtol=0)

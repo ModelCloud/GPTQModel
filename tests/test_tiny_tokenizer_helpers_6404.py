@@ -24,7 +24,7 @@ def _load_back(tmp_path, vocab_size):
     """Run the real checkpoint load path: config on disk plus the guard."""
 
     config = Qwen2Config(vocab_size=vocab_size, hidden_size=64, intermediate_size=128)
-    config.save_pretrained(tmp_path)
+    config.save(tmp_path)
     return config, load_hf_tokenizer(str(tmp_path), model_config=config)
 
 
@@ -40,7 +40,7 @@ def test_write_tiny_tokenizer_round_trips(vocab_size, tmp_path):
 
 @pytest.mark.parametrize("vocab_size", [128, 64, 32, 16])
 def test_build_wordlevel_tokenizer_round_trips(vocab_size, tmp_path):
-    build_wordlevel_tokenizer(vocab_size).save_pretrained(tmp_path)
+    build_wordlevel_tokenizer(vocab_size).save(tmp_path)
     config, loaded = _load_back(tmp_path, vocab_size)
 
     assert len(loaded) <= vocab_size

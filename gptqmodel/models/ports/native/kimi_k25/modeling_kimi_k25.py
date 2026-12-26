@@ -251,7 +251,7 @@ class Kimi_K25Model(Kimi_K25PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Kimi_K25VisionModel(config.vision_config)
-        self.language_model = AutoModel.from_config(config.text_config)
+        self.language_model = AutoModel.build(config.text_config)
         self.mm_projector = Kimi_K25MultimodalProjection(config)
         self.post_init()
 

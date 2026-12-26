@@ -134,7 +134,7 @@ def test_native_granite_loads_shared_experts_layouts(tmp_path, family, layout):
 
     checkpoint_path = tmp_path / f"{family}-{layout}"
     checkpoint_path.mkdir()
-    source.config.save_pretrained(checkpoint_path)
+    source.config.save(checkpoint_path)
     if layout == "released":
         disk_state = {
             name.replace(".mlp.", ".block_sparse_moe.").replace(".shared_experts.", ".shared_mlp."): tensor.contiguous().clone()

@@ -46,8 +46,8 @@ def qwen_captures(texts, tokens, revision, local_only, windows=1, calibration_te
     from gptqmodel_torch.nn import apply_rotary_pos_emb
     from gptqmodel_torch.tokenization._framework import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=revision, local_files_only=local_only)
-    model = NativeForCausalLM.from_pretrained(
+    tokenizer = AutoTokenizer.load(MODEL, revision=revision, local_files_only=local_only)
+    model = NativeForCausalLM.load(
         MODEL, revision=revision, local_files_only=local_only, dtype=torch.bfloat16,
     ).eval()
     captured = {}

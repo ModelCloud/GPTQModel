@@ -29,7 +29,7 @@ def _tiny_dense_model():
     text["mlp_layer_types"] = ["dense", "dense"]
     assert text["layer_types"] == ["indexed_attention", "sliding_attention"]
     torch.manual_seed(0)
-    return Dots3NoteForCausalLM._from_config(Dots3NoteTextConfig(**text), attn_implementation="eager").eval()
+    return Dots3NoteForCausalLM.build(Dots3NoteTextConfig(**text), attn_implementation="eager").eval()
 
 
 def _native_norm_readers(model, layer, forward):

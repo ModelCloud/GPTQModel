@@ -45,7 +45,7 @@ def packed_voxtral(tmp_path_factory):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(4267)
-        oracle = VoxtralForConditionalGeneration._from_config(config, attn_implementation="sdpa").half().eval()
+        oracle = VoxtralForConditionalGeneration.build(config, attn_implementation="sdpa").half().eval()
     root = tmp_path_factory.mktemp("voxtral")
     source = root / "source"
     source.mkdir()

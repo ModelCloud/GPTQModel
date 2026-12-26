@@ -492,7 +492,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
 
     torch.manual_seed(19)
     model = MiniCPMV4_6ForConditionalGeneration(_config(heads, 32, hidden=64)).eval()
-    model.save_pretrained(tmp_path)
+    model.save(tmp_path)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                    "hello": 4, "world": 5}, unk_token="[UNK]"))
     tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, pad_token="[PAD]", bos_token="[BOS]",

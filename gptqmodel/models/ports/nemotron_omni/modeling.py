@@ -138,5 +138,5 @@ class NemotronH_Omni_Reasoning_V3(NativeOmni):
         return super().generate(input_ids=input_ids, inputs_embeds=inputs_embeds,
                                 attention_mask=attention_mask, position_ids=position_ids, **kwargs)
 
-    def save_pretrained(self, *args, save_original_format=False, **kwargs):
-        return super().save_pretrained(*args, save_original_format=save_original_format, **kwargs)
+    def save(self, *args, save_original_format=False, **kwargs):
+        return super().save(*args, save_original_format=save_original_format, **kwargs)

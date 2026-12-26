@@ -27,7 +27,7 @@ def test_qwen_alias_uses_owned_decode_with_vendored_provider(tmp_path, monkeypat
 
     monkeypatch.setattr(tokenization_qwen2, "_native_decoder_builder", lambda: NativeDecoder)
     tokenizer = load_hf_tokenizer(path, model_config=config)
-    reference = VendoredQwen2Tokenizer.from_pretrained(path)
+    reference = VendoredQwen2Tokenizer.load(path)
     assert type(tokenizer) is tokenization_qwen2.Qwen2Tokenizer
     options = {"return_offsets_mapping": True, "return_special_tokens_mask": True}
     assert tokenizer("ab a", "a b", **options).data == reference("ab a", "a b", **options).data
@@ -44,7 +44,7 @@ def test_qwen_alias_uses_owned_decode_with_vendored_provider(tmp_path, monkeypat
     assert calls == [tuple(ids)]
 
     if model_type == "qwen3_5_text":
-        direct = NativeTokenizer.from_pretrained(path, config=config)
+        direct = NativeTokenizer.load(path, config=config)
         assert type(direct) is tokenization_qwen2.Qwen2Tokenizer
         assert direct.decode(ids) == reference.decode(ids)
         assert calls == [tuple(ids), tuple(ids)]
