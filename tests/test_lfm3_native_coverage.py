@@ -7,7 +7,6 @@ from typing import cast
 import pytest
 import torch
 from torch import nn
-from transformers import Lfm3Config, Lfm3ForCausalLM, Lfm3VlConfig, Lfm3VlForConditionalGeneration
 
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.looper.loop_processor import CalibrationConfig
@@ -19,6 +18,10 @@ from gptqmodel.models.definitions.lfm3_vl import LFM3VLQModel
 from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.lfm3_omni.modeling_lfm3_omni import Lfm3OmniForConditionalGeneration
+from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config
+from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3ForCausalLM
+from gptqmodel.models.ports.native.lfm3_vl.configuration_lfm3_vl import Lfm3VlConfig
+from gptqmodel.models.ports.native.lfm3_vl.modeling_lfm3_vl import Lfm3VlForConditionalGeneration
 from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
 from gptqmodel.quantization.config import AWQConfig, Fallback, QuantizeConfig
 from gptqmodel.utils.model import find_modules, get_layers_with_prefixes
@@ -36,8 +39,8 @@ LAYOUTS = [
 MLP = {"mlp.gate", "mlp.up", "mlp.down"}
 QUANTIZED = {
     "conv": {"conv.in_proj", "conv.out_proj"} | MLP,
-    "full_attention": {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"} | MLP,
-    "sliding_attention": {"self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj"} | MLP,
+    "full_attention": {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"} | MLP,
+    "sliding_attention": {"self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out"} | MLP,
 }
 IDS = torch.tensor([[0, 1, 9, 4, 6], [1, 7, 3, 8, 2]])
 MASK = torch.tensor([[0, 1, 1, 1, 1], [1, 1, 1, 1, 1]])
@@ -98,7 +101,7 @@ def _fixture(kind, *, device="cpu", layout="native", dtype=torch.float32, fallba
                 attention = layer.get_submodule("self_attn")
                 gate = attention.get_submodule("g_proj")
                 del attention.g_proj
-                attention.gate_proj = gate
+                attention.gate = gate
                 # Preserve the native forward without a second state_dict owner.
                 object.__setattr__(attention, "g_proj", gate)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback)
@@ -138,16 +141,16 @@ def test_real_decoder_owners_tags_and_public_consumer(kind, device, layout):
     full = {name for block in _consumer_blocks(wrapper, planning=True) for name in block}
     assert len(layers) == 3
     assert selected == set.union(*QUANTIZED.values())
-    gates = {"lfm3": ("g_proj", "gate_proj"), "lfm3_vl": ("g_proj",), "lfm3_omni": ("gate_proj",)}[kind]
+    gates = {"lfm3": ("g_proj", "gate"), "lfm3_vl": ("g_proj",), "lfm3_omni": ("gate",)}[kind]
     conv_blocks = [["conv.in_proj"], ["conv.conv:!"], ["conv.out_proj"]]
     if kind == "lfm3_vl":
         conv_blocks = [["conv.in_proj"], ["conv.out_proj"], ["conv.conv:!"]]
     assert _consumer_blocks(wrapper, planning=True) == [
         ["operator_norm:!"], ["post_operator_norm:!"],
         *conv_blocks,
-        ["self_attn.q_proj", "self_attn.q_norm:!", "self_attn.k_proj", "self_attn.k_norm:!",
-         *(f"self_attn.{gate}:!" for gate in gates), "self_attn.v_proj"],
-        ["self_attn.o_proj"], ["ffn_norm:!"], ["post_ffn_norm:!"],
+        ["self_attn.q", "self_attn.q_norm:!", "self_attn.k", "self_attn.k_norm:!",
+         *(f"self_attn.{gate}:!" for gate in gates), "self_attn.v"],
+        ["self_attn.out"], ["ffn_norm:!"], ["post_ffn_norm:!"],
         ["mlp.gate", "mlp.up"], ["mlp.down"],
     ]
     for name in ("conv.conv", *(f"self_attn.{gate}" for gate in gates)):
@@ -156,7 +159,7 @@ def test_real_decoder_owners_tags_and_public_consumer(kind, device, layout):
         assert "!" in spec.flags and not spec.quantize and not spec.capture_only
         assert name not in selected
         assert f"{name}:!" in full
-    for gate in {"g_proj", "gate_proj"} - set(gates):
+    for gate in {"g_proj", "gate"} - set(gates):
         assert plan.find(f"self_attn.{gate}") is None
     assert config.layer_types is not None
     for layer_type, layer in zip(config.layer_types, layers.values()):
@@ -173,7 +176,7 @@ def test_real_decoder_owners_tags_and_public_consumer(kind, device, layout):
         else:
             dense |= {"self_attn.q_norm", "self_attn.k_norm"}
             if config.use_attention_gate:
-                gate = "gate_proj" if kind == "lfm3_omni" or layout == "legacy_gate" else "g_proj"
+                gate = "gate" if kind == "lfm3_omni" or layout == "legacy_gate" else "g_proj"
                 dense.add(f"self_attn.{gate}")
                 gate_module = layer.get_submodule(f"self_attn.{gate}")
                 assert isinstance(gate_module, nn.Linear)
@@ -188,7 +191,7 @@ def test_real_decoder_owners_tags_and_public_consumer(kind, device, layout):
         if layer_type == "conv":
             assert indices["conv.in_proj"] < indices["conv.out_proj"]
         else:
-            assert indices["self_attn.q_proj"] < indices["self_attn.o_proj"]
+            assert indices["self_attn.q"] < indices["self_attn.out"]
         assert indices["mlp.gate"] == indices["mlp.up"] < indices["mlp.down"]
     if device == "cpu":
         with torch.inference_mode():
@@ -212,7 +215,14 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
     monkeypatch.setattr(processor, "log_new_row", lambda *args, **kwargs: None)
     assert config.layer_types is not None
     for index, ((prefix, layer), layer_type) in enumerate(zip(layers.items(), config.layer_types)):
-        features, handles = {}, []
+        features, layer_kwargs, handles = {}, {}, []
+
+        def record_layer_kwargs(module, args, kwargs):
+            layer_kwargs.update({
+                key: value
+                for key, value in kwargs.items()
+                if key in ("attention_mask", "position_ids", "position_embeddings")
+            })
 
         def record(name):
             def capture(module, args):
@@ -220,6 +230,7 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
             return capture
 
         try:
+            handles.append(layer.register_forward_pre_hook(record_layer_kwargs, with_kwargs=True))
             for name, module in layer.named_modules():
                 if isinstance(module, nn.Linear):
                     handles.append(module.register_forward_pre_hook(record(name)))
@@ -230,13 +241,14 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
                 handle.remove()
         assert {f"{prefix}.{name}" for name in QUANTIZED[layer_type]} <= features.keys()
         local_features = {name.removeprefix(prefix + "."): value.clone() for name, value in features.items()}
+        processor._module_forward_kwargs = dict(layer_kwargs)
         attention = getattr(layer, "self_attn", None)
         if kind == "lfm3_vl":
             # VL calls the generic planner directly, so it keeps the
             # `operator_norm` fold and its explicit value-to-output fold.
             fold_sources = {"operator_norm", "ffn_norm", "mlp.up"}
-            if attention is not None and attention.v_proj.out_features == attention.o_proj.in_features:
-                fold_sources.add("self_attn.v_proj")
+            if attention is not None and attention.v.out_features == attention.out.in_features:
+                fold_sources.add("self_attn.v")
         elif layer_type == "conv":
             # Conv layers have no gate, so both input norms fold.
             fold_sources = {"operator_norm", "ffn_norm"}
@@ -247,15 +259,15 @@ def test_awq_quantizes_and_packs_every_projection_and_preserves_excluded_owners(
         groups = wrapper.awq_get_modules_for_scaling(layer, local_features, {})
         assert {node["prev_op"] for node in groups} == {layer.get_submodule(name) for name in fold_sources}
         if layer_type != "conv":
-            assert [node["prev_op"] for node in groups if attention.o_proj in node["layers"]] == (
-                [attention.v_proj] if "self_attn.v_proj" in fold_sources else []
+            assert [node["prev_op"] for node in groups if attention.out in node["layers"]] == (
+                [attention.v] if "self_attn.v" in fold_sources else []
             )
             ffn_group = next(node for node in groups if node["prev_op"] is layer.ffn_norm)
             assert ffn_group["layers"] == [layer.mlp.gate, layer.mlp.up]
             if "operator_norm" in fold_sources:
                 norm_group = next(node for node in groups if node["prev_op"] is layer.operator_norm)
-                assert norm_group["layers"] == [attention.q_proj, attention.k_proj, attention.v_proj]
-                gate = "gate_proj" if kind == "lfm3_omni" or layout == "legacy_gate" else "g_proj"
+                assert norm_group["layers"] == [attention.q, attention.k, attention.v]
+                gate = "gate" if kind == "lfm3_omni" or layout == "legacy_gate" else "g_proj"
                 assert norm_group.get("_scale_consumers", []) == (
                     [f"self_attn.{gate}"] if config.use_attention_gate else []
                 )

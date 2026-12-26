@@ -20,6 +20,7 @@ from .w4a_boundary import (
     NVFP4BoundaryQuantizer,
     layer_mlp_policy,
     norm_codes_fused,
+    normalize_producer_scales,
     nvfp4_producer_specs,
     pack_boundary,
     validate_producer_scales,
@@ -408,6 +409,8 @@ def install_w4a_llama_stream(model: torch.nn.Module, mode: str,
     out_of_range = sorted(index for index in mlp_fp8_layers if index >= len(layers))
     if out_of_range:
         raise ValueError(f"W4A per-layer MLP overrides exceed the decoder depth: {out_of_range}")
+    if global_scales is not None:
+        global_scales = normalize_producer_scales(layers, global_scales)
     installed_mode = getattr(model, "_w4a_stream_mode", None)
     if installed_mode == mode:
         if (getattr(model, "_w4a_stream_recipe", None) != recipe

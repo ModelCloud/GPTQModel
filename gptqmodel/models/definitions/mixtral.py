@@ -23,6 +23,29 @@ class MixtralQModel(BaseQModel):
 
     dynamic_expert_index = "num_local_experts"
 
+    @staticmethod
+    def dense_export_key(name: str) -> str:
+        return name.replace(".block_sparse_moe.", ".mlp.")
+
+    @classmethod
+    def dense_export_fusions(cls, config, source_keys):
+        """Fuse Mixtral's per-expert projections into the 3-D expert banks."""
+        from gptqmodel_torch.checkpoint_keys import dense_export_expert_bank_fusions
+
+        num_experts = None
+        if isinstance(config, dict):
+            num_experts = config.get("num_local_experts")
+            if num_experts is None:
+                num_experts = config.get("num_experts")
+        else:
+            num_experts = getattr(config, "num_local_experts", None)
+            if num_experts is None:
+                num_experts = getattr(config, "num_experts", None)
+        return dense_export_expert_bank_fusions(
+            source_keys,
+            num_experts=num_experts,
+        )
+
     # MoE lifecycle hooks for gate/up/down pattern
     moe_lifecycle_hooks = GateUpDownMoELifecycleHooks()
 

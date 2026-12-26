@@ -94,26 +94,26 @@ class Gemma3nPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Gemma3nTextModel):
-            module.per_layer_projection_scale.fill_(module.hidden_size**-0.5)
-            module.per_layer_input_scale.fill_(2**-0.5)
+            init.constant_(module.per_layer_projection_scale, module.hidden_size**-0.5)
+            init.constant_(module.per_layer_input_scale, 2**-0.5)
         elif isinstance(module, Gemma3nTextMLP):
-            module.std_multiplier.copy_(module.quantile(module.std_multiplier.device))
+            init.copy_(module.std_multiplier, module.quantile(module.std_multiplier.device))
         elif isinstance(module, Gemma3nTextAltUp):
             init.zeros_(module.correct_output_scale)
-            module.router_input_scale.fill_(1 / module.config.hidden_size)
+            init.constant_(module.router_input_scale, 1 / module.config.hidden_size)
         elif isinstance(module, Gemma3TextScaledWordEmbedding):
-            module.embed_scale.fill_(module.scalar_embed_scale)
+            init.constant_(module.embed_scale, module.scalar_embed_scale)
         elif isinstance(module, Gemma3RotaryEmbedding):
             module.reset_frequencies()
         elif isinstance(module, _ClippedAudioModule):
-            module.gradient_clipping.fill_(module.clip_value)
+            init.constant_(module.gradient_clipping, module.clip_value)
         elif isinstance(module, Gemma3nAudioAttention):
             init.zeros_(module.per_dim_scale)
-            module.q_scale.fill_(module.query_scale())
-            module.softcap.fill_(module.cap)
-            module.local_causal_valid_mask.copy_(module.window_mask(module.q_scale.device))
+            init.constant_(module.q_scale, module.query_scale())
+            init.constant_(module.softcap, module.cap)
+            init.copy_(module.local_causal_valid_mask, module.window_mask(module.q_scale.device))
         elif isinstance(module, Gemma3nAudioRelativePositionEmbedding):
-            module.inv_timescales.copy_(module.timescales(module.inv_timescales.device))
+            init.copy_(module.inv_timescales, module.timescales(module.inv_timescales.device))
 
 
 class Gemma3nTextAttention(nn.Module):
@@ -281,6 +281,13 @@ class Gemma3nTextModel(Gemma3nPreTrainedModel):
         self.register_buffer("per_layer_input_scale", torch.tensor(2**-0.5), persistent=False)
         self.gradient_checkpointing = False
         self.post_init()
+
+    def rebuild_non_persistent_buffers(self):
+        size = self.hidden_size
+        return {
+            "per_layer_projection_scale": torch.tensor(size**-0.5),
+            "per_layer_input_scale": torch.tensor(2**-0.5),
+        }
 
     def get_per_layer_inputs(self, input_ids):
         valid = (input_ids >= 0) & (input_ids < self.config.ple.vocab)

@@ -125,7 +125,8 @@ def _decode_tiles(
         codes = (words.unsqueeze(-1) >> (width * torch.arange(count, device=payload.device))) & ((1 << width) - 1)
         fine[:, :, col : col + count] |= codes << significance
         offset += 16 * row_bytes
-    return coarse + delta * (fine - ((1 << fine_bits) - 1) / 2)
+    # Center the integer codes in FP32 regardless of Torch's default dtype.
+    return coarse + delta * (fine.float() - ((1 << fine_bits) - 1) / 2)
 
 
 def _fine_codes(target: torch.Tensor, coarse: torch.Tensor, delta: float, levels: int) -> torch.Tensor:
@@ -167,9 +168,10 @@ def _search_closed_path(
             pair = target[:, step, None, None, :]
             error = pair - coarse
             if fine_bits:
-                error = error - delta * (_fine_codes(pair, coarse, delta, levels) - levels / 2)
+                fine = _fine_codes(pair, coarse, delta, levels).float()
+                error = error - delta * (fine - levels / 2)
             cost = (scores.unsqueeze(-1) + error.square().sum(-1)).flatten(1)
-            scores, choice = deterministic_topk(cost, min(16, cost.shape[-1]), largest=False)
+            scores, choice = deterministic_topk(cost, min(16, cost.shape[-1]), largest=False, prefer_direct=True)
             states = candidates.flatten(1).gather(1, choice)
             if close:
                 parents.append((choice // symbols.shape[-1], states & ((1 << width) - 1)))

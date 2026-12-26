@@ -12,6 +12,7 @@ import torch
 import gptqmodel.nn_modules.qlinear.nvfp4 as nvfp4_module
 from gptqmodel.quantization.nvfp4 import (
     NVFP4_BLOCK,
+    NVFP4QuantResult,
     _e2m1_levels,
     decode_e4m3_codes,
     dequantize_nvfp4,
@@ -19,6 +20,7 @@ from gptqmodel.quantization.nvfp4 import (
     e4m3_positive_values,
     encode_e4m3_codes,
     gptq_nvfp4_quantize,
+    max_scale_per_block,
     nvfp4_global_scale,
     pack_e2m1_codes,
     project_e4m3_scale,
@@ -249,8 +251,44 @@ def test_e4m3_encode_zero_scale_keeps_the_smallest_positive_code():
 def test_e4m3_encode_keeps_finite_saturation():
     """Finite values at and above the maximum still saturate to code 126."""
 
-    codes = encode_e4m3_codes(torch.tensor([448.0, 1e9]), torch.tensor(1.0))
-    assert codes.tolist() == [126, 126]
+    codes = encode_e4m3_codes(torch.tensor([448.0, 1024.0, 1e9, 1e10, 1e20, 1e38]), torch.tensor(1.0))
+    assert codes.tolist() == [126, 126, 126, 126, 126, 126]
+
+
+@pytest.mark.parametrize("global_scale_val", [0.25, 1.0, 4.0])
+def test_e4m3_projection_saturates_monotonically_for_large_finite_inputs(global_scale_val):
+    """Finite scales beyond the E4M3 grid ceiling must saturate at max grid, not drop to 416 (#10449)."""
+
+    global_scale = torch.tensor(global_scale_val)
+    max_grid = 448.0 * global_scale_val
+    just_above = torch.nextafter(torch.tensor(max_grid), torch.tensor(float("inf"))).item()
+    scales = torch.tensor([max_grid, just_above, max_grid * 2.5, 1e10, 1e20, torch.finfo(torch.float32).max])
+
+    projected = project_e4m3_scale(scales, global_scale)
+    assert projected.tolist() == [max_grid] * scales.numel()
+
+    codes = encode_e4m3_codes(scales, global_scale)
+    assert codes.tolist() == [126] * scales.numel()
+
+    # max_scale_per_block divides amax by E2M1_MAX (6.0) before projecting.
+    block_scales = torch.tensor([max_grid, max_grid * 2.5, 1e10])
+    weights = (block_scales * 6.0)[:, None].expand(-1, NVFP4_BLOCK)
+    projected_blocks = max_scale_per_block(weights, global_scale)
+    assert projected_blocks.squeeze(-1).tolist() == [max_grid] * block_scales.numel()
+
+
+def test_e4m3_projection_retains_lower_index_tie_breaking_at_true_midpoints():
+    """True midpoints between adjacent E4M3 grid entries still select the lower entry."""
+
+    grid = e4m3_positive_values()
+    global_scale = torch.tensor(1.0)
+    midpoints = (grid[:-1] + grid[1:]) * 0.5
+
+    projected = project_e4m3_scale(midpoints, global_scale)
+    torch.testing.assert_close(projected, grid[:-1], rtol=0.0, atol=0.0)
+
+    codes = encode_e4m3_codes(midpoints, global_scale)
+    assert codes.tolist() == list(range(1, grid.numel()))
 
 
 @pytest.mark.parametrize("non_finite", [float("inf"), float("-inf"), float("nan")])
@@ -279,11 +317,27 @@ def test_e4m3_projection_zero_scale_uses_the_smallest_positive_grid_value():
     assert projected.tolist() == [smallest]
 
 
-def test_e4m3_encode_and_project_keep_the_smallest_positive_scale():
-    global_scale = torch.tensor(2.0**-140)
-    scale = torch.tensor([2.0**-149])
-    assert encode_e4m3_codes(scale, global_scale).tolist() == [1]
-    assert project_e4m3_scale(scale, global_scale).tolist() == [2.0**-149]
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="requires an accelerator"
+    )),
+])
+@pytest.mark.parametrize(("multiplier", "expected_code"), [
+    (2.0**-141, 2),
+    (2.0**-141 + 2.0**-149, 1),
+    (2.0**-140, 1),
+])
+def test_e4m3_encode_and_project_keep_the_smallest_positive_scale(device, multiplier, expected_code):
+    # At 2**-141, code 1 (2**-9) lands halfway between zero and
+    # the smallest FP32 subnormal, so code 2 is the first usable scale.
+    global_scale = torch.tensor(multiplier, dtype=torch.float32, device=device)
+    scales = torch.tensor([0.0, 2.0**-149], dtype=torch.float32, device=device)
+    codes = encode_e4m3_codes(scales, global_scale)
+    projected = project_e4m3_scale(scales, global_scale)
+    assert codes.tolist() == [expected_code, expected_code]
+    assert projected.tolist() == [2.0**-149, 2.0**-149]
+    assert (decode_e4m3_codes(codes) * global_scale).tolist() == projected.tolist()
 
 
 @pytest.mark.parametrize("amax", [-1.0, -1e-30])
@@ -469,17 +523,27 @@ def test_bias_is_added_once_after_the_fp32_reduction():
     assert torch.equal(module.bias, bias)
 
 
-def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
+@pytest.mark.parametrize(
+    ("bias_dtype", "bias_value", "expected"),
+    [(torch.float32, -1537.0, -1.0), (torch.float64, -1536.0 + 2.0**-25, 2.0**-25)],
+)
+def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path, bias_dtype, bias_value, expected):
     from safetensors.torch import save_file
 
     from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
 
     weight = torch.zeros(1, NVFP4_BLOCK)
     weight[0, 0] = 6.0
-    result = gptq_nvfp4_quantize(weight, torch.eye(NVFP4_BLOCK), selector="max")
+    result = NVFP4QuantResult(
+        weight=weight,
+        packed=torch.tensor([[7] + [0] * 7], dtype=torch.uint8),
+        scale_codes=torch.tensor([[56]], dtype=torch.uint8),
+        global_scale=torch.tensor(1.0),
+        stats=None,
+    )
     source = nvfp4_module.NVFP4Linear(bits=4, in_features=NVFP4_BLOCK, out_features=1, bias=True)
-    linear = torch.nn.Linear(NVFP4_BLOCK, 1)
-    linear.bias.data.fill_(-1537.0)
+    linear = torch.nn.Linear(NVFP4_BLOCK, 1, dtype=bias_dtype)
+    linear.bias.data.fill_(bias_value)
     source.pack(linear=linear, nvfp4_result=result)
 
     class CheckpointModel(torch.nn.Sequential):
@@ -496,10 +560,153 @@ def test_checkpoint_loader_preserves_wide_bias_for_bf16_forward(tmp_path):
     x = torch.zeros(1, NVFP4_BLOCK, dtype=torch.bfloat16)
     x[0, 0] = 256.0
 
-    assert target.bias.dtype == torch.float32
+    assert target.bias.dtype == bias_dtype
     assert torch.equal(target.bias, linear.bias)
     assert torch.equal(target.weight_scale_2, result.global_scale)
-    torch.testing.assert_close(target(x), torch.tensor([[-1.0]], dtype=x.dtype), rtol=0, atol=0)
+    torch.testing.assert_close(target(x), torch.tensor([[expected]], dtype=x.dtype), rtol=0, atol=0)
+
+
+def _fp64_cancellation_state(device: torch.device) -> dict[str, torch.Tensor]:
+    return {
+        "weight": torch.tensor([[2] + [0] * 7], dtype=torch.uint8, device=device),
+        "weight_scale": torch.tensor([[56]], dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1.0, dtype=torch.float32, device=device),
+        "bias": torch.tensor([-1.0 + 2.0**-25], dtype=torch.float64, device=device),
+    }
+
+
+def _fp64_residue_state(device: torch.device) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+    """Weights 1.5 and 2**-10; x = [1, 2**-14] makes a 2**-24 product residue."""
+
+    weight = torch.zeros((1, 16), dtype=torch.uint8, device=device)
+    weight[0, 0] = 3  # E2M1 1.5 in the low nibble.
+    weight[0, 8] = 1  # E2M1 0.5 in the low nibble of the second block.
+    state = {
+        "weight": weight,
+        "weight_scale": torch.tensor([[56, 1]], dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1.0, dtype=torch.float32, device=device),
+        "bias": torch.tensor([-1.5], dtype=torch.float64, device=device),
+    }
+    x = torch.zeros((1, 32), dtype=torch.float32, device=device)
+    x[0, 0] = 1.0
+    x[0, 16] = 2.0**-14
+    return state, x
+
+
+@pytest.mark.parametrize("device_name", ["cpu", "cuda"])
+def test_portable_nvfp4_preserves_fp64_bias_cancellation(device_name):
+    if device_name == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_name)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=1, bias=True, dtype=torch.float32
+    ).to(device)
+    module.load_state_dict(_fp64_cancellation_state(device), strict=True)
+    module.post_init()
+
+    output = module(torch.ones((1, 16), dtype=torch.float32, device=device))
+
+    assert module.bias.dtype is torch.float64
+    torch.testing.assert_close(
+        output,
+        torch.tensor([[2.0**-25]], dtype=torch.float32, device=device),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize("device_name", ["cpu", "cuda"])
+def test_portable_nvfp4_preserves_fp64_product_residue(device_name):
+    if device_name == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA")
+    device = torch.device(device_name)
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=32, out_features=1, bias=True, dtype=torch.float32
+    ).to(device)
+    state, x = _fp64_residue_state(device)
+    module.load_state_dict(state, strict=True)
+    module.post_init()
+
+    output = module(x)
+
+    torch.testing.assert_close(
+        output,
+        torch.tensor([[2.0**-24]], dtype=torch.float32, device=device),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.parametrize("device_name", ["cpu", "cuda"])
+@pytest.mark.parametrize(("dtype", "fraction_bits"), [(torch.float16, 10), (torch.bfloat16, 7)])
+def test_portable_nvfp4_rounds_fp64_epilogue_once(device_name, dtype, fraction_bits):
+    if device_name == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires an accelerator")
+    device = torch.device(device_name)
+    midpoint = 2.0 ** (-fraction_bits - 1)
+    residue = 2.0**-30
+    bias = torch.tensor(
+        [midpoint - residue, midpoint, midpoint + residue],
+        dtype=torch.float64,
+        device=device,
+    )
+    state = _fp64_cancellation_state(device)
+    state["weight"] = state["weight"].expand(3, -1).clone()
+    state["weight_scale"] = state["weight_scale"].expand(3, -1).clone()
+    state["bias"] = bias
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=3, bias=True, dtype=dtype
+    ).to(device)
+    module.load_state_dict(state, strict=True)
+    module.post_init()
+    x = torch.ones((1, 16), dtype=dtype, device=device, requires_grad=True)
+
+    with mock.patch.object(module, "_fused_forward", side_effect=AssertionError("expected the portable path")):
+        output = module(x)
+
+    # Each dot product is exactly 1. The midpoint rounds to even, and its
+    # upper neighbor must round up even though both round to the same FP32.
+    expected = torch.tensor([[1.0, 1.0, 1.0 + 2 * midpoint]], dtype=dtype, device=device)
+    torch.testing.assert_close(output, expected, atol=0, rtol=0)
+
+    output.sum().backward()
+    expected_gradient = torch.zeros_like(x)
+    expected_gradient[0, 0] = 3
+    torch.testing.assert_close(x.grad, expected_gradient, atol=0, rtol=0)
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_fused_nvfp4_preserves_fp64_bias_and_product_residue(dtype, monkeypatch):
+    device = _FUSED_DEVICE
+    module = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=32, out_features=1, bias=True, dtype=dtype
+    ).to(device)
+    state, x = _fp64_residue_state(device)
+    module.load_state_dict(state, strict=True)
+    module.post_init()
+    x = x.to(dtype)
+
+    calls = []
+    real = nvfp4_module.nvfp4_w4a16_linear
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", spy)
+    with torch.inference_mode():
+        assert module._fused_forward_available(x)
+        output = module(x)
+
+    assert calls == [1]
+    assert output.dtype is dtype
+    torch.testing.assert_close(
+        output,
+        torch.tensor([[2.0**-24]], dtype=dtype, device=device),
+        rtol=0,
+        atol=0,
+    )
 
 
 def test_state_dict_roundtrip_reproduces_the_forward():
@@ -550,6 +757,7 @@ def test_checkpoint_tensor_rules_match_the_packed_layout():
     assert rules["weight_scale_2"].shape == ()
     assert rules["weight"].dtypes == frozenset({torch.uint8})
     assert rules["weight_scale_2"].dtypes == frozenset({torch.float32})
+    assert torch.float64 in rules["bias"].dtypes
     with pytest.raises(ValueError):
         nvfp4_tensor_rules(
             {"in_features": 64, "out_features": 32, "options": {"block_size": 32}}
@@ -619,6 +827,165 @@ def test_fused_forward_is_selected_on_accelerator(monkeypatch):
         rtol=2e-3,
         atol=2e-3,
     )
+
+
+def _trainable_operand_fixture(device, dtype=torch.bfloat16):
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=1, bias=True, dtype=dtype
+    ).to(device)
+    linear.load_state_dict({
+        "weight": torch.tensor([[2] + [0] * 7], dtype=torch.uint8, device=device),
+        "weight_scale": torch.tensor([[56]], dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1.0, dtype=torch.float32, device=device),
+        "bias": torch.tensor([0.5], dtype=dtype, device=device),
+    }, strict=True)
+    linear.post_init()
+    return linear
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+@pytest.mark.parametrize("operand", ("x", "bias", "weight_scale_2"))
+def test_trainable_nvfp4_operands_keep_gradients_after_fused_warmup(operand, monkeypatch):
+    device = _FUSED_DEVICE
+    linear = _trainable_operand_fixture(device)
+    x = torch.ones((2, 16), dtype=torch.bfloat16, device=device)
+    operands = {
+        "x": x,
+        "bias": linear.bias,
+        "weight_scale_2": linear.weight_scale_2,
+    }
+    operands[operand].requires_grad_(True)
+
+    calls = []
+    native = nvfp4_module.nvfp4_w4a16_linear
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_w4a16_linear", record)
+
+    with torch.no_grad():
+        assert linear._fused_forward_available(x)
+        warm = linear(x)
+    assert calls == [1]
+    assert not warm.requires_grad
+
+    output = linear(x)
+    assert output.requires_grad
+    assert calls == [1]
+    output.sum().backward()
+
+    expected = {
+        "x": torch.tensor(
+            [1.0] + [0.0] * 15, dtype=torch.bfloat16, device=device
+        ).expand(2, 16),
+        "bias": torch.tensor([2.0], dtype=torch.bfloat16, device=device),
+        "weight_scale_2": torch.tensor(2.0, dtype=torch.float32, device=device),
+    }
+    torch.testing.assert_close(
+        operands[operand].grad, expected[operand], rtol=0, atol=0
+    )
+    for name, tensor in operands.items():
+        if name != operand:
+            assert tensor.grad is None
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_wide_nvfp4_repair_keeps_trainable_bias_in_autograd(monkeypatch):
+    device = _FUSED_DEVICE
+    linear = nvfp4_module.NVFP4Linear(
+        bits=4, in_features=16, out_features=2, bias=True, dtype=torch.float32
+    ).to(device)
+    packed = torch.zeros((2, 8), dtype=torch.uint8, device=device)
+    packed[:, 0] = torch.tensor([4, 4 << 4], dtype=torch.uint8, device=device)
+    bias = torch.tensor([-2.0**127, 0], dtype=torch.float32, device=device)
+    linear.load_state_dict({
+        "weight": packed,
+        "weight_scale": torch.full((2, 1), 56, dtype=torch.uint8, device=device),
+        "weight_scale_2": torch.tensor(1.0, dtype=torch.float32, device=device),
+        "bias": bias,
+    }, strict=True)
+    linear.post_init()
+    linear.bias.requires_grad_(True)
+    x = torch.zeros((2, 16), dtype=torch.float32, device=device)
+    x[:, :2] = torch.tensor(
+        [[2.0**127, 2.0**-20], [1.0, 2.0]], dtype=torch.float32, device=device
+    )
+    expected = (x[:, :2].double() * 2 + linear.bias.double()).float()
+
+    calls = []
+    native = nvfp4_module.nvfp4_repair_portable_range
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_repair_portable_range", record)
+
+    with torch.no_grad():
+        torch.testing.assert_close(linear(x), expected, rtol=0, atol=0)
+    assert calls == [1]
+
+    calls.clear()
+    output = linear(x)
+    assert output.requires_grad
+    assert calls == []
+    torch.testing.assert_close(output, expected, rtol=0, atol=0)
+    output.sum().backward()
+    expected_grad = torch.tensor([2.0, 2.0], dtype=torch.float32, device=device)
+    torch.testing.assert_close(linear.bias.grad, expected_grad, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")
+def test_wide_nvfp4_repair_skips_trainable_weight_scale(monkeypatch):
+    device = _FUSED_DEVICE
+    linear = _trainable_operand_fixture(device, dtype=torch.float32)
+    linear.weight_scale_2.requires_grad_(True)
+    x = torch.ones((2, 16), dtype=torch.float32, device=device)
+
+    calls = []
+    native = nvfp4_module.nvfp4_repair_portable_range
+
+    def record(*args, **kwargs):
+        calls.append(1)
+        return native(*args, **kwargs)
+
+    monkeypatch.setattr(nvfp4_module, "nvfp4_repair_portable_range", record)
+
+    with torch.no_grad():
+        linear(x)
+    assert calls == [1]
+
+    calls.clear()
+    output = linear(x)
+    assert output.requires_grad
+    assert calls == []
+    output.sum().backward()
+    torch.testing.assert_close(
+        linear.weight_scale_2.grad,
+        torch.tensor(2.0, dtype=torch.float32, device=device),
+        rtol=0,
+        atol=0,
+    )
+
+
+def test_empty_nvfp4_batch_keeps_trainable_operands_in_graph():
+    linear = _trainable_operand_fixture(torch.device("cpu"))
+    linear.bias.requires_grad_(True)
+    linear.weight_scale_2.requires_grad_(True)
+    x = torch.empty((0, 16), dtype=torch.bfloat16)
+
+    output = linear(x)
+    assert output.shape == (0, 1)
+    assert output.requires_grad
+    output.sum().backward()
+
+    assert linear.bias.grad is not None
+    assert torch.count_nonzero(linear.bias.grad) == 0
+    assert linear.weight_scale_2.grad is not None
+    assert torch.count_nonzero(linear.weight_scale_2.grad) == 0
+    assert x.grad is None
 
 
 @pytest.mark.skipif(_FUSED_DEVICE is None, reason="fused NVFP4 kernel unavailable")

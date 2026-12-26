@@ -40,6 +40,7 @@ from ..runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_grinmoe import GRINMoEConfig
 
 
@@ -372,7 +373,7 @@ class GRINMoEPreTrainedModel(TypedPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, GRINMoERotaryEmbedding):
-            module.inv_freq.copy_(module.frequencies().to(module.inv_freq.device))
+            init.copy_(module.inv_freq, module.frequencies().to(module.inv_freq.device))
 
 
 class GRINMoEModel(GRINMoEPreTrainedModel):

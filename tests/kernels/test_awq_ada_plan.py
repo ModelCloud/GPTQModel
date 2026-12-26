@@ -8,7 +8,8 @@ The table is guarded by an *exact* four-field device profile
 (name, capability, SM count, total_memory).  These tests pin that guard, prove
 the FP16 rules only fire for the measured profile/dtype triple, and verify on a
 real 4090 that ``device_identity`` matches the constant exactly.  No BF16 rule
-set exists because ``awq_gemm_triton`` rejects non-FP16 input and scales.
+set exists because only the FP16 tile policy was measured; a BF16 call uses the
+generic policy.
 """
 
 from __future__ import annotations
@@ -64,7 +65,7 @@ def test_builtin_plan_requires_the_exact_profile():
 
 
 def test_builtin_plan_is_fp16_only():
-    # BF16 has no measured rule set and the kernel refuses BF16 outright.
+    # BF16 has no measured rule set; it uses the generic policy instead.
     assert _plan(_IDENTITY, dtype=BF16) is None
     assert _plan(_IDENTITY, dtype=torch.float32) is None
     # fp32 accumulation is part of the measured contract.
@@ -82,18 +83,17 @@ def test_builtin_plan_is_exact_shape_only():
 
 
 def test_no_bf16_rule_set_is_installed():
-    # ``awq_gemm_triton`` rejects BF16 input/scales, so a BF16 plan could not
-    # be executed, let alone measured: keep it out of the table.
+    # Only the FP16 tile policy was measured; keep BF16 out of the table.
     assert all(plan is not None for plan in _VERIFIED_4090_FP16_RULES.values())
     # The kernel module itself needs Triton; the plan table above does not.
     pytest.importorskip("triton")
     from gptqmodel.quantization.awq.modules.triton import gemm as awq_gemm_mod
 
-    with pytest.raises(ValueError, match="requires float16 input and float16 or float32 scales"):
+    with pytest.raises(ValueError, match="requires float16 or bfloat16 input"):
         awq_gemm_mod.awq_gemm_triton(
-            torch.zeros(4, 128, device="cpu", dtype=torch.bfloat16),
+            torch.zeros(4, 128, device="cpu", dtype=torch.float32),
             torch.zeros(128, 16, dtype=torch.int32),
-            torch.zeros(1, 128, dtype=torch.bfloat16),
+            torch.zeros(1, 128, dtype=torch.float32),
             torch.zeros(1, 16, dtype=torch.int32),
             1,
         )

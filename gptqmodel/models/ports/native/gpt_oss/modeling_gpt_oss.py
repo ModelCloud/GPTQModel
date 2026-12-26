@@ -23,6 +23,7 @@ from ...runtime import (
 from ..llama.modeling_llama import LlamaAttention, LlamaRotaryEmbedding, repeat_kv
 from ..mixtral import modeling_mixtral as mixtral
 from .configuration_gpt_oss import GptOssConfig
+from ...runtime import initialization as init
 
 
 load_balancing_loss_func = mixtral.load_balancing_loss_func
@@ -192,15 +193,15 @@ class GptOssPreTrainedModel(mixtral.MixtralPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, GptOssTopKRouter):
-            nn.init.normal_(module.weight, std=self.config.initializer_range)
-            nn.init.zeros_(module.bias)
+            init.normal_(module.weight, std=self.config.initializer_range)
+            init.zeros_(module.bias)
         if isinstance(module, GptOssExperts):
-            nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down, std=self.config.initializer_range)
-            nn.init.zeros_(module.gate_up_proj_bias)
-            nn.init.zeros_(module.down_proj_bias)
+            init.normal_(module.gate_up_proj, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
+            init.zeros_(module.gate_up_proj_bias)
+            init.zeros_(module.down_proj_bias)
         if isinstance(module, GptOssAttention):
-            nn.init.normal_(module.sinks, std=self.config.initializer_range)
+            init.normal_(module.sinks, std=self.config.initializer_range)
 
 
 class GptOssModel(GptOssPreTrainedModel, mixtral.MixtralModel):

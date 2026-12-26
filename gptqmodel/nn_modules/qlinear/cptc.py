@@ -34,7 +34,7 @@ from ...utils.backend import BACKEND
 from ...utils.cptc import native_ops
 from ...utils.torch import as_torch_device
 from . import COMPILE_LEVEL, WeightOnlyQuantLinear
-from ._checkpoint_layout import cptc_tensor_rules
+from ._checkpoint_layout import CPTC_BIAS_DTYPES, cptc_tensor_rules
 from ._numerics import linear_wide_bias, tensor_device_context
 
 
@@ -170,10 +170,21 @@ class CPTCLinear(WeightOnlyQuantLinear):
             raise ValueError("CPTC requires group_size=-1, desc_act=False and sym=True")
         if in_features < 1 or out_features < 1:
             raise ValueError("CPTC requires positive in_features and out_features")
+        effective_bias_dtype = bias_dtype or dtype or torch.float32
+        if bias_dtype is not None and bias_dtype not in CPTC_BIAS_DTYPES:
+            raise ValueError(
+                f"CPTCLinear: unsupported bias dtype {bias_dtype}; "
+                "expected float16, bfloat16 or float32"
+            )
+        if bias and effective_bias_dtype not in CPTC_BIAS_DTYPES:
+            raise ValueError(
+                f"CPTCLinear: unsupported bias dtype {effective_bias_dtype}; "
+                "expected float16, bfloat16 or float32"
+            )
         super().__init__(
             bits=bits, in_features=in_features, out_features=out_features, bias=bias,
             backend=backend, adapter=adapter, register_buffers=False, pack_dtype=pack_dtype,
-            dtype=dtype, bias_dtype=bias_dtype or dtype or torch.float32, **kwargs,
+            dtype=dtype, bias_dtype=effective_bias_dtype, **kwargs,
         )
         self.spec = CPTCSpec(bits, trellis_depth, table_q, block_size)
         validate_codebook_format(codebook_format)
@@ -221,7 +232,27 @@ class CPTCLinear(WeightOnlyQuantLinear):
         self._validate_loaded_state()
         super().post_init()
 
+    def _validate_bias_dtype(self, bias) -> None:
+        if bias is not None and bias.dtype not in CPTC_BIAS_DTYPES:
+            raise ValueError(
+                f"CPTCLinear `{self.name}`: unsupported bias dtype {bias.dtype}; "
+                "expected float16, bfloat16 or float32"
+            )
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, *args):
+        bias = state_dict.get(prefix + "bias") if state_dict is not None else None
+        if isinstance(bias, torch.Tensor):
+            self._validate_bias_dtype(bias)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, *args)
+
     def _validate_loaded_state(self) -> None:
+        bias = getattr(self, "bias", None)
+        self._validate_bias_dtype(bias)
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: bias contains non-finite values."
+                )
         if self.codebook_format == CPTC_CODEBOOK_E2M5:
             scales = self.cptc_scale_bits.view(torch.float32)
             valid = torch.isfinite(scales) & (scales >= 0)
@@ -231,10 +262,21 @@ class CPTCLinear(WeightOnlyQuantLinear):
                     f"{type(self).__name__} `{self.name}`: buffer `cptc_scale_bits` must contain "
                     f"finite non-negative scales (first invalid at {index})."
                 )
+            scale_max = scales.amax()
         elif self.codebook_format == CPTC_CODEBOOK_INSTREAM:
             anchor = self.cptc_scale_anchor_bits.view(torch.float32)
             if not bool(torch.isfinite(anchor) & (anchor > 0) & (anchor <= torch.finfo(torch.float32).max / 128)):
                 raise ValueError(f"CPTCLinear `{self.name}` requires a positive, finite in-stream scale anchor in range")
+            decoded_scales = decode_scale_codes(
+                packed_scale_codes(self.cptc_packed, self.bits), anchor
+            )
+            if not bool(torch.isfinite(decoded_scales).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: decoded scale codes are non-finite."
+                )
+            scale_max = decoded_scales.amax()
+        else:
+            scale_max = None
         table = decode_codebook(self.cptc_table)
         if not bool(torch.isfinite(table).all()):
             index = int((~torch.isfinite(table)).nonzero()[0].item())
@@ -250,6 +292,16 @@ class CPTCLinear(WeightOnlyQuantLinear):
                 f"{type(self).__name__} `{self.name}`: buffer `cptc_coeffs` must be "
                 f"{expected}, got {actual}."
             )
+        if scale_max is not None and not bool(torch.isfinite(table.abs().amax() * scale_max)):
+            # The largest table entry need not occur in the block with the largest scale.
+            rows = max(1, (1 << 20) // (self.in_features * self.tile_rows)) * self.tile_rows
+            for start in range(0, self.out_features, rows):
+                end = min(start + rows, self.out_features)
+                decoded = self._decode_rows(start, end, self.cptc_packed.device, ops=None)
+                if not bool(torch.isfinite(decoded).all()):
+                    raise ValueError(
+                        f"{type(self).__name__} `{self.name}`: decoded weights exceed the finite FP32 range."
+                    )
         if self.yaqa:
             for name in self.YAQA_BUFFERS:
                 signs = getattr(self, name)
@@ -293,6 +345,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
     def pack_original(self, linear, scales=None, zeros=None, g_idx=None, *, smooth=None, device=None, sketch=None):
         if any(value is not None for value in (scales, zeros, g_idx, smooth)):
             raise ValueError("CPTC packs original weights and does not use external scales, zeros, indices or smoothing")
+        self._validate_bias_dtype(getattr(linear, "bias", None))
         weight = self._weight_to_matrix(linear)
         if weight.shape != (self.out_features, self.in_features):
             raise ValueError(f"CPTCLinear `{self.name}` cannot pack weight shape {tuple(weight.shape)}")
@@ -308,6 +361,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
         module installation stay in the quantizing process.
         """
 
+        self._validate_bias_dtype(getattr(linear, "bias", None))
         weight = getattr(linear, "weight", None)
         source = weight.device if isinstance(weight, torch.Tensor) else torch.device("cpu")
         target = self.runtime_device() or source
@@ -387,6 +441,7 @@ class CPTCLinear(WeightOnlyQuantLinear):
         rows = self.input_rows(x)
         if x.shape[-1] != self.in_features:
             raise ValueError(f"CPTCLinear expected {self.in_features} input features, got {x.shape[-1]}")
+        self._validate_bias_dtype(getattr(self, "bias", None))
         if rows == 0:
             return self.empty_linear_output(x)
         if x.dtype not in self.SUPPORTS_DTYPES:

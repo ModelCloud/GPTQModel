@@ -41,7 +41,7 @@ def test_packed_inkling2_vision_attention_preserves_token_and_head_axes():
         phase = torch.complex(cos[:, None, ::2], sin[:, None, ::2])
         q, k, v = (
             projection(hidden).reshape(-1, config.num_attention_heads, config.head_dim)
-            for projection in (attention.q_proj, attention.k_proj, attention.v_proj)
+            for projection in (attention.q, attention.k, attention.v)
         )
 
         def rotate(states):
@@ -53,7 +53,7 @@ def test_packed_inkling2_vision_attention_preserves_token_and_head_axes():
         for start, end in zip(boundaries[:-1], boundaries[1:]):
             heads = (states[start:end].transpose(0, 1) for states in (q, k, v))
             pieces.append(F.scaled_dot_product_attention(*heads).transpose(0, 1))
-        expected = attention.out_proj(torch.cat(pieces).flatten(1))
+        expected = attention.out(torch.cat(pieces).flatten(1))
         torch.testing.assert_close(result, expected, atol=1e-6, rtol=1e-5)
 
     handle = tower.layers[0].self_attn.register_forward_hook(check_attention, with_kwargs=True)

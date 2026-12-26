@@ -311,8 +311,8 @@ def _reference_attention_output(consumer, capture):
 
 
 @pytest.mark.parametrize(("builder", "router_path"), [
-    (_tiny_glm_moe_dsa_checkpoint, "model.layers.1.mlp.gate"),
-    (_tiny_glm5_next_checkpoint, "model.language_model.layers.3.mlp.gate"),
+    (_tiny_glm_moe_dsa_checkpoint, "model.layers.1.mlp.router"),
+    (_tiny_glm5_next_checkpoint, "model.language_model.layers.3.mlp.router"),
 ], ids=["glm-moe-dsa", "glm5-next"])
 def test_glm_checkpoint_load_binds_router_geometry(tmp_path, builder, router_path):
     model = _load(builder(tmp_path, n_group=2)).model
@@ -391,7 +391,7 @@ def test_shared_indexer_policy_leaves_full_layers_packed(tmp_path):
 
     assert policy("model.layers.1.self_attn.q_a_proj") == {"mode": "batch"}
     assert policy("model.layers.0.self_attn.q_a_proj") == {"mode": "token_rows"}
-    assert policy("model.layers.1.mlp.gate_proj") == {"mode": "token_rows"}
+    assert policy("model.layers.1.mlp.gate") == {"mode": "token_rows"}
 
 
 @pytest.mark.parametrize(

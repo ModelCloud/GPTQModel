@@ -7,6 +7,8 @@ from typing import List
 
 import torch
 
+from gptqmodel_torch.checkpoint_keys import apply_checkpoint_key_replacements
+
 from ...utils.model import get_module_by_name_prefix
 from ..base import AWQFoldDeclaration, BaseQModel
 from ..fusable import FusableConfig, LlamaFusableConfig
@@ -47,6 +49,18 @@ _POST_NORM_TREE = [
 ]
 
 
+_OPT_DENSE_EXPORT_REPLACEMENTS = (
+    (".token_embedding.", ".embed_tokens."),
+    (".self_attn.q.", ".self_attn.q_proj."),
+    (".self_attn.k.", ".self_attn.k_proj."),
+    (".self_attn.v.", ".self_attn.v_proj."),
+    (".self_attn.out.", ".self_attn.out_proj."),
+    (".up.", ".fc1."),
+    (".down.", ".fc2."),
+    (".final_layernorm.", ".final_layer_norm."),
+)
+
+
 class OptQModel(BaseQModel):
     lazy_checkpoint_aliases = (
         (r"\.up\.", ".fc1."),
@@ -61,6 +75,11 @@ class OptQModel(BaseQModel):
     fusable = FusableConfig("opt").merge(LlamaFusableConfig(), profiles=("qkv",))
 
     pre_lm_head_norm_module = "model.decoder.final_layernorm"
+
+    @classmethod
+    def dense_export_key(cls, name: str) -> str:
+        """Publish OPT checkpoint spellings for dense HF export."""
+        return apply_checkpoint_key_replacements(name, _OPT_DENSE_EXPORT_REPLACEMENTS)
 
     module_tree = _PRE_NORM_TREE
     # `out_proj` carries no o role; `down(relu(up(x)))` is exact for positive scales.

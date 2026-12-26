@@ -94,9 +94,9 @@ def test_staged_llama_uses_separate_gptq_train_and_validation_documents(tmp_path
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_staged_llama_resumes_identical_packed_block(tmp_path, monkeypatch, dtype):
-    from transformers import LlamaConfig, LlamaForCausalLM
-
     from gptqmodel.looper import gsq_training_model as staged
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 
     torch.manual_seed(7)
@@ -123,7 +123,7 @@ def test_staged_llama_resumes_identical_packed_block(tmp_path, monkeypatch, dtyp
         resumed, documents, bits=3, group_size=32, checkpoint_directory=checkpoint)
     assert second["blocks"][0]["layer_index"] == first["blocks"][0]["layer_index"]
     assert set(second["blocks"][0]["stages"]) == set(first["blocks"][0]["stages"])
-    assert isinstance(resumed.model.layers[0].self_attn.q_proj, TorchLinear)
+    assert isinstance(resumed.model.layers[0].self_attn.q, TorchLinear)
     for name, expected in payload["state_dict"].items():
         if name.endswith((".scales", ".bias")):
             actual = resumed.model.layers[0].state_dict()[name]
@@ -200,9 +200,9 @@ def test_staged_llama_checkpoint_load_rejects_untrusted_pickle(tmp_path):
 
 
 def test_staged_llama_resumes_after_later_block_failure(tmp_path, monkeypatch):
-    from transformers import LlamaConfig, LlamaForCausalLM
-
     from gptqmodel.looper import gsq_training_model as staged
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 
     torch.manual_seed(13)
     config = LlamaConfig(vocab_size=128, hidden_size=64, intermediate_size=128,
@@ -358,12 +358,14 @@ def test_staged_awq_gpu_survives_post_quantize_views(tmp_path, monkeypatch):
 
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+    from transformers import PreTrainedTokenizerFast
 
-    import gptqmodel.models.base as base_mod
+    import gptqmodel_torch.host as host_mod
     from gptqmodel import CalibrationConfig
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.definitions.llama import LlamaQModel
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.quantization import AWQConfig
     from gptqmodel.utils.backend import BACKEND
 
@@ -371,23 +373,15 @@ def test_staged_awq_gpu_survives_post_quantize_views(tmp_path, monkeypatch):
     config = LlamaConfig(vocab_size=128, hidden_size=64, intermediate_size=128,
                          num_attention_heads=4, num_key_value_heads=4, num_hidden_layers=2)
     config._attn_implementation = "eager"
-    from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
-
-    with torch.inference_mode():
-        model = LlamaForCausalLM(config).half().eval()
-        model.model.rotary_emb = LlamaRotaryEmbedding(config)
+    model = LlamaForCausalLM(config).half().eval()
     model.save_pretrained(tmp_path / "dense")
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(128)}, unk_token="0")),
         unk_token="0", pad_token="0")
 
-    original_move = base_mod.move_module_to_cpu_pinned
-
-    def force_pinned_copy(module, **kwargs):
-        kwargs["pin_min_bytes"] = 0
-        return original_move(module, **kwargs)
-
-    monkeypatch.setattr(base_mod, "move_module_to_cpu_pinned", force_pinned_copy)
+    # The tiny model's tensors are below the normal pinned-copy threshold;
+    # force the staged host transfer so the regression path is exercised.
+    monkeypatch.setattr(host_mod, "requires_pinned_d2h", lambda device: True)
     training = {"enabled": True, "initializer": "awq", "epochs": 1, "qk_steps": 2,
                 "batch_size": 1, "microbatch_size": 1}
     quant_config = AWQConfig(bits=4, group_size=32, sym=False, device=DEVICE.CUDA,
@@ -416,11 +410,13 @@ def test_staged_awq_gpu_survives_post_quantize_views(tmp_path, monkeypatch):
 def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, initializer):
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
-    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+    from transformers import PreTrainedTokenizerFast
 
     from gptqmodel import GPTQModel
     from gptqmodel.models._const import DEVICE
     from gptqmodel.models.definitions.llama import LlamaQModel
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
     from gptqmodel.nn_modules.qlinear.torch import TorchLinear
     from gptqmodel.nn_modules.qlinear.torch_awq import AwqTorchLinear
     from gptqmodel.quantization import FORMAT, AWQConfig, GPTQConfig
@@ -431,7 +427,7 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
                          num_attention_heads=4, num_key_value_heads=4, num_hidden_layers=2)
     config._attn_implementation = "eager"
     model = LlamaForCausalLM(config).half().eval()
-    attention_names = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj")
+    attention_names = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out")
     dense_attention = [
         {f"{name}.weight": layer.get_submodule(name).weight.detach().clone() for name in attention_names}
         for layer in model.model.layers
@@ -455,10 +451,6 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
                              teacher_weights=teacher_weights, output_mask=output_mask)
 
     monkeypatch.setattr(gsq_mod, "reconstruction_stage_loss", check_dense_teacher)
-    if method == "awq":
-        from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
-
-        model.model.rotary_emb = LlamaRotaryEmbedding(config)
     model.save_pretrained(tmp_path / "dense")
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({str(i): i for i in range(128)}, unk_token="0")),
@@ -486,8 +478,8 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
     assert wrapper.quantize_config.gsq_training.enabled
     packed_type = TorchLinear if method == "gptq" else AwqTorchLinear
     for layer in wrapper.model.model.layers:
-        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                     "mlp.gate", "mlp.up", "mlp.down"):
             assert isinstance(layer.get_submodule(name), packed_type)
     if method == "awq":
         assert len(quant_config.meta["gsq_training_runs"]) == 2
@@ -496,7 +488,7 @@ def test_staged_llama_checkpoint_roundtrip(tmp_path, monkeypatch, method, bits, 
         assert len(wrapper.gsq_training_run["blocks"]) == 2
         runs = wrapper.gsq_training_run["blocks"]
     for block in runs:
-        assert set(block["stages"]) == {"self_attn.q_proj", "self_attn.k_proj", "attention", "mlp"}
+        assert set(block["stages"]) == {"self_attn.q", "self_attn.k", "attention", "mlp"}
         for stage in block["stages"].values():
             assert math.isfinite(stage["hard_loss_before"])
             assert math.isfinite(stage["hard_loss_after"])
@@ -520,9 +512,9 @@ def test_staged_export_keeps_the_model_dtype(dtype):
     A BF16 value outside the FP16 range (70000) used to become ``inf`` when
     export forced the whole model to FP16.
     """
-    from transformers import LlamaConfig, LlamaForCausalLM
-
     from gptqmodel.looper import gsq_training_model as staged
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 
     torch.manual_seed(7)
     config = LlamaConfig(vocab_size=128, hidden_size=64, intermediate_size=128,
@@ -531,8 +523,8 @@ def test_staged_export_keeps_the_model_dtype(dtype):
     model = LlamaForCausalLM(config).to(dtype=dtype).eval()
     if dtype is torch.bfloat16:
         with torch.no_grad():
-            model.model.embed_tokens.weight[0, 0] = 70000.0
-    stored = model.model.embed_tokens.weight[0, 0].item()
+            model.model.token_embedding.weight[0, 0] = 70000.0
+    stored = model.model.token_embedding.weight[0, 0].item()
     run = staged.quantize_llama_gsq_model(model, [{"input_ids": list(range(1, 17))}], bits=4, group_size=32)
     ids = torch.tensor([[1, 2, 3]])
     with torch.no_grad():
@@ -541,7 +533,7 @@ def test_staged_export_keeps_the_model_dtype(dtype):
     staged.prepare_llama_gsq_export(model, run)
 
     assert {p.dtype for p in model.parameters()} == {dtype}
-    assert model.model.embed_tokens.weight[0, 0].item() == stored
+    assert model.model.token_embedding.weight[0, 0].item() == stored
     with torch.no_grad():
         after = model(ids, use_cache=False).logits
     assert after.dtype == dtype

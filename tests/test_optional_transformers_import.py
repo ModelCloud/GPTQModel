@@ -1027,3 +1027,102 @@ def test_scripts_import_without_transformers():
     assert result.returncode == 0 and "SCRIPTS_WITHOUT_TRANSFORMERS_OK" in result.stdout, (
         f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
+
+
+def test_cache_rollback_contract_works_without_transformers():
+    result = _run(
+        """
+        import importlib.abc
+        import sys
+        import types
+
+        class BlockTransformers(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "transformers" or fullname.startswith("transformers."):
+                    raise ImportError(f"blocked {fullname}")
+                return None
+
+        sys.meta_path.insert(0, BlockTransformers())
+
+        import torch
+
+        from gptqmodel.models.ports.runtime import (
+            DynamicCache,
+            DynamicLayer,
+            DynamicSlidingWindowLayer,
+            StaticLayer,
+            cache_layer_kind,
+            cache_layers_restorable,
+            is_exact_cache_class,
+        )
+
+        assert cache_layer_kind(DynamicLayer) == "dynamic"
+        assert cache_layer_kind(DynamicLayer()) == "dynamic"
+        assert cache_layer_kind(StaticLayer) == "static"
+        assert cache_layer_kind(StaticLayer(max_cache_len=4)) == "static"
+        assert cache_layer_kind(DynamicSlidingWindowLayer) == "dynamic_sliding_window"
+        assert cache_layer_kind(type("CustomDynamicLayer", (DynamicLayer,), {})) is None
+        assert is_exact_cache_class(DynamicCache(), DynamicCache)
+        assert not is_exact_cache_class(type("CustomDynamicCache", (DynamicCache,), {})(), DynamicCache)
+        lazy = DynamicCache()
+        assert cache_layers_restorable(lazy, frozenset({"dynamic"}))
+        assert not cache_layers_restorable(lazy, frozenset({"static"}))
+
+        from gptqmodel.models.ports.exaone.configuration_exaone import ExaoneConfig
+        from gptqmodel.models.ports.exaone.modeling_exaone import ExaoneForCausalLM
+
+        exaone_config = ExaoneConfig(
+            vocab_size=37, hidden_size=32, intermediate_size=48, num_layers=2,
+            num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=8,
+            attn_implementation="eager", bos_token_id=1, eos_token_id=2, pad_token_id=0,
+            tie_word_embeddings=False,
+        )
+        torch.manual_seed(112)
+        exaone = ExaoneForCausalLM(exaone_config).eval()
+        ids = torch.tensor([[1, 3, 7]])
+        exaone_cache = DynamicCache()
+        output = exaone(ids, cache=exaone_cache, use_cache=True)
+        assert output.past_key_values is exaone_cache
+        assert exaone_cache.get_seq_length() == 3
+
+        from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
+        from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM
+
+        deepseek_config = DeepseekV2Config(
+            vocab_size=43, hidden_size=24, intermediate_size=32, num_hidden_layers=2,
+            num_attention_heads=2, num_key_value_heads=2, kv_lora_rank=8, q_lora_rank=8,
+            qk_nope_head_dim=8, qk_rope_head_dim=4, v_head_dim=6, n_routed_experts=4,
+            num_experts_per_tok=2, n_group=2, topk_group=1, moe_intermediate_size=12,
+            n_shared_experts=2, first_k_dense_replace=1, max_position_embeddings=64,
+            pad_token_id=0, bos_token_id=1, eos_token_id=2, attention_dropout=0.0,
+            experts_implementation="eager",
+        )
+        torch.manual_seed(271)
+        deepseek = DeepseekV2ForCausalLM(deepseek_config).eval()
+        deepseek_cache = DynamicCache()
+        output = deepseek(ids, cache=deepseek_cache, use_cache=True)
+        assert output.past_key_values is deepseek_cache
+        assert deepseek_cache.get_seq_length() == 3
+
+        assert not any(
+            name == "transformers" or name.startswith("transformers.") for name in sys.modules
+        )
+
+        # Framework classes resolve lazily from an already-loaded module without importing Transformers.
+        module = types.ModuleType("transformers.cache_utils")
+
+        class DynamicLayer:
+            pass
+
+        module.DynamicLayer = DynamicLayer
+        sys.modules["transformers.cache_utils"] = module
+        assert cache_layer_kind(DynamicLayer) == "dynamic"
+        print("CACHE_ROLLBACK_WITHOUT_TRANSFORMERS_OK")
+        """
+    )
+    assert (
+        result.returncode == 0
+        and "CACHE_ROLLBACK_WITHOUT_TRANSFORMERS_OK" in result.stdout
+    ), (
+        f"exit={result.returncode}\nstdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
+    )

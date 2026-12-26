@@ -20,7 +20,7 @@ from tests.accelerator_gates import requires_nvidia_cuda
 
 
 _MODEL = "/monster/data/model/Qwen2-1.5B-Instruct-GPTQ-4bits-gp32"
-_LAYER = "model.layers.0.self_attn.q_proj"
+_LAYER = "model.layers.0.self_attn.q"
 
 
 pytestmark = pytest.mark.skipif(

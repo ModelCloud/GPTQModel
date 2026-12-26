@@ -40,7 +40,9 @@ def checkpoint(request, tmp_path_factory):
         **({} if unified else {"hidden_size_per_layer_input": 32, "vocab_size_per_layer_input": 96}),
     )
     torch.manual_seed(248)
-    model = cls(config).eval()
+    # Keep stored scales in FP16 to match the FP16 activation dtype. Mixed
+    # precision decode selection is covered separately.
+    model = cls(config).half().eval()
     with torch.no_grad():
         for i, layer in enumerate(model.model.layers):
             layer.layer_scalar.fill_(0.97 + i / 100)

@@ -69,6 +69,35 @@ def _released(path, *key):
 # descends into it) and ``overrides`` applied on top (shallow). Every other
 # variant exists because a definition or the generic planner branches on that
 # field, or because the repository pins a released config for the definition.
+_STEP5_TEXT_OVERRIDES = {
+    "vocab_size": 64, "hidden_size": 32, "intermediate_size": 64,
+    "num_hidden_layers": 4, "num_nextn_predict_layers": 0,
+    "num_attention_heads": 4, "num_attention_groups": 2, "head_dim": 8,
+    "moe_num_experts": 3, "moe_top_k": 2, "moe_intermediate_size": 16, "share_expert_dim": 16,
+    "max_position_embeddings": 128, "max_seq_len": 128, "sliding_window": 4,
+    "layer_types": ["sliding_attention", "full_attention", "sliding_attention", "full_attention"],
+    "moe_layer_list": [2, 3], "moe_layers_enum": "2,3",
+    "rope_theta": 10000.0, "partial_rotary_factors": 1.0,
+    "rope_scaling": {"rope_type": "llama3", "factor": 2.0, "original_max_position_embeddings": 64,
+                     "low_freq_factor": 1.0, "high_freq_factor": 8.0},
+    "yarn_only_types": ["full_attention"],
+    "swiglu_limits": 7.0, "swiglu_limits_shared": 7.0,
+    "sparse_config": {"enabled": True, "proxy_dim": 16, "sparse_indexer_rope_dim": 8,
+                      "sparse_indexer_num_heads": 2, "sparse_indexer_num_k_heads": 1,
+                      "num_provider_groups": 2, "topk": 2, "region_block_size": 8,
+                      "apply_to_layer_types": ["full_attention"]},
+    "use_moe": True, "use_head_wise_attn_gate": True, "pad_token_id": 0, "eos_token_id": 2,
+}
+_STEP5_VL_OVERRIDES = {
+    "text_config": {**_STEP5_TEXT_OVERRIDES, "model_type": "step5"},
+    "vision_config": {
+        "width": 16, "layers": 1, "heads": 2, "num_channels": 3, "image_size": 16, "patch_size": 4,
+        "mlp_ratio": 2.0, "use_cls_token": False, "use_ln_pre": True, "use_ln_post": False,
+        "use_abs_posemb": True, "use_rope2d": True, "ls_init_value": 0.1,
+    },
+    "image_token_id": 60, "image_token_len": 4, "patch_token_len": 1,
+    "projector_bias": False, "vision_select_layer": -1,
+}
 CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "xlnet": {"default": {"overrides": {"attn_type": "uni"}}},
     "reformer": {"default": {"overrides": {"is_decoder": True, "local_num_chunks_after": 0, "lsh_num_chunks_after": 0}}},
@@ -102,6 +131,18 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     },
     # Post-layernorm residual disables the norm folds (bloom/chatglm/telechat2).
     "bloom": {"post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}}},
+    "clover_moe": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 24, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 8,
+        "linear_num_key_heads": 2, "linear_num_value_heads": 4,
+        "linear_key_head_dim": 4, "linear_value_head_dim": 6,
+        "linear_conv_kernel_dim": 4, "full_attention_interval": 2,
+        "num_experts": 5, "num_experts_per_tok": 2, "moe_intermediate_size": 12,
+        "num_shared_experts": 1, "shared_expert_intermediate_size": 16,
+        "block_size": 4, "max_position_embeddings": 32,
+        "mask_token_id": 40, "pad_token_id": 0, "eos_token_id": 2,
+        "bos_token_id": 1, "attention_backend": "eager", "dtype": "float32",
+    }}},
     "chatglm": {
         "post_ln_residual": {"overrides": {"apply_residual_connection_post_layernorm": True}},
         "chatglm2_6b": _released("chatglm/checkpoint_contracts.json", "THUDM/chatglm2-6b", "config"),
@@ -135,6 +176,29 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         # The tiny parity config enables the MoE block (with KV sharing).
         "parity_moe": _released("native_parity/gemma4.json", "config", "text_config"),
     },
+    "gigachat3_5": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48, "moe_intermediate_size": 16,
+        "num_hidden_layers": 4, "num_attention_heads": 4, "num_key_value_heads": 4,
+        "q_lora_rank": 16, "kv_lora_rank": 16, "qk_nope_head_dim": 8, "qk_rope_head_dim": 8,
+        "v_head_dim": 8, "n_routed_experts": 4, "n_shared_experts": 1,
+        "num_experts_per_tok": 2, "n_group": 1, "topk_group": 1,
+        "first_k_dense_replace": 1, "full_attention_layers": [1, 3],
+        "max_position_embeddings": 128, "linear_num_key_heads": 2,
+        "linear_num_value_heads": 4, "linear_key_head_dim": 4, "linear_value_head_dim": 4,
+        "linear_conv_kernel_dim": 4, "swiglu_limit": 10.0,
+    }}},
+    "gigachat4": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48, "moe_intermediate_size": 16,
+        "num_hidden_layers": 4, "num_attention_heads": 4, "num_key_value_heads": 4,
+        "q_lora_rank": 16, "kv_lora_rank": 16, "qk_nope_head_dim": 8, "qk_rope_head_dim": 8,
+        "v_head_dim": 8, "n_routed_experts": 4, "n_shared_experts": 1,
+        "num_experts_per_tok": 2, "n_group": 1, "topk_group": 1,
+        "first_k_dense_replace": 1, "full_attention_layers": [1, 3],
+        "index_n_heads": 2, "index_head_dim": 8, "index_topk": 4,
+        "max_position_embeddings": 128, "linear_num_key_heads": 2,
+        "linear_num_value_heads": 4, "linear_key_head_dim": 4, "linear_value_head_dim": 4,
+        "linear_conv_kernel_dim": 4, "swiglu_limit": 10.0,
+    }}},
     "k2_horizon": {
         "k2_horizon_0_9b": _released("k2_horizon/checkpoint_layouts.json", 0, "config"),
         "mova_36b_a4b": _released("k2_horizon/checkpoint_layouts.json", 1, "config"),
@@ -150,6 +214,14 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "nemotron_h_puzzle": {"released": _released("nemotron_h_puzzle/checkpoint_config.json")},
     "nemotronh_nano_omni_reasoning_v3": {"released": _released("nemotron_omni/source_config.json")},
     "phi4mm": {"released": _released("phi4/released_config.json", "config")},
+    "phi3small": {"default": {"overrides": {
+        "vocab_size": 32, "hidden_size": 16, "num_hidden_layers": 2,
+        "num_attention_heads": 4, "num_key_value_heads": 2, "ff_intermediate_size": 12,
+        "gegelu_pad_to_256": False, "max_position_embeddings": 32,
+        "blocksparse_block_size": 4, "blocksparse_num_local_blocks": 2, "blocksparse_vert_stride": 3,
+        "embedding_dropout_prob": 0.0, "attention_dropout_prob": 0.0, "ffn_dropout_prob": 0.0,
+        "bos_token_id": 1, "eos_token_id": 2, "pad_token_id": 0,
+    }}},
     "raon1_mini": {"released": _released("raon1_mini/released_config.json")},
     "solar_open2": {
         "released": _released("solar_open2/released_config.json"),
@@ -162,6 +234,41 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
             "linear_attn_config": {"head_dim": 8, "num_heads": 4, "num_kv_heads": 4, "short_conv_kernel_size": 2},
         }},
     },
+    # Step-3.5-Flash requires an explicit layer schedule; its constructor
+    # defaults omit the hybrid layout, so the inventory builds a tiny schedule.
+    "step3p5": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 64, "num_hidden_layers": 5,
+        "num_attention_heads": 4, "num_attention_groups": 2, "head_dim": 8, "moe_intermediate_size": 16,
+        "moe_num_experts": 3, "moe_top_k": 2, "share_expert_dim": 16, "max_seq_len": 128,
+        "max_position_embeddings": 128, "sliding_window": 4, "moe_layers_enum": "3,4",
+        "num_nextn_predict_layers": 0,
+        "layer_types": ["full_attention", "sliding_attention", "sliding_attention", "sliding_attention",
+                        "full_attention"],
+        "rope_theta": [5_000_000.0, 10_000.0, 10_000.0, 10_000.0, 5_000_000.0],
+        "partial_rotary_factors": [0.5, 1.0, 1.0, 1.0, 0.5],
+        "rope_scaling": {"rope_type": "llama3", "factor": 2.0, "original_max_position_embeddings": 131072,
+                         "low_freq_factor": 1.0, "high_freq_factor": 32.0},
+        "yarn_only_types": ["full_attention"],
+        "attention_other_setting": {"num_attention_heads": 6, "num_attention_groups": 2, "head_dim": 8},
+        "swiglu_limits": [0, 0, 0, 7, 7], "swiglu_limits_shared": [0, 0, 0, 0, 16],
+        "use_rope_layers": [], "moe_router_scaling_factor": 3.0, "pad_token_id": 0, "eos_token_id": 2,
+    }}},
+    "step3p7": {"default": {
+        "fixture": "fixtures/cleanroom/step3p7/config.json",
+    }},
+    "step5": {"default": {"overrides": _STEP5_TEXT_OVERRIDES}},
+    "step5_vl": {"default": {"overrides": _STEP5_VL_OVERRIDES}},
+    "step_robotics": {"default": {"overrides": {
+        "image_token_id": 63,
+        "text_config": {
+            "vocab_size": 64, "hidden_size": 32, "intermediate_size": 64,
+            "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+            "head_dim": 8, "rope_theta": 1_000_000.0, "bos_token_id": 1, "eos_token_id": 62,
+        },
+        "vision_config": {
+            "width": 32, "layers": 2, "heads": 2, "image_size": 32, "patch_size": 4,
+        },
+    }}},
     # Types whose config class defaults do not describe a buildable checkpoint.
     "cohere_compass": {"parity": _released("native_parity/cohere_compass.json", "config")},
     "deepseek_ocr2": {"parity": _released("native_parity/deepseek_ocr2.json", "config")},
@@ -173,6 +280,8 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
     "kimi_k2": {"k25_text": {"fixture": "fixtures/kimi_k25/upstream_config.json", "key": ["text_config"]}},
     # kimi_k3 builds from its checkpoint config; its planner raises by design.
     "kimi_k3": {"released": _released("kimi_k3/checkpoint_config.json")},
+    # Kimi-VL AWQ search is explicitly unqualified; build its tiny fixture geometry.
+    "kimi_vl": {"default": {"fixture": "fixtures/cleanroom/kimi_vl/config.json"}},
     "lfm2_moe": {"parity": _released("native_parity/lfm2_moe.json", "config")},
     # The eight pinned LLaDA2 audits reduce to these two layouts.
     "llada2_moe": {
@@ -188,6 +297,34 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "v2": _released("minicpmv/release_inventory.json", "MiniCPM-V-2", "config"),
         "v2_5": _released("minicpmv/release_inventory.json", "MiniCPM-Llama3-V-2_5", "config"),
         "v4_5": _released("minicpmv/release_inventory.json", "MiniCPM-V-4_5", "config"),
+    },
+    "minicpm_sala": {
+        "default": {"overrides": {
+            "vocab_size": 64, "hidden_size": 64, "intermediate_size": 96,
+            "num_hidden_layers": 2, "num_attention_heads": 8, "num_key_value_heads": 2,
+            "head_dim": 8, "lightning_nh": 8, "lightning_nkv": 8,
+            "lightning_head_dim": 8, "max_position_embeddings": 128,
+            "mixer_types": ["minicpm4", "lightning-attn"],
+            "attn_use_rope": False, "attn_use_output_gate": True,
+            "qk_norm": True, "use_output_norm": True, "use_output_gate": True,
+            "tie_word_embeddings": False, "pad_token_id": 0,
+            "scale_depth": 1.4, "scale_emb": 12, "dim_model_base": 8,
+        }},
+        "sparse": {"overrides": {
+            "vocab_size": 64, "hidden_size": 64, "intermediate_size": 96,
+            "num_hidden_layers": 2, "num_attention_heads": 8, "num_key_value_heads": 2,
+            "head_dim": 8, "lightning_nh": 8, "lightning_nkv": 8,
+            "lightning_head_dim": 8, "max_position_embeddings": 128,
+            "mixer_types": ["minicpm4", "lightning-attn"],
+            "attn_use_rope": False, "attn_use_output_gate": True,
+            "qk_norm": True, "use_output_norm": True, "use_output_gate": True,
+            "tie_word_embeddings": False, "pad_token_id": 0,
+            "scale_depth": 1.4, "scale_emb": 12, "dim_model_base": 8,
+            "sparse_config": {
+                "kernel_size": 4, "kernel_stride": 2, "block_size": 4,
+                "window_size": 4, "topk": 3, "dense_len": 8,
+            },
+        }},
     },
     # Nemotron-Ultra-253B: one block per distinct (n_heads_in_group, ffn_mult) of the
     # released 162-layer schedule (tests/module_tree/test_decilm_local_port.py), plus
@@ -214,7 +351,13 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
             ] + [{"attention": {"n_heads_in_group": 2}, "ffn": {"ffn_mult": 2.0}}],
         }},
     },
+    "paddleocr_vl": {"default": {"fixture": "fixtures/cleanroom/paddleocr_vl/config.json"}},
     "qwen3_omni_moe": {"no_audio": {"overrides": {"enable_audio_output": False}}},
+    "sdar": {"default": {"overrides": {
+        "vocab_size": 64, "hidden_size": 32, "intermediate_size": 48,
+        "num_hidden_layers": 2, "num_attention_heads": 4, "num_key_value_heads": 2,
+        "head_dim": 8, "max_position_embeddings": 32, "pad_token_id": 0,
+    }}},
     "qwen4_exp_text": {"parity": _released("native_parity/qwen4_exp.json", "config")},
     # tests/test_qwen4_exp_support.py builds the outer model from this tiny config.
     "qwen4_exp": {"tiny": {"overrides": {
@@ -258,12 +401,34 @@ CONFIG_VARIANTS: dict[str, dict[str, dict]] = {
         "loop_settings": {"counts": [2], "end": 28, "eval_count": 2, "start": 4},
         "mhc": {"end": 28, "fixed_identity": False, "iterations": 20, "pre_scale": 1.0, "start": 4, "streams": 2},
     }}},
+    "interns2_mobius": {"default": {"overrides": {
+        "text_config": {
+            "vocab_size": 80, "hidden_size": 32, "num_hidden_layers": 5,
+            "num_attention_heads": 2, "num_key_value_heads": 1, "head_dim": 32,
+            "linear_num_key_heads": 1, "linear_num_value_heads": 2,
+            "linear_key_head_dim": 8, "linear_value_head_dim": 8,
+            "linear_conv_kernel_dim": 4, "num_experts": 6,
+            "num_experts_per_tok": 2, "num_blocks": 2,
+            "moe_intermediate_size": 12, "shared_expert_intermediate_size": 16,
+            "layer_types": ["linear_attention", "linear_attention", "linear_attention",
+                            "full_attention", "linear_attention"],
+            "max_position_embeddings": 128,
+        },
+        "vision_config": {
+            "depth": 2, "hidden_size": 16, "intermediate_size": 32, "num_heads": 2,
+            "in_channels": 3, "patch_size": 2, "spatial_merge_size": 2,
+            "temporal_patch_size": 2, "out_hidden_size": 32, "num_position_embeddings": 16,
+        },
+        "image_token_id": 71, "video_token_id": 72, "vision_start_token_id": 73, "vision_end_token_id": 74,
+    }}},
 }
 
 # Model types that cannot be built from any config the repository carries.
 UNBUILDABLE: dict[str, str] = {
     "dbrx": "registry sentinel: original DBRX has no module_tree; only defused dbrx_converted checkpoints quantize",
     "deepseek_v41": "DeepSeekV41FlashQModel needs a text_config checkpoint (none vendored) and rejects METHOD.AWQ",
+    "ernie5_5_moe": "Ernie5_5QModel rejects METHOD.AWQ and has no AWQ fold plan",
+    "mistral_large4": "MistralLarge4QModel rejects METHOD.AWQ; plain quantization only",
 }
 
 

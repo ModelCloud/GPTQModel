@@ -25,6 +25,7 @@ from ._dequantize_model import dequantize_quantized_model
 from ._fused_train_state import (
     bind_runtime_qzeros,
     capture_fused_train_state,
+    empty_forward_needs_inference_layout,
     ensure_cpu_inference_layout,
     finalize_fused_train_state,
     fused_autograd_needs_dense,
@@ -733,6 +734,14 @@ class TorchFusedLinear(PackableQuantLinear):
         return linear_wide_bias(x, dense_weight.t(), bias)
 
     def forward(self, x: torch.Tensor):
+        empty_out = None
+        if (x.numel() == 0 or self.out_features == 0) and x.device.type == "cpu":
+            empty_out = self.empty_linear_output(
+                x, operands=(getattr(self, "scales", None), getattr(self, "bias", None))
+            )
+            if empty_out is not None and not empty_forward_needs_inference_layout(self, x):
+                return empty_out
+
         out_shape = x.shape[:-1] + (self.out_features,)
         x = x.reshape(-1, x.shape[-1])
         input_dtype = x.dtype
@@ -847,6 +856,9 @@ class TorchFusedLinear(PackableQuantLinear):
                     # later no-grad forward dequantize the weight (#5392).
                     self.linear_mode = LinearMode.TRAIN
             linear_mode = self.linear_mode
+
+        if empty_out is not None:
+            return empty_out
 
         if runtime_dense:
             if dense_weight is None:

@@ -12,9 +12,11 @@ from torch.nn import functional as F
 
 from .attention import split_heads
 from .attention_keys import SPLIT_PROJECTION_ALIASES
-from .awq import awq_decode_dtype, awq_linear
+from .awq import awq_linear
+from .decode_dtype import decode_scale_properties, minimum_decode_dtype, range_safe_decode_dtype
 from .dimensions import StandaloneConfigBoundary, embedding_rows
 from .dispatch import DEFAULT_PREFIX_STATE_BYTES, ContinuousBatcher, ContinuousDispatch
+from .forward_dtype_lock import ForwardDtypeLockMixin, require_no_forward
 from .llama_layers import GatedMLP, LlamaRMSNorm
 from .model_config import _positive_float as _positive_float
 from .model_config import _positive_int, normalize_decoder_config
@@ -44,7 +46,7 @@ def packed_linear(config, in_features, out_features, group_size, bias):
     return _AWQLinear(in_features, out_features, group_size, bias, row_tile_size=row_tile_size)
 
 
-class _AWQLinear(nn.Module):
+class _AWQLinear(ForwardDtypeLockMixin, nn.Module):
     def __init__(self, in_features, out_features, group_size, bias, *, row_tile_size=0):
         super().__init__()
         group = in_features if group_size == -1 else group_size
@@ -60,25 +62,33 @@ class _AWQLinear(nn.Module):
         self.register_buffer("qzeros", torch.empty(in_features // group, out_features // 8, dtype=torch.int32))
         self.register_buffer("scales", torch.empty(in_features // group, out_features))
         self.bias = nn.Parameter(torch.zeros(out_features)) if bias else None
-        self._decode_dtype = None
+        self._scale_decode_properties = None
 
     def set_scales(self, scales, *, device):
-        self._decode_dtype = awq_decode_dtype(scales, 4)
+        require_no_forward(self, "set scales")
+        # Derive the properties before moving checkpoint tensors off the host.
+        properties = decode_scale_properties(scales, 4)
         self.scales = scales.to(device=device)
+        self._scale_decode_properties = properties
 
     def _apply(self, fn, recurse=True):
         dtype = self.scales.dtype
+        was_meta = self.scales.is_meta
         result = super()._apply(fn, recurse=recurse)
-        if self.scales.dtype != dtype:
-            self._decode_dtype = None
+        if self.scales.is_meta:
+            self._scale_decode_properties = None
+        elif self.scales.dtype != dtype or was_meta:
+            self._scale_decode_properties = decode_scale_properties(self.scales, 4)
         return result
 
     def _load_from_state_dict(
         self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
     ):
         has_scales = prefix + "scales" in state_dict
+        if any(prefix + name in state_dict for name in ("scales", "qweight", "qzeros", "bias")):
+            require_no_forward(self, "load checkpoint weights")
         if has_scales:
-            self._decode_dtype = None
+            self._scale_decode_properties = None
         previous_errors = len(error_msgs)
         super()._load_from_state_dict(
             state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs,
@@ -86,12 +96,17 @@ class _AWQLinear(nn.Module):
         if has_scales and len(error_msgs) == previous_errors and not self.scales.is_meta:
             # Copy loads preserve the destination dtype. Derive the metadata
             # from the actual registered buffer after the load finishes.
-            self._decode_dtype = awq_decode_dtype(self.scales, 4)
+            self._scale_decode_properties = decode_scale_properties(self.scales, 4)
 
     def forward(self, x):
+        decode_dtype = None
+        if self._scale_decode_properties is not None:
+            range_fits, exact = self._scale_decode_properties
+            candidate = minimum_decode_dtype(self.scales.dtype, x.dtype, exact.__getitem__)
+            decode_dtype = range_safe_decode_dtype(candidate, lambda dtype: range_fits.get(dtype, False))
         return awq_linear(
             x, self.qweight, self.qzeros, self.scales, bits=4, group_size=self.group_size, bias=self.bias,
-            row_tile_size=self.row_tile_size, decode_dtype=self._decode_dtype,
+            row_tile_size=self.row_tile_size, decode_dtype=decode_dtype,
         )
 
 
@@ -892,6 +907,7 @@ _DECODERS = {
     "cwm": (".llama_variants", "StandaloneCwm"),
     "dory": (".dory", "StandaloneDory"),
     "ouro": (".ouro", "StandaloneOuro"),
+    "iquestloopcoder": (".iquestloopcoder", "StandaloneIQuestLoopCoder"),
     "cohere2": (".cohere2", "StandaloneCohere2"),
     "cohere2_moe": (".cohere2_moe", "StandaloneCohere2Moe"),
     "cohere_compass": (".cohere_compass_vl", "StandaloneCohereCompass"),

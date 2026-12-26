@@ -985,22 +985,30 @@ def test_block_ldl_cpu_oom_fallback_avoids_free_mem(monkeypatch):
     L_gpu, H_gpu_cpu = exl3_q.block_ldl(H.clone(), b, verbose=False)
     torch.cuda.synchronize()
 
-    real_cholesky = torch.linalg.cholesky
+    real_dispatch = exl3_q.linalg_dispatch
+    state = {"failed": False}
     gc_calls = []
     empty_cache_calls = []
 
-    def fail_cuda_cholesky(tensor, *args, **kwargs):
-        if tensor.is_cuda:
+    def fail_cuda_cholesky(name, *args, **kwargs):
+        if (
+            name == "cholesky"
+            and args
+            and args[0].is_cuda
+            and not state["failed"]
+        ):
+            state["failed"] = True
             raise torch.OutOfMemoryError("CUDA out of memory (simulated)")
-        return real_cholesky(tensor, *args, **kwargs)
+        return real_dispatch(name, *args, **kwargs)
 
-    monkeypatch.setattr(torch.linalg, "cholesky", fail_cuda_cholesky)
+    monkeypatch.setattr(exl3_q, "linalg_dispatch", fail_cuda_cholesky)
     monkeypatch.setattr(gc, "collect", lambda *args, **kwargs: gc_calls.append(1) or 0)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: empty_cache_calls.append(1))
 
     L_fb, H_fb_cpu = exl3_q.block_ldl(H.clone(), b, verbose=False)
     torch.cuda.synchronize()
 
+    assert state["failed"] is True
     assert not gc_calls, "block_ldl OOM fallback must not call gc.collect()"
     assert not empty_cache_calls, "block_ldl OOM fallback must not call torch.cuda.empty_cache()"
     assert H_fb_cpu.device.type == "cpu"

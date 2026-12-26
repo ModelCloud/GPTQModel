@@ -66,6 +66,8 @@ NVFP4_MAX_HALF_WINDOW = 32
 _DEFAULT_ITERATIONS = 3
 _DEFAULT_DAMP_PERCENT = 0.01
 _SCORE_FLOOR = 1e-30
+_RTN_MIN_TILE_ROWS = 256
+_RTN_TARGET_TILE_ELEMENTS = 256 * 4096
 
 
 @dataclass(frozen=True)
@@ -311,17 +313,18 @@ def _finite_e4m3_scale_inputs(
         raise ValueError(f"NVFP4 E4M3 {operation} requires a finite global scale")
     if not bool((global_scale > 0).all()):
         raise ValueError(f"NVFP4 E4M3 {operation} requires a positive global scale")
-    return scale, global_scale
+    # A subnormal global scale can round the first grid entries to zero.
+    # Adjacent E4M3 values differ by at most a factor of two, so the first
+    # nonzero entry is then the smallest FP32 subnormal. Start the search
+    # there for zero requests to keep the selected block scale positive.
+    return scale.clamp_min(2.0**-149), global_scale
 
 
 def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
-    """Map effective scales onto the E4M3 code grid (1..126).
+    """Map effective scales to the nearest E4M3 code with a positive scale.
 
-    ``scale`` must already be a member of the grid times ``global_scale``;
-    callers that start from a continuous estimate use
-    :func:`project_e4m3_scale` first.  Non-finite scales have no nearest code
-    and are rejected; scales must be non-negative and ``global_scale`` must be
-    positive.
+    Scales must be finite and non-negative, and ``global_scale`` must be
+    finite and positive. Zero maps to the smallest positive effective scale.
     """
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "encoding")
@@ -329,12 +332,15 @@ def encode_e4m3_codes(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.
     return _scale_codes_on_grid(scale, grid)
 
 
+def _e2m1_codes_from_index(values: torch.Tensor, index: torch.Tensor) -> torch.Tensor:
+    sign = torch.signbit(values).to(torch.uint8) << 3
+    return index.to(torch.uint8) | sign
+
+
 def e2m1_codes(values: torch.Tensor) -> torch.Tensor:
     """E2M1 encoding of ``values`` already divided by their block scale."""
 
-    index = _e2m1_index(values)
-    sign = torch.signbit(values).to(torch.uint8) << 3
-    return (index.to(torch.uint8) | sign).to(torch.uint8)
+    return _e2m1_codes_from_index(values, _e2m1_index(values))
 
 
 def pack_e2m1_codes(codes: torch.Tensor) -> torch.Tensor:
@@ -397,8 +403,10 @@ def dequantize_nvfp4(
 def _nearest_grid_index(values: torch.Tensor, grid: torch.Tensor) -> torch.Tensor:
     """Nearest index in ``grid`` for every element of ``values``."""
 
-    upper = torch.searchsorted(grid, values.contiguous()).clamp(0, grid.numel() - 1)
-    lower = (upper - 1).clamp(0, grid.numel() - 1)
+    max_index = grid.numel() - 1
+    index = torch.searchsorted(grid, values.contiguous())
+    upper = index.clamp(0, max_index)
+    lower = (index - 1).clamp(0, max_index)
     lower_distance = (values - grid[lower]).abs()
     upper_distance = (grid[upper] - values).abs()
     # Deterministic: ties select the lower (smaller) scale.
@@ -412,8 +420,8 @@ def _scale_codes_on_grid(scales: torch.Tensor, grid: torch.Tensor) -> torch.Tens
 def project_e4m3_scale(scale: torch.Tensor, global_scale: torch.Tensor) -> torch.Tensor:
     """Project effective scales onto the exportable E4M3 grid.
 
-    Non-finite scales have no nearest grid value and are rejected; scales must
-    be non-negative and ``global_scale`` must be positive.
+    Scales must be finite and non-negative, and ``global_scale`` must be
+    finite and positive. Zero maps to the smallest positive effective scale.
     """
 
     scale, global_scale = _finite_e4m3_scale_inputs(scale, global_scale, "projection")
@@ -896,21 +904,60 @@ def gptq_nvfp4_quantize(
 
 
 
+def _rtn_tile_rows(columns: int) -> int:
+    # Amortize per-tile operations on narrow projections while keeping the
+    # existing row granularity for projections at least 4096 columns wide.
+    return max(_RTN_MIN_TILE_ROWS, _RTN_TARGET_TILE_ELEMENTS // max(columns, 1))
+
+
 def _quantize_rtn(weight: torch.Tensor) -> NVFP4QuantResult:
-    """Max-scaled independent rounding for a projection without calibration."""
-    blocks = weight.reshape(weight.shape[0], weight.shape[-1] // NVFP4_BLOCK, NVFP4_BLOCK)
-    block_amax = _block_absolute_max(blocks)
-    global_scale, grid, scales, peak = _initialize_scale_grid(block_amax)
-    units = _e2m1_values_finite(blocks / scales.unsqueeze(-1))
-    result = NVFP4QuantResult(
-        weight=(units * scales.unsqueeze(-1)).reshape_as(weight),
-        packed=pack_e2m1_codes(e2m1_codes(units.reshape_as(weight))),
-        scale_codes=_scale_codes_on_grid(scales, grid),
+    """Max-scaled independent rounding for a projection without calibration.
+
+    The global peak and E4M3 scale grid are computed once over the whole
+    projection, then rows are encoded in bounded tiles into preallocated
+    outputs so transient memory does not scale with the projection size.
+    """
+    rows, columns = weight.shape
+    groups = columns // NVFP4_BLOCK
+    tile_rows = _rtn_tile_rows(columns)
+    peak = weight.new_zeros((), dtype=torch.float32)
+    for source_rows in weight.split(tile_rows):
+        low, high = source_rows.aminmax()
+        tile_peak = torch.maximum(-low, high).float()
+        peak = torch.maximum(peak, tile_peak)
+    global_scale = nvfp4_global_scale(peak)
+    grid = e4m3_positive_values(device=weight.device) * global_scale
+    levels = _e2m1_levels(weight.device, torch.float32)
+    out_weight = torch.empty((rows, columns), dtype=torch.float32, device=weight.device)
+    packed = torch.empty((rows, columns // 2), dtype=torch.uint8, device=weight.device)
+    scale_codes = torch.empty((rows, groups), dtype=torch.uint8, device=weight.device)
+    for start in range(0, rows, tile_rows):
+        stop = min(start + tile_rows, rows)
+        tile = weight[start:stop].float()
+        blocks = tile.reshape(stop - start, groups, NVFP4_BLOCK)
+        block_amax = _block_absolute_max(blocks)
+        scale_indices = _nearest_grid_index(block_amax / E2M1_MAX, grid)
+        scales = grid[scale_indices].unsqueeze(-1)
+        scale_codes[start:stop].copy_(scale_indices + 1)
+        del block_amax, scale_indices
+        normalized = blocks / scales
+        del blocks, tile
+        indices = _e2m1_index_finite(normalized)
+        units = levels[indices]
+        units.copysign_(normalized)
+        codes = _e2m1_codes_from_index(normalized, indices)
+        del normalized, indices
+        units.mul_(scales)
+        out_weight[start:stop].copy_(units.reshape(stop - start, columns))
+        packed[start:stop].copy_(pack_e2m1_codes(codes.reshape(stop - start, columns)))
+        del scales, units, codes
+    return NVFP4QuantResult(
+        weight=out_weight,
+        packed=packed,
+        scale_codes=scale_codes,
         global_scale=global_scale.detach(),
         stats=None,
     )
-    _validate_peak(float(peak))
-    return result
 
 
 class NVFP4Task:
@@ -1094,11 +1141,27 @@ class NVFP4Task:
                 strategy.value,
                 self.nsamples,
             )
-            # RTN's scale search runs in FP32; the GPTQ solve above keeps the
-            # live source dtype and promotes once inside the solver.
-            result = _quantize_rtn(weight.float())
-            error = float((result.weight - weight).double().square().sum().item())
-            energy = float(weight.double().square().sum().item())
+            # RTN promotes each row tile to FP32; keep the live source and
+            # reduce the reconstruction error and energy per tile as well.
+            result = _quantize_rtn(weight)
+            error_sum = torch.zeros((), dtype=torch.float64, device=weight.device)
+            energy_sum = torch.zeros((), dtype=torch.float64, device=weight.device)
+            tile_rows = _rtn_tile_rows(weight.shape[1])
+            for source_rows, replay_rows in zip(
+                weight.split(tile_rows),
+                result.weight.split(tile_rows),
+                strict=True,
+            ):
+                delta = (replay_rows - source_rows).double()
+                delta.square_()
+                error_sum += delta.sum()
+                # The source can already be FP64, so widening alone may alias it.
+                source = source_rows.to(dtype=torch.float64, copy=True)
+                source.square_()
+                energy_sum += source.sum()
+                del delta, source
+            error = float(error_sum.item())
+            energy = float(energy_sum.item())
         else:
             hessian = self.materialize_hessian(self.dev)
             if not bool(torch.isfinite(hessian).all()) or not bool(hessian.diagonal().abs().sum() != 0):

@@ -854,6 +854,88 @@ def test_bf16_finite_bias_cancels_fp32_product_overflow(device, rows, codebook_f
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
+def test_cptc_rejects_wide_bias_dtype():
+    with pytest.raises(ValueError, match="bias dtype"):
+        CPTCLinear(4, 128, 4, bias=True, bias_dtype=torch.float64)
+
+
+def test_cptc_pack_rejects_fp64_bias_without_changing_buffers():
+    source = torch.nn.Linear(128, 4, bias=True)
+    source.bias = torch.nn.Parameter(
+        torch.full((4,), -(2.0**127 - 2.0**100), dtype=torch.float64),
+        requires_grad=False,
+    )
+    layer = CPTCLinear(4, 128, 4, bias=True)
+    before = {name: tensor.clone() for name, tensor in layer.state_dict().items()}
+
+    with pytest.raises(ValueError, match="bias dtype"):
+        layer.pack_original(source)
+
+    after = layer.state_dict()
+    assert after.keys() == before.keys()
+    for name, tensor in before.items():
+        assert torch.equal(after[name], tensor)
+
+
+def test_cptc_install_rejects_fp64_bias_without_changing_buffers():
+    from gptqmodel.nn_modules.qlinear.cptc import encode_cptc_pack
+
+    source = torch.nn.Linear(128, 4, bias=True)
+    layer = CPTCLinear(4, 128, 4, bias=True)
+    result = encode_cptc_pack(layer.pack_job(source.weight.detach(), device=torch.device("cpu")))
+    bad_source = torch.nn.Linear(128, 4, bias=True)
+    bad_source.bias = torch.nn.Parameter(
+        torch.full((4,), 1.0 + 2.0**-30, dtype=torch.float64),
+        requires_grad=False,
+    )
+    before = {name: tensor.clone() for name, tensor in layer.state_dict().items()}
+
+    with pytest.raises(ValueError, match="bias dtype"):
+        layer.install_pack_tensors(result, bad_source)
+
+    after = layer.state_dict()
+    assert after.keys() == before.keys()
+    for name, tensor in before.items():
+        assert torch.equal(after[name], tensor)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_cptc_fp64_bias_is_rejected_before_forward(device):
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("CUDA unavailable")
+    layer = CPTCLinear(
+        4, 128, 4, bias=True, codebook_format=CPTC_CODEBOOK_BF16, dtype=torch.bfloat16
+    ).to(device)
+    layer.cptc_packed.zero_()
+    layer.cptc_table.fill_(torch.tensor(4.0, dtype=torch.bfloat16).view(torch.int16).item())
+    layer.cptc_coeffs.copy_(torch.tensor(layer.spec.coefficients(), device=device))
+    bias64 = torch.full(
+        (4,), -(2.0**127 - 2.0**100), dtype=torch.float64, device=device
+    )
+
+    layer.bias = bias64
+    with pytest.raises(ValueError, match="bias dtype"):
+        layer.post_init()
+
+    layer.bias = torch.zeros(4, dtype=torch.float32, device=device)
+    layer.post_init()
+    layer.bias = bias64
+    x = torch.zeros((1, 128), dtype=torch.bfloat16, device=device)
+    x[0, 0] = 2.0**125
+    with pytest.raises(ValueError, match="bias dtype"):
+        layer(x)
+
+
+def test_cptc_load_state_dict_rejects_fp64_bias():
+    source = CPTCLinear(4, 128, 4, bias=True)
+    state = {name: tensor.clone() for name, tensor in source.state_dict().items()}
+    state["bias"] = torch.full((4,), 1.0 + 2.0**-30, dtype=torch.float64)
+    target = CPTCLinear(4, 128, 4, bias=True)
+
+    with pytest.raises(ValueError, match="bias dtype"):
+        target.load_state_dict(state, strict=True)
+
+
 @pytest.mark.parametrize("rows", (1, 17))
 def test_bf16_instream_scales_recover_cancelled_fp32_overflow(cptc_gpu, rows):
     device, ops = cptc_gpu

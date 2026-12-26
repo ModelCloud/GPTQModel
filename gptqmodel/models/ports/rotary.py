@@ -39,7 +39,7 @@ def default_rope_frequencies(config, device=None, layer_type=None):
     """Inverse frequencies of the default rope, honoring partial rotation."""
 
     params = config.rope_parameters[layer_type] if layer_type is not None else config.rope_parameters
-    head_dim = config.head_dim or config.hidden_size // config.attention_heads
+    head_dim = params.get("head_dim") or config.head_dim or config.hidden_size // config.attention_heads
     width = int(head_dim * params.get("partial_rotary_factor", 1.0))
     powers = torch.arange(0, width, 2, dtype=torch.float32, device=device) / width
     return (params["rope_theta"] ** powers).reciprocal(), 1.0
@@ -67,6 +67,18 @@ class RotaryEmbedding(nn.Module):
         initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type, self.compute_default_rope_parameters)
         return initialize(self.config, device=device)
 
+    def rebuild_non_persistent_buffers(self):
+        frequencies, _ = self.compute_frequencies(device="cpu")
+        return {
+            "inv_freq": frequencies,
+            "original_inv_freq": frequencies.clone(),
+        }
+
+    def active_inv_freq(self):
+        """Return the inverse frequencies used for the current forward pass."""
+
+        return self.inv_freq
+
     @staticmethod
     def compute_default_rope_parameters(config, device=None, **kwargs):
         return default_rope_frequencies(config, device)
@@ -84,7 +96,7 @@ class RotaryEmbedding(nn.Module):
     def forward(self, x, position_ids):
         return rotary_cos_sin(
             position_ids,
-            self.inv_freq,
+            self.active_inv_freq(),
             self.output_dtype or x.dtype,
             self.attention_scaling,
             interleaved=self.layout == INTERLEAVED,
@@ -117,6 +129,14 @@ class PatternRotaryEmbedding(nn.Module):
     def compute_frequencies(self, kind, device=None):
         initialize = ROPE_INIT_FUNCTIONS.get(self.rope_type[kind], self.compute_default_rope_parameters)
         return initialize(self.config, device=device, layer_type=kind)
+
+    def rebuild_non_persistent_buffers(self):
+        values = {}
+        for kind in self.rope_type:
+            frequencies, _ = self.compute_frequencies(kind, device="cpu")
+            values[f"{kind}_inv_freq"] = frequencies
+            values[f"{kind}_original_inv_freq"] = frequencies.clone()
+        return values
 
     @staticmethod
     def compute_default_rope_parameters(config, layer_type=None, **kwargs):
@@ -178,6 +198,13 @@ class VisionRotaryEmbedding(nn.Module):
         self.theta = theta
         inv_freq = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype=torch.float) / dim))
         self.register_buffer("inv_freq", inv_freq, persistent=False)
+
+    def rebuild_non_persistent_buffers(self):
+        inv_freq = 1.0 / (
+            self.theta
+            ** (torch.arange(0, self.dim, 2, dtype=torch.float32) / self.dim)
+        )
+        return {"inv_freq": inv_freq}
 
     def forward(self, seqlen):
         seq = torch.arange(seqlen, device=self.inv_freq.device, dtype=self.inv_freq.dtype)

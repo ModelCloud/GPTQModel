@@ -88,8 +88,8 @@ def test_llama3_2_1b_staged_gsq_gsm8k_platinum(method):
     assert model.quantized
     assert len(model.model.model.layers) == 16
     for layer in model.model.model.layers:
-        for name in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-                     "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"):
+        for name in ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.out",
+                     "mlp.gate", "mlp.up", "mlp.down"):
             assert isinstance(layer.get_submodule(name), packed_type)
     if method == "gptq":
         assert len(result["gsq_training"]) == 16

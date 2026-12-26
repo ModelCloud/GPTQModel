@@ -538,12 +538,13 @@ def assert_greedy_decoding(actual, reference, *, atol=1e-3, rtol=2e-3):
 def compare_decoding(checkpoint, tmp_path, device, *, atol=1e-3, rtol=2e-3):
     from safetensors.torch import load_file
 
-    # The reference pass depends only on the checkpoint, so run it once on CPU
-    # and reuse it for every device. The standalone pass still runs on the
-    # requested device.
-    reference = checkpoint.parent / "reference.json"
+    # Device kernels and reduction order can change logits even for the same
+    # checkpoint, so keep one reference per device instead of comparing a CUDA
+    # standalone run against a CPU integrated run.
+    device_name = str(torch.device(device)).replace(":", "-")
+    reference = checkpoint.parent / f"reference-{device_name}.json"
     actual = tmp_path / "actual.json"
-    tasks = [] if reference.is_file() else [("reference", checkpoint, "cpu", reference)]
+    tasks = [] if reference.is_file() else [("reference", checkpoint, device, reference)]
     tasks.append(("standalone", checkpoint, device, actual))
     _run_workers(tasks)
     expected = load_file(reference.with_suffix(".safetensors"))

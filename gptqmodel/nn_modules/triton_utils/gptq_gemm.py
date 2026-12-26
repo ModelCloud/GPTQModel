@@ -1,4 +1,8 @@
-"""Fused GPTQ GEMM for small-batch (M in 2..16) forward passes.
+"""Fused GPTQ GEMM for small-batch forward passes.
+
+The ROCm small-M band covers M in 2..16. On gfx1201, TorchLinear extends it
+through M=32 for selected FP16 GPTQ projections. See
+``docs/rocm-rdna4.md`` for the dispatch limits.
 
 ``TorchLinear`` normally dequantizes the whole weight matrix and then calls
 ``torch.matmul``. That materializes an ``in_features x out_features``
@@ -28,7 +32,7 @@ forward, M=2..16):
     K=3584 N=18944 : 1.26x-1.28x
 
 End to end on Qwen2.5-0.5B-Instruct (4-bit, M=2..16) the forward is 1.51x-1.54x
-faster; M=1 and M>``SMALL_M_MAX`` are unchanged.
+faster; M=1 and M above each architecture's gate are unchanged.
 
 ``BLOCK_N=16`` is deliberately small: it maximizes the grid size so the
 memory-bound dequant side saturates the device (wider ``BLOCK_N`` starves
@@ -55,6 +59,10 @@ K=N=4096 (71us vs 87us) and 1.17x at K=N=6144. ``tl.dot`` lowers to
 ``v_wmma_f32_16x16x16_f16`` on gfx1201 (read from the kernel's ``amdgcn``
 assembly), so the win is real matrix-core throughput, not an FMA fallback.
 ``num_warps=8`` measured 1.4x-1.9x slower.
+
+M=17..32 fit in one 32-row block row. The serial K loop can still
+underutilize the device on narrow projections, so TorchLinear only extends
+the gate for measured shapes.
 
 The activation dtype is a separate gate, applied by ``TorchLinear`` (see
 ``gptqmodel.utils.arch.gemm_fused_dtypes``): the RDNA4 fused small-M GEMM is a
@@ -104,6 +112,7 @@ from ...utils import arch as _arch
 from ...utils.arch import (
     gate_limits as _arch_gate_limits,
 )
+from .gptq_indexing import g_idx_offsets
 
 
 class GemmLaunch(NamedTuple):
@@ -269,7 +278,7 @@ def _gptq_gemm_small_m_kernel(
     x_ptr, qweight_ptr, scales_ptr, qzeros_ptr, g_idx_ptr, input_scale_ptr, out_ptr,
     m,
     in_features: tl.constexpr, out_features: tl.constexpr,
-    num_groups: tl.constexpr,
+    num_groups: tl.constexpr, g_idx_stride: tl.constexpr,
     block_m: tl.constexpr, block_n: tl.constexpr, block_k: tl.constexpr,
     bits: tl.constexpr,
     uniform_group: tl.constexpr,
@@ -334,7 +343,8 @@ def _gptq_gemm_small_m_kernel(
         else:
             # Act-order (or a group narrower than BLOCK_K): keep the per-row
             # g_idx gather.
-            groups = tl.load(g_idx_ptr + rows, row_mask, other=0)
+            group_offsets = g_idx_offsets(rows, in_features, g_idx_stride)
+            groups = tl.load(g_idx_ptr + group_offsets, row_mask, other=0)
             groups = tl.where(groups < 0, groups + num_groups, groups)
             group_mask = row_mask & (groups >= 0) & (groups < num_groups)
             weight_mask = group_mask[:, None] & n_mask[None, :]
@@ -404,6 +414,9 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     cfg = launch_config(x.device)
     m, in_features = x.shape
     out_features = qweight.shape[1]
+    # Flatten preserves a 1-D view and its element stride.
+    g_idx = g_idx.flatten()
+    g_idx_stride = g_idx.stride(0)
     block_m, block_n = tile_for_m(cfg, m)
     output_dtype = x.dtype if out_dtype is None else out_dtype
 
@@ -436,7 +449,7 @@ def gptq_gemm(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor,
     with torch.cuda.device(x.device):
         _gptq_gemm_small_m_kernel[grid](
             x, qweight, scales, qzeros, g_idx, input_scale_ptr, output,
-            m, in_features, out_features, scales.shape[0],
+            m, in_features, out_features, scales.shape[0], g_idx_stride,
             block_m, block_n, cfg.block_k, bits,
             uniform_group, split_k,
             input_scale is not None,

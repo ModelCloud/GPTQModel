@@ -17,6 +17,7 @@ from ..runtime import (
     can_return_tuple,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 
 
 class AriaVisionConfig(SmolVLMVisionConfig):
@@ -99,6 +100,8 @@ class AriaModel(LlavaPreTrainedModel):
     config_class = AriaConfig
     get_placeholder_mask = LlavaModel.get_placeholder_mask
     _no_split_modules = ["AriaTextDecoderLayer", "SmolVLMEncoderLayer"]
+    # Routed experts live in aria_text; match Transformers' module-level heuristic.
+    _can_set_experts_implementation_cached_value = True
 
     def __init__(self, config):
         super().__init__(config)
@@ -110,7 +113,7 @@ class AriaModel(LlavaPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, _AriaProjector):
-            nn.init.normal_(module.query, std=self.config.initializer_range)
+            init.normal_(module.query, std=self.config.initializer_range)
 
     def get_image_features(self, pixel_values, pixel_mask=None, vision_feature_layer=None, **kwargs):
         patch_mask = None
@@ -165,6 +168,7 @@ class AriaModel(LlavaPreTrainedModel):
 class AriaForConditionalGeneration(LlavaForConditionalGeneration):
     config_class = AriaConfig
     _no_split_modules = AriaModel._no_split_modules
+    _can_set_experts_implementation_cached_value = True
 
     def __init__(self, config):
         LlavaPreTrainedModel.__init__(self, config)

@@ -108,9 +108,68 @@ def test_resolved_untied_snapshot_wins_over_a_shared_meta_placeholder():
     """
 
     model = _TiedModel(tie_word_embeddings=True, declared=True)
+    shared_meta = nn.Parameter(torch.empty(8, 4, device="meta"))
+    model.embed_tokens.weight = shared_meta
+    model.lm_head.weight = shared_meta
+    model._gptqmodel_tied_weights_keys = {}
+
+    assert model.lm_head.weight is model.embed_tokens.weight
+    assert model.lm_head.weight.is_meta
+    assert not ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def test_materialized_shared_storage_overrides_an_untied_snapshot():
+    """Live materialized storage identity wins over an empty snapshot."""
+
+    model = _TiedModel(tie_word_embeddings=True, declared=True)
     model.lm_head.weight = model.embed_tokens.weight
     model._gptqmodel_tied_weights_keys = {}
 
+    assert not model.lm_head.weight.is_meta
+    assert model.lm_head.weight.untyped_storage().data_ptr() == (
+        model.embed_tokens.weight.untyped_storage().data_ptr()
+    )
+    assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def test_materialized_distinct_parameters_with_shared_storage_are_tied():
+    """Storage identity, not parameter object identity, proves a live tie."""
+
+    model = _TiedModel(tie_word_embeddings=True, declared=True)
+    model.lm_head.weight = nn.Parameter(model.embed_tokens.weight.detach())
+    model._gptqmodel_tied_weights_keys = {}
+
+    assert model.lm_head.weight is not model.embed_tokens.weight
+    assert model.lm_head.weight.untyped_storage().data_ptr() == (
+        model.embed_tokens.weight.untyped_storage().data_ptr()
+    )
+    assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def test_materialized_alias_to_another_parameter_overrides_an_untied_snapshot():
+    """A live parameter alias is authoritative even without input sharing."""
+
+    model = _TiedModel(tie_word_embeddings=True, declared=True)
+    other = nn.Embedding(8, 4)
+    model.add_module("other", other)
+    model.lm_head.weight = other.weight
+    model._gptqmodel_tied_weights_keys = {}
+
+    assert model.lm_head.weight is other.weight
+    assert model.lm_head.weight is not model.embed_tokens.weight
+    assert ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
+
+
+def test_materialized_independent_storage_with_untied_snapshot_stays_untied():
+    """The untied snapshot remains valid when live storage is independent."""
+
+    model = _TiedModel(tie_word_embeddings=True, declared=True)
+    model._gptqmodel_tied_weights_keys = {}
+
+    assert model.lm_head.weight is not model.embed_tokens.weight
+    assert model.lm_head.weight.untyped_storage().data_ptr() != (
+        model.embed_tokens.weight.untyped_storage().data_ptr()
+    )
     assert not ModuleLooper._lm_head_is_tied(_looper(model, checkpoint_has_head=True))
 
 

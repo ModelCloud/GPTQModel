@@ -135,18 +135,24 @@ def test_blt_replay_keeps_entropy_patch_cohorts_independent():
 
 def test_blt_published_checkpoint_inventory():
     from gptqmodel_torch.blt import StandaloneBlt
-    from gptqmodel_torch.checkpoint import _source_shapes
+    from gptqmodel_torch.checkpoint import _source_shapes, runtime_checkpoint_key_map
+    from tests.test_blt_local_port import Reference, ReferenceConfig
 
     config = {"model_type": "blt", "encoder_config": {"intermediate_size": 2816},
               "quantization_config": {"quant_method": "awq", "bits": 4, "group_size": 128, "zero_point": True}}
     with torch.device("meta"):
         model = StandaloneBlt(config)
+        reference = Reference(ReferenceConfig(encoder_config={"intermediate_size": 2816}))
         shapes, targets = _source_shapes(model)
     assert (len(shapes), len(targets)) == (510, 175)
-    inventory = sorted((name, list(shape)) for name, shape in shapes.items())
+    released_shapes = {name: tuple(weight.shape) for name, weight in reference.state_dict().items()}
+    inventory = sorted((name, list(shape)) for name, shape in released_shapes.items())
     assert hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode()).hexdigest() == (
         "dcf11022a57166fc51e7f364d2e6a077c1a96c84c47172e8516b3f79d122c507"
     )
+    key_map = runtime_checkpoint_key_map(model, released_shapes)
+    assert len(set(key_map.values())) == len(released_shapes)
+    assert shapes == {runtime: released_shapes[released] for released, runtime in key_map.items()}
 
 
 if __name__ == "__main__":

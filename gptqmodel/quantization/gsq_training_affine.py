@@ -7,7 +7,7 @@
 
 import torch
 
-from .gsq_training import GSQScalarTrainingModule
+from .gsq_training import GSQScalarTrainingModule, staged_projection_names
 
 
 class GSQAffineTrainingModule(GSQScalarTrainingModule):
@@ -108,10 +108,7 @@ def pack_llama_affine_stages(fitted, records, *, group_size, scale_dtype=torch.f
     from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 
     exported = copy.deepcopy(fitted).cpu()
-    names = tuple(projections or (
-        'self_attn.q_proj', 'self_attn.k_proj', 'self_attn.v_proj', 'self_attn.o_proj',
-        'mlp.gate_proj', 'mlp.up_proj', 'mlp.down_proj',
-    ))
+    names = tuple(projections or staged_projection_names(fitted))
     attention = tuple(attention_projections or names[:4])
     for name in names:
         stage = name if name in records else ('attention' if name in attention else 'mlp')

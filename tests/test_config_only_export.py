@@ -91,7 +91,11 @@ def test_config_only_save_preserves_nested_source_fields(tmp_path):
         def save_pretrained(self, save_dir):
             payload = {
                 "architectures": ["MergedModel"],
-                "text_config": {"hidden_size": 1024, "num_layers": 4},
+                "text_config": {
+                    "hidden_size": 1024,
+                    "num_layers": 4,
+                    "rope_parameters": {"rope_type": "linear", "factor": 2.0},
+                },
                 "quantization_config": {"bits": 4},
             }
             (Path(save_dir) / "config.json").write_text(json.dumps(payload))
@@ -111,7 +115,12 @@ def test_config_only_save_preserves_nested_source_fields(tmp_path):
         json.dumps(
             {
                 "architectures": ["SourceModel"],
-                "text_config": {"hidden_size": 4096, "source_only_field": 7},
+                "text_config": {
+                    "hidden_size": 4096,
+                    "source_only_field": 7,
+                    "rope_scaling": {"type": "linear", "factor": 3.0},
+                },
+                "vision_config": {"rope_scaling": {"type": "linear", "factor": 4.0}},
                 "quantization_config": {"bits": 8, "source_only": True},
                 "source_only_top": "keep",
             }
@@ -125,8 +134,10 @@ def test_config_only_save_preserves_nested_source_fields(tmp_path):
     assert saved_config["text_config"] == {
         "hidden_size": 1024,
         "num_layers": 4,
+        "rope_parameters": {"rope_type": "linear", "factor": 2.0},
         "source_only_field": 7,
     }
+    assert saved_config["vision_config"] == {"rope_scaling": {"type": "linear", "factor": 4.0}}
     # Regenerated sections must never inherit stale source values.
     assert saved_config["quantization_config"] == {"bits": 4}
     assert saved_config["source_only_top"] == "keep"

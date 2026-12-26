@@ -17,6 +17,7 @@ from ...runtime import (
 )
 from ..mistral import modeling_mistral as mistral
 from .configuration_mixtral import MixtralConfig
+from ...runtime import initialization as init
 
 
 class MixtralTopKRouter(nn.Module):
@@ -109,7 +110,7 @@ class MixtralPreTrainedModel(mistral.MistralPreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, (MixtralExperts, MixtralTopKRouter)):
             for parameter in module.parameters(recurse=False):
-                nn.init.normal_(parameter, std=self.config.initializer_range)
+                init.normal_(parameter, std=self.config.initializer_range)
 
 
 class MixtralModel(MixtralPreTrainedModel, mistral.MistralModel):

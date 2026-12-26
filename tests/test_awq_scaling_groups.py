@@ -20,7 +20,7 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
-from transformers import AutoConfig, AutoModelForCausalLM
+from transformers import AutoConfig
 
 from gptqmodel.models.auto import MODEL_MAP
 from gptqmodel.models.module_plan import ModulePlan
@@ -374,19 +374,14 @@ def _observed_features(hf_model, layer, plan, ids):
     return features
 
 
-def _tiny_model(model_type, config=None, *, local=False):
+def _tiny_model(model_type, config=None):
     qmodel_cls = MODEL_MAP[model_type]
     config = _tiny_config(model_type) if config is None else config
     torch.manual_seed(0)
-    if local:
-        with TemporaryDirectory() as directory:
-            config.save_pretrained(directory)
-            config = qmodel_cls.loader.load_config(directory)
-        hf_model = qmodel_cls.loader.from_config(config).eval()
-    elif model_type in {"agnes", "exaone", "gpt_pangu", "grinmoe", "hymba", "instella", "internlm2", "internvl_chat", "k2_horizon"}:
-        hf_model = qmodel_cls.loader.from_config(config).eval()
-    else:
-        hf_model = AutoModelForCausalLM.from_config(config, trust_remote_code=True).eval()
+    with TemporaryDirectory() as directory:
+        config.save_pretrained(directory)
+        config = qmodel_cls.loader.load_config(directory)
+    hf_model = qmodel_cls.loader.from_config(config).eval()
     try:
         from gptqmodel.models.loader import _convert_model_with_defuser
 
@@ -456,9 +451,9 @@ PLAIN_QUANTIZATION_FAMILIES = {
     "codegen", "gpt2",
 }
 
-# Issue #4039 families that can be instantiated as a tiny ``AutoModelForCausalLM``.
-# ``exaone4_5`` and ``muse_glimmer`` are vision-language wrappers with no
-# ``AutoModelForCausalLM`` entry point; their flags are pinned statically by
+# Issue #4039 families that can be built as a tiny model through the definition
+# loader. ``exaone4_5`` and ``muse_glimmer`` are vision-language wrappers with no
+# tiny CausalLM build path; their flags are pinned statically by
 # ``test_declared_non_source_flags_are_present`` (plus ``exaone4``, which shares
 # the Exaone 4 decoder tree, for the numeric invariant),
 # and ``deepseek_v3``/``deepseek_v32`` fail to build a tiny config in this
@@ -506,19 +501,19 @@ def test_parallel_norm_group_cannot_score_only_attention(family):
     nodes = qmodel.awq_get_modules_for_scaling(layer, features, {})
     node = next(node for node in nodes if node["prev_op"] is layer.input_layernorm)
     names = [get_op_name(layer, target) for target in node["layers"]]
-    assert "self_attn.q_proj" in names
-    assert "mlp.gate_proj" in names
+    assert "self_attn.q" in names
+    assert "mlp.gate" in names
     assert node["module2inspect"] is layer.self_attn
     verdict, _ = check_replay(
         layer, node["prev_op"], node["layers"], node["inp"],
         node["module2inspect"], node.get("_scale_consumers"),
     )
-    assert verdict.kind == FALLBACK and "mlp.gate_proj" in verdict.reason
+    assert verdict.kind == FALLBACK and "mlp.gate" in verdict.reason
 
 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_scaling_groups_preserve_decoder_layer_output(family):
-    hf_model, qmodel, layers, tree = _tiny_model(family, local=True)
+    hf_model, qmodel, layers, tree = _tiny_model(family)
     plan = ModulePlan.from_tree(tree)
     ids = torch.randint(0, _vocab_size(hf_model.config), (1, 8))
     worst = 0.0
@@ -575,21 +570,21 @@ def test_routed_and_shared_experts_share_one_group(family):
         ("olmo2", ["post_attention_layernorm"]),
         ("olmo3", ["post_attention_layernorm"]),
         ("exaone4", ["post_attention_layernorm"]),
-        ("phi", ["input_layernorm", "self_attn.dense", "mlp.fc1"]),
-        ("gptj", ["ln_1", "attn.out_proj", "mlp.fc_in"]),
-        ("starcoder2", ["mlp.c_fc"]),
-        ("apertus", ["mlp.up_proj"]),
-        ("mpt", ["ffn.up_proj"]),
+        ("phi", ["input_layernorm", "self_attn.out", "mlp.up"]),
+        ("gptj", ["input_layernorm", "self_attn.out", "mlp.fc_in"]),
+        ("starcoder2", ["mlp.up"]),
+        ("apertus", ["mlp.up"]),
+        ("mpt", ["mlp.up"]),
         ("opt350", ["self_attn_layer_norm"]),
-        ("gpt_neox", ["mlp.dense_h_to_4h"]),
-        ("gpt_neo", ["mlp.c_fc"]),
-        ("gpt_bigcode", ["mlp.c_fc"]),
-        ("bloom", ["mlp.dense_h_to_4h"]),
-        ("gpt_oss", ["mlp.experts.0.up_proj"]),
-        ("afmoe", ["self_attn.gate_proj"]),
-        ("muse_glimmer", ["self_attn.gate_proj"]),
-        ("hrm_text", ["self_attn.gate_proj"]),
-        ("gemma4_text", ["self_attn.v_proj"]),
+        ("gpt_neox", ["mlp.up"]),
+        ("gpt_neo", ["mlp.up"]),
+        ("gpt_bigcode", ["mlp.up"]),
+        ("bloom", ["mlp.up"]),
+        ("gpt_oss", ["mlp.experts.0.up"]),
+        ("afmoe", ["self_attn.gate"]),
+        ("muse_glimmer", ["self_attn.gate"]),
+        ("hrm_text", ["self_attn.gate"]),
+        ("gemma4_text", ["self_attn.v"]),
         # Issue #4121 items 7-10: the composite/unified Gemma 4 trees did not
         # copy the text tree's declarations, and PanGu/NemotronH folded across a
         # nonlinearity. Both families now use the generic planner for their
@@ -599,12 +594,12 @@ def test_routed_and_shared_experts_share_one_group(family):
         # `post_attention_layernorm` is a valid source on linear-attention
         # layers, so only the per-layer fold invariant can pin it.
         # Issue #4355: the routed and shared expert MLPs are the same `relu2`
-        # network as `mixer.up_proj`, so neither may be a fold source.
-        ("gemma4", ["self_attn.v_proj", "post_feedforward_layernorm", "post_per_layer_input_norm"]),
-        ("gemma4_unified", ["self_attn.v_proj", "post_feedforward_layernorm"]),
-        ("gpt_pangu", ["mlp.c_fc"]),
-        ("nemotron_h", ["mixer.up_proj", "mixer.shared_experts.up_proj", "mixer.experts.0.up_proj"]),
-        ("falcon", ["mlp.dense_h_to_4h"]),
+        # network as `mixer.up`, so neither may be a fold source.
+        ("gemma4", ["self_attn.v", "post_feedforward_layernorm", "post_per_layer_input_norm"]),
+        ("gemma4_unified", ["self_attn.v", "post_feedforward_layernorm"]),
+        ("gpt_pangu", ["mlp.up"]),
+        ("nemotron_h", ["mixer.up", "mixer.shared_experts.up", "mixer.experts.0.up"]),
+        ("falcon", ["mlp.up"]),
         ("falcon_h1", ["mamba.in_proj"]),
     ],
 )
@@ -613,6 +608,16 @@ def test_declared_non_sources_never_become_prev_ops(family, forbidden):
         pytest.skip(f"{family} is not exercised as a buildable CausalLM family")
     _, qmodel, layers, tree = _tiny_model(family)
     plan = ModulePlan.from_tree(tree)
+    declared = {
+        name
+        for layer in layers
+        for name, _ in layer.named_modules()
+        if name
+    }
+    missing = set(forbidden) - declared
+    assert not missing, (
+        f"{family}: forbidden leaves are not in the canonical layer tree: {sorted(missing)}"
+    )
     used = set()
     for layer in layers:
         nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, plan), {})
@@ -639,8 +644,10 @@ def test_excluded_projection_is_never_a_fold_source(family):
     _, qmodel, layers, tree = _tiny_model(family)
     plan = ModulePlan.from_tree(tree)
     checked = 0
+    saw_nodes = False
     for layer in layers:
         nodes = qmodel.awq_get_modules_for_scaling(layer, _features(layer, plan), {})
+        saw_nodes = saw_nodes or bool(nodes)
         for node in nodes:
             prev_op = node.get("prev_op")
             weight = getattr(prev_op, "weight", None)
@@ -654,12 +661,16 @@ def test_excluded_projection_is_never_a_fold_source(family):
                 f"{family}: scaling group folded a scale into excluded `{name}`; "
                 f"layers={[get_op_name(layer, m) for m in node['layers']]}"
             )
+    if family in PLAIN_QUANTIZATION_FAMILIES:
+        assert not saw_nodes, f"{family}: expected plain quantization"
+        return
+    assert saw_nodes, f"{family}: no AWQ scaling groups were built"
     # `falcon_mamba` declares every projection `:nosrc`, so it has no Linear
     # source at all and is quantized plainly. Apertus and LFM3 text fold
     # only through input norms for the tested layouts. Falcon, Bloom,
     # GPT-BigCode, GPT-NeoX and MPT plan from their fold declarations now;
     # their only former Linear source was a width-dropped fused-QKV guess.
-    assert checked or family in PLAIN_QUANTIZATION_FAMILIES or family in {
+    assert checked or family in {
         "falcon_mamba", "apertus", "lfm3", "falcon", "bloom", "gpt_bigcode", "gpt_neox", "mpt",
     }, family
 
@@ -754,27 +765,27 @@ def test_exaone4_5_marks_post_attention_norm_as_postnorm():
 @pytest.mark.parametrize(
     "module_path,class_name,leaf",
     [
-        # Vision-language wrappers with no AutoModelForCausalLM entry point.
-        ("gptqmodel.models.definitions.muse_glimmer", "MuseGlimmerQModel", "self_attn.gate_proj"),
+        # Vision-language wrappers with no tiny CausalLM build path.
+        ("gptqmodel.models.definitions.muse_glimmer", "MuseGlimmerQModel", "self_attn.gate"),
         ("gptqmodel.models.definitions.exaone4", "Exaone4_5QModel", "post_attention_layernorm"),
         # Gated attention and non-homogeneous MLP activations.
-        ("gptqmodel.models.definitions.hrm_text", "HrmTextQModel", "self_attn.gate_proj"),
-        ("gptqmodel.models.definitions.afmoe", "AfMoeQModel", "self_attn.gate_proj"),
-        ("gptqmodel.models.definitions.gemma4", "Gemma4TextQModel", "self_attn.v_proj"),
-        ("gptqmodel.models.definitions.gpt_oss", "GPTOSSGPTQ", "mlp.experts.{expert_index}.up_proj"),
-        ("gptqmodel.models.definitions.gpt_neox", "GPTNeoXQModel", "mlp.dense_h_to_4h"),
-        ("gptqmodel.models.definitions.gpt_neo", "GptNeoQModel", "mlp.c_fc"),
-        ("gptqmodel.models.definitions.gpt_bigcode", "GptBigCodeQModel", "mlp.c_fc"),
-        ("gptqmodel.models.definitions.bloom", "BloomQModel", "mlp.dense_h_to_4h"),
-        ("gptqmodel.models.definitions.rw", "RwgQModel", "mlp.dense_h_to_4h"),
-        ("gptqmodel.models.definitions.rw", "FalconQModel", "mlp.dense_h_to_4h"),
+        ("gptqmodel.models.definitions.hrm_text", "HrmTextQModel", "self_attn.gate"),
+        ("gptqmodel.models.definitions.afmoe", "AfMoeQModel", "self_attn.gate"),
+        ("gptqmodel.models.definitions.gemma4", "Gemma4TextQModel", "self_attn.v"),
+        ("gptqmodel.models.definitions.gpt_oss", "GPTOSSGPTQ", "mlp.experts.{expert_index}.up"),
+        ("gptqmodel.models.definitions.gpt_neox", "GPTNeoXQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.gpt_neo", "GptNeoQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.gpt_bigcode", "GptBigCodeQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.bloom", "BloomQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.rw", "RwgQModel", "mlp.up"),
+        ("gptqmodel.models.definitions.rw", "FalconQModel", "mlp.up"),
         ("gptqmodel.models.definitions.falcon_h1", "FalconH1QModel", "mamba.in_proj"),
         ("gptqmodel.models.definitions.minimax_m2", "MiniMaxQModel", "self_attn.output_gate"),
         ("gptqmodel.models.definitions.deepseek_v4", "DeepSeekV4QModel", "self_attn.o_b_proj"),
     ],
 )
 def test_declared_non_source_flags_are_present(module_path, class_name, leaf):
-    """Definitions that cannot build a tiny CausalLM still declare their non-sources."""
+    """Definitions declare their non-source leaves under their canonical names."""
 
     from gptqmodel.models.base import AWQ_NO_SCALE_SOURCE_FLAG, POST_NORM_FLAG
 

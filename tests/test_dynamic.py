@@ -120,7 +120,7 @@ class TestDynamic(ModelTest):
         """Prove the reload comparison has teeth on a damaged skipped layer."""
 
         prompt, _, ref_logits, _ = reference
-        key = "model.layers.0.self_attn.q_proj.weight"  # dense, dynamically skipped
+        key = "model.layers.0.self_attn.q.weight"  # dense, dynamically skipped
         shard_paths = sorted(Path(checkpoint_dir).glob("*.safetensors"))
         self.assertTrue(shard_paths, f"no safetensors shards under {checkpoint_dir!r}")
         shard = None
@@ -252,7 +252,7 @@ class TestDynamic(ModelTest):
         model.quantize(CalibrationConfig(dataset=self.calibration, batch_size=2))
 
         for name, submodule in model.named_modules():
-            if name == 'model.model.layers.0.self_attn.q_proj' and isinstance(submodule, BaseQuantLinear):  # module 0 was skipped
+            if name == 'model.model.layers.0.self_attn.q' and isinstance(submodule, BaseQuantLinear):  # module 0 was skipped
                 raise ValueError("first layer should be native module")
 
         with tempfile.TemporaryDirectory() as tmp_dir:

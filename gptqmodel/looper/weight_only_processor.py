@@ -42,6 +42,7 @@ from ..quantization.config import (
     SINQConfig,
     clone_weight_only_config_for_module,
     resolve_quant_format,
+    resolved_module_config_for_clone,
 )
 from ..quantization.rtn import RTN
 from ..quantization.sinq import SINQ
@@ -157,7 +158,10 @@ class WeightOnlyProcessor(LoopProcessor):
         )
         if qcfg_clone is None:
             return None
-        bind_resolved_module_config(module, resolved_cfg)
+        bind_resolved_module_config(
+            module,
+            resolved_module_config_for_clone(resolved_cfg, qcfg_clone),
+        )
         if device is not None:
             qcfg_clone.device = device
 

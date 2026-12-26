@@ -83,7 +83,9 @@ Fill every field. Write "n/a" instead of leaving a field out.
    the code under test, such as dequantize-then-matmul in FP32 or FP64. Build
    it as described in
    [gptqmodel-torch-oracle-numerics](../gptqmodel-torch-oracle-numerics/SKILL.md).
-   For a lossless or bit-exact path, require identical bits.
+   For a lossless or bit-exact path, require identical bits. For kernels
+   supplying [effective weights](../gptqmodel-regression-test-design/SKILL.md#effective-weight-in-model-coordinates),
+   verify the public decode and forward independently against the oracle.
 2. **Shape matrix = the dispatch domain, not the benchmark shape.** Cover every
    regime in the contract and its boundaries: the smallest and largest M in each
    regime, M exactly at and on either side of every threshold, odd tails, the
@@ -91,10 +93,11 @@ Fill every field. Write "n/a" instead of leaving a field out.
    tiles ([native kernel input bounds](../gptqmodel-regression-test-design/SKILL.md#native-kernel-input-bounds)),
    `desc_act` and `g_idx` variants, symmetric and asymmetric, and every bits,
    group size, dtype and format the class declares. For MoE paths, also cover
-   unequal per-expert row counts and empty experts. For [zero-row linear
-   shortcuts](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches),
-   check width rejection before decode or launch, peak scratch as weight
-   size grows, and supported gradients.
+   unequal per-expert row counts and empty experts. For [empty linear
+   outputs](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches),
+   vary zero rows and zero output columns independently where supported.
+   Check width rejection before decode or launch, skipped compute, peak
+   scratch as weight size grows, and supported gradients for each backend.
    For [attached adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
    verify one update per forward across early returns and tile boundaries.
    For [quantized embeddings](../gptqmodel-regression-test-design/SKILL.md#quantized-embedding-lookups),
@@ -108,7 +111,9 @@ Fill every field. Write "n/a" instead of leaving a field out.
 5. **Runtime contract.** When `SUPPORTS_GRAPH_CAPTURE` is declared, capture and
    replay with changed inputs must equal eager. When determinism is promised,
    repeated runs must be bitwise identical. Follow the forward dtype contract's
-   testing rules.
+   testing rules. For kernels preparing packed buffers on first use, include
+   an [empty first call followed by a real row](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
+   and verify the second call uses the prepared layout.
 6. **Every consumer.** When a shared header, decode helper or packer changes,
    run the tests of every kernel that includes it (search `gptqmodel_ext/` and
    `gptqmodel/nn_modules/qlinear/`), or show that the consumer's binary is

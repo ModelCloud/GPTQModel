@@ -55,6 +55,7 @@ _FAMILIES = {
     "qwen4_moe": "qwen4_moe.Qwen4Moe",
     "qwen4_moe_text": "qwen4_moe.Qwen4MoeText",
     "qwen4_moe_vision": "qwen4_moe.Qwen4MoeVision",
+    "sdar": "sdar.SDAR",
     "wavtokenizer": "wavtokenizer.WavTokenizer",
     "wavtokenizer_encoder": "wavtokenizer.WavTokenizerEncoder",
 }
@@ -70,6 +71,7 @@ _APERTUS = {"apertus1p5": "Apertus1p5", "apertus1p5_text": "Apertus1p5Text",
 
 # Decoder families whose three public classes share the same module and class prefix.
 _DECODERS = {
+    "iquestloopcoder": "iquestloopcoder.IQuestLoopCoder",
     "aria_text": "aria_text.AriaText",
     "bamba": "bamba.Bamba",
     "biogpt": "biogpt.BioGpt",
@@ -95,6 +97,7 @@ _DECODERS = {
     "moshi": "moshi.Moshi",
     "nanochat": "nanochat.NanoChat",
     "persimmon": "persimmon.Persimmon",
+    "phi3small": "phi3small.Phi3Small",
     "recurrent_gemma": "recurrent_gemma.RecurrentGemma",
     "rwkv": "rwkv.Rwkv",
     "xglm": "xglm.XGLM",
@@ -163,6 +166,8 @@ CONFIG = vendored.CONFIG | _entries({
     "molmo3_adapter": "molmo3.configuration_molmo3.Molmo3AdapterConfig",
     "molmo3_text": "molmo3.configuration_molmo3.Molmo3TextConfig",
     "molmo3_vision": "molmo3.configuration_molmo3.Molmo3VisionConfig",
+    "mistral_large4": "mistral_large4.MistralLarge4Config",
+    "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
     **{key: path + "Model" for key, path in _DECODERS.items()},
@@ -190,6 +195,8 @@ MODEL = vendored.MODEL | _entries({
     "molmo3": "molmo3.modeling_molmo3.Molmo3Model",
     "molmo3_text": "molmo3.modeling_molmo3.Molmo3TextModel",
     "molmo3_vision": "molmo3.modeling_molmo3.Molmo3VisionModel",
+    "mistral_large4": "mistral_large4.MistralLarge4Model",
+    "mistral_large4_text": "mistral_large4.MistralLarge4TextModel",
 }) | {key: vendored.MODEL[family] for key, (_, family) in _VARIANTS.items()}
 CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     **{key: path + "ForCausalLM" for key, path in _DECODERS.items()},
@@ -238,7 +245,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "roberta": "bert_decoders.modeling.RobertaForCausalLM",
     "bert-generation": "bert_decoders.modeling.BertGenerationDecoder",
     "bert": "bert_decoders.modeling.BertLMHeadModel",
-    **{key: _FAMILIES[key] + "ForCausalLM" for key in ("dory", "ergo", "kolibri1_1", "lara_mini", "minicpm5_moe")},
+    **{key: _FAMILIES[key] + "ForCausalLM" for key in ("dory", "ergo", "kolibri1_1", "lara_mini", "minicpm5_moe", "sdar")},
     "qwen4": "qwen4.Qwen4ForCausalLM",
     "qwen4_text": "qwen4.Qwen4ForCausalLM",
     "qwen4_moe": "qwen4_moe.Qwen4MoeForCausalLM",
@@ -247,6 +254,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "apertus1p5_text": "apertus.modeling_apertus1p5.Apertus1p5TextForCausalLM",
     "inkling2_loop_text": "inkling2_loop.Inkling2LoopForCausalLM",
     "inkling2_text": "inkling2.Inkling2ForCausalLM",
+    "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
     "aria": "aria.AriaForConditionalGeneration",
@@ -256,6 +264,7 @@ _CONDITIONAL = _entries({
        for key in ("granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "llava_onevision1_5", "ovis2_5", "pi05", "qwen4", "qwen4_moe")},
     "apertus1p5": "apertus.modeling_apertus1p5.Apertus1p5ForConditionalGeneration",
     "molmo3": "molmo3.modeling_molmo3.Molmo3ForConditionalGeneration",
+    "mistral_large4": "mistral_large4.MistralLarge4ForConditionalGeneration",
 })
 IMAGE_TEXT_TO_TEXT = vendored.IMAGE_TEXT_TO_TEXT | _CONDITIONAL
 SPEECH_SEQ2SEQ = _entries({"omniasr": "omniasr.OmniASRForConditionalGeneration"})
@@ -287,6 +296,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "molmo3": "molmo3.processing_molmo3.Molmo3Processor",
     "qwen4": "qwen4.processing_qwen4.Qwen4VLProcessor",
     "qwen4_moe": "qwen4.processing_qwen4.Qwen4VLProcessor",
+    "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4Processor",
 })
 # These processors own checkpoint-specific component selection, e.g. a video
 # processor inferred from the release's image metadata or JEV's nested backbone.
@@ -301,6 +311,9 @@ VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
 }) | {key: vendored.VIDEO_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
 TOKENIZER = vendored.TOKENIZER | _entries({
     "ergo": "ergo.ErgoTokenizer",
+    "phi3small": "phi3small.Phi3SmallTokenizer",
+    "plamo3": "plamo3.Plamo3Tokenizer",
+    "sdar": "qwen.tokenization_qwen2.Qwen2Tokenizer",
 }) | {"Emu3": ("gptqmodel_torch.tokenization.emu3", "Emu3Tokenizer")}
 IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "aria": "aria.processing.AriaImageProcessor",
@@ -313,6 +326,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "inkling2": "inkling2_loop.image_processing.Inkling2ImageProcessor",
     "inkling2_loop": "inkling2_loop.image_processing.Inkling2ImageProcessor",
     "molmo3": "molmo3.image_processing_molmo2.Molmo2ImageProcessor",
+    "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",

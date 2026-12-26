@@ -582,6 +582,9 @@ flowchart TD
     style X fill:#f8d7da,stroke:#c82333
 ```
 
+Which projections store native inputs at all is described in
+[Selecting native input caches](native-calibration-batch-split.md#selecting-native-input-caches).
+
 ### Before / after
 
 The pre-fix flow, with `file:line` evidence from the `main` branch at the time
@@ -620,6 +623,36 @@ variable-length calibration samples, `batch_size=1`, `OMP_NUM_THREADS=4`:
 `tests/test_gptaq_foem_multigpu.py` pins the float64 oracle for both the CPU
 out-of-order case and the two-device case; the two-device tests skip when fewer
 than two CUDA devices are visible.
+
+## Continuing a GPTQ capture after allocation failure
+
+`GPTQ.add_batch` waits for the existing partial on its current device before
+moving it. A CPU reader synchronizes the event. A CUDA reader queues a stream
+wait. The running sum can already include chunks from the current batch.
+
+```mermaid
+flowchart TD
+    A["GPTQ.add_batch"] --> B["_wait_partial_ready before reading a partial"]
+    B --> C["compute_hessian_xtx stages the next chunk"]
+    C -->|ready| E["addmm_ updates the running sum"]
+    C -->|CUDA out of memory| D["Move sum, inputs and scales to CPU"]
+    E -->|workspace out of memory, sum unchanged| D
+    D -->|same offset| C
+    E -->|more rows| C
+    E -->|done| F["Publish the sum and count this batch once"]
+    E -->|other failure| H{"Can the running sum contain this batch's rows?"}
+    D -->|transfer fails| H
+    H -->|no: private or untouched sum| I["Keep the capture; retry an allocation failure on CPU"]
+    H -->|yes| G["Mark the shared capture failed"]
+    style G fill:#fff1f0,stroke:#d4380d
+```
+
+| Failure | Earlier behavior | Now |
+| --- | --- | --- |
+| CPU reader of a CUDA partial | Requested a CUDA stream on CPU and raised `ValueError` | Waits for the event before copying |
+| Later chunk cannot be staged | A full retry could count earlier rows twice | Resumes at the first uncommitted row with the original batch scales |
+| PyTorch cannot allocate the product's BLAS workspace | Same as above | Resumes the same way; the product has not started |
+| Product fails for another reason on an existing sum | A retry could reuse an uncertain sum | Raises, and every projection sharing that sum refuses it |
 
 ## Routed-expert Hessian ownership (EXL3)
 
@@ -682,6 +715,32 @@ override), two GPUs, default `auto_forward_data_parallel=True`:
 | Same run on a ROCm runtime (two devices) | Same index-less `cuda` owner | Completes; owners `cuda:0`/`cuda:1`; layer-0 normalized error 5.4e-8 |
 
 Introduced in PR #5144.
+
+## Shared GPTQ Hessians under CUDA memory pressure
+
+For plain GPTQ without GSQ, the final dense Hessian allocation, the copy of an
+earlier Hessian or a partial into it, and each follower copy can independently fall back to CPU. The
+module stays on its assigned device. Other solvers still require the Hessian on
+their target device.
+
+```mermaid
+flowchart TD
+    A["materialize_global_hessian or adopt_hessian_from"] --> B{"CUDA allocation or copy"}
+    B -->|success| C["Use the assigned device"]
+    B -->|out of memory| D["Wait for sources and finish an independent CPU result"]
+    B -->|other error| G["Propagate the error"]
+    D -->|CPU failure| G
+    D --> E["GPTQProcessor.process allows this CPU result"]
+    E --> F{"finalize_hessian retries the move"}
+    F -->|success| I["Remember the recovered device for later followers"] --> C
+    F -->|out of memory| H["Solve on CPU and return weights to the module"]
+    F -->|other error| G
+    style G fill:#fff1f0,stroke:#d4380d
+```
+
+An allocation failure previously stopped the cohort. The placement exception
+belongs to the recovered tensor and expires when the task replaces it. A
+different CPU tensor still fails the normal device check.
 
 ## GPU peer access (P2P)
 

@@ -71,8 +71,10 @@ def eora_compute_lora(
 
     assert w_wq_delta.dtype == torch.float32
 
-    # save this later for SVD
-    raw_scaling_diag_matrix = eigen_scaling_diag_matrix.to(device=device, dtype=torch.float64)
+    # The eigensolve runs in float64. MPS has no float64 tensors, so solve on
+    # the CPU there and move the float32 scaling matrices back to `device`.
+    eigh_device = torch.device("cpu") if torch.device(device).type == "mps" else device
+    raw_scaling_diag_matrix = eigen_scaling_diag_matrix.to(device=eigh_device).to(dtype=torch.float64)
 
     if IS_ROCM and not TORCH_GTE_210:
         # hip cannot resolve linalg ops
@@ -112,8 +114,8 @@ def eora_compute_lora(
     scaling_diag_matrix = Q * sqrtEigenvalues.unsqueeze(0)
     scaling_matrix_inv = invSqrtEigenvalues.unsqueeze(1) * Q.T
 
-    scaling_diag_matrix = scaling_diag_matrix.to(dtype=torch.float32)
-    scaling_matrix_inv = scaling_matrix_inv.to(dtype=torch.float32)
+    scaling_diag_matrix = scaling_diag_matrix.to(device=device, dtype=torch.float32)
+    scaling_matrix_inv = scaling_matrix_inv.to(device=device, dtype=torch.float32)
 
     # `eigh` returns ascending eigenvalues, so the discarded (zeroed) columns
     # are at the front of `scaling_diag_matrix`. NVPL LAPACK, which PyTorch
@@ -127,7 +129,7 @@ def eora_compute_lora(
     # slicing the zeroed columns is not closer to the float64 reference.
     retained_idx = torch.nonzero(retained, as_tuple=False).flatten()
     discarded_idx = torch.nonzero(~retained, as_tuple=False).flatten()
-    column_order = torch.cat((retained_idx, discarded_idx))
+    column_order = torch.cat((retained_idx, discarded_idx)).to(device=scaling_diag_matrix.device)
 
     delta_scale = torch.matmul(w_wq_delta, scaling_diag_matrix[:, column_order])
 

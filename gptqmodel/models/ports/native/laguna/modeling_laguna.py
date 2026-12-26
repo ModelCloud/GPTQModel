@@ -24,6 +24,7 @@ from ..lfm2_moe.modeling_lfm2_moe import (
     Lfm2MoeTopKRouter,
 )
 from .configuration_laguna import LagunaConfig
+from ...runtime import initialization as init
 
 
 class LagunaMLP(ActivatedGatedMLP):
@@ -95,7 +96,7 @@ class LagunaPreTrainedModel(Lfm2MoePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, LagunaTopKRouter):
-            module.e_score_correction_bias.zero_()
+            init.zeros_(module.e_score_correction_bias)
 
 
 class LagunaModel(Lfm2MoeModel, LagunaPreTrainedModel):

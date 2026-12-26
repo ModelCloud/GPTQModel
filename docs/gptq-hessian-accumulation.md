@@ -247,7 +247,7 @@ flowchart TD
 The quantizer owns the copy because each keeps a different statistic:
 `QQQ` a token-normalized float32 mean (`gptqmodel/quantization/qqq.py:705`),
 `VPTQ` a float64 mean (`gptqmodel/quantization/vptq.py:414`), `MACaQ` a
-float64 sum (`gptqmodel/quantization/macaq.py:740`), and `GPTAQ`/`FOEM` an
+float32 sum (`gptqmodel/quantization/macaq.py:64`), and `GPTAQ`/`FOEM` an
 `H` plus `dXXT` (`gptqmodel/quantization/gptaq.py:310`,
 `gptqmodel/quantization/foem.py:384`). `EXL3Processor` exposes its plain
 `GPTQ` capture tasks through `_shared_input_task_enabled`

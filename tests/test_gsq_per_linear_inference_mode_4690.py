@@ -179,5 +179,5 @@ def test_tiny_awq_gsq_quantizes_and_reloads(tmp_path: Path):
     # The checkpoint must carry the AWQ payload for the projections the tiny
     # model has, not silently fall back to a dense reload.
     assert {name.rsplit(".", 1)[-1] for name in quantized} >= {
-        "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj",
+        "q", "k", "v", "out", "gate", "up", "down",
     }

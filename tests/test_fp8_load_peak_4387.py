@@ -144,7 +144,14 @@ def _capture_generic_checkpoint(monkeypatch):
 def _old_path_load(model, checkpoint, fp8_dtypes, metadata_names, device):
     """Reproduce the pre-fix load: the generic loader widens FP8, then the loader restores it."""
 
+    # The current loader preserves one-byte floating storage when the
+    # destination slot already holds FP8. Pre-fix behavior widened every
+    # floating destination to the requested model dtype, so materialize that
+    # destination explicitly for the control and verify the widening happened.
+    for _, module in _fp8_modules(model):
+        module.weight = module.weight.to(torch.bfloat16)
     WeightLoader(Placement.single(device), dtype=torch.bfloat16).load(model, str(checkpoint))
+    assert all(module.weight.dtype == torch.bfloat16 for _, module in _fp8_modules(model))
     restore = dict(fp8_dtypes)
     restore.update(dict.fromkeys(metadata_names, torch.float32))
     model_utils._restore_checkpoint_buffers(
@@ -256,6 +263,9 @@ def test_fp8_load_peak_drops_and_skips_model_dtype_materialization(tmp_path):
     fp8_bytes = sum(
         tensors[name].numel() * tensors[name].element_size() for name in fp8_dtypes
     )
+    resident_bytes = sum(
+        tensor.numel() * tensor.element_size() for tensor in tensors.values()
+    )
 
     old_model = _FP8LoadModel(count=count, size=size)
     torch.cuda.empty_cache()
@@ -285,6 +295,9 @@ def test_fp8_load_peak_drops_and_skips_model_dtype_materialization(tmp_path):
         for _, module in _fp8_modules(new_model)
     )
     assert new_peak < old_peak
+    # Production keeps the packed weights in place; only a small transient
+    # loader scratch may sit above the final resident footprint.
+    assert resident_bytes <= new_peak <= resident_bytes + 64 * 1024
     # The old path held the widened copy next to the packed shard.
     assert old_peak - new_peak >= int(0.8 * fp8_bytes)
     _assert_bitwise(new_model, tensors)

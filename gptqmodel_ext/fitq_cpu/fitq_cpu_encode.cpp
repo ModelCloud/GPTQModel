@@ -32,10 +32,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <string>
 #include <tuple>
 #include <vector>
 
@@ -371,17 +369,9 @@ bool cpu_has_avx2() { return false; }
 bool cpu_has_avx512() { return false; }
 #endif
 
-// GPTQMODEL_FITQ_CPU_ISA=scalar|avx2 caps the path (for testing).
 int best_isa() {
-  const char* env = std::getenv("GPTQMODEL_FITQ_CPU_ISA");
-  int cap = kAvx512;
-  if (env != nullptr) {
-    const std::string v(env);
-    if (v == "scalar") cap = kScalar;
-    else if (v == "avx2") cap = kAvx2;
-  }
-  if (cap >= kAvx512 && cpu_has_avx512()) return kAvx512;
-  if (cap >= kAvx2 && cpu_has_avx2()) return kAvx2;
+  if (cpu_has_avx512()) return kAvx512;
+  if (cpu_has_avx2()) return kAvx2;
   return kScalar;
 }
 

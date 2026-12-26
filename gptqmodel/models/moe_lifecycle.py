@@ -579,13 +579,13 @@ class ExpertProjectionMoELifecycleHooks(MoELifecycleHooks):
 
 class GateUpDownMoELifecycleHooks(ExpertProjectionMoELifecycleHooks):
     """
-    MoE lifecycle hooks for models using gate_proj/up_proj/down_proj naming.
+    MoE lifecycle hooks for models using canonical gate/up/down naming.
 
     Used by: GLM-4, Qwen2-MoE, Mixtral, Phi-3 MoE, most Llama-based MoE models
     """
-    gate_proj_name = "gate_proj"
-    up_proj_name = "up_proj"
-    down_proj_name = "down_proj"
+    gate_proj_name = "gate"
+    up_proj_name = "up"
+    down_proj_name = "down"
 
 
 class W1W3W2MoELifecycleHooks(ExpertProjectionMoELifecycleHooks):

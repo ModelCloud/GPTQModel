@@ -105,6 +105,11 @@ class CLIPTextEmbeddings(nn.Module):
         self.position_embedding = nn.Embedding(config.max_position_embeddings, config.hidden_size)
         self.register_buffer("position_ids", torch.arange(config.max_position_embeddings)[None], persistent=False)
 
+    def rebuild_non_persistent_buffers(self):
+        return {
+            "position_ids": torch.arange(self.position_embedding.num_embeddings)[None],
+        }
+
     def forward(self, input_ids=None, position_ids=None, inputs_embeds=None):
         if inputs_embeds is None:
             inputs_embeds = self.token_embedding(input_ids)

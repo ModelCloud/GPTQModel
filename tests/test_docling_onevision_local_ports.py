@@ -3,6 +3,7 @@
 import pytest
 import torch
 import transformers
+from native_parity_naming import align_state
 from PIL import Image
 
 from gptqmodel.models.definitions.granite_docling import GraniteDoclingQModel
@@ -71,7 +72,13 @@ def test_black_box_multimodal_logits_cache_generate_and_checkpoint(tmp_path, fam
         torch.manual_seed(384)
         upstream = getattr(transformers, family + "ForConditionalGeneration")(upstream_config).eval()
         model = owner(family).loader.from_config(local_config(family, kw), attn_implementation=backend).eval()
-        model.load_state_dict(upstream.state_dict(), strict=True)
+        upstream_state = upstream.state_dict()
+        pairs, missing, unexpected = align_state(upstream_state, model.state_dict())
+        assert not missing and not unexpected, f"{family}: missing={missing} unexpected={unexpected}"
+        model.load_state_dict(
+            {target: upstream_state[source] for source, target in pairs.items()},
+            strict=True,
+        )
         if family == "GraniteDocling":
             pixels = torch.randn(2, 2, 3, 8, 8)
             media = {"pixel_values": pixels, "pixel_attention_mask": torch.tensor([[1, 1], [1, 0]], dtype=torch.bool)}

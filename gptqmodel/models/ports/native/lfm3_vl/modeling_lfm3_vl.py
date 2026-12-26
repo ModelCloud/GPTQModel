@@ -25,6 +25,7 @@ from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, eager_attention_forwa
 from ..lfm2.modeling_lfm2 import Lfm2MLP, Lfm2RMSNorm
 from ..lfm3.modeling_lfm3 import Lfm3Model
 from .configuration_lfm3_vl import Lfm3VlConfig, Lfm3VlVisionConfig
+from ...runtime import initialization as init
 
 
 def patch_coordinates(grid, merge, device):
@@ -44,6 +45,10 @@ class AxialRotaryEmbedding(nn.Module):
         freq = self.frequencies(torch.device("cpu"))
         self.register_buffer("inv_freq", freq, persistent=False)
         self.register_buffer("original_inv_freq", freq.clone(), persistent=False)
+
+    def rebuild_non_persistent_buffers(self):
+        freq = self.frequencies(torch.device("cpu"))
+        return {"inv_freq": freq, "original_inv_freq": freq.clone()}
 
     def frequencies(self, device=None):
         return (self.theta ** (torch.arange(0, self.width, 2, device=device).float() / self.width)).reciprocal()
@@ -136,8 +141,8 @@ class Lfm3VlPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         if isinstance(module, AxialRotaryEmbedding):
             freq = module.frequencies(module.inv_freq.device)
-            module.inv_freq.copy_(freq)
-            module.original_inv_freq.copy_(freq)
+            init.copy_(module.inv_freq, freq)
+            init.copy_(module.original_inv_freq, freq)
         else:
             super()._init_weights(module)
 

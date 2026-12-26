@@ -152,6 +152,22 @@ class _TestAWQProcessor(AWQProcessor):
         return module(x)
 
 
+def _oracle_round_quotient(
+    numerator: torch.Tensor,
+    divisor: torch.Tensor,
+) -> torch.Tensor:
+    """Round a quotient without an FP32 division creating a false half-step."""
+
+    dtype = torch.promote_types(
+        torch.promote_types(numerator.dtype, divisor.dtype), torch.float32
+    )
+    if numerator.dtype == torch.float32 or divisor.dtype == torch.float32:
+        quotient = numerator.to(torch.float64) / divisor.to(torch.float64)
+    else:
+        quotient = numerator.to(dtype) / divisor.to(dtype)
+    return quotient.round().to(dtype)
+
+
 def _oracle_pseudo_quantize_tensor_(
     weight: torch.Tensor,
     *,
@@ -159,7 +175,12 @@ def _oracle_pseudo_quantize_tensor_(
     group_size: int,
     sym: bool,
 ) -> None:
-    """Independent Torch implementation of the AWQ pseudo-quantizer."""
+    """Independent Torch implementation of the AWQ pseudo-quantizer.
+
+    Mirrors the checkpoint grid contract: zero-inclusive asymmetric bounds,
+    wide endpoint arithmetic, the FP16 storage floor for GEMM scales, and
+    quotient rounding before any narrowing.
+    """
 
     org_shape = weight.shape
     if group_size > 0:
@@ -167,25 +188,26 @@ def _oracle_pseudo_quantize_tensor_(
     else:
         view = weight.reshape(org_shape[0], -1)
 
+    scale_floor = (
+        torch.finfo(torch.float16).smallest_normal * torch.finfo(torch.float16).eps
+    )
     if sym:
-        max_val = view.abs().amax(dim=1, keepdim=True).clamp(min=1e-5)
+        max_val = view.abs().amax(dim=1, keepdim=True)
         max_int = 2 ** (bits - 1) - 1
-        scales = max_val / max_int
-        view.copy_(torch.round(view / scales) * scales)
+        scales = (max_val / max_int).clamp(min=scale_floor)
+        view.copy_(_oracle_round_quotient(view, scales) * scales)
     else:
-        max_val = view.amax(dim=1, keepdim=True)
-        min_val = view.amin(dim=1, keepdim=True)
+        zero = torch.zeros_like(view[:, :1])
+        maximum = torch.maximum(view.amax(dim=1, keepdim=True), zero)
+        minimum = torch.minimum(view.amin(dim=1, keepdim=True), zero)
         max_int = 2**bits - 1
         min_int = 0
-        scales = (max_val - min_val).clamp(min=1e-5) / max_int
-        zeros = (-torch.round(min_val / scales)).clamp(min_int, max_int)
-        view.copy_(
-            (
-                torch.clamp(torch.round(view / scales) + zeros, min_int, max_int)
-                - zeros
-            )
-            * scales
-        )
+        wide = torch.float64 if view.dtype == torch.float32 else torch.float32
+        span = maximum.to(wide) - minimum.to(wide)
+        scales = (span / max_int).clamp(min=scale_floor).to(view.dtype)
+        zeros = (-_oracle_round_quotient(minimum, scales)).clamp(min_int, max_int)
+        codes = (_oracle_round_quotient(view, scales) + zeros).clamp(min_int, max_int)
+        view.copy_((codes - zeros) * scales)
 
 
 def _host_awq_best_scale(
@@ -324,10 +346,12 @@ def _host_awq_best_scale(
 class _ScalarReadRecorder(torch.utils._python_dispatch.TorchDispatchMode):
     def __init__(self) -> None:
         self.scalar_reads = 0
+        self.scalar_read_devices: list[torch.device] = []
 
     def __torch_dispatch__(self, func, types, args=(), kwargs=None):
         if str(func).startswith("aten._local_scalar_dense"):
             self.scalar_reads += 1
+            self.scalar_read_devices.append(args[0].device)
         return func(*args, **(kwargs or {}))
 
 
@@ -1882,24 +1906,33 @@ def test_awq_clip_search_nan_grid_keeps_unclipped_bound():
     assert torch.equal(best_max_val, torch.ones(64, 2, 1, dtype=torch.float16))
 
 
-def test_awq_pseudo_quantize_nan_guard_uses_one_host_read():
+@pytest.mark.parametrize("device", ["cpu", "cuda:0"])
+def test_awq_pseudo_quantize_nan_guard_uses_one_host_read(device):
     """The exit guard covers NaN inputs without a second full-weight scan."""
+    if device.startswith("cuda") and not torch.cuda.is_available():
+        pytest.skip("CUDA is not available for this test run.")
 
     processor = _TestAWQProcessor(
         QuantizeConfig(quant_method=METHOD.AWQ, format=FORMAT.GEMM, group_size=8)
     )
     torch.manual_seed(0)
-    w = torch.randn(16, 8)
+    w = torch.randn(16, 8, device=device)
 
-    # The symmetric scale limit is cached per process. Count both the first
-    # call after a cold cache and a warm call, so the result cannot depend on
-    # which earlier test happened to fill the cache.
+    # The symmetric scale limit is cached per process. Its first construction
+    # reads a CPU constant, which is not an accelerator synchronization. Count
+    # both the cold and warm calls so the result cannot depend on test order.
     _awq_symmetric_scale_limit.cache_clear()
-    for _ in range(2):
+    for cold in (True, False):
         recorder = _ScalarReadRecorder()
         with recorder:
             processor.pseudo_quantize_tensor(w)
-        assert recorder.scalar_reads == 1
+        reads = recorder.scalar_read_devices
+        assert reads[-1] == w.device
+        if cold:
+            assert len(reads) == 2
+            assert reads[0].type == "cpu"
+        else:
+            assert reads == [w.device]
     assert _awq_symmetric_scale_limit.cache_info().misses == 1
 
     nan_weights = w.clone()

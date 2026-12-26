@@ -33,6 +33,7 @@ from ..llama.modeling_llama import (
     eager_attention_forward,
 )
 from .configuration_falcon_h1 import FalconH1Config
+from ...runtime import initialization as init
 
 
 def compute_mup_vector(config):
@@ -263,10 +264,13 @@ class FalconH1PreTrainedModel(NativePreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, FalconH1Mixer):
             with torch.no_grad():
-                module.A_log.copy_(torch.arange(1, module.num_heads + 1, device=module.A_log.device).float().log())
-                nn.init.ones_(module.D)
-                nn.init.ones_(module.dt_bias)
-                module.mup_vector.copy_(compute_mup_vector(module.config))
+                init.copy_(
+                    module.A_log,
+                    torch.arange(1, module.num_heads + 1, device=module.A_log.device).float().log(),
+                )
+                init.ones_(module.D)
+                init.ones_(module.dt_bias)
+                init.copy_(module.mup_vector, compute_mup_vector(module.config))
 
 
 class FalconH1Model(FalconH1PreTrainedModel):

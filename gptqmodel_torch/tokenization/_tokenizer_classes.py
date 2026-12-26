@@ -20,11 +20,13 @@ _LEAF_TOKENIZER_CLASSES = {
     "TokenizersBackend": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
     "PreTrainedTokenizerFast": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
     "LlamaTokenizer": ("gptqmodel_torch.tokenization.legacy_llama", "LlamaTokenizer"),
+    "IQuestCoderTokenizer": ("gptqmodel_torch.runtime.tokenization", "TokenizersBackend"),
     "LlamaTokenizerFast": ("gptqmodel_torch.tokenization.legacy_llama", "LlamaTokenizer"),
     "GemmaTokenizer": ("gptqmodel_torch.tokenization.legacy_gemma", "GemmaTokenizer"),
     "GPT2Tokenizer": ("gptqmodel_torch.tokenization.legacy_gpt2", "GPT2Tokenizer"),
     "RobertaTokenizer": ("gptqmodel_torch.tokenization.legacy_roberta", "RobertaTokenizer"),
     "RobertaTokenizerFast": ("gptqmodel_torch.tokenization.legacy_roberta", "RobertaTokenizer"),
+    "Plamo3Tokenizer": ("gptqmodel_torch.tokenization.plamo3", "Plamo3Tokenizer"),
 }
 
 
@@ -95,6 +97,7 @@ def tokenizer_class_from_name(class_name: str):
 
 # model_type -> default tokenizer class name (Transformers 5.26 ABI).
 TOKENIZER_MAPPING_NAMES = {
+    "step3p7": "TokenizersBackend",
     "EvollaModel": "TokenizersBackend",
     "aimv2": "CLIPTokenizer",
     "albert": "AlbertTokenizer",
@@ -152,6 +155,7 @@ TOKENIZER_MAPPING_NAMES = {
     "electra": "BertTokenizer",
     "emu3": "GPT2Tokenizer",
     "ergo": "ErgoTokenizer",
+    "plamo3": "Plamo3Tokenizer",
     "ernie": "BertTokenizer",
     "esm": "EsmTokenizer",
     "esmc": "EsmcTokenizer",
@@ -245,7 +249,6 @@ TOKENIZER_MAPPING_NAMES = {
     "ministral3": "TokenizersBackend",
     "mistral": "TokenizersBackend",
     "mistral3": "TokenizersBackend",
-    "mistral_large4": "TokenizersBackend",
     "mixtral": "TokenizersBackend",
     "mluke": "MLukeTokenizer",
     "mm-grounding-dino": "BertTokenizer",
@@ -408,6 +411,7 @@ TOKENIZER_MAPPING_NAMES = {
     "jamba": "TokenizersBackend",
     "hyperclovax": "TokenizersBackend",
     "iquestcoder": "TokenizersBackend",
+    "iquestloopcoder": "TokenizersBackend",
     "ernie4_5_moe": "TokenizersBackend",
     "phimoe": "TokenizersBackend",
     "llava_next": "TokenizersBackend",

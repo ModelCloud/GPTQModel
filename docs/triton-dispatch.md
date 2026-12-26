@@ -179,6 +179,12 @@ flowchart TD
   oracle, and stays inside `1e-3 + 1e-5 * max|ref|`. On K=14336 the measured
   drift is about 5x-10x lower than the single-pass kernel.
 - `M == 1` is never routed through the small-M GEMM.
+- **Group-index layout.** The fused GEMV and the GEMM gather interpret a
+  one-dimensional `g_idx` in logical row order. The launch passes its element
+  stride and uses the tensor data pointer, which includes any storage offset.
+  A one-dimensional view is used directly. When the last valid row offset
+  exceeds signed 32-bit range, the kernels widen the row index before
+  multiplying by the stride. Both kernels mask loads past the input width.
 - **Range-safe decode:** a TritonV2 FP16/BF16 eval forward is finite wherever
   `BACKEND.TORCH` is finite. The 4-bit overflowing fixture returns `30720.0` on
   both backends instead of 32 `NaN` values. The gate is selected by

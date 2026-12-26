@@ -42,3 +42,19 @@ def test_tied_checkpoint_compare_uses_bounded_byte_ranges(tmp_path, different):
     assert sum(embed_slice.read_sizes) == embedding.nbytes
     assert max(embed_slice.read_sizes) <= 2 * 1024**2
     assert len(embed_slice.read_sizes) <= 4
+
+
+def test_tied_checkpoint_compare_handles_scalars(tmp_path):
+    path = tmp_path / "model.safetensors"
+    save_file(
+        {"equal_a": torch.tensor(1.5), "equal_b": torch.tensor(1.5), "distinct": torch.tensor(2.5)},
+        str(path),
+    )
+
+    with safe_open(path, framework="pt", device="cpu") as reader:
+        assert tensors_equal_in_chunks(
+            reader.get_slice("equal_a"), reader.get_slice("equal_b")
+        ) is True
+        assert tensors_equal_in_chunks(
+            reader.get_slice("equal_a"), reader.get_slice("distinct")
+        ) is False

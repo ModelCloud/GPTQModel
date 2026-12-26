@@ -37,10 +37,10 @@ def test_mage_vl_definition_matches_qwen3_decoder_contract():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
     assert MageVLQModel.extract_layers_node() == [
         "model.language_model.layers",
@@ -146,15 +146,15 @@ def test_mage_vl_native_shell_matches_definition_tree():
     assert MageVLQModel.get_base_modules(shell) == ["model.visual"]
     assert hasattr(shell.model, "visual")
     assert hasattr(shell.model, "language_model")
-    assert hasattr(layer.self_attn, "q_proj")
-    assert hasattr(layer.self_attn, "k_proj")
-    assert hasattr(layer.self_attn, "v_proj")
-    assert hasattr(layer.self_attn, "o_proj")
+    assert hasattr(layer.self_attn, "q")
+    assert hasattr(layer.self_attn, "k")
+    assert hasattr(layer.self_attn, "v")
+    assert hasattr(layer.self_attn, "out")
     assert hasattr(layer.self_attn, "q_norm")
     assert hasattr(layer.self_attn, "k_norm")
-    assert hasattr(layer.mlp, "gate_proj")
-    assert hasattr(layer.mlp, "up_proj")
-    assert hasattr(layer.mlp, "down_proj")
+    assert hasattr(layer.mlp, "gate")
+    assert hasattr(layer.mlp, "up")
+    assert hasattr(layer.mlp, "down")
 
 
 @pytest.mark.skipif(not MODEL_PATH.exists(), reason="Mage-VL trained checkpoint not found")

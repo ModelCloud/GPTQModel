@@ -28,6 +28,7 @@ from ...runtime import (
 from ..auto import NativePreTrainedModel
 from ..mistral.modeling_mistral import MistralRotaryEmbedding
 from .configuration_dbrx import DbrxConfig
+from ...runtime import initialization as init
 
 
 class DbrxRotaryEmbedding(MistralRotaryEmbedding):
@@ -174,7 +175,7 @@ class DbrxPreTrainedModel(NativePreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, DbrxExpertGLU):
             for parameter in module.parameters(recurse=False):
-                nn.init.normal_(parameter, std=self.config.initializer_range)
+                init.normal_(parameter, std=self.config.initializer_range)
 
 
 class DbrxModel(DbrxPreTrainedModel):

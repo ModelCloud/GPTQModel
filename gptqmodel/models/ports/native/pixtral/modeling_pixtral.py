@@ -17,6 +17,7 @@ from ...runtime import (
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from .configuration_pixtral import PixtralVisionConfig
+from ...runtime import initialization as init
 
 
 class PixtralAttention(nn.Module):
@@ -97,8 +98,8 @@ class PixtralPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         if isinstance(module, PixtralVisionRotaryEmbedding):
             freq = module.frequencies()
-            module.inv_freq.copy_(freq)
-            module.original_inv_freq.copy_(freq)
+            init.copy_(module.inv_freq, freq)
+            init.copy_(module.original_inv_freq, freq)
         else:
             super()._init_weights(module)
 

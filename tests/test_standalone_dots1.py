@@ -32,9 +32,9 @@ def packed(request, tmp_path_factory):
         for layer in model.model.layers:
             layer.self_attn.q_norm.weight.uniform_(0.6, 1.4)
             layer.self_attn.k_norm.weight.uniform_(0.6, 1.4)
-            layer.self_attn.o_proj.bias.uniform_(-0.01, 0.01)
-        gate = model.model.layers[1].mlp.gate.float()
-        gate.e_score_correction_bias.copy_(torch.linspace(-0.08, 0.08, 4) + 1e-5)
+            layer.self_attn.out.bias.uniform_(-0.01, 0.01)
+        router = model.model.layers[1].mlp.router.float()
+        router.e_score_correction_bias.copy_(torch.linspace(-0.08, 0.08, 4) + 1e-5)
 
     root = tmp_path_factory.mktemp("dots1")
     source = root / "dense"
@@ -57,5 +57,5 @@ def test_dots1_packed_decode(packed, tmp_path, device):
     check_packed_moe(packed, tmp_path, device, 26, attention="sdpa")
     model = load_checkpoint(packed, device=device)
     assert model.layer_windows == (None, 3)
-    router = model.model.layers[1].mlp.gate
+    router = model.model.layers[1].mlp.router
     assert router.weight.dtype == router.e_score_correction_bias.dtype == torch.float32

@@ -212,20 +212,44 @@ def test_materialization_casts_template_buffer_to_model_dtype():
     assert torch.equal(model.holder.scaled_positions, expected.to(torch.float64))
 
 
-def test_materialization_falls_back_when_template_shape_differs():
+def test_materialization_rejects_template_shape_mismatch():
     config = _BufferConfig(hidden_size=4, num_positions=6)
     with torch.device("meta"):
         model = _NonPersistentBufferModel(config)
     config.num_positions = 10
 
-    _move_missing_keys_from_meta_to_device(model, set())
+    with pytest.raises(RuntimeError, match=r"holder\.position_ids"):
+        _move_missing_keys_from_meta_to_device(model, set())
 
-    assert model.holder.position_ids.shape == (1, 6)
-    assert model.holder.position_ids.dtype == torch.int64
-    assert model.holder.position_ids.device.type == "cpu"
-    assert model.holder.scaled_positions.shape == (6,)
-    assert model.holder.scaled_positions.dtype == torch.float32
-    assert model.holder.scaled_positions.device.type == "cpu"
+    assert model.holder.position_ids.is_meta
+    assert model.holder.scaled_positions.is_meta
+
+
+class _ContainerOnlyModule(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.proj = nn.Linear(config.hidden_size, config.hidden_size, bias=False)
+        self.initialized = False
+
+
+class _ContainerInitModel(PreTrainedModel):
+    config_class = _BufferConfig
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.container = _ContainerOnlyModule(config)
+        self.post_init()
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if isinstance(module, _ContainerOnlyModule):
+            module.initialized = True
+
+
+def test_container_initializer_runs_for_modules_without_direct_parameters():
+    model = _ContainerInitModel(_BufferConfig(hidden_size=4))
+    assert model.container.initialized
+    assert torch.isfinite(model.container.proj.weight).all()
 
 
 class _NoTemplateBuffers(nn.Module):
@@ -243,13 +267,12 @@ class _NoTemplateModel(PreTrainedModel):
         self.post_init()
 
 
-def test_materialization_falls_back_when_template_cannot_be_built():
+def test_materialization_rejects_unbuildable_template():
     config = _BufferConfig(hidden_size=4, num_positions=6)
     with torch.device("meta"):
         model = _NoTemplateModel(config)
 
-    _move_missing_keys_from_meta_to_device(model, set())
+    with pytest.raises(RuntimeError, match=r"holder\.probe"):
+        _move_missing_keys_from_meta_to_device(model, set())
 
-    assert model.holder.probe.shape == (4,)
-    assert model.holder.probe.dtype == torch.int64
-    assert model.holder.probe.device.type == "cpu"
+    assert model.holder.probe.is_meta

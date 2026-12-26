@@ -150,7 +150,7 @@ if TRITON_AVAILABLE:
         if HAS_BIAS:
             bias = tl.load(bias_ptr + offs_n * stride_bias, mask=n_mask, other=0).to(tl.float64)
             acc += bias[None, :]
-        return acc.to(tl.float32)
+        return acc
 
 
     @triton_jit
@@ -205,9 +205,34 @@ if TRITON_AVAILABLE:
                 a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
                 offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, 1,
                 HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
-            )
+            ).to(tl.float32)
         c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
         tl.store(c_ptrs, acc.to(c_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
+
+    @triton_jit
+    def _nvfp4_wide_bias_kernel(
+        a_ptr, b_ptr, bsc_ptr, c_ptr, bias_ptr, gs_ptr, M, N, K,
+        stride_am, stride_bn, stride_bsn, stride_cm,
+        HAS_BIAS: tl.constexpr, CLAMP_ZERO_BLOCK_SCALES: tl.constexpr,
+        BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
+    ):
+        pid_m = tl.program_id(0)
+        pid_n = tl.program_id(1)
+        offs_m = (pid_m * BLOCK_M + tl.arange(0, BLOCK_M)).to(tl.int64)
+        offs_n = (pid_n * BLOCK_N + tl.arange(0, BLOCK_N)).to(tl.int64)
+        m_mask = offs_m < M
+        n_mask = offs_n < N
+        result = _nvfp4_wide_tile(
+            a_ptr, b_ptr, bsc_ptr, bias_ptr, gs_ptr, K,
+            offs_m, offs_n, m_mask, n_mask, stride_am, stride_bn, stride_bsn, 1,
+            HAS_BIAS, CLAMP_ZERO_BLOCK_SCALES, BLOCK_M, BLOCK_N,
+        )
+        c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :]
+        tl.store(
+            c_ptrs,
+            result.to(c_ptr.dtype.element_ty),
+            mask=m_mask[:, None] & n_mask[None, :],
+        )
 
     @triton_jit
     def _nvfp4_repair_portable_tile(
@@ -483,6 +508,16 @@ def nvfp4_w4a16_linear(
         raise ValueError("NVFP4: K must be a multiple of the 16-wide group.")
     if w_scales.shape[0] != w_packed.shape[0] or w_scales.shape[1] < k // NVFP4_GROUP:
         raise ValueError("NVFP4: one E4M3 block scale per 16 columns is required.")
+    if bias is not None and bias.dtype not in (
+        torch.float16,
+        torch.bfloat16,
+        torch.float32,
+        torch.float64,
+    ):
+        raise ValueError(
+            "NVFP4: bias must be float16, bfloat16, float32, or float64; "
+            f"got {bias.dtype}."
+        )
 
     out_dtype = out_dtype or x.dtype
     lead = x.shape[:-1]
@@ -533,16 +568,33 @@ def nvfp4_w4a16_linear(
         bias_tensor = bias
     else:
         bias_tensor = bias.contiguous()
-    grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
-    with _launch_device(x.device):
-        _nvfp4_w4a16_kernel[grid](
-            x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
-            x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0),
-            HAS_BIAS=bias is not None,
-            CLAMP_ZERO_BLOCK_SCALES=clamp_zero_block_scales,
-            BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
-            num_warps=num_warps, num_stages=num_stages,
-        )
+    if bias is not None and bias.dtype == torch.float64:
+        # Keep the whole reduction and bias add in FP64 so the low bits of a
+        # cancelling wide bias survive. The FP64 tile is narrower to keep the
+        # accumulator out of register spills.
+        block_m = min(block_m, 16)
+        block_n = min(block_n, 32)
+        grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
+        with _launch_device(x.device):
+            _nvfp4_wide_bias_kernel[grid](
+                x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
+                x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0),
+                HAS_BIAS=True,
+                CLAMP_ZERO_BLOCK_SCALES=clamp_zero_block_scales,
+                BLOCK_M=block_m, BLOCK_N=block_n,
+                num_warps=num_warps, num_stages=num_stages,
+            )
+    else:
+        grid = ((rows + block_m - 1) // block_m, (n + block_n - 1) // block_n)
+        with _launch_device(x.device):
+            _nvfp4_w4a16_kernel[grid](
+                x2, weight, scales, out, bias_tensor, global_scale_tensor, rows, n, k,
+                x2.stride(0), weight.stride(0), scales.stride(0), out.stride(0),
+                HAS_BIAS=bias is not None,
+                CLAMP_ZERO_BLOCK_SCALES=clamp_zero_block_scales,
+                BLOCK_M=block_m, BLOCK_N=block_n, BLOCK_K=block_k,
+                num_warps=num_warps, num_stages=num_stages,
+            )
     return out.reshape(*lead, n)
 
 

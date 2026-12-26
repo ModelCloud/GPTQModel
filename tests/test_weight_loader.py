@@ -5,6 +5,7 @@
 import json
 import os
 from collections import Counter
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -13,14 +14,20 @@ from torch import nn
 
 from gptqmodel.weight_loader import (
     AlignDevicesHook,
+    ModuleHook,
     OffloadedWeightsLoader,
     Placement,
     PlacementError,
+    SequentialHook,
     Target,
     WeightLoader,
     add_hook_to_module,
+    align_module_device,
+    attach_align_device_hook,
     cpu_offload_with_hook,
+    disk_offload,
     find_tied_parameters,
+    has_offloaded_params,
     init_empty_weights,
     load_into_existing,
     load_offloaded_weight,
@@ -305,6 +312,138 @@ def test_disk_offload_dispatch_runs_on_cpu(tmp_path):
     remove_hook_from_submodules(model)
 
 
+@pytest.mark.parametrize(
+    "execution_device",
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(CUDA_COUNT < 1, reason="needs an accelerator"))],
+)
+@pytest.mark.parametrize("offload_buffers", [False, True])
+def test_align_module_device_materializes_an_offloaded_subtree(tmp_path, execution_device, offload_buffers):
+    """Aligning a parent onloads descendant hooks and returns them to meta."""
+
+    torch.manual_seed(0)
+    reference = Tiny(tie=False)
+    reference.layers[1].proj.register_buffer("stored_scale", torch.tensor(3.0))
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    model = _meta_model(tie=False)
+    model.layers[1].proj.register_buffer("stored_scale", torch.tensor(0.0))
+    loader = WeightLoader(
+        Placement({"": "cpu", "layers.1": f"disk>{execution_device}"}),
+        offload_dir=str(tmp_path / "off"),
+        offload_buffers=offload_buffers,
+    )
+    loader.load(model, str(ckpt))
+    loader.dispatch(model)
+    block = model.layers[1]
+    assert not list(block.parameters(recurse=False))
+    assert all(param.device.type == "meta" for param in block.parameters())
+
+    with align_module_device(block, torch.device("cpu")):
+        torch.testing.assert_close(block.proj.stored_scale, reference.layers[1].proj.stored_scale, rtol=0, atol=0)
+        assert all(param.device.type == "cpu" for param in block.parameters())
+        x = torch.randn(2, 16)
+        with align_module_device(block.proj):
+            torch.testing.assert_close(block(x), reference.layers[1](x))
+            assert all(param.device.type == "cpu" for param in block.parameters())
+        assert all(param.device.type == "cpu" for param in block.parameters())
+
+    assert all(param.device.type == "meta" for param in block.parameters())
+    buffer_device = torch.device("meta" if offload_buffers else execution_device)
+    assert block.proj.stored_scale.device == buffer_device
+    assert block(x).device == torch.device(execution_device)
+    remove_hook_from_submodules(model)
+
+
+@pytest.mark.parametrize(
+    "execution_device",
+    ["cpu", pytest.param("cuda:0", marks=pytest.mark.skipif(CUDA_COUNT < 1, reason="needs an accelerator"))],
+)
+def test_align_module_device_materializes_chained_disk_hook(tmp_path, execution_device):
+    linear = nn.Linear(4, 4)
+    linear.register_buffer("scratch", torch.arange(4), persistent=False)
+    x = torch.randn(2, 4)
+    expected_weight = linear.weight.detach().clone()
+    expected = linear(x)
+    disk_offload(linear, str(tmp_path), execution_device=execution_device)
+    original_buffer_device = linear.scratch.device
+    assert linear.weight.is_meta
+
+    with pytest.raises(RuntimeError, match="abort alignment"), align_module_device(linear, "cpu"):
+        torch.testing.assert_close(linear.weight, expected_weight, rtol=0, atol=0)
+        assert linear.scratch.device.type == "cpu"
+        with align_module_device(linear, execution_device):
+            torch.testing.assert_close(linear(x).cpu(), expected)
+            assert linear.weight.device == original_buffer_device
+            assert linear.scratch.device == original_buffer_device
+        assert linear.weight.device.type == "cpu"
+        assert linear.scratch.device.type == "cpu"
+        raise RuntimeError("abort alignment")
+
+    assert linear.weight.is_meta
+    assert linear.scratch.device == original_buffer_device
+    torch.testing.assert_close(linear(x).cpu(), expected)
+    assert linear.weight.is_meta
+
+
+def test_has_offloaded_params_flattens_sequential_hook(tmp_path):
+    linear = nn.Linear(4, 4)
+    disk_offload(linear, str(tmp_path), execution_device="cpu")
+
+    assert isinstance(linear._hf_hook, SequentialHook)
+    assert has_offloaded_params(linear)
+
+
+def test_undo_offload_to_disk_restores_offload_hook_inside_sequential_hook(tmp_path):
+    from gptqmodel.utils.offload import undo_offload_to_disk
+
+    reference = nn.Linear(4, 4)
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    _save(reference, str(ckpt))
+    with init_empty_weights():
+        model = nn.Linear(4, 4)
+    offload_dir = str(tmp_path / "off")
+    WeightLoader(Placement({"": "disk>cpu"}), offload_dir=offload_dir).load(model, str(ckpt))
+    add_hook_to_module(model, ModuleHook())
+    attach_align_device_hook(
+        model,
+        execution_device="cpu",
+        offload=True,
+        weights_map=OffloadedWeightsLoader(save_folder=offload_dir),
+    )
+
+    assert isinstance(model._hf_hook, SequentialHook)
+    assert has_offloaded_params(model)
+    undo_offload_to_disk(model, device=torch.device("cpu"))
+
+    torch.testing.assert_close(model.weight, reference.weight, rtol=0, atol=0)
+    torch.testing.assert_close(model.bias, reference.bias, rtol=0, atol=0)
+    assert not hasattr(model, "_hf_hook")
+
+
+def test_align_module_device_unwinds_other_hooks_after_cleanup_failure(tmp_path, monkeypatch):
+    block = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 4))
+    disk_offload(block, str(tmp_path), execution_device="cpu")
+    first, last = (layer._hf_hook for layer in block)
+    original_cleanup = last._offload_weights
+
+    def fail_after_offload(module):
+        original_cleanup(module)
+        raise RuntimeError("offload cleanup failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(last, "_offload_weights", fail_after_offload)
+        with pytest.raises(RuntimeError, match="offload cleanup failed"), align_module_device(block, "cpu"):
+            assert all(not param.is_meta for param in block.parameters())
+
+    assert all(param.is_meta for param in block.parameters())
+    assert first.execution_device == last.execution_device == "cpu"
+    with align_module_device(block):
+        assert all(not param.is_meta for param in block.parameters())
+    assert all(param.is_meta for param in block.parameters())
+
+
 def test_load_into_existing_keeps_slot_device_and_dtype(tmp_path):
     reference = Tiny()
     _save(reference, str(tmp_path))
@@ -352,6 +491,222 @@ def test_load_into_existing_reports_a_wholly_missing_tied_group(tmp_path):
     report = load_into_existing(Tiny(), str(tmp_path))
 
     assert report.missing == ["embed.weight", "head.weight"]
+
+
+def _duplicate_tied_state(reference, *, distinct_head: bool):
+    state = {name: tensor.contiguous().clone() for name, tensor in reference.state_dict().items()}
+    assert "embed.weight" in state and "head.weight" in state
+    assert torch.equal(state["embed.weight"], state["head.weight"])
+    if distinct_head:
+        state["head.weight"] = state["head.weight"] + 0.5
+    return state
+
+
+class _ThreeWayTied(nn.Module):
+    def __init__(self, *, tie=True, alias_source="embed"):
+        super().__init__()
+        self.embed = nn.Linear(4, 4, bias=False)
+        self.head = nn.Linear(4, 4, bias=False)
+        self.alias = nn.Linear(4, 4, bias=False)
+        if tie:
+            self.head.weight = self.embed.weight
+            self.alias.weight = self.embed.weight
+        self.config = SimpleNamespace(tie_word_embeddings=tie)
+        self.all_tied_weights_keys = {
+            "head.weight": "embed.weight",
+            "alias.weight": f"{alias_source}.weight",
+        }
+
+    def forward(self, x):
+        return self.embed(x) + self.head(x) + self.alias(x)
+
+
+def _meta_three_way(*, alias_source="embed"):
+    with init_empty_weights():
+        model = _ThreeWayTied(tie=True, alias_source=alias_source)
+    model.head.weight = model.embed.weight
+    model.alias.weight = model.embed.weight
+    return model
+
+
+def _three_way_distinct_state(*, alias_source="embed"):
+    reference = _ThreeWayTied(tie=True, alias_source=alias_source)
+    state = {name: tensor.contiguous().clone() for name, tensor in reference.state_dict().items()}
+    assert torch.equal(state["embed.weight"], state["head.weight"])
+    state["head.weight"] = state["head.weight"] + 0.5
+    state.pop("alias.weight")
+    return state
+
+
+@pytest.mark.parametrize("distinct_head", [False, True])
+def test_load_duplicate_tied_copies(tmp_path, distinct_head):
+    """Distinct copies stay separate; equal copies keep the declared tie."""
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    state = _duplicate_tied_state(reference, distinct_head=distinct_head)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    model = _meta_model(tie=True)
+    WeightLoader(Placement.single("cpu")).load(model, str(tmp_path))
+
+    if distinct_head:
+        assert model.head.weight is not model.embed.weight
+    else:
+        assert model.head.weight is model.embed.weight
+    torch.testing.assert_close(model.embed.weight, state["embed.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(model.head.weight, state["head.weight"], rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("distinct_head", [False, True])
+def test_load_into_existing_duplicate_tied_copies(tmp_path, distinct_head):
+    """The in-place loader follows the same rule for duplicate tied copies."""
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    state = _duplicate_tied_state(reference, distinct_head=distinct_head)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    model = Tiny()
+    report = load_into_existing(model, str(tmp_path), strict=True)
+
+    assert report.missing == []
+    assert report.unexpected == []
+    if distinct_head:
+        assert model.head.weight is not model.embed.weight
+    else:
+        assert model.head.weight is model.embed.weight
+    torch.testing.assert_close(model.embed.weight, state["embed.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(model.head.weight, state["head.weight"], rtol=0, atol=0)
+
+
+def test_loaded_tied_comparison_uses_bounded_chunks(tmp_path, monkeypatch):
+    """A materialized duplicate tie compares in chunks instead of a full-size mask."""
+
+    from gptqmodel.weight_loader import loader as loader_module
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    state = _duplicate_tied_state(reference, distinct_head=False)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    model = _meta_model(tie=True)
+    monkeypatch.setattr(loader_module, "_TIED_LOAD_COMPARE_WINDOW_BYTES", 128)
+    seen = []
+    original = torch.equal
+
+    def record(first, second):
+        seen.append(first.numel())
+        return original(first, second)
+
+    monkeypatch.setattr(torch, "equal", record)
+    WeightLoader(Placement.single("cpu")).load(model, str(tmp_path))
+
+    row_bytes = state["embed.weight"][0].numel() * state["embed.weight"].element_size()
+    rows = max(1, 128 // row_bytes)
+    assert seen and len(seen) > 1
+    assert max(seen) <= rows * state["embed.weight"][0].numel()
+    assert model.head.weight is model.embed.weight
+
+
+@pytest.mark.parametrize("alias_source", ["embed", "head"])
+def test_load_distinct_tied_copies_refresh_missing_alias(tmp_path, alias_source):
+    """An omitted tied alias follows its declared source, not the first loaded member."""
+
+    torch.manual_seed(0)
+    state = _three_way_distinct_state(alias_source=alias_source)
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    model = _meta_three_way(alias_source=alias_source)
+    WeightLoader(Placement.single("cpu")).load(model, str(tmp_path))
+
+    assert model.head.weight is not model.embed.weight
+    assert model.alias.weight is getattr(model, alias_source).weight
+    torch.testing.assert_close(model.embed.weight, state["embed.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(model.head.weight, state["head.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(model.alias.weight, getattr(model, alias_source).weight, rtol=0, atol=0)
+
+
+def test_load_into_existing_distinct_tied_copies_refresh_missing_alias(tmp_path):
+    """In-place loading must not leave an omitted alias on its stale shared value."""
+
+    torch.manual_seed(0)
+    state = _three_way_distinct_state()
+    save_file(state, str(tmp_path / "model.safetensors"), metadata={"format": "pt"})
+
+    model = _ThreeWayTied(tie=True)
+    with torch.no_grad():
+        model.embed.weight.fill_(9.0)
+        model.head.weight.fill_(9.0)
+        model.alias.weight.fill_(9.0)
+
+    load_into_existing(model, str(tmp_path), strict=True)
+
+    assert model.head.weight is not model.embed.weight
+    assert model.alias.weight is model.embed.weight
+    torch.testing.assert_close(model.embed.weight, state["embed.weight"], rtol=0, atol=0)
+    torch.testing.assert_close(model.head.weight, state["head.weight"], rtol=0, atol=0)
+
+
+def test_disk_offload_keeps_distinct_duplicate_tied_copies(tmp_path):
+    """Disk-offloaded slots compare the checkpoint copies, not the meta slots."""
+
+    torch.manual_seed(0)
+    reference = Tiny()
+    state = _duplicate_tied_state(reference, distinct_head=True)
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+    save_file(state, str(checkpoint / "model.safetensors"), metadata={"format": "pt"})
+
+    offload_dir = tmp_path / "off"
+    placement = Placement({"": "disk>cpu"})
+    model = _meta_model(tie=True)
+    WeightLoader(placement, offload_dir=str(offload_dir)).load(model, str(checkpoint))
+
+    assert model.head.weight is not model.embed.weight
+    with open(os.path.join(offload_dir, "index.json")) as handle:
+        stored = json.load(handle)
+    assert "embed.weight" in stored and "head.weight" in stored
+    torch.testing.assert_close(
+        load_offloaded_weight(os.path.join(offload_dir, "embed.weight.dat"), stored["embed.weight"]),
+        state["embed.weight"],
+        rtol=0,
+        atol=0,
+    )
+    torch.testing.assert_close(
+        load_offloaded_weight(os.path.join(offload_dir, "head.weight.dat"), stored["head.weight"]),
+        state["head.weight"],
+        rtol=0,
+        atol=0,
+    )
+
+
+def test_disk_offload_distinct_tied_copies_with_missing_alias_dispatch(tmp_path):
+    """A distinct pair plus an omitted alias still runs through the disk hooks."""
+
+    torch.manual_seed(0)
+    state = _three_way_distinct_state(alias_source="head")
+    checkpoint = tmp_path / "ckpt"
+    checkpoint.mkdir()
+    save_file(state, str(checkpoint / "model.safetensors"), metadata={"format": "pt"})
+
+    offload_dir = tmp_path / "off"
+    placement = Placement({"": "disk>cpu"})
+    model = _meta_three_way(alias_source="head")
+    loader = WeightLoader(placement, offload_dir=str(offload_dir))
+    loader.load(model, str(checkpoint))
+
+    assert model.head.weight is not model.embed.weight
+    assert model.alias.weight is model.head.weight
+    loader.dispatch(model)
+    x = torch.randn(2, 4)
+    reference = _ThreeWayTied(tie=False, alias_source="head")
+    with torch.no_grad():
+        reference.embed.weight.copy_(state["embed.weight"])
+        reference.head.weight.copy_(state["head.weight"])
+        reference.alias.weight.copy_(state["head.weight"])
+    torch.testing.assert_close(model(x), reference(x))
+    remove_hook_from_submodules(model)
 
 
 def test_inplace_checkpoint_plans_skipped_and_unowned_tensors_before_reads(tmp_path, monkeypatch):

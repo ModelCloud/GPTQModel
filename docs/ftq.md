@@ -2,6 +2,8 @@
 
 [Flexible Trellis Quantization](https://github.com/lifeiteng/FTQ) by Feiteng Li defines a split-trellis weight format from 1 to 8 bits per weight in increments of 0.125. GPT-QModel implements the encoder and decoder from the [published v1 format](https://github.com/lifeiteng/FTQ/blob/main/docs/FORMAT.md). The encoder uses a bounded beam search with deterministic tie ordering.
 
+New encodings use the canonical `(nc, fine_bits)` fine step from the FTQ format. `FTQConfig.fine_delta_mode` records that selection in model checkpoints: `"canonical"` is the default, while `"legacy"` keeps the earlier `1 / 2**fine_bits` step. Checkpoints that omit the field are read with the legacy step so existing payloads decode unchanged. Stand-alone Safetensors files always store the exact step.
+
 ## Quantize and reload a model
 
 ```python
@@ -40,9 +42,22 @@ The stand-alone reader accepts FTQ Safetensors v1 entries for 16×16 tiles, incl
 - **Grouped experts** take routed activations in expert order and a token count for each expert. Fixed-rate expert banks need matching projection shapes, layouts, and input rotations. Passing an up bank fuses the gate's SiLU and multiplication with the up projection in the FP32 epilogue. A second grouped bank can apply down projections to those activations.
 
 ```python
-from gptqmodel import FTQGroupedLinear
+import torch
+from gptqmodel import FTQGroupedLinear, FTQLinear
 
-# gates, ups, and downs contain packed expert projections in router order.
+# Build tiny packed expert projections in router order.
+def expert_bank():
+    return [
+        FTQLinear.from_linear(torch.nn.Linear(16, 16, bias=False), bits=4)
+        for _ in range(2)
+    ]
+
+gates = expert_bank()
+ups = expert_bank()
+downs = expert_bank()
+routed_tokens = torch.randn(3, 16)
+counts = (1, 2)
+
 gate_up = FTQGroupedLinear(gates, up=ups)
 down = FTQGroupedLinear(downs)
 out = down(gate_up(routed_tokens, counts), counts)

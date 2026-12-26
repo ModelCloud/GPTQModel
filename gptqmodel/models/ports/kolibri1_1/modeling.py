@@ -26,6 +26,7 @@ from ..runtime import (
     create_sliding_window_causal_mask,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration import Kolibri1_1Config
 
 
@@ -202,6 +203,8 @@ class KolibriPreTrainedModel(NativePreTrainedModel):
     _supports_sdpa = True
     _keep_in_fp32_modules_strict = ["e_score_correction_bias"]
     _no_split_modules = ["Layer"]
+    # Experts come from DeepseekV3Experts, decorated in modeling_deepseek_v3.
+    _can_set_experts_implementation_cached_value = True
     _can_record_outputs = {
         "hidden_states": Layer,
         "attentions": OutputRecorder(Attention, index=1),
@@ -211,11 +214,11 @@ class KolibriPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Router):
-            nn.init.normal_(module.weight, std=self.config.initializer_range)
-            nn.init.zeros_(module.e_score_correction_bias)
+            init.normal_(module.weight, std=self.config.initializer_range)
+            init.zeros_(module.e_score_correction_bias)
         elif isinstance(module, DeepseekV3Experts):
-            nn.init.normal_(module.gate_up_proj, std=self.config.initializer_range)
-            nn.init.normal_(module.down, std=self.config.initializer_range)
+            init.normal_(module.gate_up_proj, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
 
 
 class Kolibri1_1Model(KolibriPreTrainedModel):

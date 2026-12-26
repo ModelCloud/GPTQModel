@@ -8,6 +8,8 @@ import math
 
 import torch
 
+from gptqmodel_torch.attention_keys import PROJECTION_ROLE_NAMES, resolve_projection_name
+
 from .w4a_activation import _CalibratedNVFP4Scale, pack_activation
 
 
@@ -16,18 +18,53 @@ def llama_nvfp4_boundaries(layers, selected):
     for index, (layer, enabled) in enumerate(zip(layers, selected, strict=True)):
         if not enabled:
             continue
+        out_name = resolve_projection_name(layer.self_attn, "out")
+        down_name = resolve_projection_name(layer.mlp, "down")
+        if out_name is None or down_name is None:
+            raise ValueError(
+                "W4A producer boundaries cannot resolve the Llama out/down projections."
+            )
         prefix = f"model.layers.{index}"
         if index == 0 or not selected[index - 1]:
             yield layer, "input", f"{prefix}.input"
-        yield layer.self_attn, "output", f"{prefix}.self_attn.o_proj.input"
+        yield layer.self_attn, "output", f"{prefix}.self_attn.{out_name}.input"
         yield layer, "attention_residual", f"{prefix}.post_attention_residual"
-        yield layer.mlp, "product", f"{prefix}.mlp.down_proj.input"
+        yield layer.mlp, "product", f"{prefix}.mlp.{down_name}.input"
         yield layer, "output", f"{prefix}.output"
 
 
 def boundary_group(boundary: str) -> str:
     """Map a producer boundary to the projection group that consumes it."""
     return "mlp" if boundary in {"attention_residual", "product"} else "attention"
+
+
+def normalize_producer_scales(layers, scales):
+    """Translate checkpoint producer keys to each layer's runtime projection names."""
+    if scales is None:
+        return None
+    normalized = dict(scales)
+    for index, layer in enumerate(layers):
+        prefix = f"model.layers.{index}"
+        for container, module, role in (
+            ("self_attn", layer.self_attn, "out"),
+            ("mlp", layer.mlp, "down"),
+        ):
+            runtime_name = resolve_projection_name(module, role)
+            if runtime_name is None:
+                raise ValueError(
+                    "W4A producer boundaries cannot resolve the Llama out/down projections."
+                )
+            runtime_key = f"{prefix}.{container}.{runtime_name}.input"
+            for alias in PROJECTION_ROLE_NAMES[role]:
+                if alias == runtime_name:
+                    continue
+                alias_key = f"{prefix}.{container}.{alias}.input"
+                if alias_key not in normalized:
+                    continue
+                if runtime_key in normalized and normalized[runtime_key] != normalized[alias_key]:
+                    raise ValueError(f"Conflicting W4A producer scales for {runtime_key}.")
+                normalized[runtime_key] = normalized.pop(alias_key)
+    return normalized
 
 
 def layer_mlp_policy(layer_index: int, mode: str, recipe: str | None,

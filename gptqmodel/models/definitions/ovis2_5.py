@@ -61,7 +61,7 @@ class Ovis2_5QModel(BaseQModel):
         self.shell_module_materialize(self.model.visual_tokenizer, self.quantize_config.device)
         self.shell_module_materialize(self.model.vte, self.quantize_config.device)
 
-        # VisionRotaryEmbedding cannot be correctly reconstructed via `_build_nonpersistent_buffer_template()`.
+        # VisionRotaryEmbedding cannot be correctly reconstructed via the shared non-persistent buffer resolver.
         # Therefore, VisionRotaryEmbedding is manually reconstructed here.
         rotary_pos_emb_cls = type(self.model.visual_tokenizer.vit.vision_model.encoder.rotary_pos_emb)
         config = self.model.config.vit_config

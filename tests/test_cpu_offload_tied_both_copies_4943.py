@@ -6,13 +6,13 @@
 one device, but it runs in ``simple_dispatch_model``, after the checkpoint load.
 ``load_checkpoint_in_model_then_tie_weights`` calls
 ``tie_weights(missing_keys=...)`` first, and when the checkpoint stores *both*
-``lm_head.weight`` and ``model.embed_tokens.weight`` (AutoAWQ, GPTQModel <= 1.x)
+``lm_head.weight`` and ``model.token_embedding.weight`` (AutoAWQ, GPTQModel <= 1.x)
 transformers compares the two with ``torch.equal``. A map that puts one on CPU
 and the other on the accelerator made that comparison raise before any hook was
 installed.
 
 These tests load a real quantized checkpoint in each of the shapes a tied model
-is published in -- only ``embed_tokens`` (what GPTQModel saves now) and both
+is published in -- only ``token_embedding`` (what GPTQModel saves now) and both
 copies with equal values -- plus an untied control, through the four maps from
 #4866.
 """
@@ -44,7 +44,7 @@ requires_cuda = pytest.mark.skipif(
 
 
 def _build_quantized_tied_checkpoint(root):
-    """Quantize one tiny tied Qwen2; GPTQModel stores only ``embed_tokens``."""
+    """Quantize one tiny tied Qwen2; GPTQModel stores only ``token_embedding``."""
 
     source = root / "source"
     checkpoint = root / "tied-embed"
@@ -92,7 +92,7 @@ def _copy_with_head(source_dir, target_dir, *, offset: float):
     assert shard.exists(), "the tiny checkpoint must be a single safetensors shard"
     tensors = load_file(str(shard))
     assert "lm_head.weight" not in tensors
-    head = tensors["model.embed_tokens.weight"]
+    head = tensors["model.token_embedding.weight"]
     tensors["lm_head.weight"] = head.clone() if offset == 0.0 else (head.clone() + offset)
     save_file(tensors, str(shard))
     return target_dir
@@ -114,7 +114,7 @@ def checkpoints(tmp_path_factory):
 
 def _split(first: str, second: str) -> dict:
     device_map = {
-        "model.embed_tokens": first,
+        "model.token_embedding": first,
         "model.rotary_emb": first,
         "model.norm": second,
         "lm_head": second,
@@ -167,11 +167,11 @@ def test_tied_checkpoint_loads_and_keeps_its_tie(checkpoints, checkpoint_name, m
     head = inner.lm_head.weight
     embedding = inner.get_input_embeddings().weight
     assert head is embedding, (
-        f"{checkpoint_name}/{map_name}: lm_head.weight and embed_tokens.weight are no "
+        f"{checkpoint_name}/{map_name}: lm_head.weight and token_embedding.weight are no "
         "longer the same tensor"
     )
     assert head.device == embedding.device
-    assert inner.hf_device_map["lm_head"] == inner.hf_device_map["model.embed_tokens"]
+    assert inner.hf_device_map["lm_head"] == inner.hf_device_map["model.token_embedding"]
 
 
 @requires_cuda
@@ -183,7 +183,13 @@ def test_untied_checkpoint_keeps_its_own_head(checkpoints, map_name):
     inner = model.model
 
     assert torch.isfinite(_forward(model)).all()
-    assert inner.lm_head.weight is not inner.get_input_embeddings().weight
+    head = inner.lm_head.weight
+    embedding = inner.get_input_embeddings().weight
+    assert head is not embedding
+
+    source = load_file(str(checkpoints["untied_both"] / "model.safetensors"))
+    assert torch.equal(head.detach().cpu(), source["lm_head.weight"])
+    assert torch.equal(embedding.detach().cpu(), source["model.token_embedding.weight"])
 
 
 @requires_cuda

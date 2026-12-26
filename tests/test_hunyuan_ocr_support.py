@@ -43,7 +43,7 @@ def test_hunyuan_vl_keeps_multimodal_and_embedding_modules_in_base_dtype():
     model = nn.Module()
     model.model = nn.Module()
     model.model.language_model = nn.Module()
-    model.model.language_model.embed_tokens = nn.Embedding(8, 4)
+    model.model.language_model.token_embedding = nn.Embedding(8, 4)
     model.model.language_model.layers = nn.ModuleList([nn.Identity()])
     model.model.language_model.norm = nn.LayerNorm(4)
     model.model.language_model.rotary_emb = nn.Identity()
@@ -52,7 +52,7 @@ def test_hunyuan_vl_keeps_multimodal_and_embedding_modules_in_base_dtype():
     base_modules = set(HunYuanVLQModel.get_base_modules(model))
 
     assert base_modules == {
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.norm",
         "model.language_model.rotary_emb",
         "model.vision_tower",
@@ -64,7 +64,7 @@ def test_hunyuan_vl_materialize_uses_canonical_device_and_module_path():
     nn.Module.__init__(qmodel)
     qmodel.quantize_config = SimpleNamespace(device="cuda")
     parent = nn.Module()
-    parent.embed_tokens = nn.Embedding(8, 4, device="meta")
+    parent.token_embedding = nn.Embedding(8, 4, device="meta")
     calls = []
 
     def fake_materialize(module, device, *, module_path):
@@ -74,14 +74,14 @@ def test_hunyuan_vl_materialize_uses_canonical_device_and_module_path():
     qmodel.shell_module_materialize = fake_materialize
     qmodel._materialize_module(
         parent,
-        "embed_tokens",
-        "model.language_model.embed_tokens",
+        "token_embedding",
+        "model.language_model.token_embedding",
     )
 
-    assert parent.embed_tokens.weight.device == torch.device("cpu")
+    assert parent.token_embedding.weight.device == torch.device("cpu")
     assert calls[0][1:] == (
         torch.device("cuda:0"),
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
     )
 
 

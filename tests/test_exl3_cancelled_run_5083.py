@@ -188,7 +188,7 @@ def test_quant_complete_stop_publishes_the_in_flight_layer(
     recoveries = _capture_recovery(monkeypatch)
     fired: list = []
     _stop_at_subset(
-        model, fired, layer=1, member="q_proj", error=error
+        model, fired, layer=1, member="self_attn.q", error=error
     )
 
     if error:
@@ -225,7 +225,7 @@ def test_quant_complete_stop_in_the_last_layer_publishes_its_projections(
     recoveries = _capture_recovery(monkeypatch)
     fired: list = []
     _stop_at_subset(
-        model, fired, layer=NUM_LAYERS - 1, member="gate_proj", error=False
+        model, fired, layer=NUM_LAYERS - 1, member="mlp.gate", error=False
     )
 
     with pytest.raises(StopMainLoop):

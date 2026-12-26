@@ -12,7 +12,12 @@ and nested-input moves that use it, and the one-time degraded warning.
 """
 
 import gc
+import os
+import subprocess
+import sys
+import textwrap
 import weakref
+from pathlib import Path
 
 import pytest
 import torch
@@ -313,6 +318,69 @@ def _alive_without_gc(make_call, iterations: int = 8, shape=(1024, 1024)) -> int
         gc.collect()
 
 
+_ISOLATED_MEMORY_CHECK = """
+import gc
+import weakref
+
+import torch
+
+from gptqmodel.utils.p2p import P2P_NOT_APPLICABLE, p2p_move_nested
+
+
+device = torch.device("cuda:0")
+shape = (1024, 1024)
+
+# A first pass can make more import-time cycles unreachable.
+gc.collect()
+gc.collect()
+torch.cuda.empty_cache()
+torch.cuda.synchronize(device)
+baseline = torch.cuda.memory_allocated(device)
+
+was_enabled = gc.isenabled()
+gc.disable()
+try:
+    for _ in range(8):
+        value = torch.randn(*shape, device=device)
+        ref = weakref.ref(value)
+        moved = p2p_move_nested({"h": value}, device)
+        assert moved is not P2P_NOT_APPLICABLE
+        del moved, value
+        assert ref() is None
+finally:
+    if was_enabled:
+        gc.enable()
+
+torch.cuda.synchronize(device)
+after = torch.cuda.memory_allocated(device)
+assert after == baseline, f"retained {after - baseline} bytes after nested move"
+"""
+
+
+def _assert_nested_move_releases_memory():
+    """Check retained allocations in a fresh process.
+
+    A shared pytest process holds unrelated cycles from earlier tests. Their
+    collection can lower ``torch.cuda.memory_allocated`` between the baseline
+    and final sample, so the allocation check runs where nothing else owns
+    device memory.
+    """
+
+    repo_root = str(Path(__file__).resolve().parents[1])
+    env = dict(os.environ)
+    pythonpath = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = repo_root if not pythonpath else repo_root + os.pathsep + pythonpath
+    completed = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(_ISOLATED_MEMORY_CHECK)],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert completed.returncode == 0, completed.stderr[-4000:]
+
+
 def test_p2p_move_nested_does_not_pin_inputs_until_gc():
     """Nested moves must not leave a closure cycle holding the traversed tensors.
 
@@ -326,22 +394,11 @@ def test_p2p_move_nested_does_not_pin_inputs_until_gc():
     _require_nested_p2p()
     device = torch.device("cuda:0")
 
-    # An unreachable cycle from an earlier caller must not be reclaimed between
-    # the baseline snapshot and the final allocation check.
-    unreachable = [torch.zeros(1024, device=device)]
-    unreachable.append(unreachable)
-    del unreachable
-
-    # _alive_without_gc runs gc.collect() before the final allocation check.
-    # Collect first so an earlier caller's garbage cannot lower the baseline.
-    gc.collect()
-    torch.cuda.empty_cache()
-    baseline = torch.cuda.memory_allocated(device)
-
     # Same-device input: the walk still runs, and the value is returned as-is.
     assert _alive_without_gc(lambda value: p2p_move_nested({"h": value}, device)) == 0
     # Nothing may remain allocated for the dropped batches ("flat across layers").
-    assert torch.cuda.memory_allocated(device) == baseline
+    # Verify that in isolation so unrelated frees cannot mask retained storage.
+    _assert_nested_move_releases_memory()
 
 
 def test_p2p_move_nested_does_not_pin_peer_copies_until_gc():

@@ -12,6 +12,7 @@ as the corresponding package class.
 
 from __future__ import annotations
 
+import sys
 from abc import ABC, ABCMeta, abstractmethod
 from collections import UserDict, defaultdict
 from collections.abc import Iterable
@@ -52,8 +53,6 @@ def _framework_counterpart(instance):
     instances, including model-specific subclasses, accepted there without
     importing Transformers eagerly.
     """
-    import sys
-
     instance_cls = type(instance)
     module = sys.modules.get(_FRAMEWORK_CACHE_MODULE)
     if module is None:
@@ -64,6 +63,31 @@ def _framework_counterpart(instance):
         if isinstance(counterpart, type) and counterpart.__module__ == _FRAMEWORK_CACHE_MODULE:
             return counterpart
     return instance_cls
+
+
+def _is_exact_framework_class(candidate: type, name: str) -> bool:
+    framework_module = sys.modules.get(_FRAMEWORK_CACHE_MODULE)
+    if framework_module is None:
+        return False
+    return vars(framework_module).get(name) is candidate
+
+
+def cache_multimodal_rope_delta(cache):
+    """Read a request's rotary offset, including caches supplied by Transformers."""
+    delta = getattr(cache, "multimodal_rope_delta", None)
+    return delta if delta is not None and cache.get_seq_length() else None
+
+
+def is_exact_cache_class(value, package_cls) -> bool:
+    """Return whether ``value`` is exactly ``package_cls`` or its loaded framework counterpart.
+
+    Rollback guards need exact type identity rather than the broader subclass
+    compatibility that ``_CacheCompatMeta`` provides for generation.
+    Transformers stays optional: framework classes are only matched when
+    ``transformers.cache_utils`` is already loaded.
+    """
+    candidate = value if isinstance(value, type) else type(value)
+    return candidate is package_cls or _is_exact_framework_class(candidate, package_cls.__name__)
 
 
 class _FrameworkCacheCompat:
@@ -281,6 +305,11 @@ class DynamicSlidingWindowLayer(DynamicLayer):
         super().lazy_initialization(key_states, value_states)
         self._sliding_window_tensor = self._sliding_window_tensor.to(self.device)
 
+    @staticmethod
+    def _empty_states(states: torch.Tensor) -> torch.Tensor:
+        """Return an empty sequence tensor without aliasing a larger allocation."""
+        return states.new_empty((*states.shape[:-2], 0, states.shape[-1]))
+
     def update(
         self, key_states: torch.Tensor, value_states: torch.Tensor, *args, **kwargs
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -304,9 +333,14 @@ class DynamicSlidingWindowLayer(DynamicLayer):
         full_key_states = torch.cat([self.keys, key_states], dim=-2)
         full_value_states = torch.cat([self.values, value_states], dim=-2)
         # Only cache the last `self.sliding_window - 1` tokens (or all of them if lower than that)
+        retained = max(self.sliding_window - 1, 0)
         if not self.record_past:
-            self.keys = full_key_states[:, :, -self.sliding_window + 1 :, :]
-            self.values = full_value_states[:, :, -self.sliding_window + 1 :, :]
+            if retained == 0:
+                self.keys = self._empty_states(full_key_states)
+                self.values = self._empty_states(full_value_states)
+            else:
+                self.keys = full_key_states[:, :, -retained:, :]
+                self.values = full_value_states[:, :, -retained:, :]
             # Return the full states
             return full_key_states, full_value_states
         # If we record the past, we keep them all for now, and they'll be restricted to the window size in `crop`
@@ -317,7 +351,9 @@ class DynamicSlidingWindowLayer(DynamicLayer):
             # similar to the non-past case should be enough. However, in case several `forward` are run in a row without calling `crop`
             # in-between (as is the case in some assisted decoding method, where the assistant itself calls `generate` with a past-aware
             # Cache), we need to slice to only return the necesary states that are advertized to the mask by `get_mask_sizes`
-            num_visible = self.sliding_window - 1 + key_states.shape[-2]
+            num_visible = retained + key_states.shape[-2]
+            if num_visible == 0:
+                return full_key_states[:, :, :0, :], full_value_states[:, :, :0, :]
             return full_key_states[:, :, -num_visible:, :], full_value_states[:, :, -num_visible:, :]
 
     def get_mask_sizes(self, query_length: int) -> tuple[int, int]:
@@ -346,6 +382,11 @@ class DynamicSlidingWindowLayer(DynamicLayer):
         minimal working size, i.e. `sliding_window - 1` if they reached the sliding window length. This means that `crop(0)` will not
         necessarily always be a no-op, as it may still remove useless states (i.e. states that are not needed for the next `forward`).
         """
+        # Nothing to do for an untouched or reset layer: delegate validation and keep the cache empty
+        if not self.is_initialized:
+            super().crop(tokens_to_remove)
+            return
+
         # If we are beyond the sliding window, we need to be more careful
         if self.get_seq_length() >= self.sliding_window:
             if not self.record_past:
@@ -358,15 +399,24 @@ class DynamicSlidingWindowLayer(DynamicLayer):
                     "Once the sliding window size has been reached, `DynamicSlidingWindowLayer` can only be cropped by passing a "
                     "negative int, to specify how many tokens to remove"
                 )
+            retained = max(self.sliding_window - 1, 0)
             # In this case, simply restrict the size back to sliding window without cropping
             if tokens_to_remove == 0:
-                self.keys = self.keys[:, :, -self.sliding_window + 1 :, :]
-                self.values = self.values[:, :, -self.sliding_window + 1 :, :]
+                if retained == 0:
+                    self.keys = self._empty_states(self.keys)
+                    self.values = self._empty_states(self.values)
+                else:
+                    self.keys = self.keys[:, :, -retained:, :]
+                    self.values = self.values[:, :, -retained:, :]
             # In this case, we crop and restrict the size back to the sliding window if still larger
             else:
                 tokens_to_remove = abs(tokens_to_remove)
-                self.keys = self.keys[:, :, -self.sliding_window + 1 - tokens_to_remove : -tokens_to_remove, :]
-                self.values = self.values[:, :, -self.sliding_window + 1 - tokens_to_remove : -tokens_to_remove, :]
+                if retained == 0:
+                    self.keys = self._empty_states(self.keys)
+                    self.values = self._empty_states(self.values)
+                else:
+                    self.keys = self.keys[:, :, -retained - tokens_to_remove : -tokens_to_remove, :]
+                    self.values = self.values[:, :, -retained - tokens_to_remove : -tokens_to_remove, :]
                 self.cumulative_length = self.cumulative_length - tokens_to_remove
 
         # If we did not reach the sliding window, we can do the same as for a full attention layer
@@ -1779,6 +1829,63 @@ class DummyLayer(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
         return -1
 
 
+# Exact package-owned cache layer classes and the mutation kind a rollback
+# guard can rely on. Model-specific subclasses are intentionally absent: their
+# update semantics are not guaranteed to match a runtime class. Framework
+# counterparts are resolved lazily by name from an already-loaded
+# ``transformers.cache_utils`` module in ``cache_layer_kind``.
+_LAYER_KIND_BY_CLASS = {
+    DynamicLayer: "dynamic",
+    DynamicSlidingWindowLayer: "dynamic_sliding_window",
+    DynamicCompressedLayer: "dynamic_compressed",
+    DynamicSlidingWindowCompressedLayer: "dynamic_sliding_window_compressed",
+    StaticLayer: "static",
+    StaticSlidingWindowLayer: "static_sliding_window",
+    StaticCompressedLayer: "static_compressed",
+    StaticSlidingWindowCompressedLayer: "static_sliding_window_compressed",
+    QuantoQuantizedLayer: "quanto_quantized",
+    HQQQuantizedLayer: "hqq_quantized",
+    Fp8QuantizedLayer: "fp8_quantized",
+    LinearAttentionLayer: "linear_attention",
+    LinearAttentionAndFullAttentionLayer: "linear_attention_and_full_attention",
+    LinearAttentionAndSlidingWindowAttentionLayer: "linear_attention_and_sliding_window_attention",
+    LinearAttentionAndStaticFullAttentionLayer: "linear_attention_and_static_full_attention",
+    LinearAttentionAndStaticSlidingWindowAttentionLayer: "linear_attention_and_static_sliding_window_attention",
+    DummyLayer: "dummy",
+}
+_LAYER_CLASS_BY_NAME = {cls.__name__: cls for cls in _LAYER_KIND_BY_CLASS}
+
+
+def cache_layer_kind(layer_or_type) -> str | None:
+    """Return the exact rollback kind for a package or loaded framework cache layer.
+
+    Accepts a layer class (for a lazy cache factory) or a live layer instance.
+    Subclasses and unloaded framework classes are not qualified and return
+    ``None``.
+    """
+    candidate = layer_or_type if isinstance(layer_or_type, type) else type(layer_or_type)
+    package_cls = _LAYER_CLASS_BY_NAME.get(candidate.__name__)
+    if package_cls is None:
+        return None
+    if candidate is not package_cls and not _is_exact_framework_class(candidate, package_cls.__name__):
+        return None
+    return _LAYER_KIND_BY_CLASS[package_cls]
+
+
+def cache_layers_restorable(cache, kinds, *, lazy_kinds=None) -> bool:
+    """Check live layer instances and the class used to construct any lazy layers.
+
+    Pass ``lazy_kinds`` when some live layer kinds require constructor arguments.
+    """
+    factory = cache.layer_class_to_replicate
+    if factory is not None:
+        if lazy_kinds is None:
+            lazy_kinds = kinds
+        if not isinstance(factory, type) or cache_layer_kind(factory) not in lazy_kinds:
+            return False
+    return all(cache_layer_kind(type(layer)) in kinds for layer in cache.layers)
+
+
 # Mappings from layer_type to layer cache class
 DYNAMIC_LAYER_TYPE_MAPPING = {
     "full_attention": DynamicLayer,
@@ -1858,6 +1965,7 @@ class Cache(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
                 "You should provide exactly one of `layers` or `layer_class_to_replicate` to initialize a Cache."
             )
         self.layers = layers if layers is not None else []
+        self.multimodal_rope_delta: torch.Tensor | None = None
         self.layer_class_to_replicate = layer_class_to_replicate
         self.offloading = offloading
         if self.offloading:
@@ -2170,11 +2278,13 @@ class Cache(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
         """Recursively reset all layers tensors"""
         for layer_idx in range(len(self.layers)):
             self.layers[layer_idx].reset()
+        self.multimodal_rope_delta = None
 
     def reorder_cache(self, beam_idx: torch.LongTensor):
         """Reorder the cache for beam search"""
         for layer_idx in range(len(self.layers)):
             self.layers[layer_idx].reorder_cache(beam_idx)
+        self._select_multimodal_rope_delta(beam_idx)
 
     def crop(self, tokens_to_remove: int) -> None:
         """
@@ -2190,11 +2300,19 @@ class Cache(_FrameworkCacheCompat, metaclass=_CacheCompatMeta):
         """Repeat and interleave the cache"""
         for layer_idx in range(len(self.layers)):
             self.layers[layer_idx].batch_repeat_interleave(repeats)
+        if self.multimodal_rope_delta is not None:
+            self.multimodal_rope_delta = self.multimodal_rope_delta.repeat_interleave(repeats, dim=0)
 
     def batch_select_indices(self, indices: torch.Tensor):
         """Select indices from the cache"""
         for layer_idx in range(len(self.layers)):
             self.layers[layer_idx].batch_select_indices(indices)
+        self._select_multimodal_rope_delta(indices)
+
+    def _select_multimodal_rope_delta(self, indices: torch.Tensor):
+        delta = self.multimodal_rope_delta
+        if delta is not None:
+            self.multimodal_rope_delta = delta.index_select(0, indices.to(delta.device))
 
     def activate_past_recording(self, **kwargs):
         """

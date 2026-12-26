@@ -6,6 +6,7 @@ import json
 
 import pytest
 import torch
+from native_parity_naming import align_state
 from safetensors.torch import save_file
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
@@ -119,7 +120,7 @@ def test_real_image_video_audio_encoder_and_decoder_roundtrip(tmp_path, dtype):
     import numpy as np
     import torch.nn.functional as F
     from PIL import Image
-    from transformers import Qwen2Model
+    from transformers import Qwen2Config, Qwen2Model
 
     from gptqmodel.models.ports.mimo_v2.processing_mimo_v2 import MiMoV2Processor
 
@@ -140,8 +141,13 @@ def test_real_image_video_audio_encoder_and_decoder_roundtrip(tmp_path, dtype):
         codes = torch.tensor([[[1, 2], [3, 4]], [[5, 6], [5, 6]]])
         local_embeds = sum(model.speech_embeddings[i](codes[:, :, i]) for i in range(2))
         local = model.audio_encoder.input_local_transformer
-        native = Qwen2Model._from_config(local.config, dtype=dtype).eval()
-        native.load_state_dict(local.state_dict())
+        # Build an independent Transformers config; the package config uses a
+        # different class and module spellings.
+        native = Qwen2Model._from_config(Qwen2Config(**local.config.to_dict()), dtype=dtype).eval()
+        local_state = local.state_dict()
+        pairs, missing, unexpected = align_state(local_state, native.state_dict())
+        assert not missing and not unexpected
+        native.load_state_dict({target: local_state[source] for source, target in pairs.items()}, strict=True)
         local_hidden = native(inputs_embeds=local_embeds, use_cache=False, is_causal=False).last_hidden_state
         audio_expected = F.linear(F.gelu(F.linear(local_hidden.flatten(1), model.audio_encoder.projection.mlp[0].weight)),
                                   model.audio_encoder.projection.mlp[2].weight)
@@ -214,7 +220,7 @@ def test_vision_attention_against_independent_float64_segment_equations(full, kv
     x = torch.randn(7, 16)
     angles = torch.arange(28).reshape(7, 4).float() / 7
     cos, sin = angles.cos(), angles.sin()
-    q, k, v = F.linear(x.double(), attention.qkv.weight.double(), attention.qkv.bias.double()).split([16, kv*4, kv*4], -1)
+    q, k, v = F.linear(x.double(), attention.fused_qkv.weight.double(), attention.fused_qkv.bias.double()).split([16, kv*4, kv*4], -1)
     q, k, v = q.reshape(7, 4, 4), k.reshape(7, kv, 4), v.reshape(7, kv, 4)
     def rotate(t):
         return torch.cat([-t[..., 2:], t[..., :2]], -1)
@@ -311,7 +317,7 @@ def independent_logits(model, ids, positions, mask):
 
     c = model.config
     w = {k: v.double() for k, v in model.state_dict().items()}
-    h = F.embedding(ids, w["model.embed_tokens.weight"])
+    h = F.embedding(ids, w["model.token_embedding.weight"])
 
     def norm(x, name):
         return x * torch.rsqrt(x.square().mean(-1, keepdim=True) + c.layernorm_epsilon) * w[name + ".weight"]
@@ -320,7 +326,7 @@ def independent_logits(model, ids, positions, mask):
         return F.linear(x, w[name + ".weight"], w.get(name + ".bias"))
 
     def mlp(x, name):
-        return linear(F.silu(linear(x, name + ".gate_proj")) * linear(x, name + ".up_proj"), name + ".down_proj")
+        return linear(F.silu(linear(x, name + ".gate")) * linear(x, name + ".up"), name + ".down")
 
     for i in range(c.num_hidden_layers):
         p = f"model.layers.{i}"
@@ -330,9 +336,9 @@ def independent_logits(model, ids, positions, mask):
         hd, vd = getattr(c, prefix + "head_dim"), getattr(c, prefix + "v_head_dim")
         x = norm(h, p + ".input_layernorm")
         if c.attention_projection_layout == "fused_qkv":
-            q, k, v = linear(x, p + ".self_attn.qkv_proj").split([heads * hd, kv * hd, kv * vd], -1)
+            q, k, v = linear(x, p + ".self_attn.fused_qkv").split([heads * hd, kv * hd, kv * vd], -1)
         else:
-            q, k, v = [linear(x, p + ".self_attn." + n + "_proj") for n in ("q", "k", "v")]
+            q, k, v = [linear(x, p + ".self_attn." + n) for n in ("q", "k", "v")]
         q, k, v = q.unflatten(-1, (heads, hd)), k.unflatten(-1, (kv, hd)), v.unflatten(-1, (kv, vd))
         if c.attention_value_scale is not None:
             v = v * c.attention_value_scale
@@ -364,13 +370,13 @@ def independent_logits(model, ids, positions, mask):
             if sink is not None:
                 probs = probs[..., :-1]
             outputs.append(probs @ v[:, :, key_head])
-        h = h + linear(torch.cat(outputs, -1), p + ".self_attn.o_proj")
+        h = h + linear(torch.cat(outputs, -1), p + ".self_attn.out")
         x = norm(h, p + ".post_attention_layernorm")
         if c.n_routed_experts and c.moe_layer_freq[i]:
             flat = x.flatten(0, 1)
-            logits = linear(flat, p + ".mlp.gate")
+            logits = linear(flat, p + ".mlp.router")
             scores = logits.sigmoid()
-            choice = scores + w[p + ".mlp.gate.e_score_correction_bias"]
+            choice = scores + w[p + ".mlp.router.e_score_correction_bias"]
             groups = choice.unflatten(-1, (c.n_group, -1))
             selected_groups = groups.topk(2, -1).values.sum(-1).topk(c.topk_group, -1).indices
             group_mask = torch.zeros_like(groups[..., 0], dtype=torch.bool).scatter_(1, selected_groups, True)

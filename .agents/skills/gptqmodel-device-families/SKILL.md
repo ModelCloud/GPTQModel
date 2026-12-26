@@ -101,6 +101,13 @@ and the role-only embedding kernel. Exercise HIP aliases, explicit ROCm,
 NVIDIA behavior, concrete ordinals, and architecture rejection where relevant.
 Mocks establish dispatch behavior; they do not establish kernel correctness.
 
+In parametrized tests, check the concrete backend before constructing its
+fixture. Use [`requires_nvidia_cuda()`](../../../tests/accelerator_gates.py)
+for NVIDIA-only cases and keep portable cases active on HIP. For AVX512-BF16
+classes, check `cls.cached_validate_once()` before `cls(**kwargs)` and skip
+that case with the reported hardware reason on unsupported CPUs. Keep ATen
+controls running. Let unexpected construction and execution errors fail.
+
 Validate an explicit placement against the instantiated model before reading a
 checkpoint. Every rule must name a module, parameter or buffer, and every tensor
 must resolve to exactly one target. An unmatched rule is a typo, not an implicit
@@ -120,3 +127,19 @@ For newly enabled inference paths, follow
 and report exact hardware/runtime and any remaining gaps. Preserve packed
 weight storage across repeated forwards and validate supported activation
 dtypes against an independent oracle.
+
+### Float64 work on MPS
+
+MPS cannot hold float64 tensors. Moving the input to CPU before widening
+also changes where later operations must find their operands. Run the
+consumer on real MPS with the same stored values as a CPU control. Check
+the returned device and dtype before moving anything back for comparison.
+
+- For the [AWQ code bound](../../../tests/test_awq_scale_bound_skip.py),
+  drive the decode-dtype product recheck after the host quotient. With
+  FP16 scales `[8192, 9360]` and maximum code 7, expect bounds `[7, 6]`.
+  Multiplying the host bound by the original MPS scales fails here.
+- For the [EoRA eigensolve](../../../tests/test_eora.py), include retained
+  and discarded modes. Follow the scaling matrices and column indices into
+  the device-side product. Compare the reconstructed `B @ A` to the CPU
+  result within tolerance. Individual factors can differ by sign.

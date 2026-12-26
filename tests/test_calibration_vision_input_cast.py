@@ -16,8 +16,10 @@ EXPECTED = {
     "deepseek_vl": ("model.vision_model", ("pixel_values",)),
     "deepseek_vl_v2": ("vision", ("images",)),
     "git": ("git.image_encoder", ("pixel_values",)),
+    "kimi_vl": ("vision_tower", ("pixel_values", "image_grid_hws")),
     "llava": ("model.vision_tower", ("pixel_values",)),
     "locateanything": ("vision_model", ("pixel_values",)),
+    "mistral_large4": ("model.vision_tower", ("pixel_values",)),
 }
 
 
@@ -32,7 +34,7 @@ def test_only_the_converted_definitions_declare_a_vision_tower():
 
 @pytest.mark.parametrize("model_type", sorted(EXPECTED))
 def test_declared_tower_casts_its_key_and_text_rows_skip_the_tower(model_type):
-    path, (key,) = EXPECTED[model_type]
+    path, keys = EXPECTED[model_type]
     root = node = nn.Module()
     *parents, leaf = path.split(".")
     for name in parents:
@@ -43,11 +45,18 @@ def test_declared_tower_casts_its_key_and_text_rows_skip_the_tower(model_type):
     nn.Module.__init__(qmodel)
     qmodel.model = root
     pixels = torch.ones(1, 2)
-    example = {"input_ids": torch.tensor([1, 2]), key: pixels, "other_pixels": pixels.clone(), "name": "row"}
+    grids = torch.tensor([[2, 4]], dtype=torch.long)
+    example = {"input_ids": torch.tensor([1, 2]), "other_pixels": pixels.clone(), "name": "row"}
+    for key in keys:
+        example[key] = grids.clone() if key == "image_grid_hws" else pixels.clone()
 
     out = qmodel.move_input_capture_example(example, torch.device("cpu"))
 
-    assert out[key].dtype is torch.bfloat16 and torch.equal(out[key].float(), pixels)
+    for key in keys:
+        if key == "image_grid_hws":
+            assert out[key].dtype is torch.long and torch.equal(out[key], grids)
+        else:
+            assert out[key].dtype is torch.bfloat16 and torch.equal(out[key].float(), pixels)
     assert out["other_pixels"].dtype is torch.float32
     assert out["input_ids"].shape == (1, 2) and out["name"] == "row"
 

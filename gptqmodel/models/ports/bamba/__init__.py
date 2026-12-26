@@ -87,6 +87,9 @@ class BambaModel(GraniteMoeHybridPreTrainedModel):
     output_class = BaseModelOutputWithPast
     config_class = BambaConfig
     _no_split_modules = ["BambaBlock"]
+    # Transformers' Bamba modeling module has no experts interface; do not
+    # inherit the cached MoE capability from GraniteMoeHybridPreTrainedModel.
+    _can_set_experts_implementation_cached_value = False
     # Every Bamba layer is full attention or a mamba recurrent layer; both
     # track cached tokens. `GraniteMoeHybridModel.forward`, reused below, reads
     # this flag from `self`.

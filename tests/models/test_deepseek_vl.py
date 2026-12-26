@@ -49,20 +49,20 @@ def test_deepseek_vl_module_tree_covers_llama_decoder_paths():
     assert DeepSeekVLQModel.rotary_embedding == "model.language_model.rotary_emb"
     assert DeepSeekVLQModel.extract_layers_node() == ["model.language_model.layers"]
 
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.gate_proj" in flat_modules
-    assert "mlp.up_proj" in flat_modules
-    assert "mlp.down_proj" in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.gate" in flat_modules
+    assert "mlp.up" in flat_modules
+    assert "mlp.down" in flat_modules
 
 
 def test_deepseek_vl_base_modules_include_vision_aligner_and_language_roots():
     class _LanguageModel(nn.Module):
         def __init__(self):
             super().__init__()
-            self.embed_tokens = nn.Embedding(4, 4)
+            self.token_embedding = nn.Embedding(4, 4)
             self.layers = nn.ModuleList([nn.Identity()])
             self.norm = nn.LayerNorm(4)
             self.rotary_emb = nn.Identity()
@@ -83,7 +83,7 @@ def test_deepseek_vl_base_modules_include_vision_aligner_and_language_roots():
 
     assert "model.vision_model" in base_modules
     assert "model.aligner" in base_modules
-    assert "model.language_model.embed_tokens" in base_modules
+    assert "model.language_model.token_embedding" in base_modules
     assert "model.language_model.norm" in base_modules
     assert "model.language_model.rotary_emb" in base_modules
 
@@ -92,7 +92,7 @@ def test_deepseek_vl_pre_quantize_hook_materializes_base_modules():
     model = nn.Module()
     model.model = nn.Module()
     model.model.language_model = nn.Module()
-    model.model.language_model.embed_tokens = nn.Embedding(4, 4)
+    model.model.language_model.token_embedding = nn.Embedding(4, 4)
     model.model.language_model.norm = nn.LayerNorm(4)
     model.model.language_model.rotary_emb = nn.Identity()
     model.model.vision_model = nn.Linear(4, 4)
@@ -114,7 +114,7 @@ def test_deepseek_vl_pre_quantize_hook_materializes_base_modules():
 
     cpu = torch.device("cpu")
     assert materialized == [
-        (model.model.language_model.embed_tokens, cpu, "model.language_model.embed_tokens"),
+        (model.model.language_model.token_embedding, cpu, "model.language_model.token_embedding"),
         (model.model.language_model.norm, cpu, "model.language_model.norm"),
         (model.model.language_model.rotary_emb, cpu, "model.language_model.rotary_emb"),
         (model.model.vision_model, cpu, "model.vision_model"),

@@ -21,6 +21,7 @@ from ._awq_decode import AwqDecodeRangeMixin
 from ._compile_support import COMPILE_LEVEL
 from ._fused_train_state import (
     capture_fused_train_state,
+    empty_forward_needs_inference_layout,
     ensure_cpu_inference_layout,
     finalize_fused_train_state,
     fused_autograd_needs_dense,
@@ -363,6 +364,14 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
         return self.awq_weight_dequantize(device=x.device, dtype=x.dtype)
 
     def forward(self, x: torch.Tensor):
+        empty_out = None
+        if x.numel() == 0 or self.out_features == 0:
+            empty_out = self.empty_linear_output(
+                x, operands=(getattr(self, "scales", None), getattr(self, "bias", None))
+            )
+            if empty_out is not None and not empty_forward_needs_inference_layout(self, x):
+                return empty_out
+
         out_shape = x.shape[:-1] + (self.out_features,)
         x_flat = x.reshape(-1, x.shape[-1])
         grad_needs_dense = fused_autograd_requires_dense(self, x_flat)
@@ -428,6 +437,9 @@ class TorchCpuAvx512AwqLinear(AwqDecodeRangeMixin, AWQuantLinear):
                     # later no-grad forward dequantize the weight (#5392).
                     self.linear_mode = "train"
             linear_mode = self.linear_mode
+
+        if empty_out is not None:
+            return empty_out
 
         if linear_mode == "inference" and not dense_override:
             if not self._fused_input_dtype(x_flat):

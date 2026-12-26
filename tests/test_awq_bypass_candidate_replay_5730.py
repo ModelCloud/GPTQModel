@@ -84,9 +84,9 @@ def test_bypass_candidate_grid_keeps_native_routing(tmp_path: Path, monkeypatch)
         counters["expert_rows"] = 0
         counters["moe_rows"] = 0
         handles = [
-            expert.gate_proj.register_forward_pre_hook(count_rows)
+            expert.gate.register_forward_pre_hook(count_rows)
             for expert in (experts or ())
-            if getattr(expert, "gate_proj", None) is not None
+            if getattr(expert, "gate", None) is not None
         ]
         if experts:
             handles.append(inspect_module.register_forward_pre_hook(count_moe_rows))
@@ -111,7 +111,7 @@ def test_bypass_candidate_grid_keeps_native_routing(tmp_path: Path, monkeypatch)
     # The reference pass still observes and scores every expert.
     rows = {str(row["module"]): row for row in model.quant_log}
     for index in range(config.num_experts):
-        for suffix in ("gate_proj", "up_proj"):
+        for suffix in ("gate", "up"):
             module_name = f"mlp.experts.{index}.{suffix}"
             assert module_name in rows, module_name
             assert rows[module_name]["loss"] != "not applicable", module_name

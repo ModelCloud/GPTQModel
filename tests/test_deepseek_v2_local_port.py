@@ -11,7 +11,12 @@ from native_parity_naming import align_state, load_oracle_state
 from safetensors.torch import load_file, save_file
 from transformers import DeepseekV2Config as NativeDeepseekV2Config
 from transformers import DeepseekV2ForCausalLM as NativeModel
-from transformers.cache_utils import DynamicCache, DynamicLayer, StaticCache
+from transformers.cache_utils import (
+    DynamicCache,
+    DynamicLayer,
+    DynamicSlidingWindowLayer,
+    StaticCache,
+)
 from transformers.models.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2RotaryEmbedding as NativeRotaryEmbedding,
 )
@@ -25,7 +30,18 @@ from gptqmodel.models.loader import _convert_model_with_defuser
 from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 from gptqmodel.models.ports.deepseek_v2.modeling_deepseek_v2 import DeepseekV2ForCausalLM
 from gptqmodel.models.ports.native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2MLP
-from gptqmodel.models.ports.runtime import DynamicCache as RuntimeDynamicCache
+from gptqmodel.models.ports.runtime import (
+    DynamicCache as RuntimeDynamicCache,
+)
+from gptqmodel.models.ports.runtime import (
+    DynamicLayer as RuntimeDynamicLayer,
+)
+from gptqmodel.models.ports.runtime import (
+    DynamicSlidingWindowLayer as RuntimeDynamicSlidingWindowLayer,
+)
+from gptqmodel.models.ports.runtime import (
+    StaticCache as RuntimeStaticCache,
+)
 from gptqmodel.quantization.config import AWQConfig, QuantizeConfig
 from gptqmodel.utils.hf import load_model_config, resolve_trust_remote_code
 from gptqmodel.utils.security import BYPASS_ENV
@@ -44,6 +60,31 @@ def config(**overrides):
 def model(**overrides):
     torch.manual_seed(271)
     return DeepseekV2ForCausalLM(config(**overrides)).eval()
+
+
+def cache_family_classes(family):
+    if family == "package":
+        return {
+            "dynamic": RuntimeDynamicCache,
+            "static": RuntimeStaticCache,
+            "dynamic_layer": RuntimeDynamicLayer,
+            "sliding_layer": RuntimeDynamicSlidingWindowLayer,
+        }
+    return {
+        "dynamic": DynamicCache,
+        "static": StaticCache,
+        "dynamic_layer": DynamicLayer,
+        "sliding_layer": DynamicSlidingWindowLayer,
+    }
+
+
+_DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
+    ),
+]
 
 
 def load_native_state(native, state):
@@ -217,13 +258,16 @@ def test_normalized_routing_matches_native_selection_with_scale(method):
     (False, "decoder1", 8, torch.float32, None, 1),
     (True, "loss", None, torch.float32, 4, 2),
 ])
+@pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
-def test_public_cache_failure_retry_is_transactional(monkeypatch, return_dict, stage, q_rank, dtype, routed, freq):
+def test_public_cache_failure_retry_is_transactional(
+    monkeypatch, device, return_dict, stage, q_rank, dtype, routed, freq
+):
     hf_model = model(
         q_lora_rank=q_rank, num_hidden_layers=3, n_routed_experts=routed,
         n_shared_experts=2 if routed else None, moe_layer_freq=freq, initializer_range=0.2,
-    ).to(dtype)
-    ids = torch.tensor([[1, 4, 7, 9, 12]])
+    ).to(dtype).to(device)
+    ids = torch.tensor([[1, 4, 7, 9, 12]], device=device)
     prefix = hf_model(ids[:, :2], use_cache=True).past_key_values
     layers = prefix.layers
     metadata = [(layer, vars(layer).copy()) for layer in layers]
@@ -343,11 +387,12 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
     (False, "lazy", "decoder"), (True, "configured", "lm_decoder"), (False, "reset", "head"),
     (True, "lazy", "loss"), (True, "reset", "decoder"), (False, "configured", "loss"),
 ])
+@pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
-def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, return_dict, kind, stage):
-    hf_model = model(initializer_range=0.2)
+def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, device, return_dict, kind, stage):
+    hf_model = model(initializer_range=0.2).to(device)
     consumer = hf_model.model if stage == "decoder" else hf_model
-    ids = torch.tensor([[1, 4, 7]])
+    ids = torch.tensor([[1, 4, 7]], device=device)
     cache = DynamicCache() if kind == "lazy" else DynamicCache(config=hf_model.config)
     if kind == "reset":
         hf_model(ids[:, :1], past_key_values=cache, use_cache=True)
@@ -395,12 +440,13 @@ def test_empty_cache_failure_restores_initialization_and_retry(monkeypatch, retu
         torch.testing.assert_close(layer.values, expected.values, rtol=0, atol=0)
 
 
+@pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
-def test_tuple_conversion_failure_rolls_back_public_cache(monkeypatch):
+def test_tuple_conversion_failure_rolls_back_public_cache(monkeypatch, device):
     from gptqmodel.models.ports.runtime import MoeCausalLMOutputWithPast
 
-    hf_model = model(initializer_range=0.2)
-    ids = torch.tensor([[1, 4, 7, 9, 12]])
+    hf_model = model(initializer_range=0.2).to(device)
+    ids = torch.tensor([[1, 4, 7, 9, 12]], device=device)
     cache = hf_model(ids[:, :2], use_cache=True).past_key_values
     before = [(layer.keys, layer.values) for layer in cache.layers]
 
@@ -467,26 +513,89 @@ def test_empty_native_cache_publishes_through_public_output(decoder_only):
     torch.testing.assert_close(output[0], expected[0], rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("kind", ["static", "subclass", "offloaded", "layer"])
+@pytest.mark.parametrize("family", ["package", "framework"])
+@pytest.mark.parametrize("cache_kind,setup", [
+    ("dynamic", "lazy"),
+    ("dynamic", "preallocated"),
+    ("dynamic", "populated"),
+])
+@pytest.mark.parametrize("keyword", ["cache", "past_key_values"])
+@pytest.mark.parametrize("device", _DEVICES)
 @torch.inference_mode()
-def test_unsupported_cache_fails_before_decoder_mutation(kind):
-    hf_model = model()
-    class UnknownCache(DynamicCache):
+def test_prefill_decode_accepts_exact_package_and_framework_caches(device, family, cache_kind, setup, keyword):
+    hf_model = model().to(device)
+    classes = cache_family_classes(family)
+    ids = torch.tensor([[1, 4, 7, 9, 12], [1, 8, 5, 3, 11]], device=device)
+    cache = classes["dynamic"]() if setup == "lazy" else classes["dynamic"](config=hf_model.config)
+    layers = cache.layers
+    prefix_length = 0
+    if setup == "populated":
+        prefix_length = 2
+        hf_model(ids[:, :prefix_length], **{keyword: cache}, use_cache=True)
+    output = hf_model(ids[:, prefix_length:], **{keyword: cache}, use_cache=True)
+    assert output.past_key_values is cache
+    assert cache.layers is layers
+    assert cache.get_seq_length() == ids.shape[1]
+    reference = hf_model(ids, use_cache=False)
+    torch.testing.assert_close(output.logits, reference.logits[:, prefix_length:], rtol=2e-5, atol=1e-5)
+    full = hf_model(ids, cache=classes["dynamic"](config=hf_model.config), use_cache=True)
+    for layer, expected in zip(cache.layers, full.past_key_values.layers, strict=True):
+        torch.testing.assert_close(layer.keys, expected.keys, rtol=2e-5, atol=1e-5)
+        torch.testing.assert_close(layer.values, expected.values, rtol=2e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("family", ["package", "framework"])
+@pytest.mark.parametrize("kind", ["static", "subclass", "offloaded", "layer", "factory", "sliding"])
+@pytest.mark.parametrize("keyword", ["cache", "past_key_values"])
+@pytest.mark.parametrize("device", _DEVICES)
+@torch.inference_mode()
+def test_unsupported_cache_fails_before_decoder_mutation(device, family, kind, keyword):
+    hf_model = model().to(device)
+    classes = cache_family_classes(family)
+
+    class UnknownCache(classes["dynamic"]):
         pass
-    cache = DynamicCache(config=hf_model.config)
-    if kind == "static":
-        cache = StaticCache(config=hf_model.config, max_cache_len=16)
-    elif kind == "subclass":
-        cache = UnknownCache(config=hf_model.config)
-    elif kind == "offloaded":
-        cache.offloading = True
+
+    class UnknownLayer(classes["dynamic_layer"]):
+        pass
+
+    if kind == "factory":
+        cache = classes["dynamic"]()
+        cache.layers = []
+        cache.layer_class_to_replicate = UnknownLayer
     else:
-        class UnknownLayer(DynamicLayer):
-            pass
-        cache.layers[0] = UnknownLayer()
+        cache = classes["dynamic"](config=hf_model.config)
+        if kind == "static":
+            cache = classes["static"](config=hf_model.config, max_cache_len=16)
+        elif kind == "subclass":
+            cache = UnknownCache(config=hf_model.config)
+        elif kind == "offloaded":
+            cache.offloading = True
+        elif kind == "layer":
+            cache.layers[0] = UnknownLayer()
+        else:
+            cache.layers[0] = classes["sliding_layer"](sliding_window=4)
+    layers = cache.layers
+    factory = cache.layer_class_to_replicate
+    states = [(layer, vars(layer).copy()) for layer in layers]
     with pytest.raises(TypeError, match="DeepSeek V2.*cache"):
-        hf_model(torch.tensor([[1, 4]]), past_key_values=cache, use_cache=True)
-    assert all(layer.get_seq_length() == 0 for layer in cache.layers)
+        hf_model(torch.tensor([[1, 4]], device=device), **{keyword: cache}, use_cache=True)
+    assert cache.layers is layers
+    assert cache.layer_class_to_replicate is factory
+    assert len(cache.layers) == len(states)
+    for layer, (original, state) in zip(cache.layers, states):
+        assert layer is original
+        assert layer.get_seq_length() == 0
+        assert vars(layer).keys() == state.keys()
+        assert all(vars(layer)[key] is value for key, value in state.items())
+
+
+@pytest.mark.parametrize("family", ["package", "framework"])
+def test_cache_class_is_rejected_as_a_forward_argument(family):
+    hf_model = model()
+    cache_class = cache_family_classes(family)["dynamic"]
+    with pytest.raises(TypeError, match="DeepSeek V2.*cache"):
+        hf_model(torch.tensor([[1, 4]]), cache=cache_class, use_cache=True)
 
 
 def test_static_cache_compilation_is_not_advertised():

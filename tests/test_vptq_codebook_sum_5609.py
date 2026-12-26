@@ -23,12 +23,15 @@ from gptqmodel.nn_modules.qlinear._numerics import codebook_rounding_dtype
 from gptqmodel.nn_modules.qlinear.vptq_torch import VPTQLinear
 
 
-def _build(centroid: float, *, enable_norm: bool = False) -> VPTQLinear:
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+
+
+def _build(centroid: float, *, enable_norm: bool = False, bias: bool = False) -> VPTQLinear:
     module = VPTQLinear(
         bits=4,
         in_features=32,
         out_features=8,
-        bias=False,
+        bias=bias,
         vector_lens=(-1, 4),
         num_centroids=(-1, 16),
         num_res_centroids=(-1, 2),
@@ -131,14 +134,114 @@ def test_vptq_fp32_forward_keeps_the_codebook_dtype_rounding():
 
     module = _build(1000.0)
     with torch.no_grad():
+        module.res_centroids.weight.fill_(0.125)
         x = torch.zeros(1, 32, dtype=torch.float32)
         x[:, 0] = 0.25
-
-        expected = torch.nn.functional.linear(x, module.dequantize().float())
         out = module(x)
 
-    assert torch.equal(out, expected)
-    assert out[0, 0].item() == 500.0
+    # 1000.125 rounds to 1000 in FP16 before the FP32 dot product.
+    assert torch.equal(out, torch.full_like(out, 250.0))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("offset", [15.98, 15.9912109375])
+def test_vptq_range_bound_rounds_each_fp32_decode_stage(device, offset):
+    module = VPTQLinear(
+        bits=4,
+        in_features=32,
+        out_features=8,
+        vector_lens=(-1, 4),
+        num_centroids=(-1, 16),
+        num_res_centroids=(-1, 2),
+        dtype=torch.float32,
+        group_size=-1,
+        enable_norm=True,
+    ).to(device)
+    with torch.no_grad():
+        module.indices.zero_()
+        module.centroids.weight.fill_(65504.00390625)
+        module.res_centroids.weight.fill_(0.001953125)
+        module.weight_scale.fill_(1.0)
+        module.weight_bias.fill_(offset)
+        module.post_init()
+        x = torch.zeros(2, 32, dtype=torch.float16, device=device)
+        x[0, 0] = 0.375
+
+        # At the upper offset, rounding the centroid sum first pushes the
+        # affine result to 65520, the FP16 overflow midpoint.
+        if offset == 15.9912109375:
+            decoded = 65504.00390625 + 0.001953125 + offset
+        else:
+            decoded = 65504.0
+        expected = torch.zeros_like(x[:, :8])
+        expected[0, :] = decoded * 0.375
+        torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS")
+@pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
+@pytest.mark.parametrize("centroid", [1000.0, 32768.0])
+def test_vptq_mps_forward_handles_codebook_range_and_bias(dtype, centroid):
+    module = _build(centroid, bias=True).to("mps")
+    with torch.no_grad():
+        module.bias.fill_(0.375)
+        module.post_init()
+        x = torch.zeros(2, 32, dtype=dtype, device="mps")
+        x[0, 0] = 0.25
+        expected = torch.full_like(x[:, :8], 0.375)
+        expected[0, :] = centroid * 0.5 + 0.375
+        torch.testing.assert_close(module(x), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize(
+    ("centroid", "expected"),
+    [(32752.0, 2096128.0), (32768.0, 2097152.0)],
+)
+def test_vptq_fp32_forward_keeps_a_finite_fp16_codebook_sum(device, centroid, expected):
+    """An FP32 activation can hold a 65536 decode even when FP16 cannot."""
+
+    module = _build(centroid).to(device)
+    with torch.no_grad():
+        x = torch.ones(1, 32, dtype=torch.float32, device=device)
+        out = module(x)
+
+    assert out.dtype is torch.float32
+    assert torch.isfinite(out).all()
+    assert out[0, 0].item() == expected
+    assert torch.equal(out, torch.full_like(out, expected))
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_vptq_bf16_forward_keeps_a_finite_fp32_codebook_sum(device):
+    """A BF16 activation must not narrow a finite FP32 codebook sum to inf."""
+
+    module = VPTQLinear(
+        bits=4,
+        in_features=32,
+        out_features=8,
+        bias=False,
+        vector_lens=(-1, 4),
+        num_centroids=(-1, 16),
+        num_res_centroids=(-1, 2),
+        dtype=torch.float32,
+        group_size=-1,
+    ).to(device)
+    with torch.no_grad():
+        module.indices.zero_()
+        module.centroids.weight.fill_(1.7e38)
+        module.res_centroids.weight.fill_(1.7e38)
+
+        stored = float(module.centroids.weight[0, 0].item())
+        x = torch.zeros(2, 32, dtype=torch.bfloat16, device=device)
+        x[0, 0] = 2.0**-120
+        weight = torch.full((8, 32), 2 * stored, dtype=torch.float64, device=device)
+        expected = (x.double() @ weight.T).to(x.dtype)
+        actual = module(x)
+
+    assert actual.dtype is torch.bfloat16
+    assert torch.isfinite(actual).all()
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_vptq_fp16_forward_survives_a_finite_fp16_codebook_sum():

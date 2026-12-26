@@ -31,6 +31,7 @@ pytestmark = [pytest.mark.cpu, pytest.mark.slow]
 
 
 def _quantize_with_mask_recorders(tmp_path, monkeypatch):
+    branch_fixture.install_fixture_loader(monkeypatch)
     vision_masks = []
 
     def vision_forward(self, hidden_states, attention_mask=None, cu_seqlens=None, **kwargs):

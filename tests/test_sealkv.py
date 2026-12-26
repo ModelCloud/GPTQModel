@@ -9,6 +9,7 @@ from transformers import LlamaConfig
 
 from gptqmodel import KVBitsConfig, SealKVConfig
 from gptqmodel.utils.turboquant import make_kv_quant_cache
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda", "two_cuda"])
@@ -301,7 +302,7 @@ def test_packed_prefill_transform_batches_fields_across_groups():
     torch.testing.assert_close(layer._chunks[-1]["v"], tail["v"].repeat_interleave(2, dim=0), rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("key_bits,value_bits", [(k, v) for k in (2, 3, 4) for v in (2, 3, 4)])
 @torch.inference_mode()
 def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
@@ -319,6 +320,8 @@ def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
     source = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
     layer.lazy_initialization(sink["k"], sink["v"])
@@ -341,7 +344,7 @@ def test_packed_attention_matches_the_materialized_cache(key_bits, value_bits):
     torch.testing.assert_close(out.float(), expected, rtol=2e-2, atol=6e-3)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("key_bits,value_bits", [(k, v) for k in (2, 3, 4) for v in (2, 3, 4)])
 @torch.inference_mode()
 def test_packed_attention_short_strip_matches_long_strip(key_bits, value_bits):
@@ -357,6 +360,8 @@ def test_packed_attention_short_strip_matches_long_strip(key_bits, value_bits):
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
     source = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
     layer.lazy_initialization(sink["k"], sink["v"])
@@ -374,7 +379,7 @@ def test_packed_attention_short_strip_matches_long_strip(key_bits, value_bits):
     torch.testing.assert_close(run(1).float(), run(16).float(), rtol=2e-2, atol=6e-3)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("key_bits,value_bits", [(2, 2), (3, 3)])
 @pytest.mark.parametrize("dim", [32, 64, 256])
 @torch.inference_mode()
@@ -395,6 +400,8 @@ def test_packed_attention_matches_materialized_across_head_dims(dim, key_bits, v
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
     source = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
     layer.lazy_initialization(sink["k"], sink["v"])
@@ -421,7 +428,7 @@ def test_packed_attention_matches_materialized_across_head_dims(dim, key_bits, v
     torch.testing.assert_close(out.float(), expected, rtol=2e-2, atol=6e-3)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("key_bits,value_bits", [(2, 2), (3, 2), (4, 4)])
 @torch.inference_mode()
 def test_packed_attention_mask_free_kernel_matches_all_true_mask(key_bits, value_bits):
@@ -437,6 +444,8 @@ def test_packed_attention_mask_free_kernel_matches_all_true_mask(key_bits, value
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     tail = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
     source = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
     layer.lazy_initialization(sink["k"], sink["v"])
@@ -449,7 +458,7 @@ def test_packed_attention_mask_free_kernel_matches_all_true_mask(key_bits, value
     torch.testing.assert_close(unmasked.float(), masked.float(), rtol=1e-2, atol=1e-3)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("bits", [2, 3, 4])
 @torch.inference_mode()
 def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
@@ -466,6 +475,8 @@ def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
     byte_opts = {"device": "cuda", "dtype": torch.uint8}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
     layer.lazy_initialization(sink["k"], sink["v"])
     arena = {}
@@ -484,7 +495,7 @@ def test_packed_attention_bf16_lookup_table_is_bitwise_exact(bits):
     torch.testing.assert_close(lookup, exact, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @torch.inference_mode()
 def test_packed_attention_internal_aligned_matches_checked_path():
     from gptqmodel.utils import sealkv_cuda
@@ -500,6 +511,8 @@ def test_packed_attention_internal_aligned_matches_checked_path():
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     tail = {n: torch.randn(batch, heads, 32, dim, **opts) for n in ("k", "v")}
     layer.lazy_initialization(sink["k"], sink["v"])
     source = torch.randn(batch, heads, blocks * layer.block_size, dim, **opts)
@@ -527,7 +540,7 @@ def test_packed_attention_internal_aligned_matches_checked_path():
         torch.testing.assert_close(fast_tail[name], checked_tail[name], rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @torch.inference_mode()
 def test_in_place_decode_append_matches_full_append():
     from gptqmodel.utils import sealkv_cuda
@@ -543,6 +556,8 @@ def test_in_place_decode_append_matches_full_append():
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     layer.lazy_initialization(sink["k"], sink["v"])
     source = torch.randn(batch, heads, blocks * layer.block_size, dim, **opts)
     records = []
@@ -582,7 +597,7 @@ def test_in_place_decode_append_matches_full_append():
         assert torch.equal(compact_tail[name].view(torch.uint8), full_tail[name].view(torch.uint8))
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @torch.inference_mode()
 def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
     from gptqmodel.utils import sealkv_cuda
@@ -597,6 +612,8 @@ def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
     layer.lazy_initialization(sink["k"], sink["v"])
     arena = {}
@@ -653,7 +670,7 @@ def test_packed_attention_cached_launch_respects_specializations(monkeypatch):
     assert len(sealkv_cuda._LAUNCH_CACHE) == entries + 1
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @torch.inference_mode()
 def test_packed_attention_reuses_launch_across_block_boundaries(monkeypatch):
     from gptqmodel.utils import sealkv_cuda
@@ -668,6 +685,8 @@ def test_packed_attention_reuses_launch_across_block_boundaries(monkeypatch):
     opts = {"device": "cuda", "dtype": torch.bfloat16}
     q = torch.randn(batch, qheads, 1, dim, **opts)
     sink = {n: torch.randn(batch, heads, 128, dim, **opts) for n in ("k", "v")}
+    if not sealkv_cuda.supported(sink["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     tail = {n: torch.randn(batch, heads, 256, dim, **opts) for n in ("k", "v")}
     layer.lazy_initialization(sink["k"], sink["v"])
     arena = {}
@@ -958,14 +977,18 @@ def test_grouped_cuda_replay_masks_partial_row_tile():
         assert (actual[..., ::10, :] == -7).all()
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("exponent", [10, 70])
 def test_cuda_sealing_scale_matches_fp64_residual_variance(exponent):
+    from gptqmodel.utils import sealkv_cuda
+
     width = 64
     config = LlamaConfig(hidden_size=width, head_dim=width, num_attention_heads=1, num_hidden_layers=1)
     layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(4, 4))).layers[0]
     rng = torch.Generator().manual_seed(8347)
     x = (torch.randn(1, 1, 401, width, generator=rng).bfloat16().float() * 2.0**exponent).bfloat16().cuda()
+    if not sealkv_cuda.supported(x):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     layer.update(x, x)
     assert layer.cuda_backend is not None
     chunk = layer._chunks[1]
@@ -1311,14 +1334,18 @@ def test_cuda_paired_rotation_preserves_strided_rows():
         torch.testing.assert_close(actual, separate, rtol=0, atol=0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @pytest.mark.parametrize("bits", [2, 3, 4])
 def test_cuda_prefill_seals_bounded_groups_with_identical_payload(bits, monkeypatch):
+    from gptqmodel.utils import sealkv_cuda
+
     config = LlamaConfig(hidden_size=128, head_dim=64, num_attention_heads=2, num_hidden_layers=1)
     layer = make_kv_quant_cache(config, SealKVConfig(bits=KVBitsConfig(bits, bits))).layers[0]
     rng = torch.Generator().manual_seed(8347)
     x = torch.randn(2, 2, 1433, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
     y = torch.randn(2, 2, 1433, 64, generator=rng).to(device="cuda", dtype=torch.bfloat16)
+    if not sealkv_cuda.supported(x):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     layer.lazy_initialization(x, y)
     assert layer.cuda_backend is not None
     seal = layer._seal
@@ -2201,9 +2228,11 @@ def test_value_contrast_preset_selects_value_scales(mode):
             cache.layers[0].lazy_initialization(states, states)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.skipif(not requires_nvidia_cuda(), reason="requires NVIDIA CUDA")
 @torch.inference_mode()
 def test_cuda_per_token_value_scale_fit_keeps_codes_and_lowers_error():
+    from gptqmodel.utils import sealkv_cuda
+
     config = LlamaConfig(hidden_size=128, head_dim=128, num_attention_heads=1, num_hidden_layers=1)
     plain = make_kv_quant_cache(
         config, SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2"),
@@ -2214,6 +2243,8 @@ def test_cuda_per_token_value_scale_fit_keeps_codes_and_lowers_error():
         "k": torch.randn(1, 2, 16, 128, device="cuda", dtype=torch.bfloat16),
         "v": torch.randn(1, 2, 16, 128, device="cuda", dtype=torch.bfloat16),
     }
+    if not sealkv_cuda.supported(block["k"]):
+        pytest.skip("requires NVIDIA SM80+ and Triton")
     for layer in (plain, fitted):
         layer.lazy_initialization(block["k"][..., :1, :], block["v"][..., :1, :])
     baseline = plain._seal({n: t.clone() for n, t in block.items()})

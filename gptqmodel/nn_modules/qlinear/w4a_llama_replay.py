@@ -109,10 +109,11 @@ def set_w4a_replay_enabled(module: torch.nn.Module, enabled: bool) -> None:
 
 def _replay_mlp_forward(self, x: torch.Tensor) -> torch.Tensor:
     """Create the down-projection operand after Hadamard and round it once."""
-    gate = self.gate_proj(x)
-    up = self.up_proj(x)
+    names = self._w4a_replay_projection_names
+    gate = getattr(self, names["gate"])(x)
+    up = getattr(self, names["up"])(x)
     product = self.act_fn(gate) * up
-    down = self.down_proj
+    down = getattr(self, names["down"])
     online_full_had = bool(getattr(down, "online_full_had", False))
     online_partial_had = bool(getattr(down, "online_partial_had", False))
     if online_full_had or online_partial_had:
@@ -239,8 +240,14 @@ def _replay_layer_forward(self, hidden_states: torch.Tensor,
     # Attention and MLP boundaries may carry different policies, so each is
     # resolved independently.
     pristine = hidden_states.float()
-    attention_consumers = (self.self_attn.q_proj, self.self_attn.k_proj, self.self_attn.v_proj)
-    mlp_consumers = (self.mlp.gate_proj, self.mlp.up_proj)
+    attention_names = self._w4a_replay_attention_names
+    mlp_names = self._w4a_replay_mlp_names
+    attention_consumers = tuple(
+        getattr(self.self_attn, attention_names[role]) for role in ("q", "k", "v")
+    )
+    mlp_consumers = tuple(
+        getattr(self.mlp, mlp_names[role]) for role in ("gate", "up")
+    )
     # Rebuild the incoming carrier only when the norm actually reuses its
     # codes. Its scale belongs to the residual producer, not the normalized
     # Q/K/V operand; headroom consumer scales are applied by _replay_norm.
@@ -318,21 +325,24 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
     layers = getattr(decoder, "layers", None)
     if layers is None or not layers or layers[0].__class__.__name__ != "LlamaDecoderLayer":
         raise ValueError("The W4A activation stream currently requires a Llama decoder model.")
-    def projection_paths(layer):
-        paths = {}
+    def projection_layout(layer):
+        attention_names = {}
         for role in ("q", "k", "v", "out"):
             name = resolve_projection_name(layer.self_attn, role)
             if name is None:
                 raise ValueError(f"W4A replay cannot resolve the Llama self_attn.{role} projection.")
-            paths[f"self_attn.{name}"] = role
+            attention_names[role] = name
+        mlp_names = {}
         for role in ("gate", "up", "down"):
             name = resolve_projection_name(layer.mlp, role)
             if name is None:
                 raise ValueError(f"W4A replay cannot resolve the Llama mlp.{role} projection.")
-            paths[f"mlp.{name}"] = role
-        return paths
+            mlp_names[role] = name
+        paths = {f"self_attn.{name}": role for role, name in attention_names.items()}
+        paths.update({f"mlp.{name}": role for role, name in mlp_names.items()})
+        return attention_names, mlp_names, paths
 
-    layer_paths = projection_paths(layers[0])
+    attention_names, mlp_names, layer_paths = projection_layout(layers[0])
     required = tuple(layer_paths)
     out_path = next(path for path, role in layer_paths.items() if role == "out")
     down_path = next(path for path, role in layer_paths.items() if role == "down")
@@ -353,8 +363,13 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
                     raise ValueError("W4A replay requires every selected projection output width divisible by 128.")
         selected.append(all(chosen))
     if global_scales is not None:
-        from .w4a_boundary import nvfp4_producer_specs, validate_producer_scales
+        from .w4a_boundary import (
+            normalize_producer_scales,
+            nvfp4_producer_specs,
+            validate_producer_scales,
+        )
 
+        global_scales = normalize_producer_scales(layers, global_scales)
         validate_producer_scales(
             nvfp4_producer_specs(layers, selected, attention_mode=attention_mode, mode=mode,
                                  recipe=recipe, mlp_fp8_layers=mlp_fp8_layers),
@@ -381,6 +396,9 @@ def install_w4a_llama_replay(model: torch.nn.Module, qcfg) -> None:
         layer._w4a_replay_attention_recipe = attention_recipe
         layer._w4a_replay_mlp_mode = layer_mlp_mode
         layer._w4a_replay_mlp_recipe = layer_mlp_recipe
+        layer._w4a_replay_attention_names = dict(attention_names)
+        layer._w4a_replay_mlp_names = dict(mlp_names)
+        layer.mlp._w4a_replay_projection_names = dict(mlp_names)
         layer._w4a_attention_preserve_norm_codes = (
             fused_norms and attention_mode == "w4a_nvfp4"
             and not nvfp4_uses_headroom(attention_recipe)
@@ -492,7 +510,10 @@ _REPLAY_LAYER_ATTRS = (
     "_w4a_replay_global_scales", "_w4a_replay_input_global_scale",
     "_w4a_replay_round_input", "_w4a_replay_boundary_dtype",
     "_w4a_attention_preserve_norm_codes", "_w4a_mlp_preserve_norm_codes",
+    "_w4a_replay_attention_names", "_w4a_replay_mlp_names",
 )
+
+_REPLAY_MLP_ATTRS = ("_w4a_replay_projection_names",)
 
 
 def uninstall_w4a_llama_replay(model: torch.nn.Module) -> None:
@@ -514,6 +535,9 @@ def uninstall_w4a_llama_replay(model: torch.nn.Module) -> None:
         for attr in _REPLAY_LAYER_ATTRS:
             if hasattr(layer, attr):
                 delattr(layer, attr)
+        for attr in _REPLAY_MLP_ATTRS:
+            if hasattr(layer.mlp, attr):
+                delattr(layer.mlp, attr)
     norm = getattr(decoder, "norm", None)
     if norm is not None and hasattr(norm, "_w4a_replay_boundary_dtype"):
         delattr(norm, "_w4a_replay_boundary_dtype")

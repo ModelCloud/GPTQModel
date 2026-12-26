@@ -68,6 +68,18 @@ For changed inference/storage paths:
   any remaining audited violations with file references; do not claim that
   documentation alone establishes compliance for every existing kernel.
 
+## Effective weight
+
+Compute the linear map on the original model input. If forward multiplies
+`x @ R.T` by `W_stored.T`, the reference in `[out, in]` order is
+`W_stored @ R`. Exclude bias, adapters and input-dependent quantization.
+For the [TWLA fixture](../../../tests/test_twla.py), reconstruct each entry
+as `trit * stored_group_scale + stored_group_shift`. Multiply the matrix
+in FP64 by `torch.kron(left.contiguous(), right.T.contiguous())`. Choose
+nonsymmetric factors to expose a reversed transpose. Check raw decode
+separately where it promises the rotated matrix. Use a tiny fixture for
+the explicit Kronecker product.
+
 ## Fusion backends
 
 Fusion backend changes must preserve AUTO's native kernel selection. Each newly
@@ -148,6 +160,30 @@ FP32. Then keep byte `246` and put `2`, `-2` and `0.25` at indices
 The weight fits, but the first product overflows FP32 before cancellation.
 Include a unit-scale channel in the same output tile. Compare both channels
 exactly after rounding the FP64 result once to BF16.
+
+## Loaded weight range
+
+For a format requiring finite FP32 decode, evaluate selected codes in the
+decoder's operation order. Track the range at each FP32 step alongside
+the wide reference. In [FITQ](../../../tests/test_qlinear_decode_finite_validation_10630.py),
+choose a finite unit that overflows the centered code product before a
+zero or tiny row scale is applied. Multiplying the scales together first
+can hide that overflow. Conversely, a large unused CPTC table entry can
+exceed the bound without affecting any selected value. Check that the
+loaded layer still returns the expected finite output in that case.
+
+## Mixed scale and activation precision
+
+A decoder must not narrow stored scales into the activation dtype unless every
+stored scale value round-trips through that dtype exactly. A range check alone
+accepts a lossy cast, for example BF16 scales with FP16 activations or FP32
+scales with half activations. When the activation is wider than the stored
+scales, decode at the activation precision rather than the scale dtype.
+
+Test every supported scale/activation dtype pair with an exactly representable
+scale and its nearest inexact neighbor, and require the standalone and
+integrated entry points to select the same decode dtype and match an independent
+wide oracle. Keep the range-safe FP32/FP64 fallback as a separate case.
 
 ## Acceptance limits
 

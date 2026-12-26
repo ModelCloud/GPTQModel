@@ -25,10 +25,6 @@ import torch
 
 from ..nn_modules.qlinear import _check_forward_dtype
 from ..nn_modules.qlinear._runtime_cache import tensor_cache_key
-from ..nn_modules.qlinear.marlin import MarlinLinear
-from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
-from ..nn_modules.qlinear.torch import TorchLinear
-from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
 from ..utils.marlin import marlin_pad_dim, replace_parameter
 from ..utils.model import get_layers_with_prefixes
 from ..utils.torch import dynamo_is_compiling
@@ -345,6 +341,10 @@ def _effective_config(config, path):
 
 
 def _incompatible(modules):
+    from ..nn_modules.qlinear.marlin import MarlinLinear
+    from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+    from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
+
     first = modules[0]
     spec = kernel_spec(first)
     if spec is None or any(type(m) is not type(first) for m in modules):
@@ -579,6 +579,11 @@ class _FusionGroup:
     @torch.inference_mode(False)
     @torch.no_grad()
     def _operand(self, key):
+        from ..nn_modules.qlinear.marlin import MarlinLinear
+        from ..nn_modules.qlinear.marlin_awq import AwqMarlinLinear
+        from ..nn_modules.qlinear.torch import TorchLinear
+        from ..nn_modules.qlinear.torch_awq import AwqTorchLinear
+
         # Inference tensors use the kernels' explicit clear_weight_cache contract
         # for writes without version counters (installed on every source below).
         state = self._published

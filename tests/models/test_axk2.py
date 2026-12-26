@@ -97,11 +97,11 @@ def test_simple_layer_modules_expand():
     assert "self_attn.kv_a_proj_with_mqa" in flat
     assert "self_attn.q_gate_proj" in flat
     assert "self_attn.kv_b_proj" in flat
-    assert "self_attn.o_proj" in flat
+    assert "self_attn.out" in flat
     # MoE projections
-    assert any("mlp.experts.0.gate_proj" in name for name in flat)
-    assert any("mlp.experts.3.down_proj" in name for name in flat)
-    assert "mlp.shared_experts.gate_proj" in flat
+    assert any("mlp.experts.0.gate" in name for name in flat)
+    assert any("mlp.experts.3.down" in name for name in flat)
+    assert "mlp.shared_experts.gate" in flat
 
 
 @pytest.mark.parametrize("num_experts", [2, 4, 8])
@@ -111,8 +111,8 @@ def test_dynamic_expert_index(num_experts: int):
     qcfg = QuantizeConfig(bits=4, group_size=128)
     layer_modules = AXK2QModel.simple_layer_modules(cfg, qcfg)
     flat = [name for block in layer_modules for name in block]
-    assert any(f"mlp.experts.{num_experts - 1}.gate_proj" in name for name in flat)
-    assert not any(f"mlp.experts.{num_experts}.gate_proj" in name for name in flat)
+    assert any(f"mlp.experts.{num_experts - 1}.gate" in name for name in flat)
+    assert not any(f"mlp.experts.{num_experts}.gate" in name for name in flat)
 
 
 def test_defuser_unfuses_axk2_experts():
@@ -128,9 +128,9 @@ def test_defuser_unfuses_axk2_experts():
 
     modules = find_modules(model)
     # Routed experts should be per-expert nn.Linear modules.
-    assert "model.layers.1.mlp.experts.0.gate_proj" in modules
-    assert "model.layers.1.mlp.experts.0.up_proj" in modules
-    assert "model.layers.1.mlp.experts.0.down_proj" in modules
+    assert "model.layers.1.mlp.experts.0.gate" in modules
+    assert "model.layers.1.mlp.experts.0.up" in modules
+    assert "model.layers.1.mlp.experts.0.down" in modules
     # Shared experts should stay reachable.
     assert "model.layers.1.mlp.shared_experts.gate_proj" in modules
 
@@ -150,7 +150,7 @@ def test_quantizable_modules_match_tree():
     # Core attention and MoE modules should be matched.
     assert any("self_attn.q_a_proj" in n for n in matched)
     assert any("self_attn.q_gate_proj" in n for n in matched)
-    assert any("mlp.experts.0.gate_proj" in n for n in matched)
+    assert any("mlp.experts.0.gate" in n for n in matched)
     # Indexer and gated-RMSNorm internals are not part of the tree.
     assert not any("self_attn.indexer" in n for n in matched)
     assert not any("input_layernorm.mlp" in n for n in matched)

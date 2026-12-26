@@ -1013,11 +1013,39 @@ size_t allspark_qgemm_w8a16_perc_n32k16_ampere_workspace_size(
 // restore from N32K16 order to original N-major order
 // K % 16 == 0, N % 8 == 0
 // each block process 64(k) * 32(n) result elements
-template <typename FT, typename QT>
+template <typename FT, typename QT, bool APPLY_AFFINE>
 __global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     const QT* qdata, const FT* scales, const FT* zeros, FT* fdata,
-    const int N_32align, const int N, const int K) {
+    const int N_32align, const int N, const int K, const int GroupSize) {
   __shared__ FT smem[64 * 32];
+  // A 64-K block spans at most two groups for the smallest supported grouped
+  // tile (group_size=32). Load their naturally-indexed 32-N metadata once;
+  // appending these values after the smem transpose avoids a second dense RHS
+  // pass and keeps the grouped path at one weight-streaming traversal.
+  __shared__ FT group_scales[2][32];
+  __shared__ FT group_zeros[2][32];
+  if constexpr (!APPLY_AFFINE) {
+    const int k_block_base = blockIdx.y * 64;
+    const int group_base = k_block_base / GroupSize;
+    const int group_count = K / GroupSize;
+    if (threadIdx.x < 64) {
+      const int group_local = threadIdx.x / 32;
+      const int n_local = threadIdx.x % 32;
+      const int n_global = blockIdx.x * 32 + n_local;
+      const int group = group_base + group_local;
+      if (n_global < N && group < group_count) {
+        const int lane = n_global & 31;
+        const int n_permuted = (n_global - lane) + (lane & 7) * 4 + (lane >> 3);
+        const int slot = group * N_32align + n_permuted;
+        group_scales[group_local][n_local] = scales[slot];
+        group_zeros[group_local][n_local] =
+            zeros != nullptr ? zeros[slot] : static_cast<FT>(0);
+      } else {
+        group_scales[group_local][n_local] = static_cast<FT>(0);
+        group_zeros[group_local][n_local] = static_cast<FT>(0);
+      }
+    }
+  }
   int warp_id = threadIdx.x / 32;
   int lane_id = threadIdx.x % 32;
   const int src_row_idx = blockIdx.x * 8 + lane_id / 4;
@@ -1032,13 +1060,15 @@ __global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     *(reinterpret_cast<uint4*>(qval_reg)) =
         *(reinterpret_cast<const uint4*>(qdata + src_offset));
   }
-  FT scale_reg[4];
-  *(reinterpret_cast<uint2*>(scale_reg)) =
-      *(reinterpret_cast<const uint2*>(scales + params_nidx));
+  FT scale_reg[4] = {0};
   FT zero_reg[4] = {0};
-  if (zeros != nullptr) {
-    *(reinterpret_cast<uint2*>(zero_reg)) =
-        *(reinterpret_cast<const uint2*>(zeros + params_nidx));
+  if constexpr (APPLY_AFFINE) {
+    *(reinterpret_cast<uint2*>(scale_reg)) =
+        *(reinterpret_cast<const uint2*>(scales + params_nidx));
+    if (zeros != nullptr) {
+      *(reinterpret_cast<uint2*>(zero_reg)) =
+          *(reinterpret_cast<const uint2*>(zeros + params_nidx));
+    }
   }
   FT fval_reg[16];
 
@@ -1051,8 +1081,10 @@ __global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
         reinterpret_cast<typename HalfType<FT>::T2*>(&(fval_reg[ni * 4])));
   #pragma unroll
     for (int ki = 0; ki < 4; ++ki) {
-      fval_reg[ni * 4 + ki] =
-          (fval_reg[ni * 4 + ki] - zero_reg[ni]) * scale_reg[ni];
+      if constexpr (APPLY_AFFINE) {
+        fval_reg[ni * 4 + ki] =
+            (fval_reg[ni * 4 + ki] - zero_reg[ni]) * scale_reg[ni];
+      }
       int sts_offset = sts_base_offset + ((ki / 2) * 8 + (ki % 2)) * 32 +
                        ((ni + lane_id % 4) % 4) * 8;
       smem[sts_offset] = fval_reg[ni * 4 + ki];
@@ -1075,6 +1107,17 @@ __global__ void restore_N32_K16_dequantize_rhs_w8a16_perc_kernel(
     int dst_row_kidx = dst_row_base_kidx + i * 32;
     int dst_offset = dst_row_kidx * N + dst_col_nidx;
     if (dst_row_kidx < K && dst_col_nidx < N) {
+      if constexpr (!APPLY_AFFINE) {
+        const int group_base = (blockIdx.y * 64) / GroupSize;
+        const int group_local = dst_row_kidx / GroupSize - group_base;
+        const int n_local = (threadIdx.x % 4) * 8;
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+          fval_reg[i * 8 + j] =
+              (fval_reg[i * 8 + j] - group_zeros[group_local][n_local + j]) *
+              group_scales[group_local][n_local + j];
+        }
+      }
       *reinterpret_cast<uint4*>(fdata + dst_offset) =
           *reinterpret_cast<uint4*>(fval_reg + i * 8);
     }
@@ -1089,16 +1132,18 @@ void restore_N32_K16_dequantize_rhs_w8a16(const QT* qdata, const FT* scales,
                                           cudaStream_t stream) {
   TORCH_CHECK(N % 8 == 0 && K % 16 == 0 && N_32align % 32 == 0,
               "Unsupported shape");
+  const int BLOCK = 128;
+  dim3 grid(N_32align / 32, ((K / 16) + 3) / 4);
   if (GroupSize == -1 || GroupSize == K) {
-    const int BLOCK = 128;
-    dim3 grid(N_32align / 32, ((K / 16) + 3) / 4);
-    restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT>
+    restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, true>
         <<<grid, BLOCK, 0, stream>>>(qdata, scales, zeros, fdata, N_32align, N,
-                                     K);
-  }
-  // TODO: Support SubChannel
-  else {
-    TORCH_CHECK(false, "Now only support PerChannel");
+                                     K, K);
+  } else {
+    TORCH_CHECK(GroupSize > 0 && K % GroupSize == 0 && GroupSize % 32 == 0,
+                "AllSpark grouped cuBLAS expects a 32-aligned group dividing K");
+    restore_N32_K16_dequantize_rhs_w8a16_perc_kernel<FT, QT, false>
+        <<<grid, BLOCK, 0, stream>>>(qdata, scales, zeros, fdata, N_32align, N,
+                                     K, GroupSize);
   }
 }
 
@@ -1147,14 +1192,18 @@ void w8a16_gemm_dq_cublas(const FT* in, const QT* rhs_qdata_ptr,
 // have to materialise the FP32 product in a scratch buffer and run a second
 // pass before the single narrowing cast. The MMA kernel fuses that same FP32
 // epilogue, and measured faster for every biased large-M shape (M up to 16384,
-// N 1024..11008) with an identical result.
+// N 1024..11008) with an identical result. Grouped weights use the same restore
+// kernel with a per-block group metadata cache and no second dense pass.
 inline bool allspark_use_cublas(const int M, const int CUBLAS_M_THRESHOLD,
                                 const void* bias, const int K,
                                 const int group_size) {
-  // Grouped scales need the per-K metadata-aware dequant path; keep cuBLAS
-  // for the existing per-channel layout until that fallback is implemented.
+  // Grouped weights need the restore plus a group-aware affine pass. Measured
+  // on sm_120, that two-pass fallback loses to MMA below M=2048, so keep the
+  // existing policy per-channel and use a higher floor for grouped.
+  constexpr int kGroupedCublasMinM = 2048;
+  const bool grouped = group_size != -1 && group_size != K;
   return M > CUBLAS_M_THRESHOLD && bias == nullptr &&
-         (group_size == -1 || group_size == K);
+         (!grouped || M >= kGroupedCublasMinM);
 }
 
 template <typename FType, typename QType>

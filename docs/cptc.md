@@ -285,7 +285,7 @@ any packed output is published, so a tile wave never drains an accelerator strea
 | `cptc_coeffs` | `int32`, two 16-bit multiplication constants |
 | `cptc_scale_bits` | E2M5 only. `int32` IEEE FP32 scale bits, `[out_features, blocks]`. |
 | `cptc_scale_anchor_bits` | In-stream only. One scalar FP32 anchor stored as its `int32` bit pattern. |
-| `bias` | Optional stored bias in its original dtype |
+| `bias` | Optional stored bias in its original FP16, BF16 or FP32 dtype |
 
 With YAQA calibration, `cptc_packed` and `cptc_scale_bits` are indexed by
 tile row and tile column. The checkpoint also carries two `int8` Hadamard

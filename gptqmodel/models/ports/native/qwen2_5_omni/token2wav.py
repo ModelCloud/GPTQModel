@@ -10,6 +10,7 @@ from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb
 from ..lfm2.modeling_lfm2 import Lfm2RotaryEmbedding
 from .base import Qwen2_5OmniPreTrainedModel
 from .configuration_qwen2_5_omni import Qwen2_5OmniBigVGANConfig, Qwen2_5OmniDiTConfig, Qwen2_5OmniToken2WavConfig
+from ...runtime import initialization as init
 
 
 def lowpass_filter(size, ratio, device=None):
@@ -115,10 +116,10 @@ class Qwen2_5OmniToken2WavBigVGANModel(Qwen2_5OmniPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Resample):
-            module.filter.copy_(lowpass_filter(module.size, module.ratio, module.filter.device))
+            init.copy_(module.filter, lowpass_filter(module.size, module.ratio, module.filter.device))
         if isinstance(module, SnakeBeta):
-            module.alpha.zero_()
-            module.beta.zero_()
+            init.zeros_(module.alpha)
+            init.zeros_(module.beta)
 
     def normalize_spectrogram(self, spectrogram, max_value, min_db):
         return ((2 * max_value) * (spectrogram - min_db) / (-min_db) - max_value).clamp(-max_value, max_value)
@@ -423,8 +424,8 @@ class Qwen2_5OmniToken2WavDiTModel(Qwen2_5OmniPreTrainedModel):
     def _init_weights(self, module):
         if isinstance(module, Lfm2RotaryEmbedding):
             freq, _ = module.frequencies(None, module.inv_freq.device)
-            module.inv_freq.copy_(freq)
-            module.original_inv_freq.copy_(freq)
+            init.copy_(module.inv_freq, freq)
+            init.copy_(module.original_inv_freq, freq)
         else:
             super()._init_weights(module)
 

@@ -26,37 +26,47 @@ from ..runtime import (
     Cache,
     CausalLMOutputWithPast,
     DynamicCache,
-    DynamicLayer,
     GenerationMixin,
     GradientCheckpointingLayer,
+    StaticCache,
     StaticLayer,
+    cache_layers_restorable,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
     deprecate_kwarg,
+    is_exact_cache_class,
     merge_with_config_defaults,
 )
+from ..runtime import initialization as init
 from .configuration_exaone import ExaoneConfig
+
+
+_SUPPORTED_CACHE_CLASSES = (Cache, DynamicCache, StaticCache)
+_SUPPORTED_CACHE_LAYER_KINDS = frozenset({"dynamic", "static"})
+_SUPPORTED_LAZY_CACHE_LAYER_KINDS = frozenset({"dynamic"})
 
 
 def _rollback_cache_on_error(forward):
     @wraps(forward)
     def wrapped(self, *args, **kwargs):
-        cache = kwargs.get("past_key_values", args[3] if len(args) > 3 else None)
+        if "cache" in kwargs:
+            cache = kwargs["cache"]
+        else:
+            cache = kwargs.get("past_key_values", args[3] if len(args) > 3 else None)
         inputs = kwargs.get("input_ids", args[0] if args else None)
         if inputs is None:
             inputs = kwargs.get("inputs_embeds", args[4] if len(args) > 4 else None)
         if not isinstance(cache, Cache) or inputs is None:
             return forward(self, *args, **kwargs)
-        layers = list(cache.layers)
-        # The cache compatibility metaclass accepts framework layers by class
-        # name; reject subclasses whose in-place rollback this helper cannot restore.
-        if getattr(cache, "offloading", False) or any(
-            not isinstance(layer, (DynamicLayer, StaticLayer))
-            or type(layer).__name__ not in ("DynamicLayer", "StaticLayer")
-            for layer in layers
+        # Only these containers use the cache update behavior covered by our snapshots.
+        if (
+            not any(is_exact_cache_class(type(cache), cls) for cls in _SUPPORTED_CACHE_CLASSES)
+            or cache.offloading
+            or not cache_layers_restorable(cache, _SUPPORTED_CACHE_LAYER_KINDS, lazy_kinds=_SUPPORTED_LAZY_CACHE_LAYER_KINDS)
         ):
-            raise ValueError("EXAONE supports non-offloaded DynamicCache and StaticCache layers only")
+            raise ValueError("EXAONE supports exact non-offloaded Cache, DynamicCache and StaticCache with supported layers")
+        layers = list(cache.layers)
         snapshots = []
         for layer in layers:
             window = counter = None
@@ -229,9 +239,9 @@ class ExaonePreTrainedModel(TypedPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, ExaoneRMSNorm):
-            nn.init.ones_(module.weight)
+            init.ones_(module.weight)
         elif isinstance(module, ExaoneRotaryEmbedding):
-            module.inv_freq = module.frequencies(device=module.inv_freq.device)[0]
+            init.copy_(module.inv_freq, module.frequencies(device=module.inv_freq.device)[0])
 
 
 class ExaoneModel(ExaonePreTrainedModel):

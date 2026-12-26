@@ -11,7 +11,10 @@ introspection and the loss dispatch. Checkpoint load/save live in
 
 from __future__ import annotations
 
+import inspect
+import sys
 from itertools import cycle
+from typing import Callable
 
 import pcre
 import torch
@@ -19,7 +22,7 @@ from torch import nn
 
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from .attention import ALL_ATTENTION_FUNCTIONS, attention_backend_name
-from .generation import GenerationConfig
+from .generation import CompileConfig, GenerationConfig
 from .loss import LOSS_MAPPING
 from .output_capturing import _CAN_RECORD_REGISTRY
 
@@ -121,6 +124,7 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
     main_input_name = "input_ids"
     input_modalities = "text"
     _input_embed_layer = "token_embedding"
+    _INPUT_EMBEDDING_LEGACY_NAMES = ("embeddings",)
     generation_config_class = GenerationConfig
     _supports_sdpa = False
     _supports_flash_attn = False
@@ -151,7 +155,9 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             # Composite configs apply scalar writes recursively. Let each child resolve its own backend.
             config._attn_implementation = {"": attention} if config.sub_configs else attention
         if config._experts_implementation is None:
-            config._experts_implementation = "eager"
+            config._experts_implementation_internal = (
+                "grouped_mm" if self._can_set_experts_implementation() else "eager"
+            )
 
         candidates = [name for name in LOSS_MAPPING if name in type(self).__name__]
         self.loss_type = max(candidates, key=len) if candidates else None
@@ -184,8 +190,20 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
 
     @classmethod
     def _can_set_experts_implementation(cls) -> bool:
+        """Mirror the framework 5.26 source heuristic for dynamic expert dispatch."""
         cached = getattr(cls, "_can_set_experts_implementation_cached_value", None)
-        return cached if isinstance(cached, bool) else True
+        if isinstance(cached, bool):
+            return cached
+        class_module = sys.modules.get(cls.__module__)
+        if class_module is None:
+            return False
+        try:
+            code = inspect.getsource(class_module)
+        except (OSError, TypeError):
+            return False
+        can_set = "@use_experts_implementation" in code
+        cls._can_set_experts_implementation_cached_value = can_set
+        return can_set
 
     @classmethod
     def _can_set_attn_implementation(cls) -> bool:
@@ -293,6 +311,11 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
                 f"{self.__class__.__name__} does not support flex_attention. "
                 'Use `attn_implementation="eager"` or `"sdpa"`.'
             )
+        if backend == "sdpa" and not self._supports_sdpa:
+            raise ValueError(
+                f"{self.__class__.__name__} does not support scaled_dot_product_attention (sdpa). "
+                'Use `attn_implementation="eager"`.'
+            )
 
         return attn_implementation
 
@@ -301,12 +324,31 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
 
         return resize_token_embeddings(self, *args, **kwargs)
 
-    def get_compiled_call(self, compile_config):
+    def _default_compile_config(self) -> CompileConfig:
+        """Build the default ``CompileConfig`` for ``get_compiled_call``.
+
+        Inductor + ``reduce-overhead`` (the ``CompileConfig`` defaults) target
+        CUDA. ``torch_tpu`` registers a ``"tpu"`` TorchDynamo backend and
+        Neuron registers a ``"neuron"`` backend; route those devices through
+        their backend with static shapes.
+        """
+        if self.device.type in ("tpu", "neuron"):
+            return CompileConfig(backend=self.device.type, dynamic=False, mode="default")
+        return CompileConfig()
+
+    def get_compiled_call(self, compile_config: CompileConfig | None) -> Callable:
         """Return a ``torch.compile``'d ``__call__`` for the given config."""
-        if compile_config == getattr(self, "_last_compile_config", None) and hasattr(self, "_compiled_call"):
-            return self._compiled_call
-        self._last_compile_config = compile_config
-        self._compiled_call = torch.compile(self.__call__, **compile_config.to_dict())
+        if "llama4" in self.config.model_type:
+            return self.__call__
+        compile_config = compile_config or self._default_compile_config()
+        generation_config = getattr(self, "generation_config", None)
+        default_config = getattr(generation_config, "compile_config", None) or self._default_compile_config()
+        if (
+            not hasattr(self, "_compiled_call")
+            or getattr(self, "_last_compile_config", default_config) != compile_config
+        ):
+            self._last_compile_config = compile_config
+            self._compiled_call = torch.compile(self.__call__, **compile_config.to_dict())
         return self._compiled_call
 
     def activation_checkpointing_enable(
@@ -406,29 +448,21 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
         """Dispatch each module's initializer, including nested model bases."""
         self._apply_initializers(self)
 
-    def _apply_initializers(self, model: "PreTrainedModel") -> None:
-        for child in model.children():
-            if isinstance(child, PreTrainedModel):
-                self._apply_initializers(child)
-            else:
-                self._apply_initializers_to_subtree(child, model._initialize_weights)
-        model._initialize_weights(model)
-
-    @staticmethod
-    def _apply_initializers_to_subtree(module: nn.Module, initialize) -> None:
+    def _apply_initializers(self, module: nn.Module) -> None:
+        owner = module if isinstance(module, PreTrainedModel) else self
         for child in module.children():
-            PreTrainedModel._apply_initializers_to_subtree(child, initialize)
-        initialize(module)
+            owner._apply_initializers(child)
+        owner._initialize_weights(module)
 
     def _initialize_weights(self, module: nn.Module, is_custom_code: bool = True) -> None:
         if getattr(module, "_is_hf_initialized", False):
             return
-        if is_custom_code and all(
-            getattr(param, "_is_hf_initialized", False) for param in module.parameters(recurse=False)
+        direct_parameters = list(module.parameters(recurse=False))
+        direct_buffers = [buffer for buffer in module.buffers(recurse=False) if buffer is not None]
+        if is_custom_code and (direct_parameters or direct_buffers) and all(
+            getattr(param, "_is_hf_initialized", False) for param in direct_parameters
         ) and all(
-            getattr(buffer, "_is_hf_initialized", False)
-            for buffer in module.buffers(recurse=False)
-            if buffer is not None
+            getattr(buffer, "_is_hf_initialized", False) for buffer in direct_buffers
         ):
             module._is_hf_initialized = True
             return
@@ -465,7 +499,20 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
                 with torch.no_grad():
                     module.weight[module.padding_idx].zero_()
         elif isinstance(module, nn.MultiheadAttention):
-            module._reset_parameters()
+            if module._qkv_same_embed_dim:
+                _initialize(module.in_proj_weight, nn.init.xavier_uniform_)
+            else:
+                _initialize(module.q_proj_weight, nn.init.xavier_uniform_)
+                _initialize(module.k_proj_weight, nn.init.xavier_uniform_)
+                _initialize(module.v_proj_weight, nn.init.xavier_uniform_)
+            if module.in_proj_bias is not None:
+                _initialize(module.in_proj_bias, nn.init.constant_, 0.0)
+            if module.out_proj.bias is not None:
+                _initialize(module.out_proj.bias, nn.init.constant_, 0.0)
+            if module.bias_k is not None:
+                _initialize(module.bias_k, nn.init.xavier_normal_)
+            if module.bias_v is not None:
+                _initialize(module.bias_v, nn.init.xavier_normal_)
         elif (
             isinstance(module, (nn.GroupNorm, nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d))
             or "LayerNorm" in type(module).__name__
@@ -479,7 +526,12 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
                 _initialize(module.running_mean, nn.init.zeros_)
                 _initialize(module.running_var, nn.init.ones_)
                 _initialize(module.num_batches_tracked, nn.init.zeros_)
-        elif "RotaryEmbedding" in type(module).__name__ and hasattr(module, "original_inv_freq"):
+        elif (
+            "RotaryEmbedding" in type(module).__name__
+            and hasattr(module, "rope_type")
+            and hasattr(module, "inv_freq")
+            and hasattr(module, "original_inv_freq")
+        ):
             rope_fn = {
                 "axial": getattr(module, "compute_axial_rope_parameters", None),
                 "ntk_alpha": getattr(module, "compute_ntk_alpha_rope_parameters", None),
@@ -603,6 +655,34 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             loss_type = "ForCausalLM"
         return LOSS_MAPPING[loss_type]
 
+    @staticmethod
+    def _is_input_embedding_leaf(module) -> bool:
+        """Whether a legacy ``embeddings`` attribute is a token table, not a container.
+
+        Composite encoders store position and token tables under ``embeddings``;
+        a direct ``nn.Embedding`` or a quantized replacement is a leaf module.
+        """
+
+        if not isinstance(module, nn.Module):
+            return False
+        if isinstance(module, nn.Embedding):
+            return True
+        if any(True for _ in module.children()):
+            return False
+        return any(True for _ in module.parameters()) or any(True for _ in module.buffers())
+
+    def _legacy_input_embedding_slot(self):
+        candidates = [self]
+        for attribute in ("model", "language_model", "base_model"):
+            owner = getattr(self, attribute, None)
+            if isinstance(owner, nn.Module) and owner is not self:
+                candidates.append(owner)
+        for owner in candidates:
+            for name in self._INPUT_EMBEDDING_LEGACY_NAMES:
+                if self._is_input_embedding_leaf(getattr(owner, name, None)):
+                    return owner, name
+        return None
+
     def get_input_embeddings(self) -> nn.Module:
         name = self._input_embed_layer
         if (embedding := getattr(self, name, None)) is not None:
@@ -611,10 +691,21 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             return getattr(embeddings, name)
         if (model := getattr(self, "model", None)) is not None and hasattr(model, name):
             return getattr(model, name)
-        if (language_model := getattr(self, "language_model", None)) is not None and language_model is not self:
+        if (
+            (language_model := getattr(self, "language_model", None)) is not None
+            and language_model is not self
+            and hasattr(language_model, "get_input_embeddings")
+        ):
             return language_model.get_input_embeddings()
-        if (base_model := getattr(self, "base_model", None)) is not None and base_model is not self:
+        if (
+            (base_model := getattr(self, "base_model", None)) is not None
+            and base_model is not self
+            and hasattr(base_model, "get_input_embeddings")
+        ):
             return base_model.get_input_embeddings()
+        if (slot := self._legacy_input_embedding_slot()) is not None:
+            owner, name = slot
+            return getattr(owner, name)
         raise NotImplementedError(f"{type(self).__name__} does not expose input embeddings")
 
     def set_input_embeddings(self, value: nn.Module) -> None:
@@ -625,10 +716,21 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
             setattr(embeddings, name, value)
         elif (model := getattr(self, "model", None)) is not None and hasattr(model, name):
             setattr(model, name, value)
-        elif (language_model := getattr(self, "language_model", None)) is not None and language_model is not self:
+        elif (
+            (language_model := getattr(self, "language_model", None)) is not None
+            and language_model is not self
+            and hasattr(language_model, "set_input_embeddings")
+        ):
             language_model.set_input_embeddings(value)
-        elif (base_model := getattr(self, "base_model", None)) is not None and base_model is not self:
+        elif (
+            (base_model := getattr(self, "base_model", None)) is not None
+            and base_model is not self
+            and hasattr(base_model, "set_input_embeddings")
+        ):
             base_model.set_input_embeddings(value)
+        elif (slot := self._legacy_input_embedding_slot()) is not None:
+            owner, name = slot
+            setattr(owner, name, value)
         else:
             raise NotImplementedError(f"{type(self).__name__} does not expose input embeddings")
 

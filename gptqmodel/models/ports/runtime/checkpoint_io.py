@@ -39,7 +39,7 @@ from .checkpoint import (
     dot_natural_key,
     get_checkpoint_conversion_mapping,
 )
-from .checkpoint_engine import is_prefix_change, is_weight_converter, is_weight_renaming
+from .checkpoint_engine import _checkpoint_load_entries, is_prefix_change, is_weight_converter, is_weight_renaming
 from .distributed import DistributedConfig, prepare_distribute_model
 from .distributed_apply import maybe_distribute_model
 from .gguf_quantizer import get_gguf_quantizer
@@ -54,6 +54,14 @@ _SAFETENSORS_FLOAT_DTYPES = {
     "F16": torch.float16,
     "BF16": torch.bfloat16,
 }
+
+
+@dataclass(frozen=True)
+class CheckpointSidecar:
+    """One package-selected safetensors file and its runtime tensor names."""
+
+    filename: str
+    tensor_keys: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -75,6 +83,7 @@ class LoadStateDictConfig:
     weights_only: bool = True
     weight_mapping: list | None = None
     disable_mmap: bool | None = None
+    checkpoint_sidecar: CheckpointSidecar | None = None
 
     @property
     def is_quantized(self) -> bool:
@@ -173,6 +182,7 @@ def _resolve_checkpoint_files(
     use_safetensors: bool | None = None,
     subfolder: str = "",
     download_kwargs: dict | None = None,
+    checkpoint_basenames: tuple[str, ...] = (),
 ) -> tuple[list[str] | None, dict | None]:
     if gguf_file is not None:
         if os.path.isfile(gguf_file):
@@ -189,29 +199,23 @@ def _resolve_checkpoint_files(
     if pretrained_model_name_or_path is None:
         return None, None
 
+    single_names = []
+    index_names = []
+    if use_safetensors is not False:
+        for basename in ("model", "pytorch_model", *checkpoint_basenames):
+            single_names.append(_add_variant(f"{basename}.safetensors", variant))
+            index_names.append(_add_variant(f"{basename}.safetensors.index.json", variant))
+    if use_safetensors is not True:
+        single_names.append(_add_variant("pytorch_model.bin", variant))
+        index_names.append(_add_variant("pytorch_model.bin.index.json", variant))
+
     path = os.fspath(pretrained_model_name_or_path)
     if os.path.isdir(path):
         base = os.path.join(path, subfolder) if subfolder else path
-        single_names = []
-        if use_safetensors is not False:
-            single_names += [
-                _add_variant("model.safetensors", variant),
-                _add_variant("pytorch_model.safetensors", variant),
-            ]
-        if use_safetensors is not True:
-            single_names.append(_add_variant("pytorch_model.bin", variant))
         for name in single_names:
             candidate = os.path.join(base, name)
             if os.path.isfile(candidate):
                 return [candidate], None
-        index_names = []
-        if use_safetensors is not False:
-            index_names += [
-                _add_variant("model.safetensors.index.json", variant),
-                _add_variant("pytorch_model.safetensors.index.json", variant),
-            ]
-        if use_safetensors is not True:
-            index_names.append(_add_variant("pytorch_model.bin.index.json", variant))
         for name in index_names:
             candidate = os.path.join(base, name)
             if os.path.isfile(candidate):
@@ -224,26 +228,10 @@ def _resolve_checkpoint_files(
             return _read_shard_index(path, os.path.dirname(path) or ".")
         return [path], None
 
-    single_names = []
-    if use_safetensors is not False:
-        single_names += [
-            _add_variant("model.safetensors", variant),
-            _add_variant("pytorch_model.safetensors", variant),
-        ]
-    if use_safetensors is not True:
-        single_names.append(_add_variant("pytorch_model.bin", variant))
     for name in single_names:
         resolved = _cached_file(pretrained_model_name_or_path, name, download_kwargs)
         if resolved is not None:
             return [resolved], None
-    index_names = []
-    if use_safetensors is not False:
-        index_names += [
-            _add_variant("model.safetensors.index.json", variant),
-            _add_variant("pytorch_model.safetensors.index.json", variant),
-        ]
-    if use_safetensors is not True:
-        index_names.append(_add_variant("pytorch_model.bin.index.json", variant))
     for name in index_names:
         index_file = _cached_file(pretrained_model_name_or_path, name, download_kwargs)
         if index_file is not None:
@@ -538,24 +526,6 @@ def revert_weight_conversion(model, state_dict: dict):
     return new_state_dict
 
 
-def _collect_checkpoint_keys(state_dict, checkpoint_files) -> set[str]:
-    if state_dict is not None:
-        return set(state_dict.keys())
-    keys: set[str] = set()
-    for file in checkpoint_files or ():
-        path = str(file)
-        if path.endswith(".safetensors"):
-            from ....weight_loader import safe_open
-
-            with safe_open(path, framework="pt", device="cpu") as handle:
-                keys.update(handle.keys())
-        elif path.endswith((".bin", ".pt", ".pth")):
-            loaded = torch.load(path, map_location="meta", weights_only=True)
-            if isinstance(loaded, dict):
-                keys.update(loaded.keys())
-    return keys
-
-
 def _existing_converter_matches(existing, target_key: str, source_suffixes: tuple[str, ...]) -> bool:
     for transform in existing or ():
         if not is_weight_converter(transform):
@@ -601,7 +571,7 @@ _SINGLE_BANKS = (
 _GATED_SPLIT_PAIRS = (("gate", "up"), ("gate_proj", "up_proj"), ("w1", "w3"))
 
 
-def _split_expert_weight_converters(model, state_dict, checkpoint_files, existing_mapping):
+def _split_expert_weight_converters(model, state_dict, existing_mapping):
     """Build WeightConverters to pack defused/split per-expert checkpoints into fused MoE banks."""
 
     fused_modules = []
@@ -617,10 +587,9 @@ def _split_expert_weight_converters(model, state_dict, checkpoint_files, existin
     if not fused_modules:
         return []
 
-    checkpoint_keys = _collect_checkpoint_keys(state_dict, checkpoint_files)
-    if not checkpoint_keys:
+    if not state_dict:
         return []
-    checkpoint_keys = _renamed_checkpoint_keys(checkpoint_keys, existing_mapping)
+    checkpoint_keys = _renamed_checkpoint_keys(set(state_dict), existing_mapping)
 
     base_prefix = getattr(model, "base_model_prefix", "") or ""
     converters = []
@@ -762,39 +731,78 @@ def _load_parameter_into_model(model, param_name: str, tensor: torch.Tensor) -> 
     setattr(parent, attr, tensor)
 
 
+def _read_checkpoint_state_dict(files, weights_only: bool) -> dict:
+    state_dict = {}
+    if str(files[0]).endswith(".safetensors"):
+        from ....weight_loader import safe_open
+
+        for file in files:
+            with safe_open(file, framework="pt", device="cpu") as handle:
+                for key in handle.keys():
+                    state_dict[key] = handle.get_slice(key)
+    else:
+        for file in files:
+            loaded = torch.load(file, map_location="cpu", weights_only=weights_only)
+            if isinstance(loaded, dict):
+                state_dict.update(loaded)
+    return state_dict
+
+
+def _fill_checkpoint_sidecar(model, state_dict, load_config) -> None:
+    sidecar = load_config.checkpoint_sidecar
+    if sidecar is None:
+        return
+    # Key mappings and base-model prefixes can give a primary tensor a different
+    # runtime name. Probe a copy so stateful transforms still see a fresh load.
+    mapping = copy.deepcopy(load_config.weight_mapping or ())
+    renamings = [entry for entry in mapping if is_weight_renaming(entry)]
+    converters = [entry for entry in mapping if is_weight_converter(entry)]
+    entries = _checkpoint_load_entries(state_dict, renamings, converters, model.base_model_prefix, model.state_dict(), ())
+    primary_keys = {target for _, target, _, _ in entries}
+    missing = [(source, target) for source, target in sidecar.tensor_keys if target not in primary_keys]
+    if not missing:
+        return
+
+    from ....weight_loader import safe_open
+
+    path = load_config.pretrained_model_name_or_path
+    resolved = _cached_file(path, sidecar.filename, load_config.download_kwargs)
+    if resolved is None:
+        raise OSError(f"{path} is missing the required decision head file {sidecar.filename}.")
+    with safe_open(resolved, framework="pt", device="cpu") as handle:
+        keys = set(handle.keys())
+        for source, target in missing:
+            if source not in keys:
+                raise ValueError(f"{sidecar.filename} is missing the required tensor {source!r}.")
+            state_dict[target] = handle.get_slice(source)
+
+
 def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
     """Load a checkpoint's tensors into ``model`` through the conversion engine."""
 
+    from_files = state_dict is None
+    if from_files:
+        if checkpoint_files is None:
+            raise ValueError("Neither a state dict nor checkpoint files were found.")
+        state_dict = _read_checkpoint_state_dict(checkpoint_files, load_config.weights_only)
+    state_dict = model._normalize_checkpoint_state_dict(state_dict)
+
     extra_converters = _split_expert_weight_converters(
-        model, state_dict, checkpoint_files, getattr(load_config, "weight_mapping", None)
+        model,
+        state_dict,
+        getattr(load_config, "weight_mapping", None),
     )
     if extra_converters:
         load_config = replace(
             load_config,
             weight_mapping=[*(load_config.weight_mapping or ()), *extra_converters],
         )
-
-    if state_dict is None:
-        if checkpoint_files is None:
-            raise ValueError("Neither a state dict nor checkpoint files were found.")
-        if str(checkpoint_files[0]).endswith(".safetensors"):
-            from ....weight_loader import safe_open
-
-            state_dict = {}
-            for file in checkpoint_files:
-                with safe_open(file, framework="pt", device="cpu") as handle:
-                    for key in handle.keys():
-                        state_dict[key] = handle.get_slice(key)
-        else:
-            state_dict = {}
-            for file in checkpoint_files:
-                loaded = torch.load(file, map_location="cpu", weights_only=load_config.weights_only)
-                if isinstance(loaded, dict):
-                    state_dict.update(loaded)
+    if from_files:
+        _fill_checkpoint_sidecar(model, state_dict, load_config)
 
     loading_info, disk_offload_index = convert_and_load_state_dict_in_model(
         model=model,
-        state_dict=model._normalize_checkpoint_state_dict(state_dict),
+        state_dict=state_dict,
         load_config=load_config,
         disk_offload_index=None,
         ordered_converters=extra_converters,
@@ -825,74 +833,54 @@ def _is_non_persistent_buffer(model, name: str) -> bool:
 
 
 def _materialize_non_persistent_buffers(model) -> None:
-    """Move meta non-persistent buffers to CPU with their constructor values.
+    """Move meta non-persistent buffers to CPU with their owner's values.
 
     The model is built on ``meta``, so buffers computed in ``__init__`` (for
-    example CLIP ``position_ids``) have no storage. Filling them with
-    ``torch.empty_like`` leaves arbitrary data that ``_init_weights`` does not
-    repair. Rebuild the owning module on CPU and copy the constructor-computed
-    buffer instead. Buffers that are already materialized are left untouched.
+    example CLIP ``position_ids``) have no storage. Rebuild the owning module
+    through the shared resolver, which prefers an explicit owner factory and
+    falls back to the existing constructor template. Already materialized
+    buffers are preserved. A buffer that cannot be resolved fails with its
+    owner path and buffer name instead of leaving arbitrary memory behind.
     """
 
-    from ....utils.structure import _build_module_init_template
+    from ....utils.structure import (
+        NonPersistentBufferRequest,
+        resolve_non_persistent_buffers,
+    )
 
     fallback_config = getattr(model, "config", None)
-    materialized = {}
-    # Template construction must not perturb the RNG stream consumed later by
-    # `initialize_weights()` for genuinely missing persistent tensors.
-    rng_state = torch.random.get_rng_state()
-    try:
-        for module in model.modules():
-            non_persistent = getattr(module, "_non_persistent_buffers_set", None)
-            if not non_persistent:
+    requests = []
+    targets = []
+    for module_path, module in model.named_modules():
+        non_persistent = getattr(module, "_non_persistent_buffers_set", None)
+        if not non_persistent:
+            continue
+        for name, buffer in module._buffers.items():
+            if name not in non_persistent:
                 continue
-            buffers = module._buffers
-            pending = [
-                name
-                for name in non_persistent
-                if isinstance(buffers.get(name), torch.Tensor) and buffers[name].is_meta
-            ]
-            if not pending:
+            if not isinstance(buffer, torch.Tensor) or not buffer.is_meta:
                 continue
+            requests.append(
+                NonPersistentBufferRequest(
+                    owner_path=module_path,
+                    owner_module=module,
+                    name=name,
+                    buffer=buffer,
+                )
+            )
+            targets.append((module, name))
 
-            template = None
-            template_buffers = {}
-            values = {}
-            # Resolve constructor-computed values before registering any buffer
-            # so shared aliases cannot fall back to uninitialized memory when
-            # the template exposes the value under another registered name.
-            for name in pending:
-                buffer = buffers[name]
-                key = id(buffer)
-                if key in materialized or key in values:
-                    continue
-                if template is None:
-                    with torch.device("cpu"):
-                        template = _build_module_init_template(
-                            module,
-                            fallback_config=fallback_config,
-                            target_model=model,
-                        )
-                    if template is not None:
-                        template_buffers = dict(
-                            template.named_buffers(recurse=False, remove_duplicate=False)
-                        )
-                source = template_buffers.get(name)
-                if source is not None and not source.is_meta and source.shape == buffer.shape:
-                    values[key] = source.detach().to(device="cpu", dtype=buffer.dtype)
+    if not requests:
+        return
 
-            for name in pending:
-                buffer = buffers[name]
-                key = id(buffer)
-                value = materialized.get(key)
-                if value is None:
-                    value = values.get(key)
-                if value is None:
-                    value = torch.empty_like(buffer, device="cpu")
-                materialized[key] = value
-                module.register_buffer(name, value, persistent=False)
-    finally:
-        torch.random.set_rng_state(rng_state)
+    values = resolve_non_persistent_buffers(
+        requests,
+        target_model=model,
+        fallback_config=fallback_config,
+        device=torch.device("cpu"),
+    )
+    for (module, name), value in zip(targets, values):
+        module.register_buffer(name, value, persistent=False)
 
 
 def _move_missing_keys_from_meta_to_device(model, missing_keys) -> None:
@@ -1005,6 +993,7 @@ def from_pretrained(
     weights_only=True,
     fusion_config=None,
     disable_mmap=None,
+    _checkpoint_sidecar: CheckpointSidecar | None = None,
     **kwargs,
 ):
     """Instantiate ``cls`` and load a local or hub checkpoint into it."""
@@ -1112,8 +1101,8 @@ def from_pretrained(
         use_safetensors=use_safetensors,
         subfolder=subfolder,
         download_kwargs=download_kwargs,
+        checkpoint_basenames=getattr(cls, "checkpoint_basenames", ()),
     )
-
     hf_quantizer = None
     if gguf_file is not None:
         hf_quantizer, config = get_gguf_quantizer(config, gguf_file, checkpoint_files[0], weights_only)
@@ -1149,6 +1138,7 @@ def from_pretrained(
         pretrained_model_name_or_path=(
             str(pretrained_model_name_or_path) if pretrained_model_name_or_path is not None else None
         ),
+        download_kwargs=download_kwargs,
         ignore_mismatched_sizes=ignore_mismatched_sizes,
         sharded_metadata=sharded_metadata,
         dtype=dtype,
@@ -1160,6 +1150,7 @@ def from_pretrained(
         weight_mapping=weight_conversions,
         use_safetensors=use_safetensors,
         disable_mmap=disable_mmap,
+        checkpoint_sidecar=_checkpoint_sidecar,
     )
     loading_info, _disk_offload_index = cls._load_pretrained_model(
         model, state_dict, checkpoint_files, load_config

@@ -18,6 +18,7 @@ from ..runtime import (
 )
 from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel, eager_attention_forward
 from .whisper.modeling_whisper import sinusoids
+from ..runtime import initialization as init
 
 
 class SinusoidsPositionEmbedding(nn.Module):
@@ -92,10 +93,6 @@ class OmniAudioLayer(GradientCheckpointingLayer):
 
 
 class OmniAudioEncoder(Qwen2PreTrainedModel):
-    @classmethod
-    def _can_set_experts_implementation(cls):
-        return True
-
     main_input_name = "input_features"
     _can_record_outputs = {"hidden_states": OmniAudioLayer, "attentions": OmniAudioAttention}
 
@@ -134,7 +131,7 @@ class OmniAudioEncoder(Qwen2PreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, SinusoidsPositionEmbedding):
             table = module.positional_embedding
-            table.copy_(sinusoids(*table.shape).to(table))
+            init.copy_(table, sinusoids(*table.shape).to(table))
 
     def _get_feat_extract_output_lengths(self, input_lengths):
         lengths = (input_lengths + 1) // 2

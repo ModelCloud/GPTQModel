@@ -164,6 +164,26 @@ def test_scheduler_rejects_missing_device_without_mutation():
     assert looper.execution_state_dict() == prior
 
 
+def intercept_placement_transfer(monkeypatch, *, transform=None):
+    """Intercept only the codec's keyword-only placement transfer.
+
+    DataShoal's initial read calls ``Tensor.to(device)`` positionally and the
+    CPU copy passes dtype/copy keywords, so forward those calls unchanged and
+    observe only ``stored.to(device=device)``.
+    """
+    destinations = []
+    original_to = torch.Tensor.to
+
+    def record(tensor, *args, **kwargs):
+        if not args and set(kwargs) == {"device"}:
+            destinations.append(str(kwargs["device"]))
+            return tensor if transform is None else transform(tensor)
+        return original_to(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "to", record)
+    return destinations
+
+
 def test_codec_uses_saved_logical_index(monkeypatch):
     # Simulate a cuda:1 tensor on a CPU test runner, then inspect the requested
     # transfer destination. This is a contract test, not multi-GPU E2E evidence.
@@ -178,13 +198,7 @@ def test_codec_uses_saved_logical_index(monkeypatch):
             )
         },
     )
-    destinations = []
-
-    def record(tensor, *, device):
-        destinations.append(str(device))
-        return tensor
-
-    monkeypatch.setattr(torch.Tensor, "to", record)
+    destinations = intercept_placement_transfer(monkeypatch)
     with pytest.raises(ValueError, match="device placement restore mismatch"):
         ContinuationCodec.loads(data)
     assert destinations == ["cuda:1"]

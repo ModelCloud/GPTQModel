@@ -74,6 +74,9 @@ class UnlimitedOcrVisionEmbeddings(nn.Module):
         self.position_embedding = nn.Embedding(1 + self.side**2, d)
         self.register_buffer("position_ids", torch.arange(1 + self.side**2)[None], persistent=False)
 
+    def rebuild_non_persistent_buffers(self):
+        return {"position_ids": torch.arange(self.num_positions)[None]}
+
     def forward(self, patch_embeds):
         b, d, h, w = patch_embeds.shape
         tokens = torch.cat((self.class_embedding.expand(b, 1, -1), patch_embeds.flatten(2).transpose(1, 2)), dim=1)
@@ -374,6 +377,10 @@ class UnlimitedOcrTextModel(DeepseekOcr2TextModel, UnlimitedOcrTextPreTrainedMod
 
 class UnlimitedOcrPreTrainedModel(DeepseekOcr2PreTrainedModel):
     config_class = UnlimitedOcrConfig
+    _keys_to_ignore_on_load_unexpected = [
+        r"model\.vision_model\.embeddings\.patch_embedding\.",
+        r"model\.vision_tower\.vision_encoder\.embeddings\.patch_embedding\.",
+    ]
 
 
 class UnlimitedOcrModel(DeepseekOcr2Model, UnlimitedOcrPreTrainedModel):

@@ -19,6 +19,7 @@ from ..native.llama.modeling_llama import (
 )
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP
 from ..runtime import GradientCheckpointingLayer, use_experts_implementation
+from ..runtime import initialization as init
 
 
 class AriaTextConfig(LlamaConfig):
@@ -38,6 +39,16 @@ class AriaExperts(nn.Module):
         self.act_fn = ACT2FN[config.hidden_act]
         self.fused_gate_up = nn.Parameter(torch.empty(self.num_experts, config.hidden_size, 2 * config.intermediate_size))
         self.down = nn.Parameter(torch.empty(self.num_experts, config.intermediate_size, config.hidden_size))
+
+    @property
+    def gate_up_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``gate_up_proj``."""
+        return self.fused_gate_up
+
+    @property
+    def down_proj(self):
+        """Transformers experts-interface ABI: its grouped path reads ``down_proj``."""
+        return self.down
 
     def forward(self, x, indices, scores):
         result = torch.zeros_like(x)
@@ -93,8 +104,8 @@ class AriaTextModel(LlamaPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, AriaExperts):
-            nn.init.normal_(module.fused_gate_up, std=self.config.initializer_range)
-            nn.init.normal_(module.down, std=self.config.initializer_range)
+            init.normal_(module.fused_gate_up, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
 
 
 class AriaTextForCausalLM(LlamaForCausalLM):

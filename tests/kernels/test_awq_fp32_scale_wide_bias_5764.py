@@ -165,13 +165,23 @@ def test_portable_decode_stays_half_for_half_scale_checkpoints():
 
 
 @pytest.mark.cpu
-def test_portable_decode_widens_only_for_a_wide_bias_epilogue():
-    """A half bias keeps the half decode; a wide bias asks for the FP32 decode."""
+def test_portable_decode_keeps_a_lossy_fp32_scale_wide_with_a_half_bias():
+    """A half bias must not narrow a scale the activation dtype cannot hold."""
 
     module = _module(AwqTorchLinear, scale=LOSSY_SCALE)
 
     assert module._decode_dtype_for_activation(torch.float16) == torch.float32
     module.bias = module.bias.to(torch.float16)
+    assert module._decode_dtype_for_activation(torch.float16) == torch.float32
+
+
+@pytest.mark.cpu
+def test_portable_decode_keeps_half_for_an_exact_fp32_scale_with_a_half_bias():
+    """An exactly representable FP32 scale keeps the half decode."""
+
+    module = _module(AwqTorchLinear, scale=EXACT_SCALE)
+    module.bias = module.bias.to(torch.float16)
+
     assert module._decode_dtype_for_activation(torch.float16) == torch.float16
 
 

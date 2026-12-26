@@ -18,6 +18,7 @@ from ..native.llama.modeling_llama import (
 )
 from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeModel, Qwen3MoePreTrainedModel
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
+from ..runtime import initialization as init
 
 
 class JetMoeConfig(LlamaConfig):
@@ -177,7 +178,7 @@ class JetMoeModel(Qwen3MoePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, JetMoeExpertLinear) and "weight" in module._parameters:
-            nn.init.normal_(module.weight, std=self.config.initializer_range)
+            init.normal_(module.weight, std=self.config.initializer_range)
 
 
 class JetMoeForCausalLM(Qwen3MoeForCausalLM):

@@ -28,6 +28,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Byte Latent Transformer | `blt` |
 | CamemBERT | `camembert` |
 | ChatGLM | `chatglm` |
+| Clover MoE | `clover_moe` |
 | Code World Model | `cwm` |
 | CodeGen | `codegen` |
 | Cohere 1 / 2 / 2 MoE / Compass (North Mini / Micro Vision) | `cohere`, `cohere2`, `cohere2_moe`, `cohere_compass`, `cohere_compass_text` |
@@ -43,16 +44,20 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Doge | `doge` |
 | Dory | `dory` |
 | Dots1 / Dots3 Note | `dots1`, `dots3_note`, `dots3_note_text` |
+| Dots OCR | `dots_ocr` |
 | Dream | `dream` |
 | ELECTRA | `electra` |
 | Emu3 token decoder | `Emu3`, `emu3_text_model` |
 | Ergo | `ergo` |
-| ERNIE decoder / 4.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie` |
+| SDAR 1.7B Chat | `sdar` |
+| ERNIE decoder / 4.5 / 5.5 / MoE / VL MoE | `ernie4_5`, `ernie4_5_moe`, `ernie4_5_moe_vl`, `ernie4_5_vl_moe`, `ernie5_5_moe`, `ernie` |
 | EXAONE 3 / 4 / 4.5 / MoE | `exaone`, `exaone4`, `exaone4_5`, `exaone4_5_text`, `exaone_moe` |
 | Falcon / Falcon H1 / Falcon Mamba | `falcon`, `falcon_h1`, `falcon_mamba` |
 | FastVLM / LLaVA-Qwen2 | `llava_qwen2` |
 | Fuyu | `fuyu` |
 | Gemma 1–4 / 3n / Unified / RecurrentGemma / VaultGemma | `gemma`, `gemma2`, `gemma3`, `gemma3_text`, `gemma3n`, `gemma3n_text`, `gemma4`, `gemma4_text`, `gemma4_unified`, `gemma4_unified_text`, `recurrent_gemma`, `vaultgemma` |
+| GigaChat 3.5 432B-A28B | `gigachat3_5` |
+| GigaChat 4 37B-A4B ([noncommercial model license](https://huggingface.co/ai-sage/GigaChat4-37B-A4B/blob/1b4ca599016ae8171b67e288811146219c93eea7/LICENSE.txt)) | `gigachat4` |
 | GIT | `git` |
 | GLM / GLM4 / GLM4V / GLM5 / OCR / ASR | `glm`, `glm4`, `glm4_moe`, `glm4_moe_lite`, `glm4v`, `glm4v_moe`, `glm4v_moe_text`, `glm5_next`, `glm_moe_dsa`, `glm_ocr`, `glmasr` |
 | GOT-OCR 2.0 | `got_ocr2` |
@@ -74,16 +79,17 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Inkling 2 Mini | `inkling2_loop`, `inkling2_loop_text` |
 | Inkling 2 Small | `inkling2`, `inkling2_text` |
 | Instella | `instella` |
-| Intern S1 / S2 Preview | `interns1`, `intern_s2_preview` |
+| Intern S1 / S2 Preview / S2 Mobius | `interns1`, `intern_s2_preview`, `interns2_mobius` |
 | InternLM 1 / 2 / 2.5 / 3 | `internlm`, `internlm2`, `internlm3` |
 | InternVL 3 / InternVL Chat | `internvl`, `internvl_chat` |
-| IQuest-Coder | `iquestcoder` |
+| IQuest-Coder / Loop | `iquestcoder`, `iquestloopcoder` |
 | JAIS 2 | `jais2` |
 | Jamba / Jamba2 | `jamba` |
 | JetMoE | `jetmoe` |
 | JEV decision models | `jev` |
 | K2-Horizon (Dense / MoVA) | `k2_horizon` |
 | Kimi K2 / K2.5 | `kimi_k2`, `kimi_k25` |
+| Kimi-VL A3B-Instruct | `kimi_vl` |
 | Kimi K3 / Linear | `kimi_k3`, `kimi_linear` |
 | Klear | `klear` |
 | Kolibri 1 / 1.1 | `kolibri1_1`, `kolibri1` |
@@ -108,8 +114,9 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
 | MiniCPM / MiniCPM3 / MiniCPM-O / MiniCPM-V | `minicpm`, `minicpm3`, `minicpmo`, `minicpmv`, `minicpmv4_6` |
 | MiniCPM5 MoE | `minicpm5_moe` |
+| MiniCPM-SALA | `minicpm_sala` |
 | MiniMax M2 / M3-VL | `minimax`, `minimax_m2`, `minimax_m3_vl`, `minimax_m3_vl_text` |
-| Mistral / Mistral 3 / Ministral / Ministral 3 | `mistral`, `mistral3`, `ministral3`, `ministral` |
+| Mistral / Mistral 3 / Mistral Large 4 / Ministral / Ministral 3 | `mistral`, `mistral3`, `mistral_large4`, `ministral3`, `ministral` |
 | Mixtral | `mixtral` |
 | MobileLLM | `mobilellm` |
 | ModernBERT Decoder | `modernbert-decoder` |
@@ -130,11 +137,13 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | OPT | `opt` |
 | Ouro | `ouro` |
 | Ovis 1.6 / 2 / 2.5 / 2.6 MoE / 2.6 Next | `ovis`, `ovis2`, `ovis2_5`, `ovis2_6_moe`, `ovis2_6_next` |
+| PaddleOCR-VL | `paddleocr_vl` |
 | PanGu-α | `gpt_pangu` |
+| PLaMo 3 | `plamo3` |
 | Param-2 MoE | `param2moe` |
 | Pegasus | `pegasus` |
 | Persimmon | `persimmon` |
-| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi4mm`, `phimoe`, `phi4_multimodal` |
+| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
 | ProphetNet | `prophetnet` |
 | Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`, `qwen4_dense_text`, `qwen4moe`, `qwen4dense`, `qwen4_exp`, `qwen4_exp_text` |
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |
@@ -157,6 +166,10 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Spark 2.5 | `spark2_5` |
 | StableLM | `stablelm`, `stablelm_epoch` |
 | StarCoder2 | `starcoder2` |
+| Step-3.5-Flash | `step3p5` |
+| Step-3.7-Flash | `step3p7` |
+| Step-5 Preview / VL | `step5`, `step5_vl` |
+| Step3-VL-10B | `step_robotics` |
 | TeleChat2 | `telechat` |
 | TrOCR | `trocr` |
 | Unlimited-OCR | `unlimited_ocr`, `unlimited-ocr` |
@@ -236,11 +249,96 @@ MusicGen uses cross-attention to the encoder states. MusicGen Melody consumes co
 
 These entry points load safetensors locally with `from_pretrained`. WavTokenizer, PI0.5 and the standalone CTC model have task-specific inference coverage. The OmniASR encoder-decoder quantization definition targets the language decoder. See the [release-by-release model inventory](transformers5-model-ports.md#models-introduced-in-transformers-523-through-5251).
 
+### ERNIE 5.5 Flash
+
+`GPTQModel.load` accepts the indexed FP8/MXFP4 checkpoint and GPTQ_V2 exports
+from the `ernie5_5_moe` port, including older per-head MLA GPTQ payloads.
+Projection GPTQ uses explicit decoder paths,
+for example `layers.1.self_attn.wkv_b`. The bundled DSpark draft runs through
+`forward_spec`. Placement rules and budgets can assign each draft layer
+independently. AWQ and projection fusion are unavailable.
+
+| Operation | Replacement before review | Current implementation |
+| --- | --- | --- |
+| MLA `wkv_b` | Expanded the current chunk and projected selected cached latents into per-head keys and values. | Folds the key matrix into each query and applies the value matrix after the weighted sum of latents. |
+| GPTQ calibration | Captured inputs at the `wkv_b` linear. | Captures the normalized latents at `kv_norm` and saves the packed projection under the same checkpoint path. |
+| Draft placement | Budgeted all draft weights as one unit. | Budgets each draft layer and each auxiliary module independently. |
+
+```mermaid
+flowchart TD
+    A["ErnieMLAAttention.forward"] --> N["kv_norm"]
+    N --> C["Cache normalized latents and rotary/index keys"]
+    N --> G["quantize_projections captures latents for wkv_b"]
+    G --> P["Pack GPTQ_V2 and replace wkv_b"]
+    C --> S["Select past and local tokens"]
+    W["wkv_b.decoded_weight"] --> Q["Fold key weight into the query"]
+    Q --> D["Score selected latents and rotary keys"]
+    S --> D
+    D --> R["Sum weighted latents"]
+    W --> V["Apply value weight"]
+    R --> V
+```
+
+The MLA cache owns normalized latents, rotary keys and index keys. The decoded
+`wkv_b` weight is local to the current forward. Released and legacy tensor
+names are resolved when loading, and exports use canonical tensor paths.
+
+### PaddleOCR-VL
+
+The `paddleocr_vl` definition loads the released PaddleOCR-VL configuration and
+weights through a package-owned local port. The text decoder is quantized; the
+vision tower, patch projector (`modality_projector`) and output head remain dense. The
+released checkpoint format includes vision packing-position and head tensors
+that are preserved for strict load and round trip even though OCR inference
+does not execute them. Exports use canonical tensor paths. AWQ uses plain
+packing without scale folding. Projection fusion remains unqualified.
+
+`PaddleOCRVLProcessor` loads tokenizer assets through shared tokenization,
+renders the publisher's `User:`/`Assistant:` template without automatic
+BOS/EOS additions, and expands each image placeholder to the merged patch
+count. Use `apply_chat_template(..., tokenize=True, return_dict=True)` to
+return the model inputs together. Pass a PIL image, NumPy array or tensor to `PaddleOCRVLImageProcessor`:
+it applies bicubic smart resize, RGB normalization and raster patch packing.
+The model accepts `input_ids` with `pixel_values` and `image_grid_thw`; a 2D
+mask covers the full prefix and a supplied 4D boolean or additive mask is also
+accepted. Images are single-frame only; video, audio, multiple frames per
+image, and arbitrary non-default checkpoint variants are not supported.
+
+The clean-room implementation is based on the Apache-2.0
+`PaddlePaddle/PaddleOCR-VL-1.5` release at
+`c58f4eb0888f3eef2be7a5e9b093476b27f4af51`; see the port `NOTICE` for the
+covered files. This release is not a trained-weight quality, GPU, accelerator
+or fused-kernel claim.
+
 For Ergo, GPTQModel quantizes the supported linear projections and preserves the checkpoint's stacked expert weights, including MXFP4 experts. Kolibri 1.1 supports plain AWQ on the decoder, including its routed and shared experts. Lara Mini, MiniCPM5 MoE, Granite Docling and LLaVA-OneVision-1.5 also use plain AWQ. The vision-language definitions target decoder projections. JEV quantization takes processor-prepared decision rows and retains the readout head and calibration metadata.
 
 Kimi K3 / Linear AttnRes checkpoints are not quantizable: the ordinary
 `GPTQModel.quantize()` looper cannot preserve AttnRes prefix/residual state and
 rejects them.
+
+### Step3-VL-10B
+
+`step_robotics` loads the released Step3-VL-10B checkpoint through a package-owned
+`LocalModelLoader`; checkpoint `auto_map` values are ignored. The model accepts
+text-only prompts, `inputs_embeds`, and single- or multi-image multimodal
+prompts through the `processor` attached by `GPTQModel.load()`. The processor
+preserves the checkpoint tokenizer, chat template and saved image settings.
+With the released settings it prepares a 728-pixel global image and optional
+504-pixel crops for each input image. Image placeholders are replaced in order.
+Truncation that removes any part of an image expansion raises `ValueError`.
+Single-prompt generation preserves image and crop order across beams.
+
+Released tensor names are accepted on load. New dense and GPTQ exports write
+safetensors under the canonical runtime names and reload through GPT-QModel.
+
+GPTQ targets the dense Qwen3 decoder attention and MLP projections declared by
+the module tree. The vision tower, modality projector, token embeddings, norms
+and untied output head remain dense by default. AWQ has no qualified fold or
+replay policy for this layout, so it uses plain quantization until that
+qualification exists. The vision tower and processor follow the published
+behavior; image-embedding precompute, video, batched multimodal generation,
+training, production BF16 accuracy and trained-checkpoint quality are not
+qualified.
 
 Qwen2.5-Omni supports quantizing its text output head with `lm_head=True`.
 The head is `thinker.lm_head`; GPTQ defaults it to 8-bit, group size 32.

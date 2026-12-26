@@ -10,11 +10,15 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 from torch import nn
-from transformers import MiniCPMV4_6Config, MiniCPMV4_6ForConditionalGeneration, Qwen3_5TextConfig
 
 from gptqmodel.looper.awq_processor import AWQProcessor, _AWQScaleGroupError
 from gptqmodel.looper.loop_processor import CalibrationConfig
 from gptqmodel.models.definitions.minicpmv_4_6 import MiniCPMV4_6QModel
+from gptqmodel.models.ports.native.minicpmv4_6.configuration_minicpmv4_6 import MiniCPMV4_6Config
+from gptqmodel.models.ports.native.minicpmv4_6.modeling_minicpmv4_6 import (
+    MiniCPMV4_6ForConditionalGeneration,
+)
+from gptqmodel.models.ports.native.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from gptqmodel.quantization.awq.quantize.scale import apply_scale
 from gptqmodel.quantization.awq.utils.module import get_op_name
 from gptqmodel.quantization.config import AWQConfig
@@ -175,7 +179,7 @@ def test_exact_source_four_consumers_and_neutral_full_layer(heads, head_dim):
         exercised.append(source)
     assert exercised.count("input_layernorm") == 1
     assert "post_attention_layernorm" in exercised
-    assert "mlp.up_proj" in exercised
+    assert "mlp.up" in exercised
     _pristine(case.layer, before)
 
 

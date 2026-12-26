@@ -48,7 +48,7 @@ _VISION_CONFIG = {
     "patch_size": 2,
 }
 
-RUNTIME_PREFIX = "model.language_model.layers.0.mlp.down_proj"
+RUNTIME_PREFIX = "model.language_model.layers.0.mlp.down"
 LEGACY_PREFIX = "language_model.model.layers.0.mlp.down_proj"
 
 
@@ -253,7 +253,7 @@ def test_legacy_layout_load_keeps_a_distinct_tied_head(tmp_path, monkeypatch):
     # copy whose values differ from the embedding it is supposed to tie to.
     source = quantized_dir / "model.safetensors"
     tensors = load_file(source)
-    embed_checkpoint = to_checkpoint("model.language_model.embed_tokens.weight")
+    embed_checkpoint = to_checkpoint("model.language_model.token_embedding.weight")
     head_checkpoint = to_checkpoint("lm_head.weight")
     embed = tensors[embed_checkpoint]
     tensors[head_checkpoint] = (embed.clone().float() + 0.5).to(embed.dtype)
@@ -272,7 +272,7 @@ def test_legacy_layout_load_keeps_a_distinct_tied_head(tmp_path, monkeypatch):
 
     assert copied["calls"] == 0, "the distinct-head case must stay on the lazy path"
     state = loaded.model.state_dict()
-    embed_runtime = "model.language_model.embed_tokens.weight"
+    embed_runtime = "model.language_model.token_embedding.weight"
     assert not torch.equal(state["lm_head.weight"], state[embed_runtime])
     assert torch.equal(state["lm_head.weight"].cpu(), tensors[head_checkpoint].cpu())
     assert torch.equal(state[embed_runtime].cpu(), tensors[embed_checkpoint].cpu())

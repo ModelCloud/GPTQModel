@@ -63,6 +63,11 @@ def _write_index(root, weight_map):
     )
 
 
+def _write_safetensors_shard(path):
+    save_file({"model.layers.0.weight": torch.zeros(1)}, str(path))
+    return path.read_bytes()
+
+
 @pytest.mark.parametrize(
     "shard_name",
     ["../outside.safetensors", "/tmp/gptqmodel-victim/outside.safetensors"],
@@ -220,13 +225,12 @@ def test_source_identity_accepts_hf_snapshot_symlinks(tmp_path):
     blobs.mkdir(parents=True)
     snapshot.mkdir(parents=True)
 
-    contents = {
-        "config.json": "{}",
-        "model-00001-of-00001.safetensors": "weights",
-    }
-    for name, text in contents.items():
-        blob = blobs / name
-        blob.write_text(text, encoding="utf-8")
+    contents = {"config.json": b"{}"}
+    (blobs / "config.json").write_bytes(contents["config.json"])
+    contents["model-00001-of-00001.safetensors"] = _write_safetensors_shard(
+        blobs / "model-00001-of-00001.safetensors"
+    )
+    for name in contents:
         os.symlink(os.path.join("..", "..", "blobs", name), snapshot / name)
     (snapshot / "model.safetensors.index.json").write_text(
         json.dumps(
@@ -241,8 +245,8 @@ def test_source_identity_accepts_hf_snapshot_symlinks(tmp_path):
     identity = _source_identity(types.SimpleNamespace(model_local_path=str(snapshot)))
 
     assert identity == {
-        name: hashlib.sha256(text.encode("utf-8")).hexdigest()
-        for name, text in contents.items()
+        name: hashlib.sha256(payload).hexdigest()
+        for name, payload in contents.items()
     }
 
 
@@ -324,13 +328,12 @@ def test_source_identity_accepts_hf_shared_blob_symlinks(tmp_path):
     shared = cache / "blobs" / "bb"
     shared.mkdir(parents=True)
 
-    contents = {
-        "config.json": "{}",
-        "model-00001-of-00001.safetensors": "weights",
-    }
-    for name, text in contents.items():
-        blob = shared / (name + "-hash")
-        blob.write_text(text, encoding="utf-8")
+    contents = {"config.json": b"{}"}
+    (shared / "config.json-hash").write_bytes(contents["config.json"])
+    contents["model-00001-of-00001.safetensors"] = _write_safetensors_shard(
+        shared / "model-00001-of-00001.safetensors-hash"
+    )
+    for name in contents:
         os.symlink(os.path.join("..", "..", "blobs", "bb", name + "-hash"), repo / "blobs" / name)
         os.symlink(os.path.join("..", "..", "blobs", name), snapshot / name)
     (snapshot / "model.safetensors.index.json").write_text(
@@ -346,8 +349,8 @@ def test_source_identity_accepts_hf_shared_blob_symlinks(tmp_path):
     identity = _source_identity(types.SimpleNamespace(model_local_path=str(snapshot)))
 
     assert identity == {
-        name: hashlib.sha256(text.encode("utf-8")).hexdigest()
-        for name, text in contents.items()
+        name: hashlib.sha256(payload).hexdigest()
+        for name, payload in contents.items()
     }
 
 
@@ -361,7 +364,7 @@ def test_source_identity_rejects_unsafe_shard_names(tmp_path, shard_name):
     (source / "config.json").write_text("{}", encoding="utf-8")
     _write_index(source, {"model.layers.0.weight": shard_name})
 
-    with pytest.raises(CheckpointError):
+    with pytest.raises(CheckpointPathError, match="Unsafe checkpoint weight_map shard"):
         _source_identity(types.SimpleNamespace(model_local_path=str(source)))
 
 
@@ -370,10 +373,10 @@ def test_source_identity_rejects_symlink_outside_source_tree(tmp_path):
     source.mkdir()
     (source / "config.json").write_text("{}", encoding="utf-8")
     secret = tmp_path / "secret"
-    secret.write_text("private", encoding="utf-8")
+    _write_safetensors_shard(secret)
     os.symlink(secret, source / "model.safetensors")
 
-    with pytest.raises(CheckpointError):
+    with pytest.raises(CheckpointError, match="resolves outside the checkpoint tree"):
         _source_identity(types.SimpleNamespace(model_local_path=str(source)))
 
 
@@ -383,11 +386,11 @@ def test_source_identity_rejects_symlinked_directory_outside_source_tree(tmp_pat
     (source / "config.json").write_text("{}", encoding="utf-8")
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "shard.safetensors").write_text("weights", encoding="utf-8")
+    _write_safetensors_shard(outside / "shard.safetensors")
     os.symlink(outside, source / "nested")
     _write_index(source, {"model.layers.0.weight": "nested/shard.safetensors"})
 
-    with pytest.raises(CheckpointError):
+    with pytest.raises(CheckpointPathError, match="resolves outside the checkpoint tree"):
         _source_identity(types.SimpleNamespace(model_local_path=str(source)))
 
 

@@ -40,10 +40,6 @@ from ..nn_modules.qlinear._fused_train_state import (
     QZEROS_FORMAT_BUFFER,
     ensure_cpu_inference_layout,
 )
-from ..nn_modules.qlinear.fp4 import TorchFP4Linear
-from ..nn_modules.qlinear.fp8 import TorchFP8Linear
-from ..nn_modules.qlinear.lookahead import configure_default_lookahead
-from ..nn_modules.qlinear.torch import TorchLinear
 from ..quantization.awq.fold_rules import (
     DROP,
     RAISE,
@@ -67,6 +63,7 @@ from ..quantization.config import (
     CalibrationConfig,
     GcMode,
     NormConfig,
+    QuantizeConfig,
     QuantizeEmbed,
     QuantizeEmbedConfig,
     SinkTokenPolicy,
@@ -3676,6 +3673,7 @@ class BaseQModel(nn.Module):
                 raise TypeError("checkpoint must be a CheckpointConfig")
             validate_checkpoint_support(self, embed_quant_config=embed_quant_config, adapter=adapter)
 
+        BaseQModel._refuse_rotated_retry(self)
         if self.quantized and embed_quant_config is None:
             raise EnvironmentError("quantize() is called a model that is already quantized")
 
@@ -3863,7 +3861,7 @@ class BaseQModel(nn.Module):
         # Validate rotation before any weight is touched. The old order fused
         # norms and rotated the weights first and only then rejected the
         # backend, so a refused run left an unusable in-session model (#4666).
-        rotation = resolve_model_rotation(self.quantize_config)
+        rotation = None if self.quantized else resolve_model_rotation(self.quantize_config)
         if rotation:
             validate_rotation_format(self.quantize_config, format_code=format_code)
             validate_rotation_model_support(self)
@@ -3968,6 +3966,7 @@ class BaseQModel(nn.Module):
 
         # rotate model
         if rotation:
+            self._rotation_incomplete = True
             module_name_args = {
                 "layers_node": self.extract_layers_node(),
                 "lm_head_name": self.lm_head
@@ -4193,6 +4192,10 @@ class BaseQModel(nn.Module):
         # for the process lifetime.
         release_pinned_host_cache()
         self.log_budget()
+        if rotation:
+            from ..looper.checkpoint_modules import is_packed_module
+
+            self._rotation_incomplete = not any(is_packed_module(child) for child in self.model.modules())
         return result
 
     @staticmethod
@@ -4218,6 +4221,14 @@ class BaseQModel(nn.Module):
             return QuantizeEmbedConfig(embed_quant_mode=embed_quant_mode)
         return None
 
+    def _refuse_rotated_retry(self) -> None:
+        """Refuse a retry after a run that rotated the weights but did not quantize the model."""
+
+        if getattr(self, "_rotation_incomplete", False):
+            raise EnvironmentError(
+                "A previous `quantize()` rotated the weights but did not quantize the model. Load a fresh model."
+            )
+
     @torch.compiler.disable
     def requantize(
         self,
@@ -4238,6 +4249,7 @@ class BaseQModel(nn.Module):
         calibration = _materialized_calibration_config(calibration)
         if not self.quantized:
             raise EnvironmentError("requantize() must be called on a model that has already been quantized.")
+        BaseQModel._refuse_rotated_retry(self)
         embed_quant_config = self._normalize_embed_quant_config(embed_quant_config, embed_quant_mode)
         if norm is not None and not isinstance(norm, NormConfig):
             raise TypeError("`norm` must be a `NormConfig` instance.")
@@ -5192,7 +5204,7 @@ class BaseQModel(nn.Module):
         self,
         # eora adapter generation needs config Lora(rank=1, path='lora.safetensors')
         adapter: Adapter,
-        quantized_modules: Dict[str, TorchLinear],
+        quantized_modules: Dict[str, BaseQuantLinear],
         calibration: CalibrationConfig,
         tokenizer: Optional[PreTrainedTokenizerBase] = None,
     ):
@@ -5392,7 +5404,7 @@ class BaseQModel(nn.Module):
                 if vision_dtype is not None:
                     example[key] = value.to(
                         device=getattr(first_parameter, "device", value.device),
-                        dtype=vision_dtype,
+                        dtype=vision_dtype if value.is_floating_point() else value.dtype,
                     )
         return example
 
@@ -6006,6 +6018,9 @@ class BaseQModel(nn.Module):
         if not isinstance(self.model, nn.Module):
             return
 
+        from ..nn_modules.qlinear.lookahead import configure_default_lookahead
+        from ..nn_modules.qlinear.torch import TorchLinear
+
         quant_modules = [module for module in self.model.modules() if isinstance(module, TorchLinear)]
         if not quant_modules:
             return
@@ -6186,6 +6201,10 @@ class BaseQModel(nn.Module):
 
     def before_model_load(self, model_local_path: str, load_quantized_model: bool):
         pass
+
+    @classmethod
+    def _load_quantized_checkpoint_config(cls, checkpoint_dir, config, **kwargs):
+        return QuantizeConfig.from_pretrained(checkpoint_dir, **kwargs)
 
     def _resolve_processor(self, model_local_path: str):
         """Load the declared processor, degrading only when none is declared.
@@ -6676,7 +6695,10 @@ class BaseQModel(nn.Module):
             "cache": None,
             "position_ids": position_ids,
         }
-        if getattr(text_config, "use_bidirectional_attention", False):
+        # "vision" lets only the tokens of one image attend to each other. Image
+        # spans are not known here, so these masks are causal for every row.
+        bidirectional = getattr(text_config, "use_bidirectional_attention", False)
+        if bidirectional and bidirectional != "vision":
             or_mask_function = self._layer_type_or_mask(layer_type, text_config)
             if or_mask_function is None:
                 return _LAYER_TYPE_MASK_UNSUPPORTED
@@ -7903,6 +7925,8 @@ class BaseQModel(nn.Module):
     ) -> Optional[nn.Module]:
         """Rebuild one linear submodule as a TorchFP8Linear forward wrapper."""
 
+        from ..nn_modules.qlinear.fp8 import TorchFP8Linear
+
         if not isinstance(target_submodule, nn.Linear):
             return None
         if any(name in self._decoder_declared_floatx_format() for name in ("mxfp8", "nvfp8")):
@@ -8012,6 +8036,8 @@ class BaseQModel(nn.Module):
         target_dtype: torch.dtype,
     ) -> Optional[nn.Module]:
         """Rebuild one linear submodule as a native NVFP4 forward wrapper."""
+
+        from ..nn_modules.qlinear.fp4 import TorchFP4Linear
 
         if not isinstance(target_submodule, nn.Linear):
             return None
@@ -8133,7 +8159,7 @@ class BaseQModel(nn.Module):
         device: torch.device,
         named_module: "NamedModule",
     ) -> nn.Module:
-        """Build the first-pass floatx view and defer dense BF16 until quantization."""
+        """Build the first-pass floatx view and defer dense decoding until quantization."""
 
         decoder_plan = named_module.state.get("auto_module_decoder")
         if not isinstance(decoder_plan, dict):
@@ -8182,8 +8208,7 @@ class BaseQModel(nn.Module):
         defer_quant_source_decode = (
             decoder_plan.get("quant_source_decode_policy") == "defer_until_quantization"
         )
-        # Keep only lightweight shell/metadata references here.  In particular,
-        # do not expand a full BF16 copy before the Hessian collection forward.
+        # Keep lightweight shell/metadata references until the forward path is selected.
         named_module.state.setdefault("decoder_quant_source_template", target_submodule)
         named_module.state.setdefault("decoder_checkpoint_tensors", checkpoint_tensors)
 
@@ -8246,18 +8271,21 @@ class BaseQModel(nn.Module):
                 module_path=named_module.full_name,
             )
 
+        target_dtype_name = str(target_dtype).removeprefix("torch.")
         if forward_mode == "native":
             log.info(
-                "Floatx forward plan: %s on %s uses native %s for Hessian collection; BF16 decode is deferred until quantization.",
+                "Floatx forward plan: %s on %s uses native %s for Hessian collection. %s decode is deferred until quantization.",
                 named_module.full_name,
                 device,
                 decoder_kind.upper(),
+                target_dtype_name,
             )
         else:
             log.warning(
-                "Floatx forward fallback: %s on %s uses decoded BF16 (%s); Hessian collection may be slower.",
+                "Floatx forward fallback: %s on %s uses decoded %s (%s). Hessian collection may be slower.",
                 named_module.full_name,
                 device,
+                target_dtype_name,
                 reason,
             )
 

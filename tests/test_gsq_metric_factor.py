@@ -147,8 +147,12 @@ def _last_pivot_negative_gram(n=256):
 def test_metric_factor_cuda_rejects_nan_factor_reported_as_success():
     hessian = _last_pivot_negative_gram().cuda()
     raw, info = torch.linalg.cholesky_ex(hessian)
-    # The trigger: CUDA reports success but leaves a NaN last pivot.
-    assert int(info) == 0 and not bool(torch.isfinite(raw).all())
+    if torch.version.hip is None:
+        # The cuSOLVER trigger: CUDA reports success but leaves a NaN last pivot.
+        assert int(info) == 0 and not bool(torch.isfinite(raw).all())
+    else:
+        # ROCm reports the non-positive final pivot instead of success.
+        assert int(info) != 0 or not bool(torch.isfinite(raw).all())
 
     factor = _metric_factor(hessian)
 

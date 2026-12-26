@@ -105,20 +105,20 @@ def test_solar_open_module_tree_covers_gqa_and_moe_paths():
 
     assert SolarOpenQModel.dynamic_expert_index == "n_routed_experts"
     assert SolarOpenQModel.extract_layers_node() == ["model.layers"]
-    assert "self_attn.q_proj" in flat_modules
-    assert "self_attn.k_proj" in flat_modules
-    assert "self_attn.v_proj" in flat_modules
-    assert "self_attn.o_proj" in flat_modules
-    assert "mlp.experts.0.gate_proj" in flat_modules
-    assert "mlp.experts.1.up_proj" in flat_modules
-    assert "mlp.experts.2.down_proj" in flat_modules
-    assert "mlp.shared_experts.gate_proj" in flat_modules
-    assert "mlp.shared_experts.up_proj" in flat_modules
-    assert "mlp.shared_experts.down_proj" in flat_modules
-    assert "mlp.gate" not in flat_modules
+    assert "self_attn.q" in flat_modules
+    assert "self_attn.k" in flat_modules
+    assert "self_attn.v" in flat_modules
+    assert "self_attn.out" in flat_modules
+    assert "mlp.experts.0.gate" in flat_modules
+    assert "mlp.experts.1.up" in flat_modules
+    assert "mlp.experts.2.down" in flat_modules
+    assert "mlp.shared_experts.gate" in flat_modules
+    assert "mlp.shared_experts.up" in flat_modules
+    assert "mlp.shared_experts.down" in flat_modules
+    assert "mlp.router" not in flat_modules
     assert "input_layernorm:!" in capture_modules
     assert "post_attention_layernorm:!" in capture_modules
-    assert "mlp.gate:!" in capture_modules
+    assert "mlp.router:!" in capture_modules
 
 
 def test_solar_open_defuser_expands_routed_experts_without_changing_forward():
@@ -139,9 +139,9 @@ def test_solar_open_defuser_expands_routed_experts_without_changing_forward():
 
     experts = model.model.layers[0].mlp.experts
     assert not hasattr(experts, "gate_up_proj")
-    assert isinstance(experts[0].gate_proj, nn.Linear)
-    assert isinstance(experts[0].up_proj, nn.Linear)
-    assert isinstance(experts[0].down_proj, nn.Linear)
+    assert isinstance(experts[0].gate, nn.Linear)
+    assert isinstance(experts[0].up, nn.Linear)
+    assert isinstance(experts[0].down, nn.Linear)
     with torch.inference_mode():
         actual = model(input_ids=input_ids, use_cache=False).logits
 
@@ -152,9 +152,9 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
     source = _tiny_model()
     assert _convert_model_with_defuser(SolarOpenQModel, source, cleanup_original=False) is True
     source_expert = source.model.layers[0].mlp.experts[0]
-    expected_gate = source_expert.gate_proj.weight.detach().clone()
-    expected_up = source_expert.up_proj.weight.detach().clone()
-    expected_down = source_expert.down_proj.weight.detach().clone()
+    expected_gate = source_expert.gate.weight.detach().clone()
+    expected_up = source_expert.up.weight.detach().clone()
+    expected_down = source_expert.down.weight.detach().clone()
     source.save_pretrained(tmp_path, safe_serialization=True)
 
     shell = build_shell_model(
@@ -180,9 +180,9 @@ def test_solar_open_lazy_turtle_materializes_defused_expert_weights(tmp_path):
         device=torch.device("cpu"),
     )
 
-    torch.testing.assert_close(expert.gate_proj.weight, expected_gate)
-    torch.testing.assert_close(expert.up_proj.weight, expected_up)
-    torch.testing.assert_close(expert.down_proj.weight, expected_down)
+    torch.testing.assert_close(expert.gate.weight, expected_gate)
+    torch.testing.assert_close(expert.up.weight, expected_up)
+    torch.testing.assert_close(expert.down.weight, expected_down)
 
 
 @pytest.mark.cpu
@@ -232,16 +232,16 @@ def test_solar_open_tiny_quantization_smoke(tmp_path):
     )
     modules = dict(quantized_model.named_modules())
     for layer_index in range(source.config.num_hidden_layers):
-        for projection in ("q_proj", "k_proj", "v_proj", "o_proj"):
+        for projection in ("q", "k", "v", "out"):
             module_name = f"model.model.layers.{layer_index}.self_attn.{projection}"
             assert isinstance(modules[module_name], TorchLinear), module_name
 
         for expert_index in range(source.config.n_routed_experts):
-            for projection in ("gate_proj", "up_proj", "down_proj"):
+            for projection in ("gate", "up", "down"):
                 module_name = f"model.model.layers.{layer_index}.mlp.experts.{expert_index}.{projection}"
                 assert isinstance(modules[module_name], TorchLinear), module_name
 
-        for projection in ("gate_proj", "up_proj", "down_proj"):
+        for projection in ("gate", "up", "down"):
             module_name = f"model.model.layers.{layer_index}.mlp.shared_experts.{projection}"
             assert isinstance(modules[module_name], TorchLinear), module_name
 

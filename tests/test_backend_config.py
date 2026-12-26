@@ -285,7 +285,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
     model.quantize(calibration)
 
     assert model.quantize_backend is BACKEND.QQQ_TORCH
-    packed = model.model.get_submodule("model.layers.0.self_attn.q_proj")
+    packed = model.model.get_submodule("model.layers.0.self_attn.q")
     assert isinstance(packed, QQQTorchLinear)
     assert packed.B.any()
 
@@ -418,7 +418,7 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, entr
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_kick_quantize_prewarms", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_prebuild_device_thread_pool", lambda *args, **kwargs: None)
-    monkeypatch.setattr("transformers.AutoConfig.from_pretrained", lambda *args, **kwargs: SimpleNamespace())
+    monkeypatch.setattr(auto, "load_model_config", lambda *args, **kwargs: SimpleNamespace())
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: entry != "from_pretrained")
     kwargs = {"backend": MarlinConfig(fp32=False)}
     if entry == "from_pretrained":

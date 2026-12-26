@@ -40,7 +40,13 @@ from ..native.deepseek_v2.modeling_deepseek_v2 import (
     DeepseekV2TopkRouter as NativeDeepseekV2TopkRouter,
 )
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
-from ..runtime import DynamicCache, DynamicLayer, GradientCheckpointingLayer, deprecate_kwarg
+from ..runtime import (
+    DynamicCache,
+    GradientCheckpointingLayer,
+    cache_layers_restorable,
+    deprecate_kwarg,
+    is_exact_cache_class,
+)
 from .configuration_deepseek_v2 import DeepseekV2Config
 
 
@@ -78,22 +84,7 @@ class DeepseekV2RotaryEmbedding(NativeDeepseekV2RotaryEmbedding):
         return result
 
 
-def _is_dynamic_cache(cache):
-    cache_type = type(cache)
-    return cache_type is DynamicCache or (
-        cache_type.__name__ == "DynamicCache"
-        and cache_type.__qualname__ == "DynamicCache"
-        and cache_type.__module__ == "transformers.cache_utils"
-    )
-
-
-def _is_dynamic_layer(layer_type):
-    return layer_type is DynamicLayer or (
-        isinstance(layer_type, type)
-        and layer_type.__name__ == "DynamicLayer"
-        and layer_type.__qualname__ == "DynamicLayer"
-        and layer_type.__module__ == "transformers.cache_utils"
-    )
+_SUPPORTED_CACHE_LAYER_KINDS = frozenset({"dynamic"})
 
 
 @contextmanager
@@ -111,12 +102,9 @@ def _cache_transaction(cache, num_layers):
         yield
         return
     if (
-        not _is_dynamic_cache(cache) or cache.offloading
-        or (
-            cache.layer_class_to_replicate is not None
-            and not _is_dynamic_layer(cache.layer_class_to_replicate)
-        )
-        or any(not _is_dynamic_layer(type(layer)) for layer in cache.layers)
+        not is_exact_cache_class(type(cache), DynamicCache)
+        or cache.offloading
+        or not cache_layers_restorable(cache, _SUPPORTED_CACHE_LAYER_KINDS)
     ):
         raise TypeError("DeepSeek V2 cache must be a non-offloaded DynamicCache with DynamicLayer layers")
     lengths = [layer.get_seq_length() for layer in cache.layers]

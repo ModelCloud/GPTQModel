@@ -111,10 +111,10 @@ class TestTriton(unittest.TestCase):
             dtype=dtype,
         )
 
-        hidden_size = ref_model.model.model.embed_tokens.weight.shape[1]
+        hidden_size = ref_model.model.model.token_embedding.weight.shape[1]
         test_data = torch.randn((1, 2048, hidden_size), dtype=dtype).cuda()
 
-        qlinear_ref = ref_model.model.model.layers[0].self_attn.q_proj
+        qlinear_ref = ref_model.model.model.layers[0].self_attn.q
         log.info(f"model dtype: {ref_model.model.dtype}")
 
         ref_out = qlinear_ref(test_data)  # noqa: F841

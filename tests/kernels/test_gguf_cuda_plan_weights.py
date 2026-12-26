@@ -18,6 +18,7 @@ import torch
 
 import gptqmodel.nn_modules.qlinear.gguf_cpp as gguf_cpp
 from gptqmodel.nn_modules.qlinear.gguf_cpp import GGUFCudaKernel, _get_ggml_bridge
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 def _bridge():
@@ -203,8 +204,8 @@ class _FakeBridge:
 
 @pytest.mark.cuda
 def test_kernel_builds_the_weight_once_for_many_batch_sizes(monkeypatch):
-    if not torch.cuda.is_available():
-        pytest.skip("CUDA unavailable")
+    if not requires_nvidia_cuda():
+        pytest.skip("NVIDIA CUDA required")
 
     fake = _FakeBridge()
     monkeypatch.setattr(gguf_cpp, "_get_ggml_bridge", lambda: fake)

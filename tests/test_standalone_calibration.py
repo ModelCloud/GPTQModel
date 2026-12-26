@@ -134,7 +134,7 @@ def test_mixed_source_replays_in_embedding_dtype_and_retains_scale_dtype(tmp_pat
     from tests.test_standalone_checkpoint_io import _dense
 
     source, state = _dense(tmp_path)
-    state["model.embed_tokens.weight"] = state["model.embed_tokens.weight"].bfloat16()
+    state["model.token_embedding.weight"] = state["model.token_embedding.weight"].bfloat16()
     state["model.layers.0.self_attn.k.weight"] = state["model.layers.0.self_attn.k.weight"].half()
     save_file(state, source / "model.safetensors")
     target = tmp_path / "mixed"

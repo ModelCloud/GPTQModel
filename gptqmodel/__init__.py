@@ -84,6 +84,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_EXL3_CAPTURE_FRONTIER": "KernelConfig.exl3_capture_frontier",
     "GPTQMODEL_EXL3_CPU_BF16X3": "KernelConfig.cpu_bf16x3_matmul",
     "GPTQMODEL_EXL3_CUDA_ALLOCATION_LIMIT_BYTES": "KernelConfig.exl3_cuda_allocation_limit_bytes",
+    "GPTQMODEL_EXL3_EXACT_DECODE": "KernelConfig.exl3_exact_decode",
     # Located the per-projection EXL3 error journal, which was removed.
     "GPTQMODEL_EXL3_ERROR_JOURNAL": None,
     "GPTQMODEL_EXL3_HOST_RSS_LIMIT_BYTES": "KernelConfig.exl3_host_rss_limit_bytes",
@@ -93,6 +94,7 @@ _RETIRED_KERNEL_ENV_VARS = {
     "GPTQMODEL_FLOATX_CPU_DISABLE_AVX512": "KernelConfig.floatx_cpu_simd_level",
     "GPTQMODEL_FLOATX_CPU_FORCE_NATIVE_FP8": "KernelConfig.floatx_cpu_native_fp8",
     "GPTQMODEL_FLOATX_CPU_THREADS": "KernelConfig.floatx_cpu_threads",
+    "GPTQMODEL_FITQ_CPU_ISA": "KernelConfig.fitq_cpu_isa",
     "GPTQMODEL_FP32_ACCUM": "KernelConfig.fp32_accum",
     "GPTQMODEL_FP8_SCALED_MM": "KernelConfig.fp8_scaled_mm",
     "GPTQMODEL_GGUF_CPP_NATIVE_MATMUL": "KernelConfig.gguf_cpp_native_matmul",
@@ -482,7 +484,6 @@ from .models import (
     get_best_device,
 )
 from .models.auto import ASCII_LOGO, TRANSFORMERS_VERSION
-from .nn_modules.qlinear.ftq import FTQGroupedLinear, FTQLinear
 from .packaging import GGUFPackageConfig, PackageConfig, package
 from .quantization import (
     ADMMQConfig,
@@ -548,4 +549,26 @@ log.info(
         transformers_version=TRANSFORMERS_VERSION,
         torch_version=torch.__version__,
     ),
+)
+
+
+_LAZY_EXPORTS = ("FTQGroupedLinear", "FTQLinear")
+
+
+def __getattr__(name: str):
+    if name in _LAZY_EXPORTS:
+        from .nn_modules.qlinear import ftq
+
+        value = getattr(ftq, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
+
+
+__all__ = sorted(
+    {name for name in globals() if not name.startswith("_")} | set(_LAZY_EXPORTS)
 )

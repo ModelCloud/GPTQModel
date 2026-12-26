@@ -393,6 +393,21 @@ def fused_autograd_requires_dense(module: nn.Module, x: torch.Tensor) -> bool:
     return False
 
 
+def empty_forward_needs_inference_layout(module: nn.Module, x: torch.Tensor) -> bool:
+    """Whether an empty output still needs to pass through inference setup."""
+
+    # Cold eval still prepares its packed inference buffers on the first
+    # forward. Deferring preparation would change buffer dtypes after that
+    # forward locked them (contracts/kernel/forward-dtype.md).
+    return (
+        module.out_features != 0
+        and x.shape[-1] != 0
+        and not module.training
+        and module.linear_mode is None
+        and not fused_autograd_requires_dense(module, x)
+    )
+
+
 def fused_autograd_needs_dense(module: nn.Module, x: torch.Tensor) -> bool:
     """Whether a latched fused inference path must yield to autograd.
 

@@ -35,7 +35,7 @@ class _CoreModel(nn.Module):
     def __init__(self):
         super().__init__()
         self.language_model = nn.Module()
-        self.language_model.embed_tokens = nn.Embedding(_HIDDEN, _HIDDEN)
+        self.language_model.token_embedding = nn.Embedding(_HIDDEN, _HIDDEN)
         self.language_model.rotary_emb = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
         self.vision_tower = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
         self.resampler_model = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
@@ -71,7 +71,7 @@ def test_hook_start_materializes_named_modules():
     # used as an attribute name would have raised before this point.
     assert isinstance(core_model.vision_tower, nn.Linear)
     assert isinstance(core_model.resampler_model, nn.Linear)
-    assert isinstance(core_model.language_model.embed_tokens, nn.Embedding)
+    assert isinstance(core_model.language_model.token_embedding, nn.Embedding)
     assert isinstance(core_model.language_model.rotary_emb, nn.Linear)
 
 
@@ -93,7 +93,7 @@ def test_hook_end_without_disk_offload_uses_string_attribute_names(monkeypatch, 
     definition.pre_quantize_generate_hook_end()
 
     assert moved == [
-        core_model.language_model.embed_tokens,
+        core_model.language_model.token_embedding,
         core_model.language_model.rotary_emb,
         vision_tower,
         resampler_model,
@@ -139,7 +139,7 @@ def test_hook_end_with_disk_offload_keeps_modules_registered(tmp_path):
     released = (
         vision_tower,
         resampler_model,
-        core_model.language_model.embed_tokens,
+        core_model.language_model.token_embedding,
         core_model.language_model.rotary_emb,
     )
     for module in released:
@@ -153,7 +153,7 @@ def test_hook_end_releases_other_modules_after_one_offload_fails(monkeypatch, tm
     definition = _definition(offload_to_disk=True)
     definition.quantize_config.offload_to_disk_path = str(tmp_path)
     core_model = definition.model.model
-    failing_module = core_model.language_model.embed_tokens
+    failing_module = core_model.language_model.token_embedding
     real_offload = definitions.ernie4_5_vl_moe.offload_to_disk
 
     def failing_first_offload(*, model, module, disk_path):
@@ -284,7 +284,7 @@ def test_hook_start_uses_shell_materialize_when_lazy_loading():
     # Registration survived the shell round trip, under the original names.
     assert isinstance(core_model.vision_tower, nn.Linear)
     assert isinstance(core_model.resampler_model, nn.Linear)
-    assert isinstance(core_model.language_model.embed_tokens, nn.Embedding)
+    assert isinstance(core_model.language_model.token_embedding, nn.Embedding)
     assert isinstance(core_model.language_model.rotary_emb, nn.Linear)
 
 
@@ -391,8 +391,12 @@ class _FakeGPTQModel:
     finalize_input_capture_example = BaseQModel.finalize_input_capture_example
     move_input_capture_example = BaseQModel.move_input_capture_example
     prepare_layer_replay_kwargs = BaseQModel.prepare_layer_replay_kwargs
+    prepare_input_capture_layer = BaseQModel.prepare_input_capture_layer
     run_input_capture = BaseQModel.run_input_capture
+    _active_auto_module_decoder_config = BaseQModel._active_auto_module_decoder_config
     _sanitize_input_ids_for_embeddings = BaseQModel._sanitize_input_ids_for_embeddings
+    get_input_embeddings = BaseQModel.get_input_embeddings
+    get_input_embeddings_name = BaseQModel.get_input_embeddings_name
 
     def __init__(
         self,
@@ -779,7 +783,7 @@ def test_capture_releases_partial_module_after_hook_start_raises(
         def __init__(self):
             super().__init__()
             self.language_model = nn.Module()
-            self.language_model.embed_tokens = nn.Embedding(_HIDDEN, _HIDDEN)
+            self.language_model.token_embedding = nn.Embedding(_HIDDEN, _HIDDEN)
             self.language_model.rotary_emb = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
             self.vision_tower = nn.Linear(_HIDDEN, _HIDDEN, bias=False)
             self.resampler_model = nn.Linear(_HIDDEN, _HIDDEN, bias=False)

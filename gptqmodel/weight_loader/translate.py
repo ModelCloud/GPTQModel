@@ -7,8 +7,8 @@
 The naming rules that map a GPT-QModel runtime tensor (after defusion, module
 tree aliases and Transformers v5 key conversion) back to the tensors a
 checkpoint actually stores. This is LazyTurtle's resolution logic, moved here
-unchanged: the precedence of :meth:`CheckpointTranslator._resolve_checkpoint_tensor_source`
-(converter maps, ERNIE text/vision experts, direct keys, fused experts, full-path
+from the existing loader: the precedence of :meth:`CheckpointTranslator._resolve_checkpoint_tensor_source`
+(explicit one-to-one keys, converter maps, ERNIE text/vision experts, direct keys, fused experts, full-path
 fused, tie-partner fallback #5399), reversed HF conversion maps and scoped
 renamings, module_tree MoE aliases, definition-declared checkpoint aliases,
 Chunk / Interleave converters, concat / MergeModulelist assemblies and
@@ -23,7 +23,7 @@ import copy
 from collections import defaultdict
 from dataclasses import dataclass
 from importlib import import_module
-from typing import Any, Dict, Iterable, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
 import pcre
 import torch
@@ -317,6 +317,7 @@ class CheckpointTranslator:
         target_model: Optional[nn.Module] = None,
         checkpoint_aliases: Tuple[Tuple[str, str], ...] = (),
         zero_pad_row_suffixes: Tuple[str, ...] = (),
+        checkpoint_key_for_load: Optional[Callable[[str], str]] = None,
     ) -> None:
         self.session = session
         self.config = config
@@ -325,6 +326,18 @@ class CheckpointTranslator:
         # whose shorter checkpoint tables are zero-padded to the shell's rows.
         self._checkpoint_aliases = tuple((pcre.compile(pattern), repl) for pattern, repl in checkpoint_aliases)
         self._zero_pad_row_suffixes = tuple(zero_pad_row_suffixes)
+        # A definition can supply a one-to-one key map for its release. Index
+        # the names once so each expert lookup can skip speculative rewrites.
+        self._direct_source_keys = {}
+        if checkpoint_key_for_load is not None:
+            for source in session.weight_map:
+                runtime = checkpoint_key_for_load(source)
+                if runtime == source:
+                    continue
+                previous = self._direct_source_keys.setdefault(runtime, source)
+                if previous != source and runtime not in session.weight_map:
+                    raise ValueError(f"Checkpoint keys {previous!r} and {source!r} both map to {runtime!r}.")
+
         # Lazy checkpoint name resolution must come from model-definition truth.
         self._module_tree = copy.deepcopy(module_tree)
         self._module_tree_layer_prefixes, self._moe_alias_specs = self._build_moe_alias_specs(self._module_tree)
@@ -1072,13 +1085,26 @@ class CheckpointTranslator:
             apply_chain(candidate, forward_chain, applied)
             apply_chain(candidate, reverse_chain, applied)
 
-        # Canonical containers (`mlp`, `self_attn`, `cross_attn`) renamed from a
-        # published spelling must still resolve against the released keys.
+        # Definition-specific conversions take precedence over generic aliases.
+        # Keep the unconverted container aliases ahead of their new conversion
+        # results so existing checkpoint key selection stays stable.
         from gptqmodel_torch.checkpoint_keys import checkpoint_container_candidates
 
+        container_aliases: list[tuple[str, frozenset[int]]] = []
         for candidate in tuple(candidates):
+            applied = applied_renamings.get(candidate, frozenset())
             for aliased in checkpoint_container_candidates(candidate):
+                if aliased in seen:
+                    continue
                 add(aliased)
+                applied_renamings[aliased] = applied
+                container_aliases.append((aliased, applied))
+
+        # Nemotron Omni's `attention.o_proj` -> `attn.proj` is one conversion
+        # that only matches once the released container spelling is available.
+        for candidate, applied in container_aliases:
+            apply_chain(candidate, forward_chain, applied)
+            apply_chain(candidate, reverse_chain, applied)
         return candidates
 
     def _converter_direct_alias_candidates(self, name: str) -> list[str]:
@@ -1163,6 +1189,15 @@ class CheckpointTranslator:
                 separate_leaf = separate_proj if tensor_name == "weight" else f"{separate_proj}_bias"
                 separate_parts = parts[: expert_pos + 1] + [separate_leaf]
                 candidates.append((".".join(separate_parts), expert_index, None, None))
+                # Nemotron-H and other canonical ports publish the fused bank
+                # under the canonical leaf (`experts.up`, `experts.gate`), not
+                # the released `*_proj` spelling. Offer that bank as another
+                # per-expert source so a defused `experts.<i>.up` Linear does
+                # not stay on the meta device.
+                canonical_proj = {"gate_proj": "gate", "up_proj": "up"}.get(proj_name, proj_name)
+                fused_bank_leaf = canonical_proj if tensor_name == "weight" else f"{canonical_proj}_bias"
+                fused_bank_parts = parts[: expert_pos + 1] + [fused_bank_leaf]
+                candidates.append((".".join(fused_bank_parts), expert_index, None, None))
             elif proj_name in {"down_proj", "down"}:
                 # LFM2-MoE publishes the fused routed bank as ``experts.down``
                 # while most families spell it ``experts.down_proj``.
@@ -1228,6 +1263,12 @@ class CheckpointTranslator:
     def _resolve_checkpoint_module_path(self, module_path: str) -> str:
         """Resolve a shell module path to the checkpoint path when wrappers add extra roots."""
 
+        if self._direct_source_keys:
+            if self.session.has_prefix(f"{module_path}."):
+                return module_path
+            source = self._direct_source_keys.get(f"{module_path}.weight")
+            if source is not None:
+                return source.rsplit(".", 1)[0]
         candidates = self._runtime_to_checkpoint_alias_candidates(module_path)
         for aliased in tuple(candidates):
             # Apply declared runtime->checkpoint aliases before the generic
@@ -1364,15 +1405,19 @@ class CheckpointTranslator:
         module_path: str,
         rel_name: str,
     ) -> tuple[Optional[str], Optional[int], Optional[int], Optional[int]]:
+        if not self._runtime_to_checkpoint_converters:
+            return None, None, None, None
+
         combined_name = self._join_tensor_name(module_path, rel_name)
 
-        # Converter patterns may reference fused runtime names (e.g. `experts.gate_up_proj`)
-        # while the shell path is already defused (`experts.<idx>.gate_proj.weight`).
-        # Build both candidates so reversed conversion rules can still resolve to
-        # checkpoint keys such as `experts.*.w1.weight / w3.weight / w2.weight`.
+        # Match both canonical and released names before applying any converter
+        # so the matched operation retains its transpose or slice metadata.
         runtime_candidates: list[tuple[str, Optional[int], Optional[int], Optional[int]]] = [
-            (combined_name, None, None, None)
+            (name, None, None, None)
+            for name in self._runtime_to_checkpoint_alias_candidates(combined_name)
         ]
+        # Converter patterns may reference a fused name even when the shell is
+        # defused. Keep the expert and split indices with the fused candidate.
         for fused_rel_name, expert_index, split_index, split_dim in self._fused_checkpoint_requests(rel_name):
             fused_name = self._join_tensor_name(module_path, fused_rel_name)
             fused_candidate = (fused_name, expert_index, split_index, split_dim)
@@ -1777,6 +1822,14 @@ class CheckpointTranslator:
     ) -> tuple[Optional[str], Optional[int], Optional[int], Optional[int]]:
         """Resolve a target tensor name to its checkpoint source and optional fused split index."""
 
+        combined_name = self._join_tensor_name(module_path, rel_name)
+        if self._direct_source_keys:
+            if combined_name in self._weight_map:
+                return combined_name, None, None, None
+            direct_key = self._direct_source_keys.get(combined_name)
+            if direct_key is not None:
+                return direct_key, None, None, None
+
         # Keep the resolution order explicit: converter-specific mappings first,
         # then plain direct keys, then structural fused fallbacks.
         resolved = self._resolve_converter_tensor_source(module_path, rel_name)
@@ -1798,7 +1851,6 @@ class CheckpointTranslator:
         # Direct-meta rematerialization often visits a leaf Linear whose relative name is
         # just `weight` / `bias`. Retry resolution with the full module path so leaf-only
         # materialization can still map back to fused expert checkpoint tensors.
-        combined_name = self._join_tensor_name(module_path, rel_name)
         resolved = self._resolve_fused_checkpoint_tensor_source("", combined_name)
         if resolved[0] is not None:
             return resolved

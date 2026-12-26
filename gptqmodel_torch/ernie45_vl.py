@@ -178,7 +178,7 @@ class StandaloneErnie45VL(StandaloneQwen2VL):
         self.model.resampler_model = _Resampler(vision, text)
         self._attach_decoder(text, _Text)
         self.keep_in_fp32 = {"e_score_correction_bias"} | {
-            f"{_LAYERS}.{i}.mlp.{bank}.gate.weight" for i in text["moe_layers"] for bank in _BANKS
+            f"{_LAYERS}.{i}.mlp.{bank}.router.weight" for i in text["moe_layers"] for bank in _BANKS
         }
 
     @property
@@ -236,12 +236,12 @@ class StandaloneErnie45VL(StandaloneQwen2VL):
             prefix = f"{_LAYERS}.{layer}.mlp."
             for bank, suffix in zip(_BANKS, ("weight", "weight_1"), strict=True):
                 if (source := refs.pop(prefix + "gate." + suffix, None)) is not None:
-                    target = f"{prefix}{bank}.gate.weight"
+                    target = f"{prefix}{bank}.router.weight"
                     if source.shape != (width, count) or not source.dtype.is_floating_point:
                         raise ValueError(f"Invalid ERNIE VL router shape or dtype for {source.name}")
                     insert(target, TransposedCheckpointWeight(target, source))
             correction = "moe_statics.e_score_correction_bias"
-            split_checkpoint_rows(refs, prefix + correction, [(f"{prefix}{bank}.gate.{correction}", 1) for bank in _BANKS], (count,))
+            split_checkpoint_rows(refs, prefix + correction, [(f"{prefix}{bank}.router.{correction}", 1) for bank in _BANKS], (count,))
         if refs.keys() != index.refs.keys():
             index = CheckpointIndexView(refs)
         for bank, inner in zip(_BANKS, text["moe_intermediate_size"], strict=True):

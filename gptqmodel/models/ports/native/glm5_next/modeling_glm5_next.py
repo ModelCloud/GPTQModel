@@ -480,13 +480,16 @@ class Glm5NextTextExperts(core.DeepseekV3Experts):
         super().__init__(config)
         self.limit = config.swiglu_limit
 
+    def _apply_gate(self, gate_up):
+        gate, value = gate_up.chunk(2, dim=-1)
+        return self.act_fn(gate).clamp(max=self.limit) * value.clamp(-self.limit, self.limit)
+
     def forward(self, hidden_states, top_k_index, top_k_weights):
         output = torch.zeros_like(hidden_states)
         for expert in range(self.num_experts):
             slot, token = torch.where(top_k_index.T == expert)
-            gate, value = F.linear(hidden_states[token], self.gate_up_proj[expert]).chunk(2, dim=-1)
-            activated = self.act_fn(gate).clamp(max=self.limit) * value.clamp(-self.limit, self.limit)
-            contribution = F.linear(activated, self.down[expert]) * top_k_weights[token, slot, None]
+            gate_up = F.linear(hidden_states[token], self.gate_up_proj[expert])
+            contribution = F.linear(self._apply_gate(gate_up), self.down[expert]) * top_k_weights[token, slot, None]
             output.index_add_(0, token, contribution.to(output.dtype))
         return output
 

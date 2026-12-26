@@ -37,7 +37,7 @@ EXPERTS = [
 ]
 
 # Standard MoE MLP projections per expert
-PROJ_SUFFIXES = ["gate_proj", "up_proj", "down_proj"]
+PROJ_SUFFIXES = ["gate", "up", "down"]
 
 
 def assert_results(model, target_class, moe_config):

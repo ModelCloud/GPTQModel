@@ -29,7 +29,7 @@ from ...quantization.ftq import (
 )
 from ...utils.backend import BACKEND
 from ...weight_loader import safe_open
-from ..forward_dtype_lock import ForwardDtypeLockMixin
+from ..forward_dtype_lock import ForwardDtypeLockMixin, require_no_forward
 from . import WeightOnlyQuantLinear
 from ._checkpoint_layout import TensorRule
 from ._compile_support import COMPILE_LEVEL
@@ -39,7 +39,9 @@ from ._numerics import fp32_epilogue_context
 _ROT_IN, _ROT_OUT, _VAR_RATE, _CUSTOM_LUT = 1, 2, 4, 8
 _BANDS_PER_CHUNK = 8
 _ENCODE_BATCH = 1024
+_ENCODE_CHUNK_BYTES = 8 * 1024 * 1024
 _FLOAT_DTYPES = (torch.float16, torch.bfloat16, torch.float32)
+_MIN_FP32_SUBNORMAL = 2.0**-149
 
 
 def _align(value: int, block: int) -> int:
@@ -47,8 +49,35 @@ def _align(value: int, block: int) -> int:
 
 
 def _check_tensor(tensor, shape, dtype, name):
-    if tensor is None or tensor.shape != shape or tensor.dtype != dtype:
+    if not isinstance(tensor, torch.Tensor) or tensor.shape != shape or tensor.dtype != dtype:
         raise ValueError(f"FTQ {name} must have shape {shape} and dtype {dtype}")
+
+
+def _loaded_bias(state_dict, prefix, local_metadata, current):
+    bias = state_dict.get(prefix + "bias", current)
+    if bias is not None and current is not None and not local_metadata.get("assign_to_params_buffers"):
+        # Copy loading narrows to the destination dtype before the first forward.
+        return bias.to(dtype=current.dtype)
+    return bias
+
+
+def _validate_scales(scales: torch.Tensor, *, prefix: str = "FTQ") -> None:
+    if scales.device.type == "meta":
+        return
+    if not torch.isfinite(scales).all() or (scales < 0).any():
+        raise ValueError(f"{prefix} scales must be finite and nonnegative")
+
+
+def _parse_row_bands(row_meta: torch.Tensor, padded_cols: int) -> tuple[tuple[tuple[int, int, int, float], ...], int]:
+    bands = []
+    offset = 0
+    for start, delta, rate, reserved in struct.iter_unpack("<QfH2s", bytes(row_meta.cpu().flatten().tolist())):
+        _rate_layout(rate)
+        if start != offset or reserved != b"\x00\x00" or not math.isfinite(delta) or delta < 0:
+            raise ValueError("Invalid FTQ row_meta record")
+        offset += padded_cols // 16 * 4 * rate
+        bands.append((start, offset, rate, _resolve_fine_delta(rate, delta)))
+    return tuple(bands), offset
 
 
 def _signs(packed: torch.Tensor) -> torch.Tensor:
@@ -75,34 +104,160 @@ def _validate_backend(backend: str) -> None:
         raise ValueError("FTQ backend must be auto, torch or gb10")
 
 
-def _encode_weight(weight: torch.Tensor, rate: int, backend: str):
+def _validate_reconstructed_finite(payload, scales, lut, rate, delta, padded_cols):
+    """Reject encodings whose selected codes overflow FP32 on reconstruction."""
+    if payload.device.type == "meta" or scales.device.type == "meta" or lut.device.type == "meta":
+        return
+    if scales.device != payload.device:
+        scales = scales.to(payload.device)
+    if lut.device != payload.device:
+        lut = lut.to(payload.device)
+    _, fine_bits = _rate_layout(rate)
+    lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
+    max_decoded = lut_values.abs().max() + delta * ((1 << fine_bits) - 1) / 2
+    safe_limit = torch.finfo(torch.float32).max / max_decoded * (1 - 2**-20)
+    # Fine residuals are decoded in FP32 before even a zero row scale is applied.
+    at_risk = scales.double().clamp_min(1) > safe_limit
+    if not at_risk.any():
+        return
+
+    row_chunk = _BANDS_PER_CHUNK * 16
+    tile_cols = padded_cols // 16
+    tiles_per_chunk = _BANDS_PER_CHUNK * tile_cols
+    packed_tiles = payload.reshape(-1, 4 * rate)
+    chunks = torch.unique(torch.div(at_risk.nonzero().flatten(), row_chunk, rounding_mode="floor"))
+    invalid = torch.zeros((), dtype=torch.bool, device=payload.device)
+    for chunk in chunks.tolist():
+        start = chunk * tiles_per_chunk
+        tiles = packed_tiles[start : start + tiles_per_chunk]
+        decoded = _decode_tiles(tiles, rate, delta, lut)
+        decoded = decoded.reshape(-1, tile_cols, 16, 16).transpose(1, 2).reshape(-1, padded_cols)
+        row = chunk * row_chunk
+        reconstructed = decoded * scales[row : row + decoded.shape[0], None].float()
+        invalid = invalid | (~torch.isfinite(reconstructed).all())
+    if invalid.item():
+        raise ValueError("FTQ reconstructed weights exceed FP32 range")
+
+
+def _validate_band_reconstructed_finite(payload, scales, lut, bands, padded_cols):
+    """Validate variable-rate FTQ bands without retaining a dense weight."""
+    if payload.device.type == "meta" or scales.device.type == "meta" or lut.device.type == "meta":
+        return
+    if scales.device != payload.device:
+        scales = scales.to(payload.device)
+    if lut.device != payload.device:
+        lut = lut.to(payload.device)
+    tile_cols = padded_cols // 16
+    row = 0
+    for start, end, rate, delta in bands:
+        if row + 16 > scales.numel():
+            raise ValueError("FTQ row metadata exceeds the scale buffer")
+        _, fine_bits = _rate_layout(rate)
+        lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
+        max_decoded = lut_values.abs().max() + delta * ((1 << fine_bits) - 1) / 2
+        if float(max_decoded) != 0.0:
+            safe_limit = torch.finfo(torch.float32).max / max_decoded * (1 - 2**-20)
+            band_scales = scales[row : row + 16]
+            if bool((band_scales.double().clamp_min(1) > safe_limit).any()):
+                tiles = payload[start:end].view(-1, 4 * rate)
+                weights = _decode_tiles(tiles, rate, delta, lut)
+                weights = (
+                    weights.reshape(-1, tile_cols, 16, 16)
+                    .transpose(1, 2)
+                    .reshape(-1, padded_cols)
+                )
+                reconstructed = weights * band_scales[:, None].float()
+                if not bool(torch.isfinite(reconstructed).all()):
+                    raise ValueError("FTQ reconstructed weights exceed FP32 range")
+        row += 16
+
+
+def _encode_weight(weight: torch.Tensor, rate: int, backend: str, *, fine_delta: float | None = None):
     _, fine_bits = _rate_layout(rate)
     kind = 2 if fine_bits else 0
-    delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+    delta = _resolve_fine_delta(rate, 0.0 if fine_delta is None else fine_delta)
     native = _native_backend(weight.device, backend)
-    weight = weight.detach().float()
-    if not torch.isfinite(weight).all():
-        raise ValueError("FTQ encoding requires finite weights representable in FP32")
     rows, cols = weight.shape
     if not rows or not cols:
         raise ValueError("FTQ linear requires positive in_features and out_features")
+    padded_rows = _align(rows, 16)
+    padded_cols = _align(cols, 16)
+    weight = weight.detach()
     lut = _builtin_lut(kind, weight.device)
     lut_values = lut.double() / 64 if lut.dtype == torch.int8 else lut.double()
-    scales = (weight.double().square().mean(dim=1).sqrt() / lut_values.square().mean().sqrt()).float()
+    lut_rms = lut_values.square().mean().sqrt()
+    min_scale = torch.tensor(_MIN_FP32_SUBNORMAL, dtype=torch.float32, device=weight.device)
+
+    # Keep complete rows for the FP64 reduction. The cast and in-place square
+    # need at most 12 bytes per element, with one row as the minimum.
+    scale_rows = max(1, _ENCODE_CHUNK_BYTES // (cols * 12))
+    padded_scales = torch.zeros(padded_rows, dtype=torch.float32, device=weight.device)
+    scales = padded_scales[:rows]
+    for start in range(0, rows, scale_rows):
+        end = min(start + scale_rows, rows)
+        squared = weight[start:end].float().double().square_()
+        row_norms = squared.mean(dim=1).sqrt()
+        row_scales = (row_norms / lut_rms).float()
+        # A nonzero row whose computed scale rounds to zero still has a
+        # representable positive scale: the smallest FP32 subnormal.
+        row_scales = torch.where((row_scales == 0) & (row_norms > 0), min_scale, row_scales)
+        scales[start:end].copy_(row_scales)
+        del squared, row_norms, row_scales
     if not torch.isfinite(scales).all():
+        # A non-finite FP32 weight always makes its row scale non-finite.
+        # Distinguish input and scale overflow only on this error path.
+        for start in range(0, rows, scale_rows):
+            if not torch.isfinite(weight[start : start + scale_rows].float()).all():
+                raise ValueError("FTQ encoding requires finite weights representable in FP32")
         raise ValueError("FTQ encoding requires FP32-representable row scales")
-    normalizer = torch.where(scales == 0, 1, scales)
-    dense = F.pad(weight / normalizer[:, None], (0, -cols % 16, 0, -rows % 16))
-    tiles = dense.reshape(dense.shape[0] // 16, 16, dense.shape[1] // 16, 16).transpose(1, 2).reshape(-1, 16, 16)
     batch_size = 4096 if native is not None else _ENCODE_BATCH
     emissions = None if native is not None else _emission_table(lut)
-    payload = torch.cat(
-        [
-            _encode_tiles(batch, rate, delta, lut, gb10=native is not None, emissions=emissions)
-            for batch in tiles.split(batch_size)
-        ]
-    ).flatten()
-    return payload, F.pad(scales, (0, -rows % 16)), kind, delta
+    tile_cols = padded_cols // 16
+    tile_count = (padded_rows // 16) * tile_cols
+    payload = torch.empty(tile_count * 4 * rate, dtype=torch.uint8, device=weight.device)
+    payload_tiles = payload.view(-1, 4 * rate)
+    tile_buffer = torch.empty((batch_size, 16, 16), dtype=torch.float32, device=weight.device)
+    buffered = 0
+    encoded_tiles = 0
+
+    def flush(count):
+        nonlocal buffered, encoded_tiles
+        encoded = _encode_tiles(
+            tile_buffer[:count], rate, delta, lut, gb10=native is not None, emissions=emissions
+        )
+        payload_tiles[encoded_tiles : encoded_tiles + count].copy_(encoded)
+        encoded_tiles += count
+        buffered = 0
+
+    # Budget for the FP32 cast, normalized, padded and tile-order values.
+    tiles_per_chunk = max(1, _ENCODE_CHUNK_BYTES // (16 * 16 * 16))
+    row_chunk = max(1, tiles_per_chunk // tile_cols) * 16
+    col_chunk = min(tiles_per_chunk, tile_cols) * 16
+    # Column chunks only occur within a single 16-row band, preserving tile order.
+    for start in range(0, rows, row_chunk):
+        end = min(start + row_chunk, rows)
+        block_rows = _align(end - start, 16)
+        row_scales = scales[start:end]
+        normalizer = torch.where(row_scales == 0, 1, row_scales)
+        for left in range(0, cols, col_chunk):
+            right = min(left + col_chunk, cols)
+            block_cols = _align(right - left, 16)
+            normalized = weight[start:end, left:right].float() / normalizer[:, None]
+            padded = F.pad(normalized, (0, block_cols - (right - left), 0, block_rows - (end - start)))
+            chunk_tiles = padded.reshape(block_rows // 16, 16, block_cols // 16, 16).transpose(1, 2).reshape(-1, 16, 16)
+            offset = 0
+            while offset < chunk_tiles.shape[0]:
+                take = min(batch_size - buffered, chunk_tiles.shape[0] - offset)
+                tile_buffer[buffered : buffered + take].copy_(chunk_tiles[offset : offset + take])
+                buffered += take
+                offset += take
+                if buffered == batch_size:
+                    flush(batch_size)
+            del normalized, padded, chunk_tiles
+    if buffered:
+        flush(buffered)
+    _validate_reconstructed_finite(payload, padded_scales, lut, rate, delta, padded_cols)
+    return payload, padded_scales, kind, delta
 
 
 def _iter_stored_rows(payload, scales, lut, rate, fine_delta, padded_cols, bands=None):
@@ -122,6 +277,22 @@ def _iter_stored_rows(payload, scales, lut, rate, fine_delta, padded_cols, bands
         row = end
 
 
+def _linear_columns(activation, stored_rows, columns):
+    """Project decoded row chunks into one logical-width output tensor."""
+    output = activation.new_empty((*activation.shape[:-1], columns))
+    offset = 0
+    for rows in stored_rows:
+        if offset >= columns:
+            break
+        chunk = F.linear(activation, rows)
+        take = min(chunk.shape[-1], columns - offset)
+        output[..., offset : offset + take].copy_(chunk[..., :take])
+        offset += take
+    if offset != columns:
+        raise RuntimeError("FTQ packed rows did not cover the logical output width")
+    return output
+
+
 class _FTQExecution:
     @property
     def scales(self) -> torch.Tensor:
@@ -133,6 +304,8 @@ class _FTQExecution:
         return self._lut_wire.view(torch.float16) if self._lut_kind >= 2 else self._lut_wire
 
     def _stored_rows(self):
+        if self._flags & _VAR_RATE and self._bands is None:
+            raise RuntimeError("FTQ variable-rate row metadata is not loaded")
         return _iter_stored_rows(
             self.payload,
             self.scales,
@@ -157,6 +330,8 @@ class _FTQExecution:
     def _forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.dtype not in _FLOAT_DTYPES or x.shape[-1:] != (self.in_features,) or x.device != self.payload.device:
             raise ValueError("FTQ input must match in_features and device and use FP16, BF16 or FP32")
+        if self._flags & _VAR_RATE and self._bands is None:
+            raise RuntimeError("FTQ variable-rate row metadata is not loaded")
         if not x.numel():
             return x.new_empty((*x.shape[:-1], self.out_features))
         native = _native_backend(x.device, self._ftq_backend)
@@ -182,12 +357,16 @@ class _FTQExecution:
                     return output
             else:
                 activation = F.pad(activation.float(), (0, self._padded_cols - activation.shape[-1]))
-                output = torch.cat([F.linear(activation, rows) for rows in self._stored_rows()], dim=-1)
+                columns = self._padded_rows if self.signs_out is not None else self.out_features
+                output = _linear_columns(activation, self._stored_rows(), columns)
             if self.signs_out is not None:
                 output = hadamard_blocks(output, 128) * _signs(self.signs_out)
             output = output[..., : self.out_features]
             if self.bias is not None:
                 output = output + self.bias.float()
+            elif self.signs_out is not None and self.out_features < self._padded_rows:
+                # A single-token slice can already be contiguous and still retain padding.
+                return output.to(x.dtype, copy=True, memory_format=torch.contiguous_format)
         return output.to(x.dtype)
 
 
@@ -236,23 +415,13 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         if payload.ndim != 1 or payload.dtype != torch.uint8:
             raise ValueError("FTQ payload must be a one-dimensional U8 tensor")
         _check_tensor(scales, (self._padded_rows,), (torch.float16, torch.float32)[self._scale_kind], "scales")
-        if not torch.isfinite(scales).all() or (scales < 0).any():
-            raise ValueError("FTQ scales must be finite and nonnegative")
+        _validate_scales(scales)
 
         tile_rows = self._padded_rows // 16
         self._bands = None
         if flags & _VAR_RATE:
             _check_tensor(row_meta, (tile_rows, 16), torch.uint8, "row_meta")
-            bands = []
-            offset = 0
-            for start, delta, rate, reserved in struct.iter_unpack("<QfH2s", bytes(row_meta.cpu().flatten().tolist())):
-                _rate_layout(rate)
-                if start != offset or reserved != b"\x00\x00" or not math.isfinite(delta) or delta < 0:
-                    raise ValueError("Invalid FTQ row_meta record")
-                offset += self._padded_cols // 16 * 4 * rate
-                bands.append((start, offset, rate, _resolve_fine_delta(rate, delta)))
-            self._bands = tuple(bands)
-            expected_bytes = offset
+            self._bands, expected_bytes = _parse_row_bands(row_meta, self._padded_cols)
         else:
             if row_meta is not None:
                 raise ValueError("FTQ row_meta requires the variable-rate flag")
@@ -263,8 +432,6 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
         if flags & _CUSTOM_LUT:
             dtype = torch.int8 if lut_kind < 2 else torch.float16
             _check_tensor(lut, (512 if lut_kind & 1 else 1024, 2), dtype, "lut")
-            if not torch.isfinite(lut).all() or (lut < 0).any():
-                raise ValueError("FTQ codebook magnitudes must be finite and nonnegative")
         else:
             if lut is not None:
                 raise ValueError("FTQ embedded codebooks require the custom codebook flag")
@@ -293,6 +460,98 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
             if tensor is not None and tensor.device != payload.device:
                 raise ValueError(f"FTQ {name} must be on the same device as the payload")
             self.register_buffer(name, None if tensor is None else tensor.detach().contiguous(), persistent=True)
+        self._validate_loaded_state()
+
+    def _validate_loaded_state(
+        self,
+        *,
+        payload=None,
+        scales=None,
+        lut=None,
+        bias=None,
+        bands=None,
+    ) -> None:
+        payload = self.payload if payload is None else payload
+        scales = self.scales if scales is None else scales
+        lut = self.lut if lut is None else lut
+        if bias is None:
+            bias = getattr(self, "bias", None)
+        if lut.device.type != "meta" and not bool((torch.isfinite(lut) & (lut >= 0)).all()):
+            raise ValueError("FTQ codebook magnitudes must be finite and nonnegative")
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError("FTQ bias must be finite")
+        if self._flags & _VAR_RATE:
+            band_list = self._bands if bands is None else bands
+            if band_list is None:
+                return
+            _validate_band_reconstructed_finite(
+                payload, scales, lut, band_list, self._padded_cols
+            )
+        else:
+            _validate_reconstructed_finite(
+                payload,
+                scales,
+                lut,
+                self._rate,
+                self._effective_fine_delta,
+                self._padded_cols,
+            )
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+    ):
+        if not any(prefix + name in state_dict for name in self._buffers):
+            return super()._load_from_state_dict(
+                state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+            )
+        bands = None
+        payload = state_dict.get(f"{prefix}payload", self.payload)
+        if self._flags & _VAR_RATE:
+            require_no_forward(self, "load FTQ weights")
+            row_meta = state_dict.get(f"{prefix}row_meta", self.row_meta)
+            try:
+                _check_tensor(row_meta, (self._padded_rows // 16, 16), torch.uint8, "row_meta")
+                if not isinstance(payload, torch.Tensor) or payload.ndim != 1 or payload.dtype != torch.uint8:
+                    raise ValueError("FTQ payload must be a one-dimensional U8 tensor")
+                bands, expected_bytes = _parse_row_bands(row_meta, self._padded_cols)
+            except ValueError as exc:
+                error_msgs.append(f"{self.__class__.__name__}: {exc}")
+                return
+            if payload.numel() != expected_bytes:
+                error_msgs.append(
+                    f"{self.__class__.__name__}: FTQ payload has {payload.numel()} bytes, "
+                    f"expected {expected_bytes}"
+                )
+                return
+            # PyTorch requires matching shapes in both load modes and would
+            # still copy the other buffers after reporting a payload mismatch.
+            if payload.shape != self.payload.shape:
+                error_msgs.append(
+                    f"size mismatch for {prefix}payload: FTQ checkpoint has {payload.numel()} bytes, "
+                    f"but the destination has {self.payload.numel()}"
+                )
+                return
+        try:
+            _check_tensor(payload, self.payload.shape, torch.uint8, "payload")
+            scales_wire = state_dict.get(f"{prefix}_scales_wire", self._scales_wire)
+            _check_tensor(scales_wire, self._scales_wire.shape, self._scales_wire.dtype, "_scales_wire")
+            scales = scales_wire.view(self.scales.dtype)
+            _validate_scales(scales)
+            # Built-in tables are persistent buffers too. Validate the bytes PyTorch will install.
+            lut_wire = state_dict.get(f"{prefix}_lut_wire", self._lut_wire)
+            _check_tensor(lut_wire, self._lut_wire.shape, self._lut_wire.dtype, "_lut_wire")
+            bias = _loaded_bias(state_dict, prefix, local_metadata, self.bias)
+            self._validate_loaded_state(
+                payload=payload, scales=scales, lut=lut_wire.view(self.lut.dtype), bias=bias, bands=bands,
+            )
+        except ValueError as exc:
+            error_msgs.append(f"{self.__class__.__name__}: {exc}")
+            return
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+        self._bands = bands
 
     @classmethod
     @torch.no_grad()
@@ -441,8 +700,11 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         pack_dtype=torch.int32,
         backend=BACKEND.FTQ,
         name=None,
+        fine_delta_mode="canonical",
         **kwargs,
     ):
+        if fine_delta_mode not in ("canonical", "legacy"):
+            raise ValueError("FTQ fine_delta_mode must be `canonical` or `legacy`")
         super().__init__(
             bits=bits,
             in_features=in_features,
@@ -461,7 +723,10 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         self._padded_cols = _align(in_features, 128)
         _, fine_bits = _rate_layout(self._rate)
         self._lut_kind = 2 if fine_bits else 0
-        self._fine_delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+        if fine_delta_mode == "legacy":
+            self._fine_delta = 1 / (1 << fine_bits) if fine_bits else 0.0
+        else:
+            self._fine_delta = _resolve_fine_delta(self._rate, 0.0)
         self._effective_fine_delta = _resolve_fine_delta(self._rate, self._fine_delta)
         self._ftq_backend = "torch" if self.backend == BACKEND.FTQ_TORCH else "auto"
         if register_buffers:
@@ -507,6 +772,14 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
 
     @torch.no_grad()
     def pack_original(self, linear, scales=None, zeros=None, g_idx=None, *, device=None, **kwargs):
+        bias = None
+        if linear.bias is not None:
+            source = linear.bias.detach().to(device="cpu")
+            bias = source.to(dtype=torch.float32, copy=True)
+            if not torch.equal(bias.to(torch.float64), source.to(torch.float64)):
+                raise ValueError(
+                    f"FTQModelLinear `{self.name}`: bias values cannot be stored exactly as float32."
+                )
         weight = self._weight_to_matrix(linear)
         if device is not None:
             weight = weight.to(device=device)
@@ -514,13 +787,15 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         signs = torch.randint(256, (self._padded_cols // 8,), generator=generator, dtype=torch.uint8, device="cpu")
         rotated = F.pad(weight.float(), (0, self._padded_cols - self.in_features))
         rotated = hadamard_blocks(rotated * _signs(signs.to(weight.device)), 128)
-        payload, scales, _, _ = _encode_weight(rotated, self._rate, self._ftq_backend)
+        payload, scales, _, _ = _encode_weight(
+            rotated,
+            self._rate,
+            self._ftq_backend,
+            fine_delta=self._fine_delta,
+        )
         self.register_buffer("ftq_signs_in", signs)
         self.register_buffer("ftq_payload", payload.cpu())
         self.register_buffer("ftq_scales", scales.cpu().view(torch.int32))
-        bias = (
-            linear.bias.detach().to(device="cpu", dtype=torch.float32, copy=True) if linear.bias is not None else None
-        )
         self.register_buffer("bias", bias)
 
     pack = pack_original
@@ -530,6 +805,71 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self._forward(x)
+
+    def _validate_loaded_state(self) -> None:
+        scales = self.ftq_scales.view(torch.float32)
+        _validate_scales(scales)
+        _validate_reconstructed_finite(
+            self.ftq_payload,
+            scales,
+            self.lut,
+            self._rate,
+            self._effective_fine_delta,
+            self._padded_cols,
+        )
+        bias = getattr(self, "bias", None)
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError("FTQ bias must be finite")
+
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+    ):
+        scale_key = prefix + "ftq_scales"
+        payload_key = prefix + "ftq_payload"
+        bias_key = prefix + "bias"
+        if any(key in state_dict for key in (scale_key, payload_key, bias_key)):
+            scales_wire = state_dict.get(scale_key, self.ftq_scales)
+            payload = state_dict.get(payload_key, self.ftq_payload)
+            bias = _loaded_bias(state_dict, prefix, local_metadata, getattr(self, "bias", None))
+            try:
+                # PyTorch can cast on copy or replace the dtype on assignment.
+                _check_tensor(scales_wire, (self._padded_rows,), torch.int32, "ftq_scales")
+                scales = scales_wire.view(torch.float32)
+                _validate_scales(scales)
+                _check_tensor(
+                    payload, self.ftq_payload.shape, torch.uint8, "ftq_payload"
+                )
+                if (
+                    payload.device.type != "meta"
+                    and scales.device.type != "meta"
+                ):
+                    lut = _model_lut(self._lut_kind, payload.device)
+                    _validate_reconstructed_finite(
+                        payload,
+                        scales,
+                        lut,
+                        self._rate,
+                        self._effective_fine_delta,
+                        self._padded_cols,
+                    )
+                if (
+                    bias is not None
+                    and bias.device.type != "meta"
+                    and not bool(torch.isfinite(bias).all())
+                ):
+                    raise ValueError("FTQ bias must be finite")
+            except ValueError as exc:
+                label = scale_key if scale_key in state_dict else self.__class__.__name__
+                error_msgs.append(f"{label}: {exc}")
+                return
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+
+    def post_init(self):
+        self._validate_loaded_state()
+        super().post_init()
 
 
 @functools.lru_cache(maxsize=None)
@@ -613,8 +953,7 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
         scales = self._scales_wire.view((torch.float16, torch.float32)[self._scale_kind])
         if scales.shape != (count, self._padded_rows):
             raise ValueError("FTQ grouped scales must match the expert rows and scale width")
-        if not torch.isfinite(scales).all() or (scales < 0).any():
-            raise ValueError("FTQ grouped scales must be finite and nonnegative")
+        _validate_scales(scales, prefix="FTQ grouped")
         lut = self._lut_wire.view(torch.float16) if self._lut_kind >= 2 else self._lut_wire
         expected_lut_shape = (count, 512 if self._lut_kind & 1 else 1024, 2)
         if lut.shape != expected_lut_shape:
@@ -634,21 +973,18 @@ class FTQGroupedLinear(ForwardDtypeLockMixin, nn.Module):
     def _project_fallback(self, bank, tokens, scales, lut):
         with fp32_epilogue_context(tokens.device.type):
             activation = F.pad(tokens, (0, self._padded_cols - tokens.shape[-1]))
-            output = torch.cat(
-                [
-                    F.linear(activation, rows)
-                    for rows in _iter_stored_rows(
-                        self.payload[bank],
-                        scales[bank],
-                        lut[bank],
-                        self._rate,
-                        self._effective_fine_delta,
-                        self._padded_cols,
-                    )
-                ],
-                dim=-1,
+            output = _linear_columns(
+                activation,
+                _iter_stored_rows(
+                    self.payload[bank],
+                    scales[bank],
+                    lut[bank],
+                    self._rate,
+                    self._effective_fine_delta,
+                    self._padded_cols,
+                ),
+                self.out_features,
             )
-            output = output[..., : self.out_features]
             if self.bias is not None:
                 output = output + self.bias[bank].float()
         return output

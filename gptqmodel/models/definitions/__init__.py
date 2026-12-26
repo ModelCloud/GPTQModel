@@ -12,6 +12,7 @@ from .baichuan import BaiChuanQModel
 from .bloom import BloomQModel
 from .brumby import BrumbyQModel
 from .chatglm import ChatGLMQModel
+from .clover_moe import CloverMoeQModel
 from .codegen import CodeGenQModel
 from .cohere2_moe import Cohere2MoeQModel
 from .cohere_compass import CohereCompassQModel
@@ -31,12 +32,14 @@ from .deepseek_vl import DeepSeekVLQModel
 from .deepseek_vl_v2 import DeepSeekVLV2QModel
 from .diffusion_gemma import DiffusionGemmaQModel
 from .dots1 import Dots1QModel
+from .dots_ocr import DotsOCRQModel
 from .dream import DreamQModel
 from .exaone import ExaOneQModel
 from .exaone4 import Exaone4QModel, Exaone4_5QModel
 from .ernie4_5 import Ernie4_5QModel
 from .ernie4_5_moe import Ernie4_5_MoeQModel
 from .ernie4_5_vl_moe import Ernie4_5_VLMoeQModel
+from .ernie5_5 import Ernie5_5QModel
 from .gemma2 import Gemma2QModel
 from .gemma3 import Gemma3QModel
 from .gemma3n import Gemma3nForConditionalGenerationGPTQ, Gemma3nTextQModel
@@ -68,8 +71,10 @@ from .inkling2_loop import Inkling2LoopQModel
 from .internlm import InternLMQModel
 from .internlm2 import InternLM2QModel
 from .intern_s2_preview import InternS2PreviewQModel
+from .interns2_mobius import InternS2MobiusQModel
 from .interns1 import InternS1QModel
 from .internvl import InternVLQModel
+from .iquestloopcoder import IQuestLoopCoderQModel
 from .internvl_chat import InternVLChatQModel
 from .k2_horizon import K2HorizonGPTQ, K2HorizonQModel
 from .kimi_k3 import KimiK3QModel, KimiLinearQModel
@@ -81,6 +86,7 @@ from .mage_vl import MageVLQModel
 from .llama4 import Llama4QModel, Llama4TextQModel
 from .mimo import MimoQModel
 from .minicpm3 import MiniCpm3QModel
+from .minicpm_sala import MiniCPMSALAQModel
 from .minicpm_o import MiniCPMOQModel
 from .minicpmv import MiniCPMVQModel
 from .minicpmv_4_6 import MiniCPMV4_6QModel
@@ -108,8 +114,11 @@ from .ovis import OvisQModel
 from .ovis2_5 import Ovis2_5QModel
 from .ovis2_6_moe import Ovis2_6_MoeQModel
 from .ovis2_6_moe import Ovis2_6_NextQModel
+from .paddleocr_vl import PaddleOCRVLQModel
 from .phi import PhiQModel
 from .phi3 import Phi3QModel
+from .phi3small import Phi3SmallQModel
+from .plamo3 import Plamo3QModel
 from .qwen import QwenQModel
 from .qwen2 import Qwen2QModel
 from .qwen2_5_vl import Qwen2_5_VLQModel, Qwen2_5_VLTextQModel
@@ -128,6 +137,10 @@ from .solar_open import SolarOpenQModel
 from .solar_open2 import SolarOpen2QModel
 from .spark2_5 import Spark2_5QModel
 from .starcoder2 import Starcoder2QModel
+from .step3p5 import Step3p5QModel
+from .step3p7 import Step3p7QModel
+from .step5 import Step5TextQModel, Step5VLQModel
+from .step_robotics import StepRoboticsQModel
 from .telechat2 import TeleChat2QModel
 from .unlimited_ocr import UnlimitedOCRQModel
 from .xing4_0 import Xing4_0QModel
@@ -150,6 +163,7 @@ from .llava_qwen2 import LlavaQwen2QModel
 from .nemotron_h import NemotronHQModel
 from .qwen3_omni_moe import Qwen3OmniMoeGPTQ
 from .mistral3 import Mistral3GPTQ
+from .mistral_large4 import MistralLarge4QModel
 from .afmoe import AfMoeQModel
 from .agnes import AgnesQModel
 from .glm4v import Glm4vGPTQ
@@ -175,3 +189,4 @@ from .lara_mini import LaraMiniQModel
 from .llava_onevision1_5 import LlavaOnevision15QModel
 from .minicpm5_moe import MiniCPM5MoeQModel
 from .omniasr import OmniASRQModel
+from .sdar import SDARQModel

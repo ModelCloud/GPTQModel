@@ -32,6 +32,7 @@ from ..lfm3_vl.modeling_lfm3_vl import (
     Lfm3VlPreTrainedModel,
 )
 from .configuration_muse_glimmer import MuseGlimmerConfig, MuseGlimmerTextConfig, MuseGlimmerVisionConfig
+from ...runtime import initialization as init
 
 
 class MuseGlimmerRMSNorm(nn.Module):
@@ -63,6 +64,8 @@ class MuseGlimmerTextAttention(nn.Module):
         self.head_dim = c.head_dim
         self.num_key_value_groups = c.attention_heads // c.key_value_heads
         self.is_causal = True
+        self.is_local_attention = c.layer_types[i] == "sliding_attention"
+        self.sliding_window = c.sliding_window if self.is_local_attention else None
         h = c.hidden_size
         width = c.attention_heads * c.head_dim
         kv = c.key_value_heads * c.head_dim
@@ -73,13 +76,21 @@ class MuseGlimmerTextAttention(nn.Module):
         self.gate = nn.Linear(h, width, bias=c.attention_bias)
         self.qk_norm = MuseGlimmerRMSNorm(c.head_dim, c.rms_norm_eps)
 
-    def forward(self, x, position_embeddings, attention_mask, cache=None, **kwargs):
+    def forward(
+        self,
+        hidden_states,
+        position_embeddings=None,
+        attention_mask=None,
+        cache=None,
+        position_ids=None,
+        **kwargs,
+    ):
         def heads(proj):
-            return proj(x).view(*x.shape[:2], -1, self.head_dim).transpose(1, 2)
+            return proj(hidden_states).view(*hidden_states.shape[:2], -1, self.head_dim).transpose(1, 2)
 
         q = self.qk_norm(heads(self.q)) * self.config.qk_scale_factor
         k = self.qk_norm(heads(self.k))
-        if self.config.layer_rope_theta[self.layer_idx]:
+        if position_embeddings is not None:
             q, k = apply_rotary_pos_emb(q, k, *position_embeddings)
         v = heads(self.v)
         if cache is not None:
@@ -92,10 +103,11 @@ class MuseGlimmerTextAttention(nn.Module):
             v,
             attention_mask,
             scaling=self.head_dim**-0.5,
+            sliding_window=self.sliding_window,
             dropout=self.config.attention_dropout if self.training else 0.0,
             **kwargs,
         )
-        return self.out(y.flatten(2) * self.gate(x).sigmoid()), attn
+        return self.out(y.flatten(2) * self.gate(hidden_states).sigmoid()), attn
 
 
 class MuseGlimmerTextMLP(ActivatedGatedMLP):
@@ -113,10 +125,25 @@ class MuseGlimmerTextDecoderLayer(nn.Module):
         self.pre_feedforward_layernorm = Gemma3RMSNorm(c.hidden_size, c.rms_norm_eps)
         self.post_feedforward_layernorm = Gemma3RMSNorm(c.hidden_size, c.post_norm_eps)
 
-    def forward(self, x, positions, mask, cache=None, **kwargs):
-        y = self.self_attn(self.input_layernorm(x), positions, mask, cache, **kwargs)[0]
-        x = x + self.post_attention_layernorm(y)
-        return x + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(x)))
+    def forward(
+        self,
+        hidden_states,
+        position_embeddings=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        **kwargs,
+    ):
+        y = self.self_attn(
+            self.input_layernorm(hidden_states),
+            position_embeddings=position_embeddings,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            cache=cache,
+            **kwargs,
+        )[0]
+        hidden_states = hidden_states + self.post_attention_layernorm(y)
+        return hidden_states + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(hidden_states)))
 
 
 class MuseGlimmerPreTrainedModel(Lfm3VlPreTrainedModel):
@@ -125,12 +152,12 @@ class MuseGlimmerPreTrainedModel(Lfm3VlPreTrainedModel):
     def _init_weights(self, module):
         if isinstance(module, Lfm2RotaryEmbedding):
             freq, _ = module.frequencies(None, module.inv_freq.device)
-            module.inv_freq.copy_(freq)
-            module.original_inv_freq.copy_(freq)
+            init.copy_(module.inv_freq, freq)
+            init.copy_(module.original_inv_freq, freq)
         else:
             super()._init_weights(module)
         if isinstance(module, Gemma3RMSNorm):
-            module.weight.fill_(1.0)
+            init.constant_(module.weight, 1.0)
 
 
 class MuseGlimmerTextModel(MuseGlimmerPreTrainedModel):
@@ -176,8 +203,15 @@ class MuseGlimmerTextModel(MuseGlimmerPreTrainedModel):
                 for kind in set(self.config.layer_types)
             }
         positions = self.rotary_emb(x, position_ids)
-        for kind, layer in zip(self.config.layer_types, self.layers):
-            x = layer(x, positions, masks[kind], cache, **kwargs)
+        for index, (kind, layer) in enumerate(zip(self.config.layer_types, self.layers)):
+            x = layer(
+                x,
+                position_embeddings=positions if self.config.layer_rope_theta[index] else None,
+                attention_mask=masks[kind],
+                position_ids=position_ids,
+                cache=cache,
+                **kwargs,
+            )
         return BaseModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 

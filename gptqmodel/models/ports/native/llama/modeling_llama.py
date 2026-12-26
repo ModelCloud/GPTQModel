@@ -51,7 +51,7 @@ class LlamaAttention(DenseGqaAttention):
             if context is not None:
                 return self.out(context.reshape(batch, length, -1)), None
         if cache is not None:
-            key, value = cache.update(key, value, self.layer_idx)
+            key, value = cache.update(key, value, self.layer_idx, kwargs=kwargs)
         attention = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_attention_forward)
         context, weights = attention(
             self, query, key, value, attention_mask, scaling=self.scaling,
