@@ -22,6 +22,7 @@ from ..runtime import (
     capture_outputs,
     deprecate_kwarg,
 )
+from ..runtime import initialization as init
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 
 
@@ -192,15 +193,20 @@ class Ministral3PreTrainedModel(TypedPreTrainedModel):
     @torch.no_grad()
     def _init_weights(self, module):
         if isinstance(module, (nn.Linear, nn.Embedding)):
-            module.weight.normal_(mean=0, std=self.config.initializer_range)
-            if isinstance(module, nn.Embedding) and module.padding_idx is not None:
-                module.weight[module.padding_idx].zero_()
+            init.normal_(module.weight, mean=0, std=self.config.initializer_range)
+            if (
+                isinstance(module, nn.Embedding)
+                and module.padding_idx is not None
+                and not getattr(module.weight, "_is_hf_initialized", False)
+            ):
+                with torch.no_grad():
+                    module.weight[module.padding_idx].zero_()
         elif isinstance(module, Ministral3RMSNorm):
-            module.weight.fill_(1)
+            init.constant_(module.weight, 1)
         elif isinstance(module, Ministral3RotaryEmbedding):
             inv_freq, module.attention_scaling = module.compute_parameters(module.inv_freq.device)
-            module.inv_freq.copy_(inv_freq)
-            module.original_inv_freq.copy_(inv_freq)
+            init.copy_(module.inv_freq, inv_freq)
+            init.copy_(module.original_inv_freq, inv_freq)
 
 
 class Ministral3Model(Ministral3PreTrainedModel):

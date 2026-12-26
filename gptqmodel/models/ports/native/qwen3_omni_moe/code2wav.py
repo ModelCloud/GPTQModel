@@ -12,6 +12,7 @@ from ..qwen2.modeling_qwen2 import Qwen2Model, Qwen2PreTrainedModel, Qwen2Rotary
 from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm
 from .base import Qwen3OmniMoePreTrainedModel
 from .configuration_qwen3_omni_moe import Qwen3OmniMoeCode2WavConfig
+from ...runtime import initialization as init
 
 
 class Qwen3OmniMoeCausalConvNet(nn.Module):
@@ -184,7 +185,7 @@ class Qwen3OmniMoeCode2Wav(Qwen3OmniMoePreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, Qwen3OmniMoeCode2Wav):
             offsets = torch.arange(module.config.quantizers, device=module.code_offset.device)
-            module.code_offset.copy_((offsets * module.config.codebook_size).view(1, -1, 1))
+            init.copy_(module.code_offset, (offsets * module.config.codebook_size).view(1, -1, 1))
 
     def forward(self, codes, **kwargs):
         x = self.code_embedding(codes + self.code_offset).mean(1)

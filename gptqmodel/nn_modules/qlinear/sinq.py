@@ -28,7 +28,6 @@ from ...models._const import DEVICE, PLATFORM
 from ...quantization import FORMAT, METHOD, SINQ_SUPPORTED_GROUP_SIZES
 from ...quantization.sinq import codebook_tensor, normalize_sinq_codebook
 from ...utils.backend import BACKEND
-from . import empty_linear_output
 from ._checkpoint_layout import TensorRule, _effective_group_size, gptq_tensor_rules
 from ._compile_support import COMPILE_LEVEL
 from ._decode_dtype import decode_dtype_for_scales, scale_magnitude_extremes
@@ -482,11 +481,27 @@ class SinqLinear(TorchLinear):
                 self.out_features,
                 f"{self.name}.sinq_zero",
             )
+        self._validate_loaded_state()
         super().post_init()
         # SINQ is inference-only; the Triton/fused gates and the streaming
         # decoder are eval-mode paths. A freshly packed module otherwise stays
         # in the constructor's training mode until the loader calls eval().
         self.eval()
+
+    def _validate_loaded_state(self) -> None:
+        scales = getattr(self, "scales", None)
+        if not isinstance(scales, torch.Tensor) or scales.device.type == "meta":
+            return
+        if not bool((torch.isfinite(scales) & (scales > 0)).all()):
+            raise ValueError(
+                f"{type(self).__name__} `{self.name}`: scales must be finite and positive."
+            )
+        bias = getattr(self, "bias", None)
+        if bias is not None and bias.device.type != "meta":
+            if not bool(torch.isfinite(bias).all()):
+                raise ValueError(
+                    f"{type(self).__name__} `{self.name}`: bias must be finite."
+                )
 
     def clear_weight_cache(self):
         # The scaled-range answer depends on both the stored affine scales and
@@ -809,28 +824,16 @@ class SinqLinear(TorchLinear):
                 f"{type(self).__name__}: `sinq_scale` is missing or has the wrong "
                 "length; reload the checkpoint or repack the layer."
             )
-        if self.input_rows(x) == 0:
-            out = empty_linear_output(x, self.out_features)
-            if torch.is_grad_enabled():
-                for operand in (
+        if self.input_rows(x) == 0 or self.out_features == 0:
+            return self.empty_linear_output(
+                x,
+                operands=(
                     self.scales,
                     self.sinq_scale,
                     getattr(self, "sinq_zero", None),
                     self.bias,
-                ):
-                    if operand is None or not operand.requires_grad:
-                        continue
-                    zero = operand.reshape(-1)[:0].to(
-                        device=out.device, dtype=out.dtype
-                    ).sum()
-                    out = out + zero
-            if self.adapter:
-                flat = x.reshape(-1, x.shape[-1])
-                out = self.adapter.apply(
-                    x=flat,
-                    out=out.reshape(-1, self.out_features),
-                ).reshape(out.shape)
-            return out
+                ),
+            )
         out_shape = x.shape[:-1] + (self.out_features,)
         return self._forward(x.reshape(-1, x.shape[-1]), out_shape)
 

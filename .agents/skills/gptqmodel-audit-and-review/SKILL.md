@@ -96,6 +96,10 @@ and link any corresponding repository issues.
   calibration targets, loop step name and saved keys. A default head can
   hide a consumer that substitutes the role name for the path.
 
+- For [KV cache rollback](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#kv-cache-rollback),
+  check which concrete cache and layer types the port accepts. Verify the
+  injected failure reaches the active runtime after a write and that retry
+  preserves the caller's cache identity.
 - For [tied heads](../gptqmodel-regression-test-design/SKILL.md#tied-embeddings-and-independent-heads),
   trace storage and the resolved snapshot through the split, rollback,
   looper and writer. Look for two distinct parameters sharing bytes.
@@ -107,6 +111,13 @@ and link any corresponding repository issues.
   fails the packer's storage requirements.
 - For [calibration masks](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
   check which tokens reach the processor and which mask reaches the layer.
+- For [resumed capture](../gptqmodel-quantization-quality/SKILL.md#resuming-hessian-capture),
+  trace which rows the published sum and count each cover. At a
+  [retry](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#failure-cancellation-and-retry-after-partial-progress),
+  check how the caller knows whether the failed chunk wrote to shared storage.
+- For [MPS host arithmetic](../gptqmodel-device-families/SKILL.md#float64-work-on-mps),
+  trace every operand through the first operation combining the host result
+  with a scale, index or activation from the original device.
 - For [autocast](../gptqmodel-quantization-quality/SKILL.md#ambient-autocast-during-capture-and-solve),
   check where the test enters and exits the scope. A correct Hessian can
   still feed a narrowed solve that selects different codes.
@@ -128,10 +139,14 @@ and link any corresponding repository issues.
 - Trace the violated invariant back to the code that owns it. Search for
   callers, sibling implementations, and shared helpers outside the diff before
   proposing a fix. A bad output can originate in an earlier stage.
-- For changes to packed checkpoint validation, check which concrete loader the
-  tests instantiate, where corrupt state enters, and how much weight data a
-  valid load expands. Use the [packed checkpoint regression guidance](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation)
-  to select an independent control for each affected path.
+- For [packed checkpoint validation](../gptqmodel-regression-test-design/SKILL.md#packed-checkpoint-validation),
+  trace incoming fields through each concrete loader and check peak decode
+  storage. Can the test distinguish two legal code streams at the same scale
+  when only one overflows? Check the first failing intermediate and its dtype.
+- For [meta construction](../gptqmodel-regression-test-design/SKILL.md#cold-kernel-discovery-and-meta-templates),
+  check which import first populates the registry and inspect the persistent
+  tensors before any device move. A successful selection can still leave
+  the restored template holding real CPU storage.
 - For [re-saves](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint),
   verify which instance produced the second export and whether a changed
   layout field reaches validation on the same-format path.
@@ -159,13 +174,17 @@ and link any corresponding repository issues.
   slot independently. Iterating the rewritten class's declarations can make
   every assertion disappear with the declaration. For initializer changes,
   check which slots still need initialization after a partial load and which
-  already hold checkpoint values. See the
+  already hold checkpoint values. For non-persistent buffers, trace the
+  first read back to the constructor or initializer that supplies the
+  values when template reconstruction fails. See the
   [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
 - Review the whole function a fix touches, not only the diff lines. For a new
   validator, guard or launch check, confirm the following:
   - every launch's stream and graph-capture safety
-  - [empty-input behavior](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
-    including missing gradients masked by an input that requires grad
+  - [empty outputs](../gptqmodel-regression-test-design/SKILL.md#empty-linear-batches)
+    from zero rows or zero output columns, including width rejection before
+    decode, scratch growth with weight size and missing operand gradients
+    masked by an input that requires grad
   - `SUPPORTS_*` declarations that match the validator
   - guards on the value that is actually persisted after transforms
 
@@ -181,6 +200,9 @@ and link any corresponding repository issues.
 - For [wide arithmetic](../gptqmodel-regression-test-design/SKILL.md#arithmetic-and-tensor-geometry),
   check which intermediate first overflows or loses a bit. Verify that
   rounding that intermediate early actually fails the assertion.
+- For [effective weights](../gptqmodel-regression-test-design/SKILL.md#effective-weight-in-model-coordinates),
+  trace the axes and each fixed transform from packed storage through the
+  dense consumer. Would returning the raw rotated matrix fail the test?
 - For [linear adapters](../gptqmodel-regression-test-design/SKILL.md#adapter-application-across-linear-paths),
   trace which helper owns the update on each return. Check that the test
   catches both a repeated empty call and a dropped nonempty result.

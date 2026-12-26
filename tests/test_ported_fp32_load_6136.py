@@ -272,7 +272,7 @@ def test_qwen2_5_omni_declares_token2wav_as_fp32():
     assert fp32_names
     assert all(name.startswith("token2wav.") for name in fp32_names)
     assert all(matcher(name) for name in fp32_names)
-    assert not matcher("thinker.model.language_model.embed_tokens.weight")
+    assert not matcher("thinker.model.language_model.token_embedding.weight")
 
 
 def test_hunyuan_a13b_bf16_checkpoint_loads_with_the_router_in_fp32(tmp_path):
@@ -311,7 +311,7 @@ def test_zamba_7b_v1_bf16_checkpoint_loads_with_a_log_in_fp32(tmp_path):
     assert isinstance(loaded.model, ZambaForCausalLM)
     assert loaded.model.model.layers[0].mamba.A_log.dtype is torch.float32
     assert loaded.model.model.layers[1].mamba_decoder.mamba.A_log.dtype is torch.float32
-    assert loaded.model.model.embed_tokens.weight.dtype is torch.bfloat16
+    assert loaded.model.model.token_embedding.weight.dtype is torch.bfloat16
 
 
 @pytest.mark.parametrize("dtype", [None, torch.bfloat16], ids=["auto", "bf16"])
@@ -332,7 +332,7 @@ def test_qwen2_5_omni_bf16_checkpoint_loads_with_token2wav_in_fp32(tmp_path, mon
     }
     assert token2wav
     assert all(parameter.dtype is torch.float32 for parameter in token2wav.values())
-    embed = loaded.model.thinker.model.language_model.embed_tokens.weight
+    embed = loaded.model.thinker.model.language_model.token_embedding.weight
     assert embed.dtype is torch.bfloat16
 
 
@@ -358,7 +358,7 @@ def test_qwen2_5_omni_quantize_load_without_disk_offload(tmp_path, monkeypatch):
         for name, parameter in loaded.model.named_parameters()
         if name.startswith("token2wav.")
     )
-    assert loaded.model.thinker.model.language_model.embed_tokens.weight.dtype is torch.bfloat16
+    assert loaded.model.thinker.model.language_model.token_embedding.weight.dtype is torch.bfloat16
 
 
 def test_qwen2_5_omni_mixed_load_control_still_rejects_a_corrupted_parameter():
@@ -368,7 +368,7 @@ def test_qwen2_5_omni_mixed_load_control_still_rejects_a_corrupted_parameter():
     for name, parameter in model.named_parameters():
         if not name.startswith("token2wav."):
             parameter.data = parameter.data.to(torch.bfloat16)
-    embed = model.thinker.model.language_model.embed_tokens.weight
+    embed = model.thinker.model.language_model.token_embedding.weight
     embed.data = embed.data.float()
 
     with pytest.raises(RuntimeError, match="mixed dtypes"):
@@ -384,7 +384,7 @@ def test_mixed_load_control_still_rejects_a_corrupted_bf16_parameter(tmp_path):
 
     _write_zamba_checkpoint(tmp_path)
     loaded = GPTQModel.load(str(tmp_path), device="cpu")
-    loaded.model.model.embed_tokens.weight.data = loaded.model.model.embed_tokens.weight.data.float()
+    loaded.model.model.token_embedding.weight.data = loaded.model.model.token_embedding.weight.data.float()
 
     with pytest.raises(RuntimeError, match="mixed dtypes"):
         assert_loaded_model_state(

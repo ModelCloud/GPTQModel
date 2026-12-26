@@ -42,13 +42,13 @@ _CALIBRATION_TEXTS = [
 ] * 3
 
 _PROJECTIONS = (
-    "self_attn.q_proj",
-    "self_attn.k_proj",
-    "self_attn.v_proj",
-    "self_attn.o_proj",
-    "mlp.gate_proj",
-    "mlp.up_proj",
-    "mlp.down_proj",
+    "self_attn.q",
+    "self_attn.k",
+    "self_attn.v",
+    "self_attn.out",
+    "mlp.gate",
+    "mlp.up",
+    "mlp.down",
 )
 
 
@@ -191,7 +191,7 @@ def test_fully_excluded_non_final_layer_saves_dense_weights(tmp_path, native_lla
     "pattern, cast",
     [
         (r"-:.*layers\.3\..*", "auto_nf12"),  # last layer: no replay forward
-        (r"-:.*mlp\.down_proj", "auto_nf12"),  # single module, not a whole layer
+        (r"-:.*mlp\.down", "auto_nf12"),  # single module, not a whole layer
         (r"-:.*layers\.1\.self_attn\..*", "auto_nf12"),  # one sub-block
         (r"-:.*layers\.1\..*", "off"),  # AUTO_NF12 disabled
     ],
@@ -224,11 +224,11 @@ def test_gptq_dynamic_exclusion_declares_optimum_inclusion_list(tmp_path, native
     """
 
     _require_nf12_gpu()
-    excluded = "model.layers.1.self_attn.q_proj"
+    excluded = "model.layers.1.self_attn.q"
     checkpoint = _quantize_and_save(
         native_llama,
         tmp_path / "quantized",
-        r"-:.*layers\.1\.self_attn\.q_proj$",
+        r"-:.*layers\.1\.self_attn\.q$",
         "gptq",
         "auto_nf12",
     )
@@ -270,7 +270,7 @@ def test_gptq_dynamic_exclusion_declares_optimum_inclusion_list(tmp_path, native
     "pattern, cast",
     [
         (r"-:^$", "auto_nf12"),
-        (r"-:.*layers\.1\.self_attn\.q_proj$", "off"),
+        (r"-:.*layers\.1\.self_attn\.q$", "off"),
     ],
     ids=["auto-nf12-source", "dynamic-exclusion"],
 )
@@ -332,7 +332,7 @@ def _validate(owner, **kwargs) -> None:
 
 def test_save_guard_rejects_nf12_buffers_under_an_excluded_module():
     owner = _owner(
-        "model.layers.1.mlp.up_proj",
+        "model.layers.1.mlp.up",
         QuantizeConfig(bits=4, group_size=32, dynamic={r"-:.*layers\.1\..*": {}}),
     )
 
@@ -341,22 +341,22 @@ def test_save_guard_rejects_nf12_buffers_under_an_excluded_module():
 
 
 def test_save_guard_rejects_nf12_buffers_for_a_non_nf12_config():
-    owner = _owner("model.layers.1.mlp.up_proj", QuantizeConfig(bits=4, group_size=32))
+    owner = _owner("model.layers.1.mlp.up", QuantizeConfig(bits=4, group_size=32))
 
-    with pytest.raises(ValueError, match="model.layers.1.mlp.up_proj"):
+    with pytest.raises(ValueError, match="model.layers.1.mlp.up"):
         _validate(owner)
 
 
 def test_save_guard_allows_modules_the_config_declares_as_nf12():
-    owner = _owner("model.layers.1.mlp.up_proj", NF12Config())
+    owner = _owner("model.layers.1.mlp.up", NF12Config())
 
     _validate(owner)
 
 
 def test_save_guard_ignores_modules_outside_the_requested_prefixes():
     owner = _owner(
-        "model.layers.1.mlp.up_proj",
+        "model.layers.1.mlp.up",
         QuantizeConfig(bits=4, group_size=32, dynamic={r"-:.*layers\.1\..*": {}}),
     )
 
-    _validate(owner, prefixes=["model.layers.2.mlp.up_proj"])
+    _validate(owner, prefixes=["model.layers.2.mlp.up"])

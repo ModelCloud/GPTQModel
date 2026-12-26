@@ -192,7 +192,7 @@ class TestKernelOutput(unittest.TestCase):
         BACKEND.MARLIN: MarlinLinear,
     }
 
-    target = 'model.layers.6.self_attn.v_proj'
+    target = 'model.layers.6.self_attn.v'
     m: List[Tuple[int, int]] = []
     random_input_sample_size = 0
 

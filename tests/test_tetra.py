@@ -404,7 +404,77 @@ def test_pack_reuses_decoded_feedback_for_replay(device, fallback, method, monke
     expected = rotation.unrotate_rows(rotated)
     assert torch.equal(actual.quantized_weight, expected)
     assert actual.stats["fallback"] is fallback
-    assert processed_words == [8, 8]
+    # Without Hessian feedback the independent blocks are encoded and decoded
+    # together; the compensated path still visits one block at a time.
+    assert processed_words == ([16] if fallback else [8, 8])
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+@pytest.mark.parametrize("method", ["tetra", "llvq"])
+def test_lattice_fallback_batches_independent_blocks(device, method, monkeypatch):
+    """Without Hessian feedback every 24-column block is independent."""
+
+    from gptqmodel.looper.llvq_processor import LLVQ
+    from gptqmodel.quantization.config import CodeBookSearchConfig, LLVQConfig
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(9181)
+    width, height = 72, 8  # three 24-column blocks
+    weight = torch.randn((height, width), generator=generator).to(device)
+    layer = nn.Linear(width, height, bias=False, device=device)
+    if method == "llvq":
+        task = LLVQ(layer, LLVQConfig(codebook_search=CodeBookSearchConfig("fast")))
+    else:
+        task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.fallback = Fallback()
+    task.expected_nsamples = 10000.0
+    task.nsamples = 1
+
+    encode_rows = []
+    decode_rows = []
+    encode = task.encode_blocks
+    decode = task.decode_words
+
+    def record_encode(blocks, *args, **kwargs):
+        encode_rows.append(int(blocks.shape[0]))
+        return encode(blocks, *args, **kwargs)
+
+    def record_decode(words, *args, **kwargs):
+        decode_rows.append(int(words.numel()))
+        return decode(words, *args, **kwargs)
+
+    monkeypatch.setattr(task, "encode_blocks", record_encode)
+    monkeypatch.setattr(task, "decode_words", record_decode)
+    result, _ = task.quantize_weight(weight, _spd(width, 17), target_dtype=torch.float32)
+
+    assert encode_rows == [height * 3]
+    assert decode_rows == [height * 3]
+    assert result.codes.shape == (height, 3, 6)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_lattice_fallback_chunking_preserves_outputs(device, monkeypatch):
+    """Block chunks are an execution detail; the quantized result is unchanged."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    generator = torch.Generator().manual_seed(9182)
+    width, height = 120, 8
+    weight = torch.randn((height, width), generator=generator).to(device)
+    hessian = _spd(width, 19).to(device)
+    layer = nn.Linear(width, height, bias=False, device=device)
+    task = Tetra(layer, TetraConfig(search_effort="fast"))
+    task.fallback = Fallback()
+    task.expected_nsamples = 10000.0
+    task.nsamples = 1
+    baseline, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    monkeypatch.setattr("gptqmodel.quantization.tetra._FALLBACK_BLOCK_ROWS", height)
+    chunked, _ = task.quantize_weight(weight, hessian, target_dtype=torch.float32)
+
+    for name in ("codes", "row_scales", "gain_centroids", "tail", "quantized_weight"):
+        torch.testing.assert_close(getattr(chunked, name), getattr(baseline, name), rtol=0, atol=0)
 
 
 def test_quantize_weight_keeps_a_remainder_exact():

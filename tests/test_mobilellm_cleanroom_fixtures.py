@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from native_parity_naming import canonical_name
 from safetensors import safe_open
 from safetensors.torch import load_file
 
@@ -52,13 +53,13 @@ def test_cleanroom_fixture(name, implementation):
     uses = config.num_hidden_layers * (2 if config.layer_sharing else 1)
 
     with safe_open(ROOT / name / "model.safetensors", "pt") as handle:
-        checkpoint_keys = set(handle.keys())
+        checkpoint_keys = {canonical_name(key) for key in handle.keys()}
     state_keys = set(model.state_dict())
     if config.share_embedding or not config.tie_word_embeddings:
         assert checkpoint_keys == state_keys
     else:
         assert checkpoint_keys == state_keys - {"lm_head.weight"}
-        assert model.get_output_embeddings().weight is model.model.embed_tokens.weight
+        assert model.get_output_embeddings().weight is model.model.token_embedding.weight
 
     eager = implementation == "eager"
     out = model(ids, use_cache=False, output_hidden_states=True, output_attentions=eager)

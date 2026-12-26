@@ -34,6 +34,7 @@ from ..gemma3.modeling_gemma3 import (
 )
 from ..gemma3n.modeling_gemma3n import Gemma3nRMSNorm
 from .configuration_gemma4_unified import Gemma4UnifiedConfig, Gemma4UnifiedTextConfig
+from ...runtime import initialization as init
 
 
 class Gemma4UnifiedTextRotaryEmbedding(Gemma3RotaryEmbedding):
@@ -162,13 +163,13 @@ class Gemma4UnifiedPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Gemma3TextScaledWordEmbedding):
-            module.embed_scale.fill_(module.scalar_embed_scale)
+            init.constant_(module.embed_scale, module.scalar_embed_scale)
         elif isinstance(module, Gemma4UnifiedTextRotaryEmbedding):
             module.reset_frequencies()
         elif isinstance(module, Gemma4UnifiedTextDecoderLayer):
-            module.layer_scalar.fill_(1)
+            init.constant_(module.layer_scalar, 1)
         elif isinstance(module, Gemma4UnifiedVisionEmbedder):
-            module.pos_embedding.normal_(std=self.config.initializer_range)
+            init.normal_(module.pos_embedding, std=self.config.initializer_range)
 
 
 @dataclass

@@ -165,20 +165,27 @@ def _glm_recovery_recipe() -> dict:
     }
 
 
-def test_routed_expert_identity_covers_base_and_mtp_namespaces():
-    assert routed_expert_identity("model.layers.7.mlp.experts.31.gate_proj") == {
+@pytest.mark.parametrize("suffix", ["", "_proj"])
+def test_routed_expert_identity_covers_base_and_mtp_namespaces(suffix):
+    assert routed_expert_identity(f"model.layers.7.mlp.experts.31.gate{suffix}") == {
         "block_namespace": "base",
         "logical_layer": 7,
         "expert": 31,
         "projection": "w1",
     }
-    assert routed_expert_identity("mtp.2.mlp.experts.255.down_proj") == {
+    assert routed_expert_identity(f"mtp.2.mlp.experts.255.down{suffix}") == {
         "block_namespace": "mtp",
         "logical_layer": 2,
         "expert": 255,
         "projection": "w2",
     }
-    assert routed_expert_identity("model.layers.7.mlp.shared_experts.up_proj") is None
+    assert routed_expert_identity(f"model.language_model.layers.45.mlp.experts.7.up{suffix}") == {
+        "block_namespace": "mtp",
+        "logical_layer": 45,
+        "expert": 7,
+        "projection": "w3",
+    }
+    assert routed_expert_identity(f"model.layers.7.mlp.shared_experts.up{suffix}") is None
 
 
 def test_zero_route_recovery_recipe_keeps_deepseek_default_and_binds_glm_window():

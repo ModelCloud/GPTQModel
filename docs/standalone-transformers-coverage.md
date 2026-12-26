@@ -1183,6 +1183,19 @@ Supply `pixel_values` as normalized `[patches, 3, patch_size, patch_size]` tenso
 
 Both released BF16 shards match the 770 runtime tensor names and shapes and contain 3,830,665,968 parameters. Conversion packs 252 language projections and preserves the release's separate `vocab.json` and `merges.txt`, token and processor metadata, and chat template. The canonical tensor name and shape SHA-256 is `67fc345c4957c37e6208f139cb5ac39cd039cb3e95bf00589d6d1f781b4d81cc`.
 
+## PaddleOCR-VL integrated port
+
+The `paddleocr_vl` route is implemented as an integrated, package-owned port;
+this change does not publish a separate `gptqmodel_torch` standalone decoder.
+The integrated definition quantizes the text decoder with plain AWQ or GPTQ,
+while the vision tower, projector and head stay dense. `PaddleOCRVLProcessor`
+and `PaddleOCRVLImageProcessor` render the released prompt template and produce
+single-frame patch tensors for `pixel_values` and `image_grid_thw`. The released
+`PaddlePaddle/PaddleOCR-VL-1.5` revision
+`c58f4eb0888f3eef2be7a5e9b093476b27f4af51` is cited in the port `NOTICE`; video,
+audio, trained-weight quality, accelerator kernels and fusion are outside this
+route.
+
 ## Byte Latent Transformer byte generation
 
 The `blt` route converts the public BLT-1B Hugging Face-layout checkpoint to weight-only INT4 AWQ GEMM or GPTQ v2. It packs the global patch transformer's 175 projections. The entropy patcher, local byte encoder and decoder, n-gram hash table, and byte embedding and output head retain their stored floating-point checkpoint representation. [Pinned BLT-1B conversion](https://huggingface.co/itazap/blt-1b-hf/tree/91aa6b8e168046ad91e517d2191e1e974f50cc01) · [BLT paper](https://aclanthology.org/2025.acl-long.453/)
@@ -1591,6 +1604,16 @@ flowchart LR
 ```
 
 Supply `pixel_values`, `image_grid_thw`, `pixel_values_videos`, `video_grid_thw`, and `mm_token_type_ids` as appropriate. Use `QwenVLImageProcessor` for RGB stills and `QwenVLVideoProcessor` for decoded frames. Pass the prepared tensors as `processor_inputs` for continuous dispatch. The converter passes through the embedded `mtp.*` entries and dormant adaptive loop-gate data. Generation uses the configured fixed count and unquantized KV. [Final release](https://huggingface.co/sensenova/SenseNova-Loop-9B/tree/ca05fa026b14e19a897afaa0c38d07809e84aabb) · [Preview](https://huggingface.co/sensenova/SenseNova-Loop-9B-Preview/tree/89d7970926e215f8da61726700cd026ccffbb6cb) · [AWQ release](https://huggingface.co/sensenova/SenseNova-Loop-9B-AWQ/tree/0ccc4290c3b6bd724183598d860ce8c795a9d412) · [LightLLM embedding reference](https://github.com/ModelTC/LightLLM/blob/a5216fb1e1ca1a50fc97595d9a1eccdb9bdf1896/lightllm/models/sensenova_loop/triton_kernel/awq.py)
+
+## Kimi-VL A3B Instruct (integrated only)
+
+`kimi_vl` is an integrated package-owned multimodal port; it is not a
+standalone `gptqmodel_torch` checkpoint conversion or paged-dispatch route.
+The integrated model uses the shared MoonViT spatial primitives, a direct-Q
+MLA decoder and a sigmoid-routed MoE block. The vision tower and projector
+remain floating point, while decoder attention and expert projections are
+quantizable. See `gptqmodel/models/ports/kimi_vl/NOTICE` for provenance and
+license attribution.
 
 ## MiniMax M2 text generation
 

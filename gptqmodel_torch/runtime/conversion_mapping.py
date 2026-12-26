@@ -133,6 +133,7 @@ _MODEL_TO_CONVERSION_PATTERN = {
     "MaskFormerDetrDecoder": "DetrModel",
     "Qwen2_5_VLModel": "Qwen2VLModel",
     "Qwen2_5_VLForConditionalGeneration": "Qwen2VLForConditionalGeneration",
+    "Step3p7ForConditionalGeneration": "step3p7",
     "LlavaOnevision15ForConditionalGeneration": "Qwen2VLForConditionalGeneration",
     "qwen2_5_omni_thinker": "Qwen2_5OmniThinkerForConditionalGeneration",
     "Qwen3OmniMoeThinkerModel": "Qwen2_5OmniThinkerModel",
@@ -153,7 +154,351 @@ _MODEL_TO_CONVERSION_PATTERN = {
 
 
 def _build_checkpoint_conversion_mapping():
+    step3p5_layer = r"(0|[1-9]|[1-3][0-9]|4[0-4])"
+
+    def step3p5_renaming(source_suffix, target_suffix):
+        return WeightRenaming(
+            source_patterns=rf"^model\.layers\.{step3p5_layer}\.{source_suffix}",
+            target_patterns=rf"model.layers.\1.{target_suffix}",
+        )
+
+    step3p5 = [WeightRenaming(r"^model\.embed_tokens\.", "model.token_embedding.")]
+    for source, target in (
+        ("q_proj", "q"),
+        ("k_proj", "k"),
+        ("v_proj", "v"),
+        ("o_proj", "out"),
+        ("g_proj", "gate"),
+    ):
+        step3p5.append(
+            step3p5_renaming(rf"self_attn\.{source}\.weight", f"self_attn.{target}.weight")
+        )
+    for source, target in (("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")):
+        step3p5.append(
+            step3p5_renaming(rf"mlp\.{source}\.weight", f"mlp.{target}.weight")
+        )
+    step3p5.extend(
+        [
+            step3p5_renaming(r"moe\.gate\.weight", "mlp.router.weight"),
+            step3p5_renaming(r"moe\.router_bias", "mlp.router_bias"),
+            step3p5_renaming(r"moe\.gate_proj\.weight", "mlp.experts.gate"),
+            step3p5_renaming(r"moe\.up_proj\.weight", "mlp.experts.up"),
+            step3p5_renaming(r"moe\.down_proj\.weight", "mlp.experts.down"),
+        ]
+    )
+    for source, target in (("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")):
+        step3p5.append(
+            step3p5_renaming(rf"share_expert\.{source}\.weight", f"mlp.shared_experts.{target}.weight")
+        )
+
+    # Step-3.7-Flash publishes text, vision and projector tensors under the
+    # composite model. Backbone layers 0..44 are mapped; next-token prediction
+    # layers 45..47 keep their checkpoint names so the definition can preserve
+    # them as out-of-model tensors.
+    def step3p7_target(pattern):
+        return pattern.replace(".", r"\.")
+
+    def step3p7_text_renamer(source_suffix, target_suffix):
+        return WeightRenaming(
+            source_patterns=rf"^model\.language_model\.layers\.{step3p5_layer}\.{source_suffix}",
+            target_patterns=step3p7_target(
+                rf"model.language_model.layers.\1.{target_suffix}"
+            ),
+        )
+
+    def step3p7_vision_renamer(source_suffix, target_suffix):
+        return WeightRenaming(
+            source_patterns=rf"^model\.vision_model\.layers\.(\d+)\.{source_suffix}",
+            target_patterns=step3p7_target(
+                rf"model.vision_model.layers.\1.{target_suffix}"
+            ),
+        )
+
+    step3p7 = [
+        WeightRenaming(
+            r"^model\.language_model\.embed_tokens\.",
+            step3p7_target("model.language_model.token_embedding."),
+        ),
+        WeightRenaming(
+            r"^model\.embed_tokens\.",
+            step3p7_target("model.language_model.token_embedding."),
+        ),
+        WeightRenaming(
+            r"^model\.norm\.", step3p7_target("model.language_model.norm.")
+        ),
+        WeightRenaming(
+            rf"^model\.layers\.{step3p5_layer}\.",
+            step3p7_target(r"model.language_model.layers.\1."),
+        ),
+    ]
+    for source, target in (
+        ("q_proj", "q"),
+        ("k_proj", "k"),
+        ("v_proj", "v"),
+        ("o_proj", "out"),
+        ("g_proj", "gate"),
+    ):
+        step3p7.append(
+            step3p7_text_renamer(rf"self_attn\.{source}\.", f"self_attn.{target}.")
+        )
+    step3p7.extend(
+        [
+            step3p7_text_renamer(r"mlp\.gate\.weight", "mlp.router.weight"),
+            step3p7_text_renamer(
+                r"mlp\.gate\.e_score_correction_bias", "mlp.router_bias"
+            ),
+            step3p7_text_renamer(
+                r"mlp\.experts\.down_proj", "mlp.experts.down"
+            ),
+        ]
+    )
+    for source, target in (
+        ("gate_proj", "gate"),
+        ("up_proj", "up"),
+        ("down_proj", "down"),
+    ):
+        step3p7.append(
+            step3p7_text_renamer(rf"mlp\.{source}\.", f"mlp.{target}.")
+        )
+        step3p7.append(
+            step3p7_text_renamer(
+                rf"mlp\.shared_experts\.{source}\.",
+                f"mlp.shared_experts.{target}.",
+            )
+        )
+        step3p7.append(
+            step3p7_text_renamer(
+                rf"share_expert\.{source}\.weight",
+                f"mlp.shared_experts.{target}.weight",
+            )
+        )
+    step3p7.extend(
+        [
+            WeightConverter(
+                source_patterns=r"mlp\.experts\.gate_up_proj",
+                target_patterns=[
+                    step3p7_target("mlp.experts.gate"),
+                    step3p7_target("mlp.experts.up"),
+                ],
+                operations=[Split(dim=1)],
+            ),
+            step3p7_text_renamer(r"moe\.gate\.weight", "mlp.router.weight"),
+            step3p7_text_renamer(r"moe\.router_bias", "mlp.router_bias"),
+            step3p7_text_renamer(r"moe\.gate_proj\.weight", "mlp.experts.gate"),
+            step3p7_text_renamer(r"moe\.up_proj\.weight", "mlp.experts.up"),
+            step3p7_text_renamer(r"moe\.down_proj\.weight", "mlp.experts.down"),
+        ]
+    )
+    step3p7.extend(
+        [
+            # Released vision tower (CLIP-style) spellings.
+            WeightRenaming(
+                r"^vision_model\.", step3p7_target("model.vision_model.")
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.transformer\.resblocks\.(\d+)\.",
+                step3p7_target(r"model.vision_model.layers.\1."),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.conv1\.",
+                step3p7_target("model.vision_model.patch_embedding."),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.ln_pre\.",
+                step3p7_target("model.vision_model.patch_layernorm."),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.positional_embedding",
+                step3p7_target("model.vision_model.position_embedding.weight"),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.vit_downsampler1\.",
+                step3p7_target("model.vision_model.downsample.0."),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.vit_downsampler2\.",
+                step3p7_target("model.vision_model.downsample.1."),
+            ),
+            # Fixture vision tower spellings.
+            WeightRenaming(
+                r"^model\.vision_model\.embeddings\.patch_embedding\.",
+                step3p7_target("model.vision_model.patch_embedding."),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.embeddings\.position_embedding\.",
+                step3p7_target("model.vision_model.position_embedding."),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.pre_layernorm\.",
+                step3p7_target("model.vision_model.patch_layernorm."),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.downsampler1\.",
+                step3p7_target("model.vision_model.downsample.0."),
+            ),
+            WeightRenaming(
+                r"^model\.vision_model\.downsampler2\.",
+                step3p7_target("model.vision_model.downsample.1."),
+            ),
+            WeightRenaming(
+                r"^model\.multi_modal_projector\.",
+                step3p7_target("model.modality_projector."),
+            ),
+            WeightRenaming(
+                r"^vit_large_projector\.",
+                step3p7_target("model.modality_projector."),
+            ),
+            step3p7_vision_renamer(r"layernorm_before\.", "input_layernorm."),
+            step3p7_vision_renamer(r"layernorm_after\.", "post_attention_layernorm."),
+            step3p7_vision_renamer(r"ln_1\.", "input_layernorm."),
+            step3p7_vision_renamer(r"ln_2\.", "post_attention_layernorm."),
+            step3p7_vision_renamer(r"lambda_1", "layer_scale_1.gamma"),
+            step3p7_vision_renamer(r"lambda_2", "layer_scale_2.gamma"),
+            step3p7_vision_renamer(r"ls_1\.", "layer_scale_1."),
+            step3p7_vision_renamer(r"ls_2\.", "layer_scale_2."),
+            step3p7_vision_renamer(r"self_attn\.q_proj\.", "self_attn.q."),
+            step3p7_vision_renamer(r"self_attn\.k_proj\.", "self_attn.k."),
+            step3p7_vision_renamer(r"self_attn\.v_proj\.", "self_attn.v."),
+            step3p7_vision_renamer(r"self_attn\.out_proj\.", "self_attn.out."),
+            step3p7_vision_renamer(r"attn\.out_proj\.", "self_attn.out."),
+            step3p7_vision_renamer(r"mlp\.c_fc\.", "mlp.up."),
+            step3p7_vision_renamer(r"mlp\.c_proj\.", "mlp.down."),
+            step3p7_vision_renamer(r"mlp\.fc1\.", "mlp.up."),
+            step3p7_vision_renamer(r"mlp\.fc2\.", "mlp.down."),
+            WeightConverter(
+                source_patterns=r"attn\.in_proj_weight",
+                target_patterns=[
+                    step3p7_target("self_attn.q.weight"),
+                    step3p7_target("self_attn.k.weight"),
+                    step3p7_target("self_attn.v.weight"),
+                ],
+                operations=[Split(dim=0)],
+            ),
+            WeightConverter(
+                source_patterns=r"attn\.in_proj_bias",
+                target_patterns=[
+                    step3p7_target("self_attn.q.bias"),
+                    step3p7_target("self_attn.k.bias"),
+                    step3p7_target("self_attn.v.bias"),
+                ],
+                operations=[Split(dim=0)],
+            ),
+        ]
+    )
+
+    step5_layer = r"([0-9]+)"
+
+    def step5_renaming(source_suffix, target_suffix):
+        return WeightRenaming(
+            source_patterns=rf"^model\.layers\.{step5_layer}\.{source_suffix}",
+            target_patterns=rf"model.layers.\1.{target_suffix}",
+        )
+
+    step5 = [
+        WeightRenaming(r"^model\.embed_tokens\.", "model.token_embedding."),
+        WeightRenaming(r"^model\.norm\.", "model.final_layernorm."),
+        WeightRenaming(r"^vision_model\.conv1\.", "vision_model.patch_embedding."),
+        WeightRenaming(r"^vision_model\.ln_pre\.", "vision_model.patch_layernorm."),
+        WeightRenaming(r"^vision_model\.ln_post\.", "vision_model.final_layernorm."),
+        WeightRenaming(
+            r"^vision_model\.positional_embedding$", "vision_model.position_embedding"
+        ),
+        WeightRenaming(
+            r"^vision_model\.vit_downsampler1\.", "vision_model.downsample.0."
+        ),
+        WeightRenaming(
+            r"^vision_model\.vit_downsampler2\.", "vision_model.downsample.1."
+        ),
+        WeightRenaming(r"^vit_large_projector\.", "modality_projector."),
+    ]
+    for source, target in (
+        ("q_proj", "q"),
+        ("k_proj", "k"),
+        ("v_proj", "v"),
+        ("o_proj", "out"),
+        ("g_proj", "gate"),
+    ):
+        step5.append(
+            step5_renaming(rf"self_attn\.{source}\.", f"self_attn.{target}.")
+        )
+    for name in ("q_norm", "k_norm", "q", "k", "z", "w"):
+        step5.append(
+            step5_renaming(
+                rf"self_attn\.sparse_indexer_{name}\.",
+                f"self_attn.indexer.{name}.",
+            )
+        )
+    step5.extend(
+        [
+            step5_renaming(r"moe\.gate\.weight", "mlp.router.weight"),
+            step5_renaming(r"moe\.router_bias", "mlp.router.bias"),
+            step5_renaming(r"moe\.gate_proj\.weight", "mlp.experts.gate"),
+            step5_renaming(r"moe\.up_proj\.weight", "mlp.experts.up"),
+            step5_renaming(r"moe\.down_proj\.weight", "mlp.experts.down"),
+        ]
+    )
+    for source, target in (("gate_proj", "gate"), ("up_proj", "up"), ("down_proj", "down")):
+        step5.append(
+            step5_renaming(
+                rf"share_expert\.{source}\.",
+                f"mlp.shared_experts.{target}.",
+            )
+        )
+        step5.append(
+            step5_renaming(rf"mlp\.{source}\.", f"mlp.{target}.")
+        )
+    for layer_kind in ("weight", "bias"):
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.attn\.in_proj_{layer_kind}$",
+                rf"vision_model.layers.\1.self_attn.fused_qkv.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.attn\.out_proj\.{layer_kind}$",
+                rf"vision_model.layers.\1.self_attn.out.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.ln_1\.{layer_kind}$",
+                rf"vision_model.layers.\1.input_layernorm.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.ln_2\.{layer_kind}$",
+                rf"vision_model.layers.\1.post_attention_layernorm.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.mlp\.c_fc\.{layer_kind}$",
+                rf"vision_model.layers.\1.mlp.up.{layer_kind}",
+            )
+        )
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.mlp\.c_proj\.{layer_kind}$",
+                rf"vision_model.layers.\1.mlp.down.{layer_kind}",
+            )
+        )
+    for index in ("1", "2"):
+        step5.append(
+            WeightRenaming(
+                rf"^vision_model\.transformer\.resblocks\.([0-9]+)\.ls_{index}\.gamma$",
+                rf"vision_model.layers.\1.layer_scale_{index}.gamma",
+            )
+        )
     mapping = {
+        # Step-3.5-Flash. Backbone layers 0..44 map to canonical runtime names;
+        # MTP layers 45..47 keep their checkpoint names so the definition can
+        # preserve and report them as auxiliary out-of-model tensors.
+        "step3p5": step3p5,
+        "step3p7": step3p7,
+        "step5": step5,
+        "step5_vl": step5,
         # Dory checkpoints store each decoder layer as an attention block followed by an mlp block
         "dory": [
             LayerPairCollapse(),
@@ -1224,14 +1569,6 @@ def _build_checkpoint_conversion_mapping():
             WeightRenaming(source_patterns=r"^text_model", target_patterns="model.text_model"),
             WeightRenaming(source_patterns=r"^vqmodel", target_patterns="model.vqmodel"),
         ],
-        "paddleocr_vl": [
-            WeightRenaming(source_patterns=r"^mlp_AR", target_patterns="model.projector"),
-            WeightRenaming(source_patterns=r"^visual", target_patterns="model.visual"),
-            WeightRenaming(
-                source_patterns=r"^model(?!(\.visual|\.projector|\.language_model))",
-                target_patterns="model.language_model",
-            ),
-        ],
         "Qwen2VLModel": [
             PrefixChange(prefix_to_add="language_model", model_prefix="model"),
         ],
@@ -1342,82 +1679,6 @@ def _build_checkpoint_conversion_mapping():
                 source_patterns="mlp.experts.*.down_proj.weight",
                 target_patterns="mlp.experts.down_proj",
                 operations=[MergeModulelist(dim=0)],
-            ),
-        ],
-        "step3p7": [
-            # ---- Pass 1: top-level prefix renames ----
-            WeightRenaming(source_patterns=r"^vision_model\.", target_patterns="model.vision_model."),
-            WeightRenaming(source_patterns=r"^vit_large_projector\.", target_patterns="model.multi_modal_projector."),
-            # model.{embed_tokens,layers,norm}.* → model.language_model.* (explicit to avoid
-            # negative lookaheads that break process_target_pattern during reverse mapping)
-            WeightRenaming(
-                source_patterns=r"^model\.embed_tokens\.", target_patterns="model.language_model.embed_tokens."
-            ),
-            WeightRenaming(source_patterns=r"^model\.layers\.", target_patterns="model.language_model.layers."),
-            WeightRenaming(source_patterns=r"^model\.norm\.", target_patterns="model.language_model.norm."),
-            # ---- Pass 2: MoE renames ----
-            WeightRenaming(source_patterns=r"\.moe\.gate\.weight", target_patterns=".mlp.gate.weight"),
-            WeightRenaming(
-                source_patterns=r"\.moe\.router_bias",
-                target_patterns=".mlp.gate.e_score_correction_bias",
-            ),
-            WeightRenaming(source_patterns=r"\.moe\.down_proj\.weight", target_patterns=".mlp.experts.down_proj"),
-            WeightRenaming(
-                source_patterns=r"\.moe\.down_proj\.weight_scale_inv",
-                target_patterns=".mlp.experts.down_proj_scale_inv",
-            ),
-            WeightRenaming(source_patterns=r"\.share_expert\.", target_patterns=".mlp.shared_experts."),
-            # ---- Tensor operations (run after all renames) ----
-            # MoE gate_proj + up_proj → gate_up_proj (already stacked per layer, concat dim=1)
-            WeightConverter(
-                source_patterns=[r"moe.gate_proj.weight", r"moe.up_proj.weight"],
-                target_patterns=r"mlp.experts.gate_up_proj",
-                operations=[Concatenate(dim=1)],
-            ),
-        ],
-        # Scoped separately from "step3p7" above: bare substring patterns like `\.attn\.` -> `.self_attn.`
-        # would otherwise also match the text decoder's `language_model.layers.*.self_attn.*` keys.
-        "step3p5_vision": [
-            WeightRenaming(source_patterns=r"^conv1\.weight", target_patterns="embeddings.patch_embedding.weight"),
-            WeightRenaming(
-                source_patterns=r"^positional_embedding",
-                target_patterns="embeddings.position_embedding.weight",
-            ),
-            WeightRenaming(source_patterns=r"^transformer\.resblocks\.", target_patterns="layers."),
-            WeightRenaming(source_patterns=r"^ln_pre\.", target_patterns="pre_layernorm."),
-            WeightRenaming(source_patterns=r"^vit_downsampler1\.", target_patterns="downsampler1."),
-            WeightRenaming(source_patterns=r"^vit_downsampler2\.", target_patterns="downsampler2."),
-            WeightRenaming(source_patterns=r"\.ls_1\.gamma", target_patterns=".lambda_1"),
-            WeightRenaming(source_patterns=r"\.ls_2\.gamma", target_patterns=".lambda_2"),
-            WeightRenaming(source_patterns=r"\.mlp\.c_fc\.", target_patterns=".mlp.fc1."),
-            WeightRenaming(source_patterns=r"\.mlp\.c_proj\.", target_patterns=".mlp.fc2."),
-            WeightRenaming(source_patterns=r"\.attn\.", target_patterns=".self_attn."),
-            WeightRenaming(source_patterns=r"\.ln_1\.", target_patterns=".layernorm_before."),
-            WeightRenaming(source_patterns=r"\.ln_2\.", target_patterns=".layernorm_after."),
-            # Unfuse qkv and apply rope permutation.
-            WeightConverter(
-                source_patterns=r"attn\.in_proj_weight",
-                target_patterns=[
-                    r"attn.q_proj.weight",
-                    r"attn.k_proj.weight",
-                    r"attn.v_proj.weight",
-                ],
-                operations=[
-                    Chunk(dim=0),
-                    PermuteForRope(subconfig_key="vision_config", permute_layer_names=["q_proj", "k_proj"]),
-                ],
-            ),
-            WeightConverter(
-                source_patterns=r"attn\.in_proj_bias",
-                target_patterns=[
-                    r"attn.q_proj.bias",
-                    r"attn.k_proj.bias",
-                    r"attn.v_proj.bias",
-                ],
-                operations=[
-                    Chunk(dim=0),
-                    PermuteForRope(subconfig_key="vision_config", permute_layer_names=["q_proj", "k_proj"]),
-                ],
             ),
         ],
         "colqwen2": [PrefixChange(prefix_to_remove="model", model_prefix="vlm")],
@@ -2799,71 +3060,6 @@ def _build_checkpoint_conversion_mapping():
             source_patterns=r"\.mixer\.experts\.down_projs",
             target_patterns=r"\.mixer\.experts\.down_proj",
             operations=[Transpose(1, 2)],
-        ),
-    ]
-
-    mapping["mistral_large4"] = [
-        # Dispatch the root vision_encoder to the vision model
-        WeightRenaming(r"^vision_encoder\.", "model.vision_tower."),
-        # Dispatch the root language modules to the language model
-        WeightRenaming(r"^tok_embeddings\.", "model.language_model.embed_tokens."),
-        WeightRenaming(r"^lerope\.alpha", "model.language_model.rotary_emb.alpha"),
-        WeightRenaming(r"^layers\.", "model.language_model.layers."),
-        WeightRenaming(r"^norm\.", "model.language_model.norm."),
-        # And the rest to the multi-modal projector
-        WeightRenaming(r"^output\.", "lm_head."),
-        WeightRenaming(r"^pre_mm_projector_norm\.", "model.multi_modal_projector.norm."),
-        WeightRenaming(r"^patch_merger\.", "model.multi_modal_projector.patch_merger."),
-        WeightRenaming(r"^vision_language_adapter\.w_in\.", "model.multi_modal_projector.linear_1."),
-        WeightRenaming(r"^vision_language_adapter\.w_out\.", "model.multi_modal_projector.linear_2."),
-        # Rename the attention projections shared by both towers: value and output
-        WeightRenaming(r"\.wv\.", ".v_proj."),
-        WeightRenaming(r"\.wo\.", ".o_proj."),
-        # Same for up, down and gate projection weights (except for routed experts' which will be handled by converters)
-        WeightRenaming(r"\.(feed_forward|shared_experts)\.w1\.", r".\1.gate_proj."),
-        WeightRenaming(r"\.(feed_forward|shared_experts)\.w2\.", r".\1.down_proj."),
-        WeightRenaming(r"\.(feed_forward|shared_experts)\.w3\.", r".\1.up_proj."),
-        # Vision model Q and K projectors: saved for interleaved RoPE, Pixtral expects rotate-half
-        WeightConverter(
-            source_patterns=r"attention\.wq\.",
-            target_patterns="attention.q_proj.",
-            operations=[PermuteForRope(subconfig_key="vision_config")],
-        ),
-        WeightConverter(
-            source_patterns=r"attention\.wk\.",
-            target_patterns="attention.k_proj.",
-            operations=[PermuteForRope(subconfig_key="vision_config")],
-        ),
-    ]
-    mapping["mistral_large4_text"] = [
-        # Rename attention modules (the indexer keeps wk, wq_b, and weights_proj)
-        WeightRenaming(r"\.attention\.", r"\.self_attn\."),
-        WeightRenaming(r"\.wq\.", ".q_proj."),
-        WeightRenaming(r"\.wkv_a_with_mqa\.", r"\.kv_a_proj_with_mqa\."),
-        WeightRenaming(r"\.wkv_b\.", ".kv_b_proj."),
-        # Rename the norms
-        WeightRenaming(r"\.attention_norm\.", r"\.input_layernorm\."),
-        WeightRenaming(r"\.ffn_norm\.", r"\.post_attention_layernorm\."),
-        WeightRenaming(r"\.kv_a_norm\.", r"\.kv_a_layernorm\."),
-        # Rename MLPs and MoEs to the "mlp" prefix
-        WeightRenaming(r"\.feed_forward\.", r"\.mlp\."),
-        WeightRenaming(r"\.gate\.", r"\.mlp.gate\."),
-        WeightRenaming(r"\.experts\.", r"\.mlp.experts\."),
-        WeightRenaming(r"\.shared_experts\.", r"\.mlp.shared_experts\."),
-        # Rename softmax scaling module
-        WeightRenaming(r"\.ssmax_scaling.s", r"\.softmax_scaling.scale"),
-        WeightRenaming(r"\.ssmax_scaling.b", r"\.softmax_scaling.bias"),
-        # Concatenate w1 (gate) and w3 (up) weights into a single weight and merge across experts
-        WeightConverter(
-            source_patterns=[r"\.experts.*.w1.weight", r"\.experts.*.w3.weight"],
-            target_patterns=r"\.experts.gate_up_proj",
-            operations=[MergeModulelist(dim=0), Concatenate(dim=1)],
-        ),
-        # Merge w2 (down) weights across experts
-        WeightConverter(
-            source_patterns=r"\.experts.*.w2.weight",
-            target_patterns=r"\.experts.down_proj",
-            operations=[MergeModulelist(dim=0)],
         ),
     ]
 

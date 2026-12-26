@@ -13,20 +13,43 @@ describes the fail-closed boundary introduced for #5111.
 flowchart TD
     A["BaseQModel.quantize(calibration, *, embed_quant_config / embed_quant_mode)"] --> N["_normalize_embed_quant_config"]
     N --> Q{"self.quantized?"}
-    Q -- "yes: requantize on a loaded checkpoint" --> R["existing endpoint requantize flow"]
+    Q -- "yes" --> E{"previous run rotated the weights<br/>but failed or packed no module?"}
     Q -- "no: fresh quantize" --> T{"mode is OUTPUT or BOTH<br/>and lm_head is tied?"}
     T -- "yes" --> X2["NotImplementedError<br/>tied output head"]
     T -- "no" --> I{"mode is INPUT or BOTH?"}
     I -- "yes" --> X1["NotImplementedError<br/>input endpoint is requantize-only"]
-    I -- "no: OUTPUT, untied" --> OK["capture, pack, finalize"]
+    I -- "no" --> E
+    E -- "yes" --> X3["EnvironmentError<br/>load a fresh model"]
+    E -- "no: loaded or completed" --> R["quantize endpoints without rotating again"]
+    E -- "no: fresh" --> OK["capture, pack, finalize"]
     style X1 fill:#ffe8e8,stroke:#cc3333
     style X2 fill:#ffe8e8,stroke:#cc3333
+    style X3 fill:#ffe8e8,stroke:#cc3333
     style OK fill:#d7f0d7,stroke:#2f7d32
 ```
 
-The guards live in `gptqmodel/models/base.py:2384-2420` and run before `fuse`,
-backend selection, dataset preparation, rotation, or any looper work. A refused
-call leaves `model.quantized` false and replaces no module.
+The `NotImplementedError` guards live in `gptqmodel/models/base.py:2384-2420` and
+run before `fuse`, backend selection, dataset preparation, rotation, or any looper
+work. They leave `model.quantized` false and replace no module. The
+`EnvironmentError` check runs before dataset preparation and rotation, and changes
+no weights.
+
+### Runs that fail or quantize no module
+
+A GPTQ run whose `dynamic` rules exclude every module completes with
+`model.quantized` true and no packed module.
+
+| Next call | Result |
+| --- | --- |
+| `save()`, `save_pretrained()`, `save_quantized()` | `ValueError` before any file is written |
+| Endpoint `quantize()` or `requantize()`, no rotation | Runs; the model can be saved once an endpoint is packed |
+| Any retry after `rotation` | `EnvironmentError`; the weights are already rotated |
+
+A run that fails after `rotation` started also refuses a retry, because the
+model holds rotated weights. Load a fresh model. The rotation check covers every
+quantization method; the save check covers methods that finish in `GPTQProcessor`.
+After a failed run, `save()` can still write the rotated weights as a dense
+checkpoint.
 
 ## Why the fresh input endpoint is refused
 

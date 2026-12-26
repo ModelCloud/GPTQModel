@@ -39,7 +39,7 @@ def default_rope_frequencies(config, device=None, layer_type=None):
     """Inverse frequencies of the default rope, honoring partial rotation."""
 
     params = config.rope_parameters[layer_type] if layer_type is not None else config.rope_parameters
-    head_dim = config.head_dim or config.hidden_size // config.attention_heads
+    head_dim = params.get("head_dim") or config.head_dim or config.hidden_size // config.attention_heads
     width = int(head_dim * params.get("partial_rotary_factor", 1.0))
     powers = torch.arange(0, width, 2, dtype=torch.float32, device=device) / width
     return (params["rope_theta"] ** powers).reciprocal(), 1.0
@@ -74,6 +74,11 @@ class RotaryEmbedding(nn.Module):
             "original_inv_freq": frequencies.clone(),
         }
 
+    def active_inv_freq(self):
+        """Return the inverse frequencies used for the current forward pass."""
+
+        return self.inv_freq
+
     @staticmethod
     def compute_default_rope_parameters(config, device=None, **kwargs):
         return default_rope_frequencies(config, device)
@@ -91,7 +96,7 @@ class RotaryEmbedding(nn.Module):
     def forward(self, x, position_ids):
         return rotary_cos_sin(
             position_ids,
-            self.inv_freq,
+            self.active_inv_freq(),
             self.output_dtype or x.dtype,
             self.attention_scaling,
             interleaved=self.layout == INTERLEAVED,

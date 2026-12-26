@@ -43,13 +43,13 @@ def test_llava_definition_targets_the_nested_llama_decoder():
     assert LlavaQModel.extract_layers_node() == ["model.language_model.layers"]
     assert LlavaQModel.pre_lm_head_norm_module == "model.language_model.norm"
     assert {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     } <= flattened
 
 

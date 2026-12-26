@@ -856,7 +856,8 @@ def test_lazy_turtle_preserves_chunk_weight_converter_split_info(tmp_path):
     )
 
 
-def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path):
+@pytest.mark.parametrize("query", ["q_proj", "q"])
+def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path, query):
     reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
         [
             _WeightConverterStub(
@@ -881,25 +882,16 @@ def test_lazy_turtle_materializes_four_way_chunk_converter_slice(tmp_path):
         hf_conversion_map_reversed=reversed_map,
     )
 
-    assert turtle.translator._resolve_checkpoint_tensor_source(
+    query_plan = turtle.translator.plan_tensor(
         "model.layers.0.self_attn",
-        "q_proj.weight",
-    ) == (
-        "model.layers.0.attn.gqkv_proj.weight",
-        None,
-        1,
-        0,
+        f"{query}.weight",
+        phase="test",
+        kind="param",
+        target_shape=(2, 3),
     )
-
-    materialized = plan.transform_checkpoint_tensor(
-        checkpoint_tensor,
-        expert_index=None,
-        split_index=1,
-        split_dim=0,
-        expected_shape=(2, 3),
-    )
-
-    assert torch.equal(materialized, checkpoint_tensor.chunk(4, dim=0)[1])
+    assert query_plan is not None
+    materialized = plan.execute(query_plan, turtle.session)
+    torch.testing.assert_close(materialized, checkpoint_tensor[2:4], rtol=0, atol=0)
 
 
 def test_lazy_turtle_resolves_ernie_text_vision_defused_experts_from_converter(tmp_path):
@@ -1575,6 +1567,21 @@ _DECLARED_LAZY_ALIASES = {
     "mpt": {"model.layers.1.self_attn.fused_qkv.weight": "model.layers.1.attn.Wqkv.weight"},
     "nanochat": {"model.layers.1.mlp.up.weight": "model.layers.1.mlp.fc1.weight"},
     "reformer": {"lm_head.decoder.bias": "lm_head.bias"},
+    "iquestloopcoder": {
+        "model.layers.1.self_attn.query_gate.weight":
+            "model.gate_projections.1.weight",
+    },
+    "gigachat4": {
+        "model.layers.1.self_attn.indexer.q.weight":
+            "model.layers.1.self_attn.indexer.wq_b.weight",
+        "model.layers.1.self_attn.indexer.k.weight":
+            "model.layers.1.self_attn.indexer.wk.weight",
+        "indexer.q.weight": "indexer.wq_b.weight",
+        "indexer.k.weight": "indexer.wk.weight",
+        "model.layers.1.shared_head.lm_head.weight":
+            "model.layers.1.shared_head.head.weight",
+        "shared_head.lm_head.weight": "shared_head.head.weight",
+    },
 }
 # Definitions whose declared rewrites target released spellings the probe list
 # does not contain (the BERT-family attention/FFN leaves, GIT, Spark
@@ -1608,6 +1615,13 @@ _UNALIASED_PROBES = (
     "model.layers.x.ple.ple_embedding.w",
     "model.xlayers.1.ple.ple_embedding.w",
     "model.layers.0.self_attn.indexer.q_b_proj.weight",
+    "model.layers.1.self_attn.indexer.q.weight",
+    "model.layers.1.self_attn.indexer.k.weight",
+    "indexer.q.weight",
+    "indexer.k.weight",
+    "model.layers.1.shared_head.lm_head.weight",
+    "shared_head.lm_head.weight",
+    "model.layers.1.self_attn.query_gate.weight",
 )
 
 
@@ -2228,6 +2242,71 @@ def test_lazy_turtle_resolves_fused_qwen3_5_moe_text_experts_through_language_mo
         "model.layers.0.mlp.experts.1.down_proj",
         "weight",
     ) == ("model.language_model.layers.0.mlp.experts.down_proj", 1, None, None)
+
+
+def test_lazy_turtle_applies_conversion_after_container_alias(tmp_path):
+    from gptqmodel.models.ports.nemotron_omni.checkpoint import reversed_mapping
+
+    source_key = "vision_model.radio_model.model.blocks.0.attn.proj.weight"
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        {source_key: torch.zeros(2, 2)},
+        hf_conversion_map_reversed=reversed_mapping(),
+    )
+
+    assert turtle.translator._resolve_checkpoint_tensor_source(
+        "vision_model",
+        "encoder.layer.0.self_attn.out.weight",
+    ) == (source_key, None, None, None)
+
+
+@pytest.mark.parametrize(
+    "converted_container,stored_container",
+    [("released.projection", "released.projection"), ("released.mlp", "released.ffn")],
+)
+def test_lazy_turtle_preserves_declared_conversion_before_container_fallback(
+    tmp_path, converted_container, stored_container
+):
+    definition = SimpleNamespace(lazy_checkpoint_aliases=((r"^block\.mlp\.", "block.block_sparse_moe."),))
+    reversed_map = CheckpointTranslator.reverse_hf_conversion_map(
+        [_WeightRenamingStub(f"^{converted_container}", "^block.block_sparse_moe")]
+    )
+    shell = nn.Module()
+    shell.block = nn.Module()
+    shell.block.mlp = nn.Linear(2, 2, bias=False, device="meta")
+    expected = torch.arange(4, dtype=torch.float32).reshape(2, 2)
+    tensors = {f"{stored_container}.weight": expected}
+    if converted_container == stored_container:
+        tensors["block.ffn.weight"] = expected.neg()
+    turtle = _build_lazy_turtle(
+        tmp_path, tensors, hf_conversion_map_reversed=reversed_map, target_model=shell, definition=definition
+    )
+
+    turtle.materialize_submodule(target_model=shell, target_submodule=shell.block.mlp, device=torch.device("cpu"))
+
+    torch.testing.assert_close(shell.block.mlp.weight, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("projection", ["gate", "up", "down"])
+def test_lazy_turtle_resolves_canonical_fused_expert_bank(tmp_path, projection):
+    shell = nn.Module()
+    shell.mlp = nn.Module()
+    shell.mlp.experts = nn.ModuleList([nn.Module(), nn.Module()])
+    in_features, out_features = (3, 4) if projection == "down" else (4, 3)
+    leaf = nn.Linear(in_features, out_features, device="meta")
+    setattr(shell.mlp.experts[1], projection, leaf)
+    weights = torch.arange(24, dtype=torch.float32).reshape(2, out_features, in_features)
+    biases = torch.arange(2 * out_features, dtype=torch.float32).reshape(2, out_features)
+    turtle = _build_lazy_turtle(
+        tmp_path,
+        {f"mlp.experts.{projection}": weights, f"mlp.experts.{projection}_bias": biases},
+        target_model=shell,
+    )
+
+    turtle.materialize_submodule(target_model=shell, target_submodule=leaf, device=torch.device("cpu"))
+
+    torch.testing.assert_close(leaf.weight, weights[1], rtol=0, atol=0)
+    torch.testing.assert_close(leaf.bias, biases[1], rtol=0, atol=0)
 
 
 @pytest.mark.parametrize("namespace", ["model.language_model.layers", "mtp.layers"])

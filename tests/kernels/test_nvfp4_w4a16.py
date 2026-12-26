@@ -260,6 +260,88 @@ def test_nvfp4_bias_is_added_in_fp32():
 
 
 @pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+def test_nvfp4_fp64_bias_cancellation_and_product_residue(dtype):
+    """An FP64 bias keeps its low bits and the dot keeps its residue."""
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    # Block 0 decodes to 1.5, block 1 decodes to 0.5 * 2**-9 = 2**-10.
+    packed = torch.zeros((1, 16), dtype=torch.uint8, device=device)
+    packed[0, 0] = 3
+    packed[0, 8] = 1
+    scales = torch.tensor([[56, 1]], dtype=torch.uint8, device=device)
+    x = torch.zeros((1, 32), dtype=dtype, device=device)
+    x[0, 0] = 1.0
+    x[0, 16] = 2.0**-14
+    bias = torch.tensor([-1.5], dtype=torch.float64, device=device)
+
+    actual = nvfp4_w4a16_linear(x, packed, scales, 1.0, bias=bias)
+
+    assert actual.dtype is dtype
+    torch.testing.assert_close(
+        actual,
+        torch.tensor([[2.0**-24]], dtype=dtype, device=device),
+        rtol=0,
+        atol=0,
+    )
+
+    # The bias itself must not be narrowed to FP32 before the add.
+    small_packed = torch.zeros((1, 8), dtype=torch.uint8, device=device)
+    small_packed[0, 0] = 2  # E2M1 1.0.
+    small_scales = torch.tensor([[56]], dtype=torch.uint8, device=device)
+    ones = torch.ones((1, 16), dtype=dtype, device=device)
+    cancellation = torch.tensor(
+        [-(1.0 + 2.0**-24 if dtype is torch.float16 else 1.0 + 2.0**-25)],
+        dtype=torch.float64,
+        device=device,
+    )
+    expected = torch.tensor(
+        [[-(2.0**-24 if dtype is torch.float16 else 2.0**-25)]],
+        dtype=dtype,
+        device=device,
+    )
+    actual = nvfp4_w4a16_linear(
+        ones, small_packed, small_scales, 1.0, bias=cancellation
+    )
+    assert actual.dtype is dtype
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
+@pytest.mark.parametrize(
+    ("dtype", "fraction_bits"),
+    [(torch.float16, 10), (torch.bfloat16, 7)],
+)
+def test_nvfp4_fp64_bias_rounds_epilogue_once(dtype, fraction_bits):
+    """The fused FP64 epilogue rounds directly to the activation dtype."""
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    midpoint = 2.0 ** (-fraction_bits - 1)
+    residue = 2.0**-30
+    packed = torch.zeros((3, 8), dtype=torch.uint8, device=device)
+    packed[:, 0] = 2  # E2M1 1.0.
+    scales = torch.full((3, 1), 56, dtype=torch.uint8, device=device)
+    x = torch.ones((1, 16), dtype=dtype, device=device)
+    bias = torch.tensor(
+        [midpoint - residue, midpoint, midpoint + residue],
+        dtype=torch.float64,
+        device=device,
+    )
+
+    actual = nvfp4_w4a16_linear(x, packed, scales, 1.0, bias=bias)
+
+    assert actual.dtype is dtype
+    torch.testing.assert_close(
+        actual,
+        torch.tensor(
+            [[1.0, 1.0, 1.0 + 2 * midpoint]], dtype=dtype, device=device
+        ),
+        rtol=0,
+        atol=0,
+    )
+
+
+@pytest.mark.skipif(_SKIP is not None, reason=str(_SKIP))
 def test_nvfp4_accepts_leading_dimensions():
     device = torch.device("cuda", torch.cuda.current_device())
     size_n, size_k = 64, 128

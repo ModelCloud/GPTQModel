@@ -65,17 +65,20 @@ ZERO_ROUTE_RECOVERY_RECIPE_KEY = "zero_route_recovery_recipe"
 
 _BASE_EXPERT = pcre.compile(
     r"^(?:model\.)?layers\.(?P<layer>\d+)\.mlp\.experts\."
-    r"(?P<expert>\d+)\.(?P<projection>gate_proj|up_proj|down_proj)$"
+    r"(?P<expert>\d+)\.(?P<projection>gate|up|down|gate_proj|up_proj|down_proj)$"
 )
 _MTP_EXPERT = pcre.compile(
     r"^mtp\.(?:layers\.)?(?P<layer>\d+)\.mlp\.experts\."
-    r"(?P<expert>\d+)\.(?P<projection>gate_proj|up_proj|down_proj)$"
+    r"(?P<expert>\d+)\.(?P<projection>gate|up|down|gate_proj|up_proj|down_proj)$"
 )
 _GLM5_NEXT_EXPERT = pcre.compile(
     r"^model\.language_model\.layers\.(?P<layer>\d+)\.mlp\.experts\."
-    r"(?P<expert>\d+)\.(?P<projection>gate_proj|up_proj|down_proj)$"
+    r"(?P<expert>\d+)\.(?P<projection>gate|up|down|gate_proj|up_proj|down_proj)$"
 )
 _PROJECTION_NAMES = {
+    "gate": "w1",
+    "down": "w2",
+    "up": "w3",
     "gate_proj": "w1",
     "down_proj": "w2",
     "up_proj": "w3",

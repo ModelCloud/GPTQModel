@@ -10,6 +10,7 @@ from torch import nn
 
 from ..model_entry import TypedPreTrainedModel
 from ..runtime import GenerationMixin, deprecate_kwarg
+from ..runtime import initialization as init
 from .configuration_deepseek_vl_v2 import DeepseekVLV2Config
 from .modeling_deepseek import DeepseekV2ForCausalLM
 from .siglip_vit import VisionTransformer
@@ -329,7 +330,7 @@ class DeepseekVLV2ForCausalLM(DeepseekVLV2PreTrainedModel, GenerationMixin):
         if isinstance(module, DeepseekVLV2ForCausalLM):
             std = self.config.projector_config.n_embed**-0.5
             for parameter in module._tile_parameters():
-                nn.init.normal_(parameter, std=std)
+                init.normal_(parameter, std=std)
 
     @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache")
     def forward(

@@ -96,6 +96,40 @@ def test_isa_paths_and_thread_counts_agree(ops, name):
     assert fitq_cpu.ISA_NAMES[ops.isa()] in ("scalar", "avx2", "avx512")
 
 
+def test_retired_isa_env_does_not_select_path(ops, monkeypatch):
+    detected = ops.isa()
+    if detected == 0:
+        pytest.skip("host CPU exposes only the scalar FITQ path")
+    monkeypatch.setenv("GPTQMODEL_FITQ_CPU_ISA", "scalar")
+    assert ops.isa() == detected
+
+
+def test_encode_tiles_forwards_cpu_isa(ops, monkeypatch):
+    code = codec.get_code("t3")
+    _, t = _rings(code, 2)
+    calls = []
+
+    class _Recorder:
+        def encode(self, *args):
+            calls.append(args)
+            return ops.encode(*args)
+
+    monkeypatch.setattr(fitq_cpu, "cpu_ops", lambda: _Recorder())
+    fitq_quant.encode_tiles(t, code, 16)
+    assert calls[-1][-1] == -1
+    fitq_quant.encode_tiles(t, code, 16, isa=0)
+    assert calls[-1][-1] == 0
+
+
+@pytest.mark.parametrize("isa", [True, 1.0, "1", -2, 3])
+def test_encode_tiles_rejects_invalid_cpu_isa(monkeypatch, isa):
+    monkeypatch.setattr(fitq_cpu, "cpu_ops", lambda: None)
+    code = codec.get_code("t3")
+    _, targets = _rings(code, 1)
+    with pytest.raises(ValueError, match="isa"):
+        fitq_quant.encode_tiles(targets, code, 16, isa=isa)
+
+
 @pytest.mark.parametrize("n_values", (32, 160))
 def test_short_rings(ops, n_values):
     code = codec.get_code("t4")

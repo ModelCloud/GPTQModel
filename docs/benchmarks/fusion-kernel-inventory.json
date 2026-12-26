@@ -1060,8 +1060,8 @@
               "reason": ""
             },
             "torch.bfloat16": {
-              "available": false,
-              "reason": "<class 'gptqmodel.nn_modules.qlinear.gemm_awq_triton.AwqGEMMTritonLinear'> only supports `[torch.float16]` dtype: actual dtype = `torch.bfloat16`"
+              "available": true,
+              "reason": ""
             }
           },
           "status": "native_contract_available"
@@ -3020,8 +3020,8 @@
               "reason": ""
             },
             "torch.bfloat16": {
-              "available": false,
-              "reason": "<class 'gptqmodel.nn_modules.qlinear.gemm_awq_triton.AwqGEMMTritonLinear'> only supports `[torch.float16]` dtype: actual dtype = `torch.bfloat16`"
+              "available": true,
+              "reason": ""
             }
           },
           "status": "native_contract_available"

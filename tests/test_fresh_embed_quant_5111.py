@@ -229,7 +229,7 @@ def test_fresh_output_save_reloads_with_matching_metadata(
             assert exclusions
             assert any(
                 pcre.compile(pattern[2:]).match(
-                    "model.layers.0.self_attn.q_proj"
+                    "model.layers.0.self_attn.q"
                 )
                 for pattern in exclusions
             )
@@ -242,7 +242,7 @@ def test_fresh_output_save_reloads_with_matching_metadata(
             assert exclusions == []
 
     assert isinstance(reloaded.get_output_embeddings(), BaseQuantLinear)
-    q_proj = reloaded.model.model.layers[0].self_attn.q_proj
+    q_proj = reloaded.model.model.layers[0].self_attn.q
     if embed_only:
         assert isinstance(q_proj, nn.Linear)
         assert not isinstance(q_proj, BaseQuantLinear)

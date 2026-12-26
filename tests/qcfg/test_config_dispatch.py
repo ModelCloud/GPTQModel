@@ -546,6 +546,7 @@ _DECLARED_CONTRACT = {
     "TetraConfig": (METHOD.TETRA, (FORMAT.TETRA,), False, False, False),
     "LLVQConfig": (METHOD.LLVQ, (FORMAT.LLVQ,), False, False, False),
     "FITQConfig": (METHOD.FITQ, (FORMAT.FITQ,), False, False, False),
+    "FTQConfig": (METHOD.FTQ, (FORMAT.FTQ,), False, True, False),
     "MacaqConfig": (METHOD.MACAQ, (FORMAT.MXFP4_MACAQ, FORMAT.MXFP4), False, False, False),
     "NVFP4Config": (METHOD.NVFP4, (FORMAT.NVFP4,), False, False, False),
     "FP8Config": (METHOD.FP8, (FORMAT.FP8,), False, True, True),

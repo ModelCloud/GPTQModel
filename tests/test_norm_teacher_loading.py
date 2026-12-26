@@ -16,7 +16,7 @@ from gptqmodel.models.ports.native.gpt2.modeling_gpt2 import GPT2LMHeadModel as 
 from gptqmodel.nn_modules.qlinear.torch import TorchLinear
 from gptqmodel.quantization import FORMAT, QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel.utils.security import BYPASS_ENV, RemoteCodeSecurityError
+from gptqmodel.utils.security import BYPASS_ENV
 
 
 CALIBRATION = [{"input_ids": [4, 7, 9, 12, 25, 6, 31, 11], "attention_mask": [1] * 8},
@@ -206,38 +206,32 @@ def remote_teacher(path):
 
 @pytest.mark.parametrize("trust", [False, True])
 @pytest.mark.parametrize("bypass", [None, "0", "1"])
-def test_unknown_teacher_remote_code_requires_both_consents(tmp_path, monkeypatch, packed_student, trust, bypass):
+def test_unknown_teacher_rejects_unsupported_model_port(tmp_path, monkeypatch, packed_student, trust, bypass):
     if bypass is not None:
         monkeypatch.setenv(BYPASS_ENV, bypass)
     marker = remote_teacher(tmp_path)
     model = student(packed_student, trust=trust)
     before = state(model)
-    if trust and bypass == "1":
-        assert tune(model, str(tmp_path))["skipped_steps"] == 0
-        assert marker.exists()
-    else:
-        error = RemoteCodeSecurityError if trust else ValueError
-        with pytest.raises(error):
+    with pytest.raises(ImportError, match="requires a package-owned model port"):
+        tune(model, str(tmp_path))
+    assert not marker.exists()
+    for name, value in state(model).items():
+        torch.testing.assert_close(value, before[name], atol=0, rtol=0)
+    assert not getattr(model, "_module_replacement_prefixes", set())
+
+
+def test_unknown_teacher_rejection_is_repeatable_and_preserves_student(tmp_path, monkeypatch, packed_student):
+    marker = remote_teacher(tmp_path)
+    model = student(packed_student, trust=True)
+    before = state(model)
+    for bypass in ("1", None):
+        if bypass is None:
+            monkeypatch.delenv(BYPASS_ENV, raising=False)
+        else:
+            monkeypatch.setenv(BYPASS_ENV, bypass)
+        with pytest.raises(ImportError, match="requires a package-owned model port"):
             tune(model, str(tmp_path))
         assert not marker.exists()
         for name, value in state(model).items():
             torch.testing.assert_close(value, before[name], atol=0, rtol=0)
         assert not getattr(model, "_module_replacement_prefixes", set())
-
-
-def test_teacher_permission_is_rechecked_after_failed_and_successful_attempts(tmp_path, monkeypatch, packed_student):
-    marker = remote_teacher(tmp_path)
-    model = student(packed_student, trust=True)
-    with pytest.raises(RemoteCodeSecurityError):
-        tune(model, str(tmp_path))
-    assert not marker.exists()
-    monkeypatch.setenv(BYPASS_ENV, "1")
-    assert tune(model, str(tmp_path))["skipped_steps"] == 0
-    marker.unlink()
-    before = state(model)
-    monkeypatch.delenv(BYPASS_ENV)
-    with pytest.raises(RemoteCodeSecurityError):
-        tune(model, str(tmp_path))
-    assert not marker.exists()
-    for name, value in state(model).items():
-        torch.testing.assert_close(value, before[name], atol=0, rtol=0)

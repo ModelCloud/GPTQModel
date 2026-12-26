@@ -79,6 +79,7 @@ publishes nothing when any group fails.
 | Already materialized sentinel | Lazy preserved it; eager only skipped non-meta buffers | Preserved on the requested device |
 | Checkpoint-owned persistent sibling | A checkpoint copy could overwrite an already materialized derived buffer | The loader replaces the persistent slot when the buffers share storage. It ignores checkpoint entries for derived slots. |
 | Explicit owner | No extension point | `rebuild_non_persistent_buffers()`, `NON_PERSISTENT_BUFFER_OWNERS`, or `non_persistent_buffer_owner(name)` |
+| Template config for a nested owner | A module without a config used the root model config or loader fallback | Use the nearest config along the loader's registered owner path before the root or loader fallback |
 | Shape mismatch | Eager fell back to `empty_like`; lazy skipped the slot | Atomic failure before any alias group is published |
 | RNG stream | Eager restored it; lazy template construction consumed it | Resolver restores the caller's RNG state on every path |
 
@@ -92,7 +93,7 @@ flowchart TD
     F -- Yes --> G["Run initializer on the shared CPU view"]
     F -- No --> H{"rebuild_non_persistent_buffers()?"}
     H -- Yes --> I["Use owner factory mapping"]
-    H -- No --> J["Build constructor template"]
+    H -- No --> J["Build constructor template using the owner or nearest ancestor config"]
     I --> K["Validate shape, dtype, and device"]
     J --> K
     G --> K
@@ -111,6 +112,14 @@ resolver copies its backing storage. Otherwise, it copies the rebuilt values
 into views with the shell's shape, stride, and offset. The resolver moves
 the completed storage once, then recreates the views on the requested
 device.
+
+For constructors that accept `config`, `_build_module_init_template` uses the
+owner's own config first. Otherwise it checks the ancestors on the supplied
+module path, which identifies the relevant branch even when a module also
+appears elsewhere in the tree. If that path does not resolve to the owner or
+there is no ancestor config on the path, it uses the root config and then the
+loader fallback. Rotary restoration and block-float shell loading pass the
+paths collected during their module traversals.
 
 ## Direct-meta materialization
 
@@ -161,10 +170,16 @@ every runtime->checkpoint candidate (DeepSeek-V4 indexer, Qwen4Exp root PLE
 tables). `lazy_zero_pad_row_suffixes` names tensors whose concatenated
 checkpoint table may be shorter than the shell's (Qwen4Exp n-gram embedding).
 
+`CheckpointTranslator` first tries the reversed conversion map, then
+definition-declared rewrites and their converted forms. Generic container
+spellings come next, including spellings of the already-converted paths.
+Their converted forms come last, so a released name such as Nemotron-Omni's
+`attn.proj.weight` can resolve through the `attention.o_proj.weight` alias.
+
 ```mermaid
 flowchart TD
     A["BaseQModel.lazy_checkpoint_aliases<br/>lazy_zero_pad_row_suffixes"] --> B["CheckpointSource.from_checkpoint"]
-    B --> C["_runtime_to_checkpoint_alias_candidates:<br/>renamings, then declared rewrites"]
+    B --> C["_runtime_to_checkpoint_alias_candidates:<br/>renamings → declared rewrites and renamings<br/>→ container aliases → their renamings"]
     B --> D["_read_concat_checkpoint_source"]
     D --> E{"dim 0, declared suffix,<br/>fewer rows than shell?"}
     E -- Yes --> F["append zero rows"]

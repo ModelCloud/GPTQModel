@@ -806,3 +806,64 @@ def test_declared_initializer_owns_its_sliced_alias():
     torch.testing.assert_close(module.values, torch.full((5,), 33.0))
     torch.testing.assert_close(module.tail, torch.full((3,), 33.0))
     assert module.values.untyped_storage()._cdata == module.tail.untyped_storage()._cdata
+
+
+@pytest.mark.parametrize("shared_owner", [False, True], ids=["nested", "shared"])
+def test_resolver_uses_nearest_ancestor_config_for_nested_owner(shared_owner):
+    class _SubConfig:
+        num_positions = 6
+
+        def __init__(self, start):
+            self.start = start
+
+    class _CompositeConfig:
+        pass
+
+    class _NestedBuffers(nn.Module):
+        def __init__(self, config):
+            super().__init__()
+            self.register_buffer(
+                "position_ids",
+                torch.arange(config.start, config.start + config.num_positions),
+                persistent=False,
+            )
+
+    class _Decoder(nn.Module):
+        def __init__(self, config):
+            super().__init__()
+            self.config = config
+            self.holder = _NestedBuffers(config)
+
+    class _CompositeModel(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = _CompositeConfig()
+            decoder = _Decoder(_SubConfig(start=0))
+            if shared_owner:
+                self.other_decoder = _Decoder(_SubConfig(start=10))
+                self.other_decoder.holder = decoder.holder
+            self.decoder = decoder
+
+    with torch.device("meta"):
+        model = _CompositeModel()
+    holder = model.decoder.holder
+    requests = [
+        NonPersistentBufferRequest(
+            "decoder.holder",
+            holder,
+            "position_ids",
+            holder.position_ids,
+        )
+    ]
+
+    values = resolve_non_persistent_buffers(
+        requests,
+        target_model=model,
+        fallback_config=model.config,
+        device=torch.device("cpu"),
+    )
+
+    torch.testing.assert_close(
+        values[0],
+        torch.arange(6),
+    )

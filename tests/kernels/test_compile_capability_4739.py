@@ -309,7 +309,7 @@ def test_fp8_static_cache_keeps_the_compile_and_beats_eager(tmp_path):
     """An FP8 model must not lose the static-cache auto-compile (#4739)."""
 
     model = _build_fp8_model(tmp_path / "fp8")
-    assert type(model.model.model.layers[0].self_attn.q_proj).__name__ == "TorchFP8Linear"
+    assert type(model.model.model.layers[0].self_attn.q).__name__ == "TorchFP8Linear"
     assert model._kernels_support_compile() is True
 
     tokenizer = model.tokenizer

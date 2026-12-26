@@ -79,7 +79,9 @@ use the BitBLAS exclusion below rather than the reason recorded in the snapshot.
 the backend may support. INT4 cases are symmetric, group 128, no activation
 order. AllSpark is native eight-bit/per-channel; CPU INT8 is native eight-bit.
 Fast AWQ uses its native int16 packing. FP16/BF16 run where declared; AWQ
-Triton and fast kernels are FP16-only, CPU AVX512 is BF16-only. Portable AWQ
+fast kernels are FP16-only, AWQ Triton accepts FP16 and BF16 activations with
+FP16/BF16/FP32 scales (only FP16 has measured scheduler rules), and CPU AVX512
+is BF16-only. Portable AWQ
 GQA QKV is explicitly rejected; its gate/up and MHA QKV are tested.
 
 ## Explicit exclusions

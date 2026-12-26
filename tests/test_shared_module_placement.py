@@ -36,19 +36,19 @@ def test_alias_map_keeps_real_physical_owners_together_without_repartitioning_si
     with torch.device("meta"):
         model = LlamaForCausalLM(config)
     mapping = {
-        "model.embed_tokens": devices[0],
+        "model.token_embedding": devices[0],
         "lm_head": devices[1],
         "model.norm": devices[1],
         **{f"model.layers.{i}": devices[i % 2] for i in range(4)},
     }
     if variant == "embedding":
-        model.model.alias = torch.nn.ModuleDict({"word_embeddings": model.model.embed_tokens})
+        model.model.alias = torch.nn.ModuleDict({"word_embeddings": model.model.token_embedding})
         model.model.separate_alias = torch.nn.Embedding(64, 32, device="meta")
-        model.model.separate_alias.weight = model.model.embed_tokens.weight
+        model.model.separate_alias.weight = model.model.token_embedding.weight
         mapping["model.alias"] = devices[1]
         mapping["model.separate_alias"] = devices[1]
     elif variant == "projection":
-        model.model.layers[1].self_attn.k_proj.weight = model.model.layers[0].self_attn.k_proj.weight
+        model.model.layers[1].self_attn.k.weight = model.model.layers[0].self_attn.k.weight
     else:
         model.model.layers[1] = model.model.layers[0]
     previous = dict(mapping)
@@ -67,7 +67,7 @@ def test_alias_map_keeps_real_physical_owners_together_without_repartitioning_si
         for key, _ in model.model.layers[i].named_parameters():
             assert resolved(result, f"model.layers.{i}.{key}") == devices[i % 2]
     if variant == "projection":
-        for key in ["self_attn.q_proj.weight", "self_attn.o_proj.weight", "mlp.up_proj.weight"]:
+        for key in ["self_attn.q.weight", "self_attn.out.weight", "mlp.up.weight"]:
             assert resolved(result, f"model.layers.1.{key}") == devices[1]
     assert co_locate_shared_module_aliases(model, result) == result
     assert co_locate_shared_module_aliases(model, {"": devices[1]}) == {"": devices[1]}
@@ -87,7 +87,7 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
     def init(self, config):
         original_init(self, config)
         if getattr(config, "fixture_embedding_alias", False):
-            self.model.embedding_alias = torch.nn.ModuleDict({"word_embeddings": self.model.embed_tokens})
+            self.model.embedding_alias = torch.nn.ModuleDict({"word_embeddings": self.model.token_embedding})
 
     monkeypatch.setattr(LlamaForCausalLM, "__init__", init)
     config = LlamaConfig(
@@ -134,9 +134,9 @@ def test_real_tied_embedding_alias_public_awq_default_and_explicit_reload(tmp_pa
     wrapped.save(str(path))
     placement = {"placement": "cpu"} if explicit else {"device": "cpu"}
     actual = GPTQModel.load(str(path), backend=BACKEND.TORCH, dtype=torch.float16, **placement)
-    assert actual.model.model.embed_tokens.weight is actual.model.lm_head.weight
+    assert actual.model.model.token_embedding.weight is actual.model.lm_head.weight
     if alias:
-        assert actual.model.model.embedding_alias["word_embeddings"] is actual.model.model.embed_tokens
+        assert actual.model.model.embedding_alias["word_embeddings"] is actual.model.model.token_embedding
         assert "model.embedding_alias.word_embeddings.weight" in actual.model.state_dict()
     with torch.inference_mode():
         torch.testing.assert_close(actual.model(ids, use_cache=False).logits, expected, atol=0, rtol=0)

@@ -124,7 +124,7 @@ class Gemma4TextRouter(nn.Module):
 
     def forward(self, x):
         logits = self.proj(self.norm(x) * self.scale * self.scalar_root_size)
-        probabilities = logits.softmax(-1)
+        probabilities = logits.softmax(-1, dtype=torch.float32)
         weights, indices = probabilities.topk(self.top_k)
         weights = weights / weights.sum(-1, keepdim=True) * self.per_expert_scale[indices]
         return probabilities, weights, indices
@@ -151,7 +151,7 @@ class Gemma4TextExperts(nn.Module):
             token, slot = torch.where(top_k_index == expert)
             gate, up = F.linear(hidden_states[token], self.gate_up_proj[expert]).chunk(2, -1)
             result = F.linear(self.act_fn(gate) * up, self.down[expert])
-            out.index_add_(0, token, result * top_k_weights[token, slot, None])
+            out.index_add_(0, token, (result * top_k_weights[token, slot, None]).to(out.dtype))
         return out
 
 
@@ -207,7 +207,9 @@ class Gemma4PreTrainedModel(Gemma4UnifiedPreTrainedModel):
     @torch.no_grad()
     def _init_weights(self, module):
         if isinstance(module, Gemma4VisionRotaryEmbedding):
-            module.reset_frequencies()
+            freq = module.frequencies(module.inv_freq.device)
+            init.copy_(module.inv_freq, freq)
+            init.copy_(module.original_inv_freq, freq)
             return
         super()._init_weights(module)
         if isinstance(module, Gemma4TextRouter):
@@ -217,10 +219,10 @@ class Gemma4PreTrainedModel(Gemma4UnifiedPreTrainedModel):
             for weight in (module.gate_up_proj, module.down):
                 init.normal_(weight, std=self.config.initializer_range)
         elif isinstance(module, Gemma4AudioAttention):
-            module.softcap.fill_(module.cap)
+            init.constant_(module.softcap, module.cap)
             init.zeros_(module.per_dim_scale)
         elif isinstance(module, Gemma4AudioRelPositionalEncoding):
-            module.inv_timescales.copy_(module.timescales(module.inv_timescales.device))
+            init.copy_(module.inv_timescales, module.timescales(module.inv_timescales.device))
         elif isinstance(module, Gemma4VisionPatchEmbedder):
             init.normal_(module.position_embedding_table, std=self.config.initializer_range)
 

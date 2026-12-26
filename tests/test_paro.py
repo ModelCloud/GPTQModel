@@ -9,8 +9,11 @@
 
 import copy
 import inspect
+import json
 import math
+import subprocess
 import sys
+import textwrap
 import threading
 import time
 from contextlib import contextmanager
@@ -1554,19 +1557,18 @@ def test_paro_ste_helpers_match_rounding_oracle(dtype):
     assert not torch.equal(legacy_large, expected_large)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro STE launch accounting requires CUDA.")
-def test_paro_ste_helpers_emit_fewer_kernels_than_detach_algebra():
-    """Guard the launch-count win that motivates the autograd-node STEs."""
-    device = torch.device("cuda", torch.cuda.current_device())
-    base = torch.randn(4096, 512, device=device)
-
-    def _kernel_count(step) -> int:
+def _paro_cuda_kernel_count(step) -> int:
+    step()
+    torch.cuda.synchronize()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
         step()
         torch.cuda.synchronize()
-        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
-            step()
-            torch.cuda.synchronize()
-        return sum(1 for event in prof.events() if event.device_type.name == "CUDA")
+    return sum(1 for event in prof.events() if event.device_type.name == "CUDA")
+
+
+def _paro_ste_helper_kernel_counts() -> dict[str, int]:
+    device = torch.device("cuda", torch.cuda.current_device())
+    base = torch.randn(4096, 512, device=device)
 
     def _detach_algebra() -> None:
         value = base.clone().requires_grad_(True)
@@ -1580,7 +1582,170 @@ def test_paro_ste_helpers_emit_fewer_kernels_than_detach_algebra():
         clamped = paro_optimization._clamp_ste(rounded, 0.0, 15.0)
         (clamped * clamped).sum().backward()
 
-    assert _kernel_count(_autograd_node) < _kernel_count(_detach_algebra)
+    return {
+        "autograd": _paro_cuda_kernel_count(_autograd_node),
+        "detach": _paro_cuda_kernel_count(_detach_algebra),
+    }
+
+
+def _paro_fused_affine_kernel_counts() -> dict[str, int]:
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(0)
+    shape = (896, 896)
+    bits, group_size = 4, 128
+    qmin, qmax = 0, 2**bits - 1
+    groups = shape[0] * shape[1] // group_size
+    weight = torch.randn(shape, device=device, dtype=torch.float32)
+    scale = torch.rand(groups, 1, device=device, dtype=torch.float32)
+    zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32)
+
+    def _fused() -> None:
+        w = (weight.clone() * 0.02).requires_grad_(True)
+        s = (scale.clone() + 1e-3).requires_grad_(True)
+        z = (zero_point.clone() * 0.3).requires_grad_(True)
+        out = paro_optimization.pseudo_quantize_dequant(
+            w,
+            bits=bits,
+            group_size=group_size,
+            sym=False,
+            scale=s,
+            zero_point_float=z,
+            use_ste=True,
+        )
+        out.sum().backward()
+
+    def _composed() -> None:
+        w = (weight.clone() * 0.02).requires_grad_(True)
+        s = (scale.clone() + 1e-3).requires_grad_(True)
+        z = (zero_point.clone() * 0.3).requires_grad_(True)
+        view = w.reshape(-1, group_size)
+        bounded = paro_optimization._clamp_ste(s, min_value=1e-5, max_value=1e5)
+        round_zero = paro_optimization._clamp_ste(-paro_optimization._round_ste(z), qmin, qmax)
+        quant = paro_optimization._round_ste(view / bounded) + round_zero
+        quant = paro_optimization._clamp_ste(quant, qmin, qmax)
+        ((quant - round_zero) * bounded).sum().backward()
+
+    return {
+        "fused": _paro_cuda_kernel_count(_fused),
+        "composed": _paro_cuda_kernel_count(_composed),
+    }
+
+
+def _paro_triton_affine_kernel_counts() -> dict[str, int]:
+    from gptqmodel.quantization.paro.modules.triton import affine_ste as triton_ste
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(0)
+    shape = (896, 896)
+    bits, group_size = 4, 128
+    qmin, qmax = 0, 2**bits - 1
+    groups = shape[0] * shape[1] // group_size
+    weight = torch.randn(shape, device=device, dtype=torch.float32)
+    scale = torch.rand(groups, 1, device=device, dtype=torch.float32)
+    zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32)
+
+    def _run(node) -> None:
+        w = (weight.clone() * 0.02).requires_grad_(True)
+        s = (scale.clone() + 1e-3).requires_grad_(True)
+        z = (zero_point.clone() * 0.3).requires_grad_(True)
+        node.apply(w, s, z, qmin, qmax, group_size).sum().backward()
+
+    return {
+        "torch": _paro_cuda_kernel_count(lambda: _run(paro_optimization._AffineQuantDequantSTE)),
+        "triton": _paro_cuda_kernel_count(lambda: _run(triton_ste._AffineQuantDequantTritonSTE)),
+        "hybrid": _paro_cuda_kernel_count(lambda: _run(triton_ste._AffineQuantDequantHybridSTE)),
+    }
+
+
+def _paro_triton_value_only_kernel_counts() -> dict[str, int]:
+    from gptqmodel.quantization.paro.modules.triton import affine_ste as triton_ste
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    torch.manual_seed(0)
+    shape, bits, group_size = (896, 4864), 4, 128
+    groups = shape[0] * shape[1] // group_size
+    weight = torch.randn(shape, device=device, dtype=torch.float32)
+    scale = torch.rand(groups, 1, device=device, dtype=torch.float32)
+    zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32)
+
+    def _value_only() -> None:
+        with torch.no_grad():
+            triton_ste.affine_quant_dequant_ste_forward(
+                weight,
+                scale,
+                zero_point,
+                qmin=0,
+                qmax=2**bits - 1,
+                group_size=group_size,
+            )
+
+    def _composed() -> None:
+        with torch.no_grad():
+            paro_optimization.pseudo_quantize_dequant(
+                weight,
+                bits=bits,
+                group_size=group_size,
+                sym=False,
+                scale=scale,
+                zero_point_float=zero_point,
+                use_ste=False,
+            )
+
+    return {
+        "value_only": _paro_cuda_kernel_count(_value_only),
+        "composed": _paro_cuda_kernel_count(_composed),
+    }
+
+
+def _run_paro_launch_count_measurement(name: str) -> dict[str, int]:
+    """Run a Paro CUDA launch-count measurement in a fresh interpreter.
+
+    ``torch.profiler`` keeps process-global Kineto state. If the first profiler
+    session in a process requests only CPU activity, later CUDA-only sessions
+    can record zero CUDA events. A fresh interpreter isolates the launch-count
+    measurement from any earlier profiler session in the test process.
+    """
+    repo_root = Path(__file__).resolve().parents[1]
+    script = textwrap.dedent(
+        f"""
+        import json
+        import sys
+        from pathlib import Path
+
+        root = Path.cwd()
+        sys.path.extend([str(root), str(root / "tests")])
+        import test_paro
+
+        result = getattr(test_paro, {name!r})()
+        print("__PARO_LAUNCH_COUNTS__" + json.dumps(result))
+        """
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    assert completed.returncode == 0, (
+        "Paro launch-count subprocess failed with exit code "
+        f"{completed.returncode}\nstdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+    )
+    marker = "__PARO_LAUNCH_COUNTS__"
+    for line in reversed(completed.stdout.splitlines()):
+        if line.startswith(marker):
+            return json.loads(line[len(marker):])
+    raise AssertionError(
+        "Paro launch-count subprocess did not report a result\n"
+        f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"
+    )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro STE launch accounting requires CUDA.")
+def test_paro_ste_helpers_emit_fewer_kernels_than_detach_algebra():
+    """Guard the launch-count win that motivates the autograd-node STEs."""
+    counts = _run_paro_launch_count_measurement("_paro_ste_helper_kernel_counts")
+    assert counts["autograd"] < counts["detach"]
 
 
 def test_paro_transformed_weight_folds_channel_scales_into_rotation():
@@ -1804,51 +1969,8 @@ def test_paro_fused_affine_ste_matches_composed_reference():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro fused affine STE launch accounting requires CUDA.")
 def test_paro_fused_affine_ste_emits_fewer_kernels_than_composed_reference():
     """Guard the launch-count win that motivates the fused asymmetric STE."""
-    device = torch.device("cuda", torch.cuda.current_device())
-    torch.manual_seed(0)
-    shape = (896, 896)
-    bits, group_size = 4, 128
-    qmin, qmax = 0, 2**bits - 1
-    groups = shape[0] * shape[1] // group_size
-    weight = torch.randn(shape, device=device, dtype=torch.float32)
-    scale = torch.rand(groups, 1, device=device, dtype=torch.float32)
-    zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32)
-
-    def _kernel_count(step) -> int:
-        step()
-        torch.cuda.synchronize()
-        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
-            step()
-            torch.cuda.synchronize()
-        return sum(1 for event in prof.events() if event.device_type.name == "CUDA")
-
-    def _fused() -> None:
-        w = (weight.clone() * 0.02).requires_grad_(True)
-        s = (scale.clone() + 1e-3).requires_grad_(True)
-        z = (zero_point.clone() * 0.3).requires_grad_(True)
-        out = paro_optimization.pseudo_quantize_dequant(
-            w,
-            bits=bits,
-            group_size=group_size,
-            sym=False,
-            scale=s,
-            zero_point_float=z,
-            use_ste=True,
-        )
-        out.sum().backward()
-
-    def _composed() -> None:
-        w = (weight.clone() * 0.02).requires_grad_(True)
-        s = (scale.clone() + 1e-3).requires_grad_(True)
-        z = (zero_point.clone() * 0.3).requires_grad_(True)
-        view = w.reshape(-1, group_size)
-        bounded = paro_optimization._clamp_ste(s, min_value=1e-5, max_value=1e5)
-        round_zero = paro_optimization._clamp_ste(-paro_optimization._round_ste(z), qmin, qmax)
-        quant = paro_optimization._round_ste(view / bounded) + round_zero
-        quant = paro_optimization._clamp_ste(quant, qmin, qmax)
-        ((quant - round_zero) * bounded).sum().backward()
-
-    assert _kernel_count(_fused) < _kernel_count(_composed)
+    counts = _run_paro_launch_count_measurement("_paro_fused_affine_kernel_counts")
+    assert counts["fused"] < counts["composed"]
 
 
 def _paro_triton_affine_ste():
@@ -1978,37 +2100,10 @@ def test_paro_triton_affine_ste_emits_fewer_kernels_than_torch_fused():
     if not triton_ste.affine_quant_dequant_ste_available():
         pytest.skip("Triton affine STE kernels are unavailable on this host.")
 
-    device = torch.device("cuda", torch.cuda.current_device())
-    torch.manual_seed(0)
-    shape = (896, 896)
-    bits, group_size = 4, 128
-    qmin, qmax = 0, 2**bits - 1
-    groups = shape[0] * shape[1] // group_size
-    weight = torch.randn(shape, device=device, dtype=torch.float32)
-    scale = torch.rand(groups, 1, device=device, dtype=torch.float32)
-    zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32)
-
-    def _kernel_count(step) -> int:
-        step()
-        torch.cuda.synchronize()
-        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
-            step()
-            torch.cuda.synchronize()
-        return sum(1 for event in prof.events() if event.device_type.name == "CUDA")
-
-    def _run(node) -> None:
-        w = (weight.clone() * 0.02).requires_grad_(True)
-        s = (scale.clone() + 1e-3).requires_grad_(True)
-        z = (zero_point.clone() * 0.3).requires_grad_(True)
-        node.apply(w, s, z, qmin, qmax, group_size).sum().backward()
-
-    torch_count = _kernel_count(lambda: _run(paro_optimization._AffineQuantDequantSTE))
-    triton_count = _kernel_count(lambda: _run(triton_ste._AffineQuantDequantTritonSTE))
-    hybrid_count = _kernel_count(lambda: _run(triton_ste._AffineQuantDequantHybridSTE))
-
-    assert triton_count < torch_count
-    assert hybrid_count < torch_count
-    assert triton_count <= hybrid_count
+    counts = _run_paro_launch_count_measurement("_paro_triton_affine_kernel_counts")
+    assert counts["triton"] < counts["torch"]
+    assert counts["hybrid"] < counts["torch"]
+    assert counts["triton"] <= counts["hybrid"]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro Triton affine STE requires CUDA.")
@@ -2057,44 +2152,19 @@ def test_paro_triton_affine_ste_value_only_forward():
         assert actual is not None
         assert torch.equal(actual, expected)
 
-    shape, bits, group_size = (896, 4864), 4, 128
-    groups = shape[0] * shape[1] // group_size
-    weight = torch.randn(shape, device=device, dtype=torch.float32)
-    scale = torch.rand(groups, 1, device=device, dtype=torch.float32)
-    zero_point = torch.randn(groups, 1, device=device, dtype=torch.float32)
+    counts = _run_paro_launch_count_measurement("_paro_triton_value_only_kernel_counts")
+    assert counts["value_only"] < counts["composed"]
 
-    def _kernel_count(step) -> int:
-        step()
-        torch.cuda.synchronize()
-        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
-            step()
-            torch.cuda.synchronize()
-        return sum(1 for event in prof.events() if event.device_type.name == "CUDA")
 
-    def _value_only() -> None:
-        with torch.no_grad():
-            triton_ste.affine_quant_dequant_ste_forward(
-                weight,
-                scale,
-                zero_point,
-                qmin=0,
-                qmax=2**bits - 1,
-                group_size=group_size,
-            )
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Paro STE launch accounting requires CUDA.")
+def test_paro_launch_counts_survive_prior_cpu_only_profiler():
+    """A CPU-only profiler session must not hide later Paro kernel launches."""
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU]):
+        torch.ones(1).add_(1)
 
-    def _composed() -> None:
-        with torch.no_grad():
-            paro_optimization.pseudo_quantize_dequant(
-                weight,
-                bits=bits,
-                group_size=group_size,
-                sym=False,
-                scale=scale,
-                zero_point_float=zero_point,
-                use_ste=False,
-            )
-
-    assert _kernel_count(_value_only) < _kernel_count(_composed)
+    counts = _run_paro_launch_count_measurement("_paro_ste_helper_kernel_counts")
+    assert counts["autograd"] > 0
+    assert counts["autograd"] < counts["detach"]
 
 
 def test_paro_large_train_quant_compile_dispatch(monkeypatch):
@@ -2699,6 +2769,36 @@ def test_paro_processor_groups_common_llama_compute_blocks():
         ("mlp_down", ["mlp.down_proj"]),
         ("mlp_gate_up", ["mlp.gate_proj", "mlp.up_proj"]),
     ]
+
+
+@pytest.mark.parametrize("attention_gate", ("self_attn.gate", "self_attn.gate_proj"))
+def test_paro_processor_compute_blocks_keep_attention_gate_out_of_mlp_bucket(attention_gate):
+    """The attention output gate shares the ``gate`` leaf but not the MLP compute block."""
+    processor = object.__new__(ParoProcessor)
+    processor.qcfg = SimpleNamespace(opt_scope="compute_block")
+
+    names = (
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        attention_gate,
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
+    )
+    state = SimpleNamespace(modules={name: SimpleNamespace(name=name) for name in names})
+
+    groups = processor._optimization_groups_for_layer(state)
+
+    assert [(label, [module.name for module in members]) for label, members in groups] == [
+        ("attn_o", ["self_attn.out"]),
+        ("attn_qkv", ["self_attn.q", "self_attn.k", "self_attn.v"]),
+        ("mlp_down", ["mlp.down"]),
+        ("mlp_gate_up", ["mlp.gate", "mlp.up"]),
+        (f"single:{attention_gate}", [attention_gate]),
+    ]
+    assert ParoProcessor._supports_live_layer_scope(list(state.modules.values())) is True
 
 
 def test_paro_processor_module_scope_seed_uses_full_module_name():

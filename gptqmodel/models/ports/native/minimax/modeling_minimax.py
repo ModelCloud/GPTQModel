@@ -19,6 +19,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
+from ...runtime import initialization as init
 from ..llama.modeling_llama import (
     LlamaRMSNorm as MiniMaxRMSNorm,
 )
@@ -185,10 +186,11 @@ class MiniMaxPreTrainedModel(MixtralPreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, MiniMaxLightningAttention):
-            slope = module.get_slope_rate(module.slope_rate.device)
-            module.slope_rate.copy_(slope)
-            for name, value in zip(("query_decay", "key_decay", "diagonal_decay"), module.decay_factors(slope)):
-                getattr(module, name).copy_(value)
+            init.copy_(module.slope_rate, module.get_slope_rate(module.slope_rate.device))
+            query_decay, key_decay, diagonal_decay = module.decay_factors(module.slope_rate)
+            init.copy_(module.query_decay, query_decay)
+            init.copy_(module.key_decay, key_decay)
+            init.copy_(module.diagonal_decay, diagonal_decay)
 
     _can_record_outputs = {
         "hidden_states": MiniMaxDecoderLayer,

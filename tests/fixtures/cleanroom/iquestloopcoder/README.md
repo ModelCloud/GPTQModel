@@ -1,0 +1,17 @@
+# Frozen IQuest Loop Coder observations
+
+Reference is the unmodified GPT-QModel tree ba2d8c384ae8381aaa4b5e92c275582935612ef9. Release layout corresponds to IQuestLab/IQuest-Coder-V1-40B-Loop-Instruct 61e8589747f6987ec7725e4ffe205f7a84561bd2. No publisher Python or trained tensors were used. CPU FP32 eval, inference mode, one intra-op and one inter-op thread, deterministic algorithms enabled, no autocast, initial Torch seed 173. See environment.json for versions. Transformers was absent during capture. The two independent process runs and a separate reload from released weights matched byte for byte. Synthetic values in the files are authoritative. Checksums in checksums.json cover every sibling other than that file.
+
+## Replay contract
+
+Each of dual (two passes, GQA), single (MHA) and triple (MQA, unit window) has a constructor JSON and two equivalent weight layouts. Strictly compare the translated released state against weights before running inference. The suffixes eager, sdpa and standalone designate independent expected result files. All case inputs come from inputs.safetensors. Start independent cases with no cache.
+
+- full is uncached logits on ids. packed adds packed as position_ids. biased uses ids with bias as the prepared additive mask. padded uses padded, mask and positions together.
+- hidden is integrated final backbone output on ids. loss uses ids as both input and labels. attention stacks all eager attention maps in invocation order. These three use no cache.
+- prefix, chunk and step are consecutive cached calls on columns [0,5), [5,7), [7,8) of ids. Each tag includes logits for only that call and length after it. Keys tag.layer.pass.k and .v are observable histories at that time, zero based. Pass zero denotes global. W=1 integrated local pairs are absent and standalone has empty time axes.
+- retry starts with a fresh dual prefix, enables recording, appends the chunk, crops two tokens with count −2 and appends column 7 alone. Compare against retry, including its histories.
+- greedy, beam and sample use row zero, first five IDs, four new tokens, EOS stopping disabled. Suffix 0 means uncached full-prefix evaluation and 1 means cached. Each integrated call starts at Torch seed 311. Greedy uses defaults, beam uses two beams and sampling uses temperature 0.8 and top-k 5 with sampling enabled. Compare full sequences including prompt. Standalone greedy uses the maximum final logit, with one-token updates after prefill when cached. Beam and sampling are integrated APIs. No model-specific processor exists.
+
+## Acceptance thresholds fixed before implementation
+
+Exact keys, shapes, dtypes, translated weights, lengths and generated IDs. Seeded sampling requires the recorded CPU RNG environment. For every finite element use absolute difference at most atol + rtol times absolute reference. Both tolerances are 2e-6 for attention probabilities and cached keys and values, 5e-6 for logits and loss, 1e-5 for final hidden states. Reject nonfinite outputs. FP32 accumulation and attention kernel ordering introduce sub-micro differences on ordinary logits. The larger allowances cover composed residuals, normalization and reduction order over repeated passes. Compare each backend only to its own output, especially fully masked padding and triple biased rows where the local window can be entirely blocked. No GPU, quantized or full-scale numerical claim follows from these observations.

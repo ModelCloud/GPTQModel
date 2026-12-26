@@ -10,7 +10,7 @@ import pytest
 import torch
 from PIL import Image
 from torch.nn import functional as F
-from transformers import Qwen3ForCausalLM, SiglipImageProcessorPil
+from transformers import Qwen3Config, Qwen3ForCausalLM, SiglipImageProcessorPil
 
 from gptqmodel import CalibrationConfig
 from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
@@ -181,7 +181,7 @@ def test_forward_cache_generation_and_two_dense_safetensors_cycles(tmp_path, dty
     model = _model(text={"attn_implementation": attention},
                    vision={"attn_implementation": attention, "hidden_size": 128}).to(dtype)
     inputs = _inputs(dtype=dtype, video=True)
-    reference = Qwen3ForCausalLM(copy.deepcopy(model.config.llm_config)).to(dtype).eval()
+    reference = Qwen3ForCausalLM(Qwen3Config(**model.config.llm_config.to_dict())).to(dtype).eval()
     reference.load_state_dict(_released_llm_state(model))
     with torch.no_grad():
         embeds = model.get_wte()(inputs["input_ids"].clamp_min(0))
@@ -369,7 +369,7 @@ def test_saved_generation_policy_reaches_native_decoder_and_two_reloads(tmp_path
     model.generation_config = copy.deepcopy(policy)
     inputs = _inputs() if media else {"input_ids": torch.tensor([[1, 5, 6]])}
     for cycle in range(3):
-        reference = Qwen3ForCausalLM(copy.deepcopy(model.config.llm_config)).eval()
+        reference = Qwen3ForCausalLM(Qwen3Config(**model.config.llm_config.to_dict())).eval()
         reference.load_state_dict(_released_llm_state(model))
         with torch.no_grad():
             ids = inputs["input_ids"]

@@ -18,6 +18,7 @@ import torch
 import torch.nn as nn
 
 from gptqmodel.quantization import FORMAT
+from tests.accelerator_gates import requires_nvidia_cuda
 
 
 K = 256
@@ -278,6 +279,8 @@ def _assert_bias_layout(module, x: torch.Tensor) -> None:
 def test_activation_layout_contract(name):
     if name not in ("gguf_cpp", "torch_aten") and not torch.cuda.is_available():
         pytest.skip("CUDA is required for this kernel")
+    if name == "marlin" and not requires_nvidia_cuda():
+        pytest.skip("Marlin requires NVIDIA CUDA")
     torch.manual_seed(0)
     module = BUILDERS[name]()
     tensor = next(module.parameters(), None)

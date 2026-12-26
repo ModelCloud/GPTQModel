@@ -30,7 +30,8 @@ from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import AWQConfig, Fallback
 
 
-TARGET = "model.layers.0.mlp.down_proj"
+CHECKPOINT_TARGET = "model.layers.0.mlp.down_proj"
+RUNTIME_TARGET = "model.layers.0.mlp.down"
 GROUP_SIZE = 16
 BITS = 4
 CALIBRATION_IDS = list(range(3, 35))
@@ -74,7 +75,7 @@ def tiny_llama(tmp_path_factory):
     tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="w0", pad_token="w0").save_pretrained(path)
 
-    weight = source.get_submodule(TARGET).weight.detach().clone()
+    weight = source.get_submodule(CHECKPOINT_TARGET).weight.detach().clone()
     return str(path), weight
 
 
@@ -91,7 +92,7 @@ def _quantize(path: str, fallback: Fallback, dynamic=None):
     model = GPTQModel.load(path, config, dtype=torch.float16, backend=BACKEND.AWQ_TORCH)
     if dynamic is not None:
         # The public config must resolve the override before quantization runs.
-        assert model.quantize_config.resolve_module_config(TARGET).get("fallback") == dynamic[TARGET]["fallback"]
+        assert model.quantize_config.resolve_module_config(RUNTIME_TARGET).get("fallback") == dynamic[RUNTIME_TARGET]["fallback"]
     calibration = CalibrationConfig(
         dataset=[
             {
@@ -102,15 +103,15 @@ def _quantize(path: str, fallback: Fallback, dynamic=None):
         min_length=1,
     )
     model.quantize(calibration, backend=BACKEND.AWQ_TORCH)
-    return model.model.get_submodule(TARGET)
+    return model.model.get_submodule(RUNTIME_TARGET)
 
 
 @pytest.fixture(scope="module")
 def packs(tiny_llama):
     path, weight = tiny_llama
     disabled = Fallback(threshold=0)
-    above = {TARGET: {"fallback": {"strategy": "stdclip", "threshold": 4096}}}
-    below = {TARGET: {"fallback": {"strategy": "stdclip", "threshold": 1}}}
+    above = {RUNTIME_TARGET: {"fallback": {"strategy": "stdclip", "threshold": 4096}}}
+    below = {RUNTIME_TARGET: {"fallback": {"strategy": "stdclip", "threshold": 1}}}
     return {
         "weight": weight,
         "disabled": _quantize(path, disabled),

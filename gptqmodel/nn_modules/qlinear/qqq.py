@@ -6,7 +6,7 @@
 # Adapted from vllm at https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/layers/quantization/gptq_marlin.py
 
 from functools import lru_cache
-from typing import List, Optional, Tuple
+from typing import List, NamedTuple, Optional, Tuple
 
 import torch
 
@@ -834,8 +834,7 @@ class QQQLinear(GroupedQuantLinear):
     # activation int8 quantization
     def dynamic_quant(self, x: torch.Tensor):
         if (x.device.type == "cuda" and x.is_contiguous() and 0 < x.shape[-1] <= 32768
-                and x.dtype in QQQ_ACTIVATION_DTYPES
-                and not dynamo_is_compiling()):
+                and x.dtype in QQQ_ACTIVATION_DTYPES):
             quantizer = _qqq_gpu_quantizer()
             if quantizer is not None:
                 return quantizer(x)
@@ -885,20 +884,18 @@ class QQQLinear(GroupedQuantLinear):
         )
 
     def forward(self, A):
-        # TODO FIXME: parent should never call us if there is no data to process
-        # check: https://github.com/ModelCloud/GPTQModel/issues/1361
-        if self.input_rows(A) == 0:
-            return self.empty_linear_output(A)
-
+        rows = self.input_rows(A)
         A_dtype = A.dtype
         # The kernel writes the activation dtype, so it only has 16-bit output
         # epilogues. Do not narrow FP32 here: that would change the activation's
         # range before dynamic_quant.
-        if A_dtype not in (torch.float16, torch.bfloat16):
+        if rows != 0 and A_dtype not in (torch.float16, torch.bfloat16):
             raise NotImplementedError(
                 f"{type(self).__name__} supports FP16 and BF16 activations, got {A_dtype}. "
                 "For FP32 activations, use BACKEND.QQQ_TORCH."
             )
+        if rows == 0 or self.out_features == 0:
+            return self.empty_linear_output(A)
 
         out_shape = A.shape[:-1] + (self.out_features,)
         A = A.reshape(-1, A.shape[-1])
@@ -924,6 +921,13 @@ class QQQLinear(GroupedQuantLinear):
             D = self.adapter.apply(x=A, out=D)
 
         return D.to(dtype=A_dtype)
+
+
+class _GPUPackedWeight(NamedTuple):
+    tensors: tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+    key: tuple
+    event: torch.cuda.Event
+    stream: torch.cuda.Stream
 
 
 class QQQTorchLinear(QQQLinear):
@@ -980,9 +984,7 @@ class QQQTorchLinear(QQQLinear):
     #: Packed logical INT4 layout and unpermuted scales for the fused GPU
     #: GEMM.  This is the same 4-bits-per-weight storage as ``B``, not an
     #: expanded INT8/FP32 plane.
-    _torch_gpu_packed_cache = None
-    _torch_gpu_packed_key = None
-    _torch_gpu_packed_ready = None
+    _torch_gpu_packed_cache: _GPUPackedWeight | None = None
     #: Resolved packed-CPU kernel handle, published by the eager warmup so a
     #: traced forward never calls ``_qqq_cpu_kernel()`` (importlib is skipped by
     #: dynamo). ``None`` means the AVX512 kernel is unavailable.
@@ -1012,8 +1014,6 @@ class QQQTorchLinear(QQQLinear):
         module._torch_packed_cache_key = None
         module._torch_dropped_checkpoint = None
         module._torch_gpu_packed_cache = None
-        module._torch_gpu_packed_key = None
-        module._torch_gpu_packed_ready = None
         module._torch_cpu_kernel = None
         module._torch_int_mm_failed_shapes = set()
 
@@ -1046,8 +1046,6 @@ class QQQTorchLinear(QQQLinear):
         self._torch_packed_cache = None
         self._torch_packed_cache_key = None
         self._torch_gpu_packed_cache = None
-        self._torch_gpu_packed_key = None
-        self._torch_gpu_packed_ready = None
         self._failed_int_mm_shapes().clear()
 
     @classmethod
@@ -1077,99 +1075,69 @@ class QQQTorchLinear(QQQLinear):
             self.out_features,
         )
 
-    def _publish_gpu_packed_weight(self, tensors) -> None:
-        """Order the lazy cache build against later forwards on other streams.
-
-        ``_gpu_packed_weight`` only enqueues the re-layout kernels; another
-        stream that starts a forward after the cache is published would read
-        the packed words before they are written.  Record the building stream
-        and an event so that consumer can wait for exactly that work.
-        """
-
-        try:
-            stream = torch.cuda.current_stream(self.B.device)
-            event = torch.cuda.Event()
-            event.record(stream)
-        except Exception:
-            self._torch_gpu_packed_ready = None
-            return
-        self._torch_gpu_packed_ready = (event, stream, tuple(tensors))
-
-    def _wait_for_gpu_packed_weight(self, device: torch.device) -> None:
-        """Wait for a pending cache build when the caller is on another stream."""
-
-        ready = getattr(self, "_torch_gpu_packed_ready", None)
-        if ready is None:
-            return
-        event, builder, tensors = ready
-        try:
-            capturing = torch.cuda.is_current_stream_capturing()
-        except Exception:
-            capturing = False
-        if capturing or event.query():
-            # A capture cannot wait on an event recorded outside it; graph
-            # capture synchronizes first, so the build is already complete.
-            self._torch_gpu_packed_ready = None
-            return
-        current = torch.cuda.current_stream(device)
-        if current.cuda_stream == builder.cuda_stream:
-            # Same stream: the build is ordered before this forward.
-            return
-        current.wait_event(event)
-        for tensor in tensors:
-            tensor.record_stream(current)
-
     @torch.inference_mode(False)
     @torch.no_grad()
-    def _gpu_packed_weight(self):
-        """Build (or return) the packed logical INT4 layout for the fused GEMM.
+    def _build_gpu_packed_weight(self):
+        """Build the packed logical INT4 layout for the fused GEMM.
 
         ``packed[k // 8, n]`` stores the code for ``k = 8 * (k // 8) + lane``
         in nibble ``lane``.  This is the checkpoint's 4-bits-per-weight
         storage in a decode-friendly order, not an INT8 or FP32 expansion, and
-        the scales are the checkpoint scales unpermuted once.  The layout is
-        keyed on the live tensors so a load, move, repack or in-place rewrite
-        rebuilds it.
+        the scales are the checkpoint scales unpermuted once.
         """
+        from .qqq_gemm_triton import _repack_qqq_weight
 
+        packed = _repack_qqq_weight(self._checkpoint_B(), self._perm_i)
+        if self.group_size == self.in_features:
+            s_group = torch.empty(
+                0, dtype=self.s_group.dtype, device=packed.device
+            )
+        else:
+            s_group = self._unpermute_scales(
+                self._checkpoint_scale("s_group"), self._scale_perm_i
+            ).contiguous()
+        s_channel = (
+            self._unpermute_scales(
+                self._checkpoint_scale("s_channel"),
+                self._scale_perm_single_i,
+            )
+            .to(torch.float32)
+            .reshape(-1)
+            .contiguous()
+        )
+        return packed, s_group, s_channel
+
+    def _gpu_packed_weight(self):
+        """Read the fused operands, ordering shared storage across streams."""
+
+        if dynamo_is_compiling():
+            cached = self._torch_gpu_packed_cache
+            if cached is None:
+                # These tensors belong to the graph. Publishing them would let
+                # other streams and later graph replays consume graph-owned storage.
+                return self._build_gpu_packed_weight()
+        else:
+            cached = self._get_or_build_gpu_packed_weight()
+
+        current = torch.cuda.current_stream(cached.tensors[0].device)
+        if current != cached.stream:
+            current.wait_event(cached.event)
+            for tensor in cached.tensors:
+                tensor.record_stream(current)
+        return cached.tensors
+
+    def _get_or_build_gpu_packed_weight(self) -> _GPUPackedWeight:
         with self._cpu_transform_lock:
             key = self._gpu_weight_state_key()
-            cached = getattr(self, "_torch_gpu_packed_cache", None)
-            if cached is not None and self._torch_gpu_packed_key == key:
-                return cached
-
-            codes = self._unpack_weight_codes()
-            in_features, out_features = codes.shape
-            packed = torch.zeros(
-                (in_features // 8, out_features),
-                dtype=torch.int32,
-                device=codes.device,
-            )
-            for lane in range(8):
-                packed.bitwise_or_(
-                    codes[lane::8].to(torch.int32) << (4 * lane)
-                )
-            if self.group_size == self.in_features:
-                s_group = torch.empty(
-                    0, dtype=self.s_group.dtype, device=codes.device
-                )
-            else:
-                s_group = self._unpermute_scales(
-                    self._checkpoint_scale("s_group"), self._scale_perm_i
-                ).contiguous()
-            s_channel = (
-                self._unpermute_scales(
-                    self._checkpoint_scale("s_channel"),
-                    self._scale_perm_single_i,
-                )
-                .to(torch.float32)
-                .reshape(-1)
-                .contiguous()
-            )
-            cached = (packed, s_group, s_channel)
-            self._torch_gpu_packed_cache = cached
-            self._torch_gpu_packed_key = key
-            self._publish_gpu_packed_weight(cached)
+            cached = self._torch_gpu_packed_cache
+            if cached is None or cached.key != key:
+                tensors = self._build_gpu_packed_weight()
+                stream = torch.cuda.current_stream(self.B.device)
+                event = torch.cuda.Event()
+                event.record(stream)
+                # Publish the operands and their readiness as one snapshot.
+                cached = _GPUPackedWeight(tensors, key, event, stream)
+                self._torch_gpu_packed_cache = cached
             return cached
 
     def _can_use_gpu_qqq_gemm(
@@ -1182,15 +1150,14 @@ class QQQTorchLinear(QQQLinear):
 
         The kernel is enabled on the measured tuning families (Ada/Blackwell
         CUDA and RDNA4 ROCm).  Other families keep the portable Torch path
-        until their launch is measured.  Compilation keeps the traceable Torch
-        path because the Triton launch is not a Dynamo-traced op.
+        until their launch is measured.  Compilation keeps the same fused
+        launch. The graph reuses stream-ordered cached operands when available
+        and builds call-local packed operands otherwise.
         """
 
         if activation.device.type != "cuda":
             return False
         if activation.dtype not in (torch.float16, torch.bfloat16):
-            return False
-        if dynamo_is_compiling():
             return False
         if _qqq_gpu_gemm() is None:
             return False
@@ -1233,7 +1200,6 @@ class QQQTorchLinear(QQQLinear):
         out_dtype: torch.dtype,
     ) -> torch.Tensor:
         packed, s_group, s_channel = self._gpu_packed_weight()
-        self._wait_for_gpu_packed_weight(quant_a.device)
         out = torch.empty(
             (quant_a.shape[0], self.out_features),
             dtype=out_dtype,
@@ -1447,7 +1413,9 @@ class QQQTorchLinear(QQQLinear):
         """
 
         yield from self._torch_packed_cache or ()
-        yield from self._torch_gpu_packed_cache or ()
+        cached = self._torch_gpu_packed_cache
+        if cached is not None:
+            yield from cached.tensors
 
     def materialize_checkpoint_layout_for_export(self) -> bool:
         """Publish the dropped checkpoint buffers so an export can see them.
@@ -1676,8 +1644,13 @@ class QQQTorchLinear(QQQLinear):
             return None
 
     def forward(self, A):
-        if self.input_rows(A) == 0:
-            return self.empty_linear_output(A)
+        rows = self.input_rows(A)
+        if rows == 0 or self.out_features == 0:
+            if rows != 0 and not A.is_floating_point():
+                raise ValueError("QQQ activation quantization requires a floating tensor")
+            return self.empty_linear_output(
+                A, operands=(getattr(self, "s_channel", None), self.bias)
+            )
 
         A_dtype = A.dtype
         out_shape = A.shape[:-1] + (self.out_features,)

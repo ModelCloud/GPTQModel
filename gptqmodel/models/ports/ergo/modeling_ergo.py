@@ -30,6 +30,7 @@ from ..runtime import (
     merge_with_config_defaults,
     use_experts_implementation,
 )
+from ..runtime import initialization as init
 from .checkpoint import weight_mapping
 from .configuration_ergo import ErgoConfig
 
@@ -238,8 +239,8 @@ class ErgoPreTrainedModel(TypedPreTrainedModel):
         if isinstance(module, LayerRotaryEmbedding):
             module.reset_frequencies()
         if isinstance(module, ErgoExperts) and not module.packed:
-            nn.init.normal_(module.up, std=self.config.initializer_range)
-            nn.init.normal_(module.down, std=self.config.initializer_range)
+            init.normal_(module.up, std=self.config.initializer_range)
+            init.normal_(module.down, std=self.config.initializer_range)
 
 
 class ErgoModel(ErgoPreTrainedModel):

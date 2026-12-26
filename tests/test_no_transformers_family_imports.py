@@ -160,7 +160,10 @@ from importlib import import_module
 
 from gptqmodel.models.auto import MODEL_MAP
 
-for model_type in ("kimi_k25", "lfm3_vl", "unlimited_ocr", "nemotronh_nano_omni_reasoning_v3"):
+for model_type in (
+    "dots_ocr", "kimi_k25", "kimi_vl", "lfm3_vl", "mistral_large4",
+    "unlimited_ocr", "nemotronh_nano_omni_reasoning_v3"
+):
     loader = MODEL_MAP[model_type].loader
     for path in (loader.config_class, loader.model_class, loader.tokenizer_class):
         if path is None:

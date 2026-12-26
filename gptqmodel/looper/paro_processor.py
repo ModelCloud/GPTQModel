@@ -32,6 +32,8 @@ from torch import nn
 from torch.nn import Module
 from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
+from gptqmodel_torch.attention_keys import resolve_projection_role
+
 from ..looper.loop_processor import (
     CalibrationTypes,
     CheckpointSupport,
@@ -2498,12 +2500,11 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
         dense_modules = 0
         for module in group_modules:
             module_name = getattr(module, "name", "")
-            leaf = module_name.rsplit(".", 1)[-1]
             if any(marker in module_name for marker in expert_markers) or module_name.startswith(expert_prefixes):
                 expert_like_modules += 1
                 continue
             dense_modules += 1
-            if leaf not in {"q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"}:
+            if resolve_projection_role(module_name) is None:
                 return False
         return dense_modules > 0 and expert_like_modules == 0
 
@@ -2601,31 +2602,31 @@ class ParoProcessor(RotaryReplayMixin, LoopProcessor):
     @staticmethod
     def _module_compute_block_label(module_name: str) -> str:
         """Map common projection archetypes to compute_block optimization buckets."""
-        leaf = module_name.rsplit(".", 1)[-1]
-        if leaf in {"q_proj", "k_proj", "v_proj"}:
+        role = resolve_projection_role(module_name)
+        if role in {"q", "k", "v"}:
             return "attn_qkv"
-        if leaf == "o_proj":
+        if role == "out":
             return "attn_o"
-        if leaf in {"gate_proj", "up_proj"}:
+        if role in {"gate", "up"}:
             return "mlp_gate_up"
-        if leaf == "down_proj":
+        if role == "down":
             return "mlp_down"
         return f"single:{module_name}"
 
     @staticmethod
     def _module_compute_block_order(module_name: str) -> tuple[int, str]:
         """Keep compute_block members in canonical architectural order."""
-        leaf = module_name.rsplit(".", 1)[-1]
+        role = resolve_projection_role(module_name)
         order = {
-            "q_proj": 0,
-            "k_proj": 1,
-            "v_proj": 2,
-            "o_proj": 3,
-            "gate_proj": 4,
-            "up_proj": 5,
-            "down_proj": 6,
+            "q": 0,
+            "k": 1,
+            "v": 2,
+            "out": 3,
+            "gate": 4,
+            "up": 5,
+            "down": 6,
         }
-        return (order.get(leaf, 100), module_name)
+        return (order.get(role, 100), module_name)
 
     def _optimization_groups_for_layer(
         self,

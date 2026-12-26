@@ -24,6 +24,23 @@ Test a non-memory exception separately: it must propagate, not trigger an OOM
 fallback. Bound retries, require monotonic progress (for example shrinking the
 effective batch), and reset retry state between top-level calls.
 
+**GPTQ capture and reduction.** Start with a live sum. After one chunk
+contributes, refuse a CUDA allocation before the
+[next product](../../../../tests/test_hessian_chunk_retry.py). Check that
+CPU recovery resumes at the first unwritten row and credits the original
+source device once. Use nonuniform row weights and an outlier so computing
+the cap on the suffix changes the result. Compare with an independent
+whole-batch sum. Separately, for plain GPTQ without GSQ, fail a
+[partial transfer](../../../../tests/test_hessian_allocation_recovery.py)
+after one successful addition. Check the final CPU matrix includes each
+partial once with the full row count and correct normalization.
+
+Then raise after a real in-place product has updated the live sum but
+before its rows are counted. An allocation error message alone cannot
+prove that the write never started. Require the failed capture to reject
+further appends, snapshots and finalization, including through a follower
+sharing the same state.
+
 For numerical solver fallback, inject factorization failure, nonfinite spectrum,
 iterate and final loss separately. Compare the returned weight/grid metadata
 with an independent fresh fallback and assert the recorded reason and completed
@@ -52,6 +69,25 @@ Assert the original error, then forward in **ordinary grad mode**: an
 inference-mode probe can hide unrepaired tensors. Check the three layers'
 placement or live offload backing, not a blanket “no meta tensors” rule. A
 runnable model is required; re-quantizing that partially processed model is not.
+
+## KV cache rollback
+
+For each supported cache kind, run the public forward with a package cache
+and, in parity tests, an actual Transformers cache. A model-created cache
+alone can hide a concrete type check that rejects the caller's cache. Cover
+an empty lazy factory and a populated prefix. For a rejected layer subclass
+or unsupported cache kind, prove rejection precedes the first write.
+
+Fail after observing a layer advance. For a loss or output conversion fault,
+patch the registry or output class the port actually uses and assert the
+fault fired. Check that rollback removes newly appended layers and restores
+the original list, layers, initialization flags, lengths and KV values.
+Snapshot values before the call because a retained reference observes
+in-place writes too. For static layers, check the overwritten window and
+storage pointers. Retry on the same cache, require the returned cache by
+identity and compare continuation logits with an uninterrupted forward.
+See [DeepSeek V2 dynamic caches](../../../../tests/test_deepseek_v2_local_port.py)
+and [EXAONE static writes](../../../../tests/test_exaone_local_port.py).
 
 ## Concurrency, caches, and temporary storage
 

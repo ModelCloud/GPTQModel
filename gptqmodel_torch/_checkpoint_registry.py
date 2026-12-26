@@ -91,6 +91,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.chatglm.configuration_chatglm.ChatGLMConfig": [
         "chatglm"
     ],
+    "gptqmodel.models.ports.clover_moe.configuration_clover_moe.CloverMoeConfig": [
+        "clover_moe"
+    ],
     "gptqmodel.models.ports.codegen.configuration_codegen.CodeGenConfig": [
         "codegen"
     ],
@@ -159,6 +162,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.dory.DoryConfig": [
         "dory"
     ],
+    "gptqmodel.models.ports.dots_ocr.DotsOCRConfig": [
+        "dots_ocr"
+    ],
     "gptqmodel.models.ports.dream.configuration_dream.DreamConfig": [
         "dream"
     ],
@@ -172,6 +178,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.ernie4_5_vl_moe.configuration_ernie_vl.ErnieVLConfig": [
         "ernie4_5_moe_vl",
         "ernie4_5_vl_moe"
+    ],
+    "gptqmodel.models.ports.ernie5_5.configuration.Ernie5_5Config": [
+        "ernie5_5_moe"
     ],
     "gptqmodel.models.ports.exaone.configuration_exaone.ExaoneConfig": [
         "exaone"
@@ -188,6 +197,12 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.fuyu.FuyuConfig": [
         "fuyu"
+    ],
+    "gptqmodel.models.ports.gigachat35.GigaChat35Config": [
+        "gigachat3_5"
+    ],
+    "gptqmodel.models.ports.gigachat4.GigaChat4Config": [
+        "gigachat4"
     ],
     "gptqmodel.models.ports.git.GitConfig": [
         "git"
@@ -237,6 +252,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.internvl_chat.configuration_internvl_chat.InternVLChatConfig": [
         "internvl_chat"
     ],
+    "gptqmodel.models.ports.iquestloopcoder.IQuestLoopCoderConfig": [
+        "iquestloopcoder"
+    ],
     "gptqmodel.models.ports.jais2.Jais2Config": [
         "jais2"
     ],
@@ -255,6 +273,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.kimi_k3.configuration_kimi_k3.KimiConfigFactory": [
         "kimi_k3",
         "kimi_linear"
+    ],
+    "gptqmodel.models.ports.kimi_vl.configuration_kimi_vl.KimiVLConfig": [
+        "kimi_vl"
     ],
     "gptqmodel.models.ports.klear.configuration_klear.KlearConfig": [
         "klear"
@@ -341,11 +362,17 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.minicpm_o.configuration_minicpmo.MiniCPMOConfig": [
         "minicpmo"
     ],
+    "gptqmodel.models.ports.minicpm_sala.MiniCPMSALAConfig": [
+        "minicpm_sala"
+    ],
     "gptqmodel.models.ports.minicpmv.configuration_minicpm.MiniCPMVConfig": [
         "minicpmv"
     ],
     "gptqmodel.models.ports.minimax_m2.configuration_minimax.MiniMaxText01Config": [
         "minimax"
+    ],
+    "gptqmodel.models.ports.mistral_large4.MistralLarge4Config": [
+        "mistral_large4"
     ],
     "gptqmodel.models.ports.mobilellm.MobileLLMConfig": [
         "mobilellm"
@@ -550,14 +577,23 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.ovis2_6_moe.configuration_ovis2_6.Ovis2_6_Next_Config": [
         "ovis2_6_next"
     ],
+    "gptqmodel.models.ports.paddleocr_vl.configuration_paddleocr_vl.PaddleOCRVLConfig": [
+        "paddleocr_vl"
+    ],
     "gptqmodel.models.ports.pangu_alpha.GPTPanguConfig": [
         "gpt_pangu"
     ],
     "gptqmodel.models.ports.persimmon.PersimmonConfig": [
         "persimmon"
     ],
+    "gptqmodel.models.ports.phi3small.Phi3SmallConfig": [
+        "phi3small"
+    ],
     "gptqmodel.models.ports.phi4.configuration_phi4.Phi4MMConfig": [
         "phi4mm"
+    ],
+    "gptqmodel.models.ports.plamo3.Plamo3Config": [
+        "plamo3"
     ],
     "gptqmodel.models.ports.prophetnet.ProphetNetConfig": [
         "prophetnet"
@@ -602,6 +638,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.rwkv.RwkvConfig": [
         "rwkv"
     ],
+    "gptqmodel.models.ports.sdar.SDARConfig": [
+        "sdar"
+    ],
     "gptqmodel.models.ports.sensenova_loop.SenseNovaLoopConfig": [
         "sensenova_loop"
     ],
@@ -637,6 +676,18 @@ CONFIG_FAMILIES = {
     ],
     "gptqmodel.models.ports.spark2_5.configuration_spark.Spark2_5Config": [
         "spark2_5"
+    ],
+    "gptqmodel.models.ports.step3p5.configuration_step3p5.Step3p5Config": [
+        "step3p5"
+    ],
+    "gptqmodel.models.ports.step5.Step5Config": [
+        "step5_vl"
+    ],
+    "gptqmodel.models.ports.step5.Step5TextConfig": [
+        "step5"
+    ],
+    "gptqmodel.models.ports.step_robotics.configuration_step_robotics.StepRoboticsConfig": [
+        "step_robotics"
     ],
     "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config": [
         "telechat"
@@ -686,5 +737,14 @@ LEGACY_ARCHITECTURES = {
     ],
     "MiniCPMForCausalLM": [
         "minicpm"
+    ],
+    "Step3VL10BForCausalLM": [
+        "step_robotics"
+    ],
+    "StepRoboticsConfig": [
+        "step_robotics"
+    ],
+    "StepVLForConditionalGeneration": [
+        "step_robotics"
     ]
 }

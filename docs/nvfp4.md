@@ -150,26 +150,32 @@ tile with a BF16/FP16 `tl.dot`, accumulated in FP32, scaled by the
 device-resident global scale, and rounded once after the bias add. The packed
 weight never becomes a dense tensor. If the FP32 epilogue produces a
 nonfinite value, the program recomputes that tile in FP64 through the bias
-add. The retry stays on the device and reads the packed codes directly.
+add. The retry stays on the device and reads the packed codes directly. An
+FP64 stored bias selects an FP64 reduction and bias epilogue for that call, so
+a cancelling bias keeps its low bits; the default FP16/BF16/FP32 bias keeps the
+FP32 fast path.
 
 ```mermaid
 flowchart TD
     A["NVFP4Linear.forward(x)"] --> B{"_fused_forward_available(x)"}
     B -->|yes| C["nvfp4_w4a16_linear"]
     C --> D["_pick_tiles(rows, n, k)<br/>cached launch tiles"]
-    D --> E["_nvfp4_w4a16_kernel<br/>decode K tile, BF16/FP16 tl.dot, FP32 acc"]
+    D --> F64{"FP64 bias?"}
+    F64 -->|yes| WB["_nvfp4_wide_bias_kernel<br/>FP64 reduction and bias"]
+    F64 -->|no| E["_nvfp4_w4a16_kernel<br/>decode K tile, BF16/FP16 tl.dot, FP32 acc"]
     E --> F["Global scale and bias"]
     F --> J{"FP32 tile is finite"}
     J -->|yes| I
     J -->|no| W["_nvfp4_wide_tile repeats reduction and bias in FP64"]
     W --> I
-    B -->|"no: CPU, FP32, no Triton, device mismatch, grad"| G["_wide_forward(x, bias)"]
-    G --> H["_decode_tile per output tile<br/>FP32 weight tile, torch.mm"]
+    WB --> I
+    B -->|"no: CPU, FP32, no Triton, device mismatch, trainable operand in grad mode"| G["_wide_forward(x, bias)"]
+    G --> H["_decode_tile per output tile<br/>FP32 or FP64 weight tile, torch.mm"]
     I["Round output once to x.dtype"]
     H --> I
     classDef fused fill:#e8f5e9,stroke:#2e7d32;
     classDef fallback fill:#fff4e6,stroke:#b26a00;
-    class C,D,E,F,J,W fused;
+    class C,D,E,F,J,W,WB fused;
     class G,H fallback;
 ```
 
@@ -177,19 +183,27 @@ The portable path keeps decoded weights in bounded output-channel tiles. If
 the FP32 result after the bias is nonfinite, it re-decodes those tiles and
 recomputes the product and bias in FP64 before the output cast. CUDA and ROCm
 can dispatch this correction on the device through
-`nvfp4_repair_portable_range`. CPU and other eager executions check the
-result in Torch.
+`nvfp4_repair_portable_range`. A stored FP64 bias selects the FP64 tile path
+for the whole reduction and bias add. For FP16 and BF16 output, the portable
+path uses an FP32 round-to-odd intermediate so the final conversion gives
+the same result as rounding the FP64 sum directly. CPU and other eager
+executions check the FP32 result in Torch before retrying in FP64.
 
 ```mermaid
 flowchart LR
-    Input["_wide_forward"] --> Product["_tiled_product in FP32"]
-    Product --> Dispatch{"Triton correction available"}
+    Input["_wide_forward"] --> Precision{"FP64 activation or bias?"}
+    Precision -->|yes| Wide["_tiled_product in FP64"]
+    Precision -->|no| Product["_tiled_product in FP32"]
+    Product --> Dispatch{"Triton correction available and no trainable operand in grad mode"}
     Dispatch -->|yes| Native["nvfp4_repair_portable_range checks and repairs tiles on device"]
     Dispatch -->|no| Finite{"Result after bias is finite"}
     Native --> Output["Round to input dtype"]
     Finite -->|yes| Output
-    Finite -->|no| Wide["_tiled_product in FP64"]
-    Wide --> Output
+    Finite -->|no| Wide
+    Wide --> Narrow{"FP16 or BF16 output?"}
+    Narrow -->|yes| Odd["_RoundFP64ToHalf"]
+    Odd --> Output
+    Narrow -->|no| Output
 ```
 
 The previous forward had one path. It decoded an output-channel tile to FP32,
@@ -206,11 +220,20 @@ flowchart LR
 
 | Forward call | Selected path |
 | --- | --- |
-| FP16/BF16 activation, packed tensors and activation on one CUDA or ROCm device, Triton importable, no grad | `_fused_forward` → `nvfp4_w4a16_linear` |
-| FP32 activation | `_wide_forward`, exact FP32 product and one rounding |
+| FP16/BF16 activation, packed tensors and activation on one CUDA or ROCm device, Triton importable, no grad | `_fused_forward` → `nvfp4_w4a16_linear` (FP64 bias uses `_nvfp4_wide_bias_kernel`) |
+| FP32 activation | `_wide_forward`, exact FP32 product (FP64 when the stored bias is FP64) and one rounding |
 | CPU, `meta`, or a runtime without Triton | `_wide_forward` |
 | Activation and packed tensors on different devices | `_wide_forward` |
-| `requires_grad` under `torch.enable_grad` | `_wide_forward` |
+| Any differentiable operand requires grad under `torch.enable_grad` | `_wide_forward` |
+
+`_needs_differentiable_forward(x)` is true when grad mode is enabled and any
+of the activation `x`, `bias`, or `weight_scale_2` requires grad. Both the
+fused dispatch and the Triton range-repair branch check that predicate. When
+it is true, `_wide_forward` keeps the Torch graph and a nonfinite FP32 result
+falls back to the FP64 Torch reduction instead of the repair kernel. Under
+`no_grad` or inference mode the fused and repair kernels remain eligible.
+An empty batch uses `empty_linear_output` with the trainable bias and scale,
+so those operands receive zero gradients rather than leaving the graph.
 
 The fused path is used by both `NVFP4Linear` and the Inkling 2 expert
 projections that already called the shared scaled-WxA16 GEMM.
@@ -482,9 +505,9 @@ flowchart LR
 The module keeps only packed storage: `weight` is `uint8 [out, in/2]`,
 `weight_scale` is `uint8 [out, in/16]`, and `weight_scale_2` is a scalar.
 The fused forward decodes one K tile inside the GEMM and never materializes
-the layer; the portable forward decodes output-channel tiles to FP32,
-multiplies, adds the bias, and rounds once to the activation dtype. No decoded
-weight survives either call.
+the layer; the portable forward decodes output-channel tiles to FP32 (FP64
+when the stored bias is FP64), multiplies, adds the bias, and rounds once to
+the activation dtype. No decoded weight survives either call.
 
 ## Extension points
 

@@ -183,7 +183,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
     head = model.model.thinker.lm_head
     assert isinstance(head, TorchLinear)
     assert head.bits == head_bits
-    assert isinstance(thinker_text_model(model.model).layers[0].self_attn.q_proj, TorchLinear)
+    assert isinstance(thinker_text_model(model.model).layers[0].self_attn.q, TorchLinear)
     assert not any(isinstance(module, TorchLinear) for module in thinker_multimodal_model(model.model).visual.modules())
     output = tmp_path / "quantized"
     model.save(str(output))
@@ -194,7 +194,7 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
     reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device=device, dtype=torch.float16)
     assert isinstance(reloaded.model.thinker.lm_head, TorchLinear)
     assert reloaded.model.thinker.lm_head.bits == head_bits
-    assert isinstance(thinker_text_model(reloaded.model).layers[0].self_attn.q_proj, TorchLinear)
+    assert isinstance(thinker_text_model(reloaded.model).layers[0].self_attn.q, TorchLinear)
     assert not any(
         isinstance(module, TorchLinear)
         for module in thinker_multimodal_model(reloaded.model).visual.modules()
@@ -214,10 +214,16 @@ def test_omni_lm_head_quantize_save_reload(tiny_omni_checkpoint, tmp_path, metho
 @pytest.mark.parametrize("method", ["gptq", "rtn"])
 def test_omni_lm_head_rejects_shared_weights(tiny_omni_checkpoint, method):
     config_cls = QuantizeConfig if method == "gptq" else RTNConfig
-    qcfg = config_cls(bits=4, group_size=32, lm_head=True, device="cpu")
+    qcfg = config_cls(bits=4, group_size=32, lm_head=True, device="cpu", offload_to_disk=False)
     model = GPTQModel.load(str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH)
-    embedding = thinker_text_model(model.model).embed_tokens
+    embedding = thinker_text_model(model.model).token_embedding
+    assert not embedding.weight.is_meta
     model.model.thinker.lm_head.weight = embedding.weight
+    assert model.model.thinker.lm_head.weight is embedding.weight
+    assert (
+        model.model.thinker.lm_head.weight.untyped_storage().data_ptr()
+        == embedding.weight.untyped_storage().data_ptr()
+    )
     inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
 
     with pytest.raises(NotImplementedError, match="tied weights"):
@@ -373,11 +379,13 @@ def test_omni_save_copies_speaker_dictionary(tiny_omni_checkpoint, tmp_path, met
 
 
 def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint, tmp_path):
-    """A checkpoint written in the runtime layout must not load silently.
+    """A genuinely unmapped checkpoint key must not load silently.
 
-    Reloading one leaves the towers and embeddings on ``torch.empty`` storage;
-    the loader must name the parameters instead of returning a model that runs
-    on random values (issue #4758).
+    The runtime key converter is idempotent on keys that already name runtime
+    parameters (see the sibling test below), but a key that maps to no
+    parameter leaves the tower on ``torch.empty`` storage. The loader must name
+    the missing parameter instead of returning a model that runs on random
+    values (issue #4758).
     """
 
     qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
@@ -391,9 +399,37 @@ def test_omni_load_fails_loudly_on_unmapped_checkpoint_keys(tiny_omni_checkpoint
 
     checkpoint = output / "model.safetensors"
     state = load_file(str(checkpoint))
-    # The runtime name a checkpoint written by an older release would carry.
-    state["thinker.model.audio_tower.conv1.weight"] = state.pop("thinker.audio_tower.conv1.weight")
+    state["thinker.unknown_tower.conv1.weight"] = state.pop("thinker.audio_tower.conv1.weight")
     save_file(state, str(checkpoint))
 
     with pytest.raises(RuntimeError, match=r"non-quantized parameter\(s\).*thinker\.model\.audio_tower\.conv1\.weight"):
         GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+
+
+def test_omni_load_accepts_runtime_layout_checkpoint_keys(tiny_omni_checkpoint, tmp_path):
+    """Runtime-layout keys already name the live parameters and load directly.
+
+    The loader keeps a checkpoint key that names a runtime parameter instead of
+    renaming it through the HF source map (#5131). An older checkpoint written
+    in the runtime layout therefore loads into the matching tensor instead of
+    leaving it on ``torch.empty`` storage.
+    """
+
+    qcfg = RTNConfig(bits=4, group_size=32, desc_act=False, lm_head=False, device="cpu", format=FORMAT.GPTQ)
+    model = GPTQModel.load(
+        str(tiny_omni_checkpoint), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+    )
+    inputs = {"input_ids": torch.arange(4, 36).unsqueeze(0), "attention_mask": torch.ones(1, 32, dtype=torch.long)}
+    model.quantize(CalibrationConfig(dataset=[inputs]), backend=BACKEND.TORCH)
+    output = tmp_path / "quantized"
+    model.save(str(output))
+
+    checkpoint = output / "model.safetensors"
+    state = load_file(str(checkpoint))
+    expected = state.pop("thinker.audio_tower.conv1.weight")
+    state["thinker.model.audio_tower.conv1.weight"] = expected
+    save_file(state, str(checkpoint))
+
+    reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu", dtype=torch.float16)
+    loaded = thinker_multimodal_model(reloaded.model).audio_tower.conv1.weight
+    torch.testing.assert_close(loaded, expected, rtol=0, atol=0)

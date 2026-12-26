@@ -16,6 +16,16 @@ from gptqmodel.utils.model import load_checkpoint_in_model_then_tie_weights
 from gptqmodel.weight_loader import Placement, load_offloaded_weight
 
 
+class _PolicyStatics(nn.Module):
+    NON_PERSISTENT_BUFFER_OWNERS = {"scratch": "scratch"}
+
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("correction", torch.tensor([1.0003, -2.0007]))
+        self.register_buffer("count", torch.tensor([7], dtype=torch.int64))
+        self.register_buffer("scratch", torch.tensor([0.123456]), persistent=False)
+
+
 class PolicyModel(nn.Module):
     _keep_in_fp32_modules_strict = [
         r"(^|\.)gate\.weight$", r"(^|\.)moe_statics(\.|$)", r"^packed.*", r"^exl3.*",
@@ -28,11 +38,7 @@ class PolicyModel(nn.Module):
         for name in ("gate", "not_gate", "gate_extra", "legacy", "projection"):
             setattr(self.block, name, nn.Linear(2, 2, bias=True))
         for name in ("moe_statics", "moe_statics_extra"):
-            part = nn.Module()
-            part.register_buffer("correction", torch.tensor([1.0003, -2.0007]))
-            part.register_buffer("count", torch.tensor([7], dtype=torch.int64))
-            part.register_buffer("scratch", torch.tensor([0.123456]), persistent=False)
-            setattr(self.block, name, part)
+            setattr(self.block, name, _PolicyStatics())
         self.packed = AwqTorchLinear(
             bits=4, group_size=16, desc_act=False, sym=True,
             in_features=32, out_features=32, bias=False, register_buffers=True,

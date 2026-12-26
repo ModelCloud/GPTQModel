@@ -186,11 +186,19 @@ forward-path hits that discover model geometry or select a module.
      equations and AWQ group assertions in the runtime vocabulary. See
      [parity across a rename](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
      The oracle may import `transformers.models.*` **in tests only**.
+   - **Cache rollback.** For ports that restore caller state on failure,
+     [test the supported cache implementations](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#kv-cache-rollback)
+     through a failed update and retry on the same object.
    - **Module ownership.** When changing a base class, wrapper or registered
      name, check inherited properties and class defaults against the actual
      owner. Exercise token-ID lookup after a supported embedding replacement
      and include headless variants of shared decoders. See the
      [forward lookup fixtures](../gptqmodel-regression-test-design/SKILL.md#registered-modules-and-forward-lookup).
+   - **Rotary placement.** If a backbone owns shared rotary buffers, exercise
+     cached prefill and continuation with an attention layer on a different
+     device. Use a prefix longer than the window for hybrid attention and
+     compare continuation logits with a dense forward. Rotary tables must
+     cover the visible keys for each pattern and travel with the layer inputs.
    - **Release inventory:** compare the full-size meta model's keys and shapes
      in the release namespace with the pinned inventory (store a sha256, not
      the JSON). For a renamed slot, also load a released-key sentinel. For a
@@ -198,7 +206,9 @@ forward-path hits that discover model geometry or select a module.
      fields. See the [released checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields).
    - **Checkpoint initialization.** When changing a port's initializer or
      its base class, reload both a saved non-default value and a missing key.
-     Check the port's initializer only owns the missing slot. See the
+     Check the port's initializer only owns the missing slot. When changing
+     constructor arguments, verify that a meta load reconstructs the values
+     of non-persistent buffers that depend on them. See the
      [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
    - **Half-precision loads and optional RoPE:** when replacing a backbone,
      check its protected checkpoint values on a half-precision load and retain

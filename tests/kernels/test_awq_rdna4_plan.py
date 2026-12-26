@@ -12,8 +12,8 @@ RDNA4 table is therefore guarded by an exact four-field profile
 2/6/4/5.  These tests pin that guard, prove the FP16 rules fire only for the
 measured profile and dtype triple, prove a near-miss cannot match, and confirm
 the CUDA 4090 profile is still reachable only from a CUDA-shaped identity.
-No BF16 rule set exists because ``awq_gemm_triton`` rejects non-FP16 input and
-scales.
+No BF16 rule set exists because only the FP16 tile policy was measured; a BF16
+call uses the generic policy.
 """
 
 from __future__ import annotations
@@ -204,17 +204,17 @@ def test_rdna4_rule_table_is_fp16_only_and_dense_free():
         assert plan.block_size_k <= G and G % plan.block_size_k == 0
 
 
-def test_kernel_rejects_non_fp16_input():
-    # The reason the rule set is FP16-only: the kernel itself refuses BF16.
+def test_kernel_rejects_unsupported_input_dtype():
+    # The kernel accepts FP16 and BF16 inputs; wider activations are rejected.
     qweight = torch.zeros(64, 8, dtype=torch.int32)
-    scales = torch.zeros(1, 64, dtype=torch.bfloat16)
+    scales = torch.zeros(1, 64, dtype=torch.float32)
     qzeros = torch.zeros(1, 8, dtype=torch.int32)
-    inputs = torch.zeros(4, 64, dtype=torch.bfloat16)
+    inputs = torch.zeros(4, 64, dtype=torch.float32)
     # The kernel module needs Triton; the plan-table cases in this file do not.
     pytest.importorskip("triton")
     from gptqmodel.quantization.awq.modules.triton import gemm as awq_gemm_mod
 
-    with pytest.raises(ValueError, match="float16"):
+    with pytest.raises(ValueError, match="float16 or bfloat16 input"):
         awq_gemm_mod.awq_gemm_triton(inputs, qweight, scales, qzeros, 1)
 
 

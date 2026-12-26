@@ -52,7 +52,7 @@ def _capture_layer0(model, input_ids=None, inputs_embeds=None):
     handles = [
         layer.register_forward_pre_hook(record_layer, with_kwargs=True),
         layer.self_attn.register_forward_pre_hook(record_attention, with_kwargs=True),
-        layer.self_attn.v_proj.register_forward_pre_hook(record_v_proj),
+        layer.self_attn.v.register_forward_pre_hook(record_v_proj),
     ]
     try:
         with torch.inference_mode():
@@ -122,7 +122,7 @@ def _capture_and_replay_layer0(
 
     handles = [
         layer.self_attn.register_forward_pre_hook(record_attention, with_kwargs=True),
-        layer.self_attn.v_proj.register_forward_pre_hook(record_v_proj),
+        layer.self_attn.v.register_forward_pre_hook(record_v_proj),
     ]
     try:
         with torch.inference_mode():
@@ -169,7 +169,7 @@ def test_awq_attention_block_replay_rebuilds_value_residual():
     def record_v_proj(module, args):
         replayed["input"] = args[0]
 
-    handle = layer.self_attn.v_proj.register_forward_pre_hook(record_v_proj)
+    handle = layer.self_attn.v.register_forward_pre_hook(record_v_proj)
     try:
         with torch.inference_mode():
             x, kwargs = wrapper.awq_module_replay_inputs(

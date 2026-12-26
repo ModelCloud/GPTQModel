@@ -40,6 +40,7 @@ from ..runtime import (
     TopKLogitsWarper,
     TopPLogitsWarper,
 )
+from ..runtime import initialization as init
 from .cache import cache_from_pairs, cache_pairs
 from .native import LlamaModel
 
@@ -214,7 +215,7 @@ class GFSQ(nn.Module):
             if buffer.device.type == "meta":
                 owner.register_buffer(leaf, value.to(dtype=buffer.dtype).clone(), persistent=False)
             else:
-                buffer.copy_(value.to(device=buffer.device, dtype=buffer.dtype))
+                init.copy_(buffer, value.to(device=buffer.device, dtype=buffer.dtype))
 
     def _embed(self, codes: torch.Tensor) -> torch.Tensor:
         """Integer codes `(B, G*R, T)` (or `(B, T, G*R)` without transpose) to features."""

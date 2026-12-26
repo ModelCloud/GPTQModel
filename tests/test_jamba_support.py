@@ -339,22 +339,22 @@ def test_tiny_jamba_gptq_quantization_smoke(tmp_path: Path):
     for name in (
         "model.layers.0.mamba.in_proj",
         "model.layers.0.mamba.out_proj",
-        "model.layers.0.feed_forward.gate_proj",
-        "model.layers.0.feed_forward.down_proj",
-        "model.layers.1.self_attn.q_proj",
-        "model.layers.1.self_attn.k_proj",
-        "model.layers.1.self_attn.v_proj",
-        "model.layers.1.self_attn.o_proj",
+        "model.layers.0.mlp.gate",
+        "model.layers.0.mlp.down",
+        "model.layers.1.self_attn.q",
+        "model.layers.1.self_attn.k",
+        "model.layers.1.self_attn.v",
+        "model.layers.1.self_attn.out",
     ):
         assert isinstance(modules[name], TorchLinear), name
 
     for expert_index in range(_tiny_jamba_config().num_experts):
-        for projection in ("gate_proj", "up_proj", "down_proj"):
-            name = f"model.layers.1.feed_forward.experts.{expert_index}.{projection}"
+        for projection in ("gate", "up", "down"):
+            name = f"model.layers.1.mlp.experts.{expert_index}.{projection}"
             assert isinstance(modules[name], TorchLinear), name
 
     # The top-k router is checkpoint-owned but intentionally stays unquantized.
-    assert not isinstance(modules["model.layers.1.feed_forward.router"], TorchLinear)
+    assert not isinstance(modules["model.layers.1.mlp.router"], TorchLinear)
 
     # ``x_proj`` is a declared quantizable mixer projection (#4245); the mixer
     # still consumes ``conv1d``/``dt_proj`` as dense weights, so those stay dense.

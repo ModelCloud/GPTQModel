@@ -132,3 +132,37 @@ assert torch.isfinite(B).all()
         f"stdout:\n{result.stdout[-2000:]}\n"
         f"stderr:\n{result.stderr[-2000:]}"
     )
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires Apple MPS")
+def test_eora_compute_lora_runs_on_mps_and_matches_cpu():
+    """MPS has no float64: the eigensolve must not cast the covariance to float64 on MPS."""
+
+    torch.manual_seed(0)
+    dim, rows, rank = 32, 16, 4
+    x = torch.randn(128, dim, dtype=torch.float32)
+    covariance = x.T @ x / x.shape[0]
+    w_wq_delta = torch.randn(rows, dim, dtype=torch.float32) * 1e-2
+
+    cpu_A, cpu_B = eora_compute_lora(
+        w_wq_delta=w_wq_delta.clone(),
+        name="test",
+        eigen_scaling_diag_matrix=covariance.clone(),
+        rank=rank,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+
+    mps = torch.device("mps")
+    mps_A, mps_B = eora_compute_lora(
+        w_wq_delta=w_wq_delta.to(mps),
+        name="test",
+        eigen_scaling_diag_matrix=covariance.to(mps),
+        rank=rank,
+        dtype=torch.float32,
+        device=mps,
+    )
+
+    assert mps_A.device.type == "mps"
+    assert mps_B.device.type == "mps"
+    torch.testing.assert_close((mps_B @ mps_A).cpu(), cpu_B @ cpu_A, rtol=1e-3, atol=1e-5)

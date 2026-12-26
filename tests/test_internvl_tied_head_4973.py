@@ -129,14 +129,18 @@ def _embedding_copies(root) -> int:
     """Count stored input-embedding tensors across the shards.
 
     The HF source spells the key ``language_model.model.embed_tokens.weight``
-    while the quantized save uses the runtime name
-    ``model.language_model.embed_tokens.weight``; only the suffix is stable.
+    while the quantized save uses the canonical runtime name
+    ``model.language_model.token_embedding.weight``.
     """
 
     copies = 0
     for path in sorted(root.glob("*.safetensors")):
         with safe_open(str(path), "pt") as handler:
-            copies += sum(1 for key in handler.keys() if key.endswith("embed_tokens.weight"))
+            copies += sum(
+                1
+                for key in handler.keys()
+                if key.endswith(("embed_tokens.weight", "token_embedding.weight"))
+            )
     return copies
 
 
@@ -214,7 +218,7 @@ def test_text_untied_head_absent_survives_quantize_save_reload(tmp_path):
 
     model = _load(source)
     assert getattr(model.model, "_gptqmodel_tied_weights_keys", None) == {
-        _HEAD_KEY: "model.language_model.embed_tokens.weight"
+        _HEAD_KEY: "model.language_model.token_embedding.weight"
     }
 
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
@@ -238,7 +242,7 @@ def test_text_untied_head_equal_stays_tied(tmp_path):
 
     model = _load(source)
     assert getattr(model.model, "_gptqmodel_tied_weights_keys", None) == {
-        _HEAD_KEY: "model.language_model.embed_tokens.weight"
+        _HEAD_KEY: "model.language_model.token_embedding.weight"
     }
 
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
@@ -259,7 +263,7 @@ def test_text_tied_head_absent_stays_tied(tmp_path):
 
     model = _load(source)
     assert getattr(model.model, "_gptqmodel_tied_weights_keys", None) == {
-        _HEAD_KEY: "model.language_model.embed_tokens.weight"
+        _HEAD_KEY: "model.language_model.token_embedding.weight"
     }
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1))
     model.save(str(saved))

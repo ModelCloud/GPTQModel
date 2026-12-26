@@ -38,10 +38,10 @@ def test_cohere_compass_module_tree_matches_parallel_residual_decoder():
     )
 
     assert layer_modules == [
-        ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"],
-        ["self_attn.o_proj"],
-        ["mlp.gate_proj", "mlp.up_proj"],
-        ["mlp.down_proj"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"],
     ]
     assert CohereCompassQModel.require_load_processor is True
     assert CohereCompassQModel.require_trust_remote_code is False
@@ -56,7 +56,7 @@ def test_cohere_compass_base_modules_include_visual_and_language_roots():
     class _LanguageModel(nn.Module):
         def __init__(self):
             super().__init__()
-            self.embed_tokens = nn.Embedding(4, 4)
+            self.token_embedding = nn.Embedding(4, 4)
             self.layers = nn.ModuleList([nn.Identity()])
             self.norm = nn.LayerNorm(4)
             self.rotary_emb = nn.Identity()
@@ -76,7 +76,7 @@ def test_cohere_compass_base_modules_include_visual_and_language_roots():
 
     assert base_modules == {
         "model.visual",
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.norm",
         "model.language_model.rotary_emb",
     }
@@ -86,7 +86,7 @@ def test_cohere_compass_pre_quantize_hook_materializes_multimodal_roots():
     model = nn.Module()
     model.model = nn.Module()
     model.model.language_model = nn.Module()
-    model.model.language_model.embed_tokens = nn.Embedding(4, 4)
+    model.model.language_model.token_embedding = nn.Embedding(4, 4)
     model.model.language_model.norm = nn.LayerNorm(4)
     model.model.language_model.rotary_emb = nn.Identity()
     # The outer replay capture observes the module that owns the decoder layers.
@@ -108,7 +108,7 @@ def test_cohere_compass_pre_quantize_hook_materializes_multimodal_roots():
 
     cpu = torch.device("cpu")
     assert materialized == [
-        (model.model.language_model.embed_tokens, cpu, "model.language_model.embed_tokens"),
+        (model.model.language_model.token_embedding, cpu, "model.language_model.token_embedding"),
         (model.model.language_model.norm, cpu, "model.language_model.norm"),
         (model.model.language_model.rotary_emb, cpu, "model.language_model.rotary_emb"),
         (model.model.visual, cpu, "model.visual"),
@@ -399,6 +399,7 @@ class TestCohereCompass(ModelTest):
                 "dtype": "bfloat16",
                 "attn_implementation": resolve_attn_implementation(),
                 "device": "cuda:0",
+                "max_batch_tokens": 2048,
             },
             "evalution_suite_kwargs": {
                 "batch_size": 32,

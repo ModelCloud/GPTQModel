@@ -267,13 +267,13 @@ def test_qqq_preprocess_does_not_skip_when_dynamic_is_unset():
     processor = object.__new__(QQQProcessor)
     processor.qcfg = QQQConfig(offload_to_disk=False)
     assert processor.qcfg.dynamic is None
-    assert processor.qcfg.dynamic_get(layer_name="model.layers.0.self_attn.q_proj") is None
+    assert processor.qcfg.dynamic_get(layer_name="model.layers.0.self_attn.q") is None
     # Mirror exactly the guard the processor runs.
-    assert (processor.qcfg.dynamic_get(layer_name="model.layers.0.self_attn.q_proj") is False) is False
+    assert (processor.qcfg.dynamic_get(layer_name="model.layers.0.self_attn.q") is False) is False
 
     # An explicit negative rule must still skip.
-    processor.qcfg.dynamic = {"-:model.layers.0.self_attn.q_proj": {}}
-    assert processor.qcfg.dynamic_get(layer_name="model.layers.0.self_attn.q_proj") is False
+    processor.qcfg.dynamic = {"-:model.layers.0.self_attn.q": {}}
+    assert processor.qcfg.dynamic_get(layer_name="model.layers.0.self_attn.q") is False
 
 
 @pytest.mark.skipif(
@@ -309,7 +309,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
     assert all(torch.isfinite(m.s_group).all() for m in packed)
     assert all(int(m.B.abs().max()) > 0 for m in packed)
 
-    ref = model.model.model.layers[0].self_attn.q_proj
+    ref = model.model.model.layers[0].self_attn.q
     torch.manual_seed(0)
     x = torch.randn(2, 256, device="cuda:0", dtype=torch.float16)
     with torch.no_grad():
@@ -317,7 +317,7 @@ def test_qqq_quantize_actually_packs_modules_on_rocm(tmp_path):
 
     model.save(str(tmp_path / "qqq"))
     reloaded = GPTQModel.load(str(tmp_path / "qqq"), device="cuda:0").model
-    reloaded_layer = reloaded.model.layers[0].self_attn.q_proj
+    reloaded_layer = reloaded.model.layers[0].self_attn.q
     assert isinstance(reloaded_layer, QQQTorchLinear)
     assert torch.equal(reloaded_layer.B.cpu(), ref.B.cpu())
     assert torch.allclose(

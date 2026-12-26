@@ -141,6 +141,41 @@ MODEL_CONFIG = {
     },
     "qwen3_5_moe": {},
     "qwen3_5_moe_text": {},
+    "step3p5": {
+        PATCH.EXPERTS_DEFUSE: [
+            {
+                "module_class": "gptqmodel.models.ports.step3p5.modeling_step3p5.Step3p5Experts",
+                "forward_impl": "linear_loop",
+                "preserve_routing_weights_dtype": True,
+            }
+        ],
+    },
+    "step3p7": {
+        PATCH.EXPERTS_DEFUSE: [
+            {
+                "module_class": "gptqmodel.models.ports.step3p7.modeling_step3p7.Step3p7Experts",
+                "forward_impl": "linear_loop",
+            }
+        ],
+    },
+    "step5": {
+        PATCH.EXPERTS_DEFUSE: [
+            {
+                "module_class": "gptqmodel.models.ports.step5.modeling_step5.Step5Experts",
+                "forward_impl": "linear_loop",
+                "preserve_routing_weights_dtype": True,
+            }
+        ],
+    },
+    "step5_vl": {
+        PATCH.EXPERTS_DEFUSE: [
+            {
+                "module_class": "gptqmodel.models.ports.step5.modeling_step5.Step5Experts",
+                "forward_impl": "linear_loop",
+                "preserve_routing_weights_dtype": True,
+            }
+        ],
+    },
     "qwen3_next": {
         PATCH.REPLACE_MODULE: [
             (

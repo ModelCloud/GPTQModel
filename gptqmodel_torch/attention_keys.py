@@ -16,6 +16,12 @@ PROJECTION_ROLE_NAMES = {
     "down": ("down", "down_proj"),
 }
 
+_PROJECTION_ROLE_BY_LEAF = {
+    name: role
+    for role, names in PROJECTION_ROLE_NAMES.items()
+    for name in names
+}
+
 EMBEDDING_NAMES = ("token_embedding", "embed_tokens")
 
 
@@ -41,6 +47,23 @@ def resolve_projection(module, role):
     """Return the projection module registered for ``role``, or ``None``."""
     name = resolve_projection_name(module, role)
     return None if name is None else getattr(module, name)
+
+
+def resolve_projection_role(name):
+    """Return the canonical role for a runtime projection path, or ``None``.
+
+    ``gate`` names both the feed-forward gate and the attention output gate.
+    The nearest attention container scopes the latter to ``attention_gate`` so
+    consumers that bucket by role do not mix the two.
+    """
+    parts = name.split(".")
+    role = _PROJECTION_ROLE_BY_LEAF.get(parts[-1])
+    if role == "gate" and any(
+        part in _ATTENTION_CONTAINERS or part.endswith(("_attn", "_attention"))
+        for part in parts[:-1]
+    ):
+        return "attention_gate"
+    return role
 
 
 def resolve_embedding_name(module):
@@ -136,6 +159,7 @@ _ATTENTION_CONTAINERS = {
     "attentions",
     "attn",
     "cross_attn",
+    "cross_attn_layers",
     "cross_attention",
     "crossattention",
     "encoder_attention",

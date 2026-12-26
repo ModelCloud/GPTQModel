@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 import torch
-from transformers import LlamaConfig, LlamaForCausalLM
 
 from gptqmodel.looper.awq_processor import AWQProcessor
 from gptqmodel.models.definitions.llama import LlamaQModel
+from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
+from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM
 from gptqmodel.quantization.config import (
     FORMAT_FIELD_CODE,
     AWQConfig,
@@ -96,9 +97,9 @@ def test_module_weights_counts_the_quantised_matrix_only():
     names = discover_projections(model, model_definition=ExtendedLlama)
     weights, kept = module_weights(model, names)
     assert kept == names
-    # q_proj is 64x64 and gate_proj is 128x64 in this fixture.
-    assert float(weights[names.index("model.layers.0.self_attn.q_proj")]) == 64 * 64
-    assert float(weights[names.index("model.layers.0.mlp.gate_proj")]) == 128 * 64
+    # q is 64x64 and gate is 128x64 in this fixture.
+    assert float(weights[names.index("model.layers.0.self_attn.q")]) == 64 * 64
+    assert float(weights[names.index("model.layers.0.mlp.gate")]) == 128 * 64
 
 
 def test_awq_options_carry_the_scale_overhead():
@@ -682,7 +683,9 @@ def test_measure_allocate_quantize_and_reload(tmp_path, method):
     from gptqmodel.utils.backend import BACKEND
 
     model_dir = tmp_path / 'dense'
-    tiny_model(layers=1, with_g_proj=False, hidden=128).save_pretrained(model_dir)
+    # Keep every GGUF K-quant option aligned with its 256-element block so the
+    # allocated type is also the packed type (no llama.cpp block fallback).
+    tiny_model(layers=1, with_g_proj=False, hidden=256).save_pretrained(model_dir)
     tokenizer = Tokenizer(WordLevel({str(i): i for i in range(64)}, unk_token='0'))
     tokenizer.pre_tokenizer = Whitespace()
     PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token='0', pad_token='0').save_pretrained(model_dir)

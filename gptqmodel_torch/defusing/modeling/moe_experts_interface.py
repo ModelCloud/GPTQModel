@@ -9,6 +9,7 @@
 
 """Expand fused expert tensors and bind per-model PyTorch execution."""
 
+from functools import partial
 from types import MethodType
 
 import torch
@@ -110,6 +111,8 @@ def linear_loop_experts_forward(
         hidden_states: torch.Tensor,
         top_k_index: torch.Tensor,
         top_k_weights: torch.Tensor,
+        *,
+        preserve_routing_weights_dtype: bool = False,
 ) -> torch.Tensor:
     """Forward using individual nn.Linear layers per expert.
 
@@ -132,6 +135,7 @@ def linear_loop_experts_forward(
         hidden_states: Input tensor of shape (num_tokens, hidden_dim)
         top_k_index: Selected expert indices of shape (num_tokens, top_k)
         top_k_weights: Expert weights of shape (num_tokens, top_k)
+        preserve_routing_weights_dtype: Apply routing weights in their original dtype.
 
     Returns:
         final_hidden_states: Output tensor of shape (num_tokens, hidden_dim)
@@ -156,7 +160,9 @@ def linear_loop_experts_forward(
     # Reshape for easier indexing
     # S is the number of selected token-expert pairs (S = num_tokens * num_top_k)
     token_idx = torch.arange(num_tokens, device=device).unsqueeze(1).expand(-1, num_top_k).reshape(-1)  # (S,)
-    sample_weights = top_k_weights.reshape(-1).to(hidden_states.dtype)  # (S,)
+    sample_weights = top_k_weights.reshape(-1)  # (S,)
+    if not preserve_routing_weights_dtype:
+        sample_weights = sample_weights.to(hidden_states.dtype)
     expert_ids = top_k_index.reshape(-1)  # (S,)
 
     # Get current hidden states for selected samples
@@ -195,7 +201,7 @@ def linear_loop_experts_forward(
 
     # Accumulate results using deterministic reshape+sum instead of index_add_
     # (index_add_ with duplicate indices is non-deterministic on CUDA due to atomicAdd)
-    final_hidden_states = out_per_sample.view(num_tokens, num_top_k, hidden_dim).sum(dim=1)
+    final_hidden_states = out_per_sample.view(num_tokens, num_top_k, hidden_dim).sum(dim=1).to(hidden_states.dtype)
 
     # Reshape back to original format if input was [batch_size, seq_len, hidden_dim]
     if batch_size is not None:
@@ -261,10 +267,18 @@ def _matching_experts_defuse_spec(module: nn.Module, specs: list[dict]) -> dict 
     return None
 
 
-def _install_instance_forward(module: nn.Module, implementation: str) -> None:
+def _install_instance_forward(
+    module: nn.Module,
+    implementation: str,
+    *,
+    preserve_routing_weights_dtype: bool = False,
+) -> None:
     """Attach a generic forward implementation directly to one experts module."""
     if implementation == LINEAR_LOOP_IMPL:
-        module.forward = MethodType(linear_loop_experts_forward, module)
+        forward = linear_loop_experts_forward
+        if preserve_routing_weights_dtype:
+            forward = partial(forward, preserve_routing_weights_dtype=True)
+        module.forward = MethodType(forward, module)
         return
 
     if implementation == BATCHED_INPUT_IMPL:
@@ -634,6 +648,12 @@ def _unfuse_experts_weights_inplace(
         for proj_name, linears in proj_linears.items():
             setattr(container, _CANONICAL_EXPERT_PROJECTION.get(proj_name, proj_name), linears[expert_idx])
         module.add_module(str(expert_idx), container)
+        if "node_path" in vars(module):
+            container.node_name = str(expert_idx)
+            container.node_path = f"{module.node_path}.{expert_idx}"
+            for name, linear in container.named_children():
+                linear.node_name = name
+                linear.node_path = f"{container.node_path}.{name}"
 
     # Ensure num_experts is set
     if not hasattr(module, "num_experts"):
@@ -678,7 +698,11 @@ def prepare_model_for_moe_quantization(
             check_decorator=False,
             projection_names=spec.get("projection_names"),
         ):
-            _install_instance_forward(module, spec["forward_impl"])
+            _install_instance_forward(
+                module,
+                spec["forward_impl"],
+                preserve_routing_weights_dtype=spec.get("preserve_routing_weights_dtype", False),
+            )
             unfused_modules.append(name)
             if DEBUG_ON: logger.debug(f"[MoE Prep] Unfused '{name}' via declarative spec")
             continue

@@ -28,6 +28,7 @@ from gptqmodel.quantization.tetra_codec import (
     _nearest_rank,
     _python_tables,
     _rank_class,
+    _section_costs,
     _unpack_rank,
     tetra_decode_weights,
     tetra_decode_words,
@@ -273,6 +274,78 @@ def test_encode_accepts_exact_points_at_rank_table_cutoffs(tables, word):
     )
     torch.testing.assert_close(words, torch.tensor([word]), rtol=0, atol=0)
     torch.testing.assert_close(points, point, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("parity", (0, 1))
+def test_section_costs_match_per_pattern_reference(tables, parity):
+    """Batched section costs equal the per-pattern nearest-rank computation."""
+
+    generator = torch.Generator().manual_seed(9301)
+    target = torch.randn(17, 3, SECTION, generator=generator) * 4.0
+    flat = target.reshape(-1, SECTION)
+    reference_offsets = parity + 2 * (
+        (tables.pattern_bytes.unsqueeze(-1) >> torch.arange(SECTION)) & 1
+    )
+    ranks, distances = _nearest_rank(flat.unsqueeze(1), reference_offsets)
+    expected_classes = (tables.rank_class[ranks].sum(dim=-1) & 1)
+    expected_costs = distances.sum(dim=-1)
+    expected_classes = expected_classes.reshape(target.shape[:-1] + (128,))
+    expected_costs = expected_costs.reshape(target.shape[:-1] + (128,))
+
+    for section in range(3):
+        costs, classes = _section_costs(target[:, section], parity, tables)
+        torch.testing.assert_close(costs, expected_costs[:, section], rtol=0, atol=0)
+        torch.testing.assert_close(classes, expected_classes[:, section], rtol=0, atol=0)
+
+
+def test_encode_does_not_evaluate_nearest_rank_per_pattern(monkeypatch):
+    """The independent search configurations reuse two nearest-rank offsets."""
+
+    from gptqmodel.quantization import tetra_codec as codec
+
+    tables = tetra_tables()
+    original = codec._nearest_rank
+    observed = []
+
+    def record(target, offset):
+        observed.append(tuple(offset.shape))
+        return original(target, offset)
+
+    monkeypatch.setattr(codec, "_nearest_rank", record)
+    generator = torch.Generator().manual_seed(9302)
+    blocks = torch.randn(4, DIM, generator=generator)
+    scales = torch.sqrt((blocks * blocks).sum(dim=1))
+    centroids = torch.tensor([0.98, 1.02])
+    tetra_encode_blocks(
+        blocks, scales, centroids, tables, scale_ratios=(1.0,), shrinks=(1.0, 0.7)
+    )
+
+    # ``_repair_ranks`` calls pass a 2D offset [rows, 8]. The section search
+    # is the only 3D call, and it must not expand the 128 pattern bytes.
+    section_shapes = [shape for shape in observed if len(shape) == 3]
+    assert section_shapes
+    assert all(shape[-2] <= 2 for shape in section_shapes)
+
+
+@pytest.mark.parametrize("device", ("cpu", "cuda"))
+def test_encode_row_budget_preserves_outputs(device, monkeypatch):
+    """Chunking the search configurations cannot change the selected result."""
+
+    if device == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires CUDA or ROCm")
+    from gptqmodel.quantization import tetra_codec as codec
+
+    tables = tetra_tables(device)
+    generator = torch.Generator().manual_seed(9303)
+    blocks = torch.randn(8, DIM, generator=generator).to(device)
+    scales = torch.sqrt((blocks * blocks).sum(dim=1))
+    centroids = torch.tensor([0.98, 1.02], device=device)
+    options = {"scale_ratios": (1.0, RATIO), "shrinks": (1.0, 0.7)}
+    baseline = tetra_encode_blocks(blocks, scales, centroids, tables, **options)
+    monkeypatch.setattr(codec, "_ENCODE_ROW_BUDGET", 8)
+    chunked = tetra_encode_blocks(blocks, scales, centroids, tables, **options)
+    for expected, actual in zip(baseline, chunked):
+        assert torch.equal(actual, expected)
 
 
 @pytest.mark.parametrize("scale", [1.0, 2.0**70, 2.0**-80])

@@ -250,8 +250,8 @@ def test_exl3_tiny_llama_quantize_and_reload(tmp_path, bits, codebook):
         torch.manual_seed(17)
         LlamaForCausalLM(config).eval().half().save_pretrained(source)
     build_wordlevel_tokenizer(128).save_pretrained(source)
-    projection = "model.layers.0.self_attn.q_proj"
-    control = "model.layers.0.self_attn.k_proj"
+    projection = "model.layers.0.self_attn.q"
+    control = "model.layers.0.self_attn.k"
     mixed = codebook == "q4nx"
     cfg = EXL3Config(
         bits=3 if mixed else bits,

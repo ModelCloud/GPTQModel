@@ -405,10 +405,22 @@ class Lora(Adapter):
     def apply(self, x: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
         """Return the base output plus LoRA without modifying the base tensor."""
 
-        self._align_forward_dtype(x)
+        if x.is_meta:
+            # Shells can run before the adapter weights are bound. For bound
+            # adapters, use temporary metadata tensors without changing the weights.
+            if self.lora_A is None or self.lora_B is None:
+                return out
+            lora_a = self.lora_A.to(x)
+            lora_b = self.lora_B.to(x)
+            autocast = nullcontext()
+        else:
+            self._align_forward_dtype(x)
+            lora_a = self.lora_A
+            lora_b = self.lora_B
+            autocast = _autocast_disabled(x.device.type)
 
-        with _autocast_disabled(x.device.type):
-            update = (x @ self.lora_A) @ self.lora_B
+        with autocast:
+            update = (x @ lora_a) @ lora_b
             if not self._lora_scale_folded:
                 # Folding overflowed (or flushed a value) in the adapter dtype, so
                 # the raw B stays stored and the effective scale is applied to the

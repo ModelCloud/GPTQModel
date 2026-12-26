@@ -46,13 +46,13 @@ def test_internvl3_definition_matches_transformers_layout():
     )
     flattened = {name for block in modules for name in block}
     assert {
-        "self_attn.q_proj",
-        "self_attn.k_proj",
-        "self_attn.v_proj",
-        "self_attn.o_proj",
-        "mlp.gate_proj",
-        "mlp.up_proj",
-        "mlp.down_proj",
+        "self_attn.q",
+        "self_attn.k",
+        "self_attn.v",
+        "self_attn.out",
+        "mlp.gate",
+        "mlp.up",
+        "mlp.down",
     } <= flattened
 
 
@@ -75,7 +75,7 @@ def test_internvl_base_modules_cover_language_roots_and_vision_modules():
     class _LanguageModel(nn.Module):
         def __init__(self):
             super().__init__()
-            self.embed_tokens = nn.Embedding(4, 4)
+            self.token_embedding = nn.Embedding(4, 4)
             self.layers = nn.ModuleList([nn.Identity()])
             self.norm = nn.LayerNorm(4)
             self.rotary_emb = nn.Identity()
@@ -96,7 +96,7 @@ def test_internvl_base_modules_cover_language_roots_and_vision_modules():
     assert {
         "model.vision_tower",
         "model.multi_modal_projector",
-        "model.language_model.embed_tokens",
+        "model.language_model.token_embedding",
         "model.language_model.norm",
         "model.language_model.rotary_emb",
     } <= base_modules

@@ -49,6 +49,8 @@ _HESSIAN_DTYPE = torch.float64
 # Bound the float64 weight scratch used to accumulate block norms, with room
 # for at least one whole block.
 _BLOCK_GAIN_CHUNK_BYTES = 16 * 1024 * 1024
+# Bound the rows evaluated together when independent blocks are batched.
+_FALLBACK_BLOCK_ROWS = 16384
 _TETRA_SEARCH = {
     "fast": {"scale_ratios": (1.0,), "shrinks": (1.0, 0.7)},
     "balanced": {"scale_ratios": (1.0, RATIO), "shrinks": (1.0, 0.7)},
@@ -581,34 +583,63 @@ class Tetra:
         working = weight_rot
         words = torch.zeros((rows, nblocks), dtype=torch.int64, device=device)
 
-        for block_index in range(nblocks):
-            start = block_index * DIM
-            end = start + DIM
-            block = working[:, start:end]
-            block_words, _, _ = self.encode_blocks(
-                block,
-                row_scales,
-                centroids,
-                tables,
-                **search,
-            )
-            words[:, block_index] = block_words
-            decoded, _ = self.decode_words(
-                block_words, row_scales, centroids, tables
-            )
-            error = block - decoded
-            # The untouched columns include the exact tail: it is unquantized,
-            # so it can absorb the block error without adding any of its own.
-            if factor is not None and end < columns:
-                block_factor = factor[start:end, start:end]
-                scaled = _solve_triangular(
-                    block_factor.t(), error.t(), upper=False
-                ).t()
-                working[:, end:] -= scaled @ factor[start:end, end:]
+        if factor is None:
+            # Without Hessian compensation the 24-column blocks are
+            # independent. Batch them in bounded row chunks instead of
+            # dispatching once per block.
+            block_budget = max(1, _FALLBACK_BLOCK_ROWS // max(1, rows))
+            for block_start in range(0, nblocks, block_budget):
+                block_stop = min(block_start + block_budget, nblocks)
+                block_count = block_stop - block_start
+                start = block_start * DIM
+                end = block_stop * DIM
+                blocks = working[:, start:end].reshape(rows * block_count, DIM)
+                block_scales = row_scales.repeat_interleave(block_count)
+                block_words, _, _ = self.encode_blocks(
+                    blocks,
+                    block_scales,
+                    centroids,
+                    tables,
+                    **search,
+                )
+                words[:, block_start:block_stop] = block_words.reshape(
+                    rows, block_count
+                )
+                decoded, _ = self.decode_words(
+                    block_words, block_scales, centroids, tables
+                )
+                working[:, start:end].copy_(
+                    decoded.reshape(rows, block_count * DIM)
+                )
+        else:
+            for block_index in range(nblocks):
+                start = block_index * DIM
+                end = start + DIM
+                block = working[:, start:end]
+                block_words, _, _ = self.encode_blocks(
+                    block,
+                    row_scales,
+                    centroids,
+                    tables,
+                    **search,
+                )
+                words[:, block_index] = block_words
+                decoded, _ = self.decode_words(
+                    block_words, row_scales, centroids, tables
+                )
+                error = block - decoded
+                # The untouched columns include the exact tail: it is unquantized,
+                # so it can absorb the block error without adding any of its own.
+                if end < columns:
+                    block_factor = factor[start:end, start:end]
+                    scaled = _solve_triangular(
+                        block_factor.t(), error.t(), upper=False
+                    ).t()
+                    working[:, end:] -= scaled @ factor[start:end, end:]
 
-            # Feedback has consumed the current block. Keep its decoded values
-            # in place so final replay can also use the compensated tail.
-            block.copy_(decoded)
+                # Feedback has consumed the current block. Keep its decoded values
+                # in place so final replay can also use the compensated tail.
+                block.copy_(decoded)
 
         quantized = rotation.unrotate_rows(working)
 

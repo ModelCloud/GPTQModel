@@ -417,7 +417,9 @@ def test_padded_a_log_disk_offload_restore_and_resave(tmp_path, kind):
 
     attention = restored.get_submodule(prefix)
     with align_module_device(attention, torch.device("cpu")):
+        assert all(param.device.type == "cpu" for param in attention.parameters())
         restored.save_pretrained(saved)
+    assert all(param.device.type == "meta" for param in attention.parameters())
     reloaded = loader.from_pretrained(saved, local_files_only=True)
     torch.testing.assert_close(reloaded.state_dict()[key], expected, rtol=0, atol=0)
     with torch.no_grad():
@@ -1279,13 +1281,15 @@ def test_cache_is_native_cache_and_incremental_greedy_matches_full_forward(mode)
 def test_plain_kimi_linear_dispatch_matches_transformers_numerics():
     from transformers.models.kimi_linear import modeling_kimi_linear as transformers_kimi  # numerical oracle
 
+    from tests.test_standalone_llama import released_state_dict
+
     torch.manual_seed(23)
     config = native_config()
     model = KimiLinearQModel.loader.from_config(config).eval()
     assert type(model) is NativeModel
     assert type(model).__module__.startswith("gptqmodel.models.ports.native.kimi_linear.")
     oracle = transformers_kimi.KimiLinearForCausalLM(transformers_kimi.KimiLinearConfig.from_dict(config.to_dict())).eval()
-    oracle.load_state_dict(model.state_dict(), strict=True)
+    oracle.load_state_dict(released_state_dict(oracle, model.state_dict()), strict=True)
     ids = torch.tensor([[1, 5, 7, 9, 11]])
     with torch.no_grad():
         torch.testing.assert_close(model(ids).logits, oracle(ids).logits, rtol=0, atol=0)

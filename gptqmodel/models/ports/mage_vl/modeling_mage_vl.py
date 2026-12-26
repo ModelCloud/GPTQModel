@@ -32,6 +32,7 @@ from ..runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
+from ..runtime import initialization as init
 from .configuration_mage_vl import MageVLConfig, MageVLVisionConfig
 
 
@@ -583,9 +584,9 @@ class MageVLPreTrainedModel(TypedPreTrainedModel):
                 inv_t = 1.0 / (base ** (torch.arange(module.t_size, dtype=torch.float32) / module.t_size))
                 inv_h = 1.0 / (base ** (torch.arange(module.h_size, dtype=torch.float32) / module.h_size))
                 inv_w = 1.0 / (base ** (torch.arange(module.w_size, dtype=torch.float32) / module.w_size))
-                module.inv_freq_t.copy_(inv_t.to(module.inv_freq_t.device))
-                module.inv_freq_h.copy_(inv_h.to(module.inv_freq_h.device))
-                module.inv_freq_w.copy_(inv_w.to(module.inv_freq_w.device))
+                init.copy_(module.inv_freq_t, inv_t.to(module.inv_freq_t.device))
+                init.copy_(module.inv_freq_h, inv_h.to(module.inv_freq_h.device))
+                init.copy_(module.inv_freq_w, inv_w.to(module.inv_freq_w.device))
 
 
 class Siglip2MultiheadAttentionPoolingHead(nn.Module):

@@ -15,6 +15,10 @@ from gptqmodel.quantization.config import QuantizeConfig
 
 
 def _fixture(monkeypatch, query_name="q"):
+    canonical = query_name == "q"
+    out_name = "out" if canonical else "o_proj"
+    down_name = "down" if canonical else "down_proj"
+
     class Layer(torch.nn.Module):
         def __init__(self):
             super().__init__()
@@ -22,6 +26,8 @@ def _fixture(monkeypatch, query_name="q"):
             query = torch.nn.Module()
             query.register_buffer("qweight", torch.zeros(1, dtype=torch.int32))
             self.self_attn.add_module(query_name, query)
+            self.self_attn.add_module(out_name, torch.nn.Module())
+            self.mlp.add_module(down_name, torch.nn.Module())
 
         def forward(self, hidden, **_kwargs):
             value = hidden.codes if isinstance(hidden, W4AActivation) else hidden
@@ -93,6 +99,14 @@ def test_public_api_updates_serializable_config_and_hf_metadata(monkeypatch, tmp
     wrapper = SimpleNamespace(model=core, quantize_config=qcfg, quantized=True)
     report = BaseQModel.calibrate_activations(wrapper, [torch.arange(2)])
     assert len(report["global_scales"]) == 5
+    canonical = query_name == "q"
+    assert set(report["global_scales"]) == {
+        "model.layers.0.input",
+        f"model.layers.0.self_attn.{'out' if canonical else 'o_proj'}.input",
+        "model.layers.0.post_attention_residual",
+        f"model.layers.0.mlp.{'down' if canonical else 'down_proj'}.input",
+        "model.layers.0.output",
+    }
     assert qcfg.activation_global_scales == core._w4a_stream_global_scales == report["global_scales"]
     assert core.config.quantization_config["activation"] == qcfg.activation
     qcfg.save_pretrained(str(tmp_path))

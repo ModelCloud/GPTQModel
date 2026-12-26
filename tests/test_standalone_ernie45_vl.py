@@ -62,8 +62,6 @@ def _requests(*, wide=False, device="cpu"):
 
 def _oracle_state(unpacked, expected):
     def runtime_name(name):
-        for bank in ("text_moe", "vision_moe"):
-            name = name.replace(f".mlp.{bank}.router.", f".mlp.{bank}.gate.")
         for block in ("spatial_linear", "temporal_linear"):
             root = f"model.resampler_model.{block}."
             name = name.replace(root + "up.", root + "fc1.").replace(root + "down.", root + "fc2.")
@@ -91,13 +89,28 @@ def _oracle_state(unpacked, expected):
 def _release_names(state):
     """Rewrite canonical vendored slots onto the physical publisher spellings."""
     released = {}
+    corrections = {}
     for name, value in state.items():
-        for bank in ("text_moe", "vision_moe"):
-            name = name.replace(f".mlp.{bank}.router.", f".mlp.{bank}.gate.")
+        if name.endswith(".mlp.text_moe.router.weight"):
+            name = name.replace(".mlp.text_moe.router.weight", ".mlp.gate.weight")
+            value = value.T.contiguous()
+        elif name.endswith(".mlp.vision_moe.router.weight"):
+            name = name.replace(".mlp.vision_moe.router.weight", ".mlp.gate.weight_1")
+            value = value.T.contiguous()
+        elif name.endswith((".mlp.text_moe.router.moe_statics.e_score_correction_bias",
+                            ".mlp.vision_moe.router.moe_statics.e_score_correction_bias")):
+            bank = "text_moe" if ".text_moe." in name else "vision_moe"
+            prefix = name.split(f".mlp.{bank}.")[0]
+            corrections.setdefault(prefix, {})[bank] = value
+            continue
         for block in ("spatial_linear", "temporal_linear"):
             root = f"model.resampler_model.{block}."
             name = name.replace(root + "up.", root + "0.").replace(root + "down.", root + "2.")
         released[name] = value
+    for prefix, banks in corrections.items():
+        released[prefix + ".mlp.moe_statics.e_score_correction_bias"] = torch.cat(
+            (banks["text_moe"], banks["vision_moe"]), dim=0
+        )
     return released
 
 
@@ -155,9 +168,9 @@ def _clean_worker(source, packed, output, fmt):
     for name in ("text_moe", "vision_moe"):
         full_bank = getattr(model.model.language_model.layers[1].mlp, name)
         half_bank = getattr(half.model.language_model.layers[1].mlp, name)
-        assert half_bank.gate.weight.dtype == half_bank.gate.moe_statics.e_score_correction_bias.dtype == torch.float32
-        assert torch.equal(half_bank.gate.weight, full_bank.gate.weight)
-        assert torch.equal(half_bank.gate.moe_statics.e_score_correction_bias, full_bank.gate.moe_statics.e_score_correction_bias)
+        assert half_bank.router.weight.dtype == half_bank.router.moe_statics.e_score_correction_bias.dtype == torch.float32
+        assert torch.equal(half_bank.router.weight, full_bank.router.weight)
+        assert torch.equal(half_bank.router.moe_statics.e_score_correction_bias, full_bank.router.moe_statics.e_score_correction_bias)
     SafeTensors.save(output, traces)
 
 
@@ -237,7 +250,7 @@ def test_ernie_vl_release_layout_digest():
         model = decoder_class(config)(config)
     shapes, projections = _source_shapes(model)
     shapes.pop("lm_head.weight")
-    expected = "465b80f39856f0cc99536e8ed88afeae4575a2389b610293cd0f2a5af1b25a76"
+    expected = "6dc70d2e03567ae13b03e202aac9cad4c42e0b0cb05dbba95e98cd13b7fc0282"
     assert len(shapes) == 11132 and len(projections) == 10564
     assert sha256(json.dumps(shapes, sort_keys=True, separators=(",", ":")).encode()).hexdigest() == expected
 

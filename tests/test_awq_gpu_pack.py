@@ -93,6 +93,10 @@ def test_awq_torch_group_sizes_keep_exact_bytes(group_size):
     _assert_packed_identical(cpu, gpu)
 
 
+@pytest.mark.skipif(
+    torch.version.hip is not None,
+    reason="Native AWQ GEMM requires NVIDIA CUDA",
+)
 @pytest.mark.parametrize("group_size", [32, 64, 128])
 def test_awq_gemm_gpu_pack_is_byte_identical(group_size):
     linear, scales, zeros = _inputs(4, group_size)

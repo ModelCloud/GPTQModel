@@ -36,6 +36,7 @@ from ..auto import NativePreTrainedModel
 from ..mistral import modeling_mistral as mistral
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
 from .configuration_minimax_m3_vl import MiniMaxM3VLConfig, MiniMaxM3VLTextConfig, MiniMaxM3VLVisionConfig
+from ...runtime import initialization as init
 
 
 @dataclass
@@ -277,10 +278,10 @@ class MiniMaxM3VLPreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, MiniMaxM3VLTopKRouter):
-            nn.init.normal_(module.weight, std=self.config.get_text_config().initializer_range)
+            init.normal_(module.weight, std=self.config.get_text_config().initializer_range)
         if isinstance(module, MiniMaxM3VLExperts):
             for weight in (module.gate_up_proj, module.down):
-                nn.init.normal_(weight, std=self.config.get_text_config().initializer_range)
+                init.normal_(weight, std=self.config.get_text_config().initializer_range)
 
 
 class MiniMaxM3VLTextModel(MiniMaxM3VLPreTrainedModel, mistral.MistralModel):

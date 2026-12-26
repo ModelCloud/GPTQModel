@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 import torch
+from native_parity_naming import align_state
 from transformers import AutoConfig, AutoModelForCausalLM
 
 from gptqmodel.models.ports.decoder_variants import configuration, modeling
@@ -90,7 +91,13 @@ def test_checkpoint_logits_and_cached_generation(model_type, prefix, specific):
                 weight.add_(torch.linspace(-0.2, 0.2, weight.numel()).view_as(weight))
     config = getattr(configuration, prefix + "Config")(**kwargs)
     port = getattr(modeling, prefix + "ForCausalLM")(config).eval()
-    port.load_state_dict(reference.state_dict(), strict=True)
+    reference_state = reference.state_dict()
+    pairs, missing, unexpected = align_state(reference_state, port.state_dict())
+    assert not missing and not unexpected, f"{prefix}: missing={missing} unexpected={unexpected}"
+    port.load_state_dict(
+        {target: reference_state[source] for source, target in pairs.items()},
+        strict=True,
+    )
     ids = torch.tensor([[1, 3, 7, 9, 4, 15]])
     with torch.inference_mode():
         embeddings = reference.get_input_embeddings()(ids)
@@ -102,7 +109,7 @@ def test_checkpoint_logits_and_cached_generation(model_type, prefix, specific):
             ids, use_cache=True, output_hidden_states=True, output_attentions=True, labels=ids, **capture
         )
         actual = port(ids, use_cache=True, output_hidden_states=True, output_attentions=True, labels=ids, **capture)
-        assert type(actual) is type(expected)
+        assert type(actual).__name__ == type(expected).__name__
         if capture:
             assert len(actual.router_logits) == len(expected.router_logits)
             for state, target in zip(actual.router_logits, expected.router_logits):

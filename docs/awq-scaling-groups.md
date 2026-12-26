@@ -104,6 +104,14 @@ because the tracker's only extra group there was a width-dropped
 filters as comparison oracles plus the negative controls that apply the
 excluded attention folds and measure output drift.
 
+Intern-S2-Mobius declares no scaling folds (`awq_hand_declared_folds = True`
+with an empty `awq_fold_declarations`). Routed expert banks are shared across
+layers modulo `num_blocks`, and the attention and local shared-expert branches
+read the same norm, so independent norm folds are unsafe. Its selected layer
+projections therefore use plain quantization only; the inventory pins empty
+group lists for the decoder stack, and the module plan keeps the shared banks
+outside repeated layer quantization.
+
 ### Role-derived default folds
 
 `gptqmodel.models.awq_folds.canonical_awq_folds(plan, layer, blocks)` derives a

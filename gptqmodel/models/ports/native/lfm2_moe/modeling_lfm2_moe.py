@@ -17,6 +17,7 @@ from ..lfm2.modeling_lfm2 import (
     Lfm2PreTrainedModel,
 )
 from .configuration_lfm2_moe import Lfm2MoeConfig
+from ...runtime import initialization as init
 
 
 @use_experts_implementation
@@ -99,9 +100,9 @@ class Lfm2MoePreTrainedModel(Lfm2PreTrainedModel):
         super()._init_weights(module)
         if isinstance(module, (Lfm2MoeExperts, Lfm2MoeTopKRouter)):
             for p in module.parameters(recurse=False):
-                nn.init.normal_(p, std=self.config.initializer_range)
+                init.normal_(p, std=self.config.initializer_range)
         if isinstance(module, Lfm2MoeSparseMoeBlock) and module.expert_bias is not None:
-            module.expert_bias.zero_()
+            init.zeros_(module.expert_bias)
 
 
 class Lfm2MoeModel(Lfm2Model, Lfm2MoePreTrainedModel):

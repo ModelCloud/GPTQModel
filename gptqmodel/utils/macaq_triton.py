@@ -28,7 +28,6 @@
 
 from __future__ import annotations
 
-import math
 from contextlib import nullcontext
 from functools import lru_cache
 from typing import Optional
@@ -37,6 +36,7 @@ import torch
 
 from ..nn_modules.qlinear._numerics import linear_fp32_reduce, linear_wide_bias
 from .logger import setup_logger
+from .macaq_hadamard import make_hadamard as _make_hadamard
 from .rocm import IS_ROCM
 
 
@@ -118,12 +118,8 @@ def triton_mxfp4_available(device=None) -> bool:
 
 
 def make_hadamard(block: int, device="cpu") -> torch.Tensor:
-    """Normalized ``block x block`` Sylvester Hadamard matrix."""
-
-    if block <= 0 or block & (block - 1):
-        raise ValueError(f"MACaQ: Hadamard size must be a positive power of two, got {block}.")
-    rows = [[(-1.0) ** (i & j).bit_count() for j in range(block)] for i in range(block)]
-    return torch.tensor(rows, dtype=torch.float32, device=device) / math.sqrt(block)
+    """Return the read-only float32 Sylvester template for this block."""
+    return _make_hadamard(block, device=device, dtype=torch.float32)
 
 
 def rotate_blocks(x: torch.Tensor, bh: torch.Tensor) -> torch.Tensor:

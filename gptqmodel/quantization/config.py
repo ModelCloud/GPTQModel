@@ -4475,6 +4475,12 @@ def _serialize_dynamic_override_value(value: Any) -> Any:
         return str(value)
     if isinstance(value, Enum):
         return value.value
+    if isinstance(value, (GPTAQConfig, FOEMConfig)):
+        payload = asdict(value)
+        # Typed dynamic defaults inherit staging; an explicit dict "auto" overrides it.
+        if value.device == "auto":
+            payload.pop("device")
+        return _serialize_dynamic_override_value(payload)
     if is_dataclass(value) and not isinstance(value, type):
         return _serialize_dynamic_override_value(asdict(value))
     if isinstance(value, Mapping):
@@ -5013,6 +5019,45 @@ def native_correction_requested(config: "BaseQuantizeConfig") -> bool:
         if alpha is not None and float(alpha) > 0:
             return True
     return False
+
+
+def native_correction_config_for_module(
+    config: "BaseQuantizeConfig", module_name: str
+) -> Tuple[Optional[Union[GPTAQConfig, FOEMConfig]], Optional[Union[str, torch.device]]]:
+    """Return the native-input consumer and its staging device override.
+
+    Follow the task precedence of `GPTQProcessor.preprocess`: GPTAQ, G2PTQ, then FOEM. Zero-alpha
+    corrections and excluded modules consume no native inputs. A rule that
+    does not name a device retains the capture pass's global staging policy.
+    """
+
+    resolved = config.resolve_module_config(module_name)
+    if resolved.excluded:
+        return None, None
+
+    def setting(key, normalizer, cls):
+        global_config = getattr(config, key, None)
+        inherited_device = global_config.device if global_config is not None else None
+        override = resolved.get(key, None)
+        if override is None:
+            return global_config, inherited_device
+        value = normalizer(override)
+        if isinstance(override, dict):
+            device = override.get("device")
+        else:
+            device = override.device if isinstance(override, cls) and override.device != cls.device else None
+        return value, inherited_device if device is None else device
+
+    gptaq, device = setting("gptaq", _normalize_gptaq, GPTAQConfig)
+    if gptaq is not None:
+        return (gptaq, device) if gptaq.alpha > 0 else (None, None)
+    g2ptq = resolved.get("g2ptq", None)
+    if (getattr(config, "g2ptq", None) if g2ptq is None else _normalize_g2ptq(g2ptq)) is not None:
+        return None, None
+    foem, device = setting("foem", _normalize_foem, FOEMConfig)
+    if foem is not None and foem.alpha > 0:
+        return foem, device
+    return None, None
 
 
 def resolve_module_config_snapshot(config: "BaseQuantizeConfig", module_name: str) -> ResolvedModuleConfig:
@@ -8442,6 +8487,10 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         normalized = _drop_unapplied_smoothers(normalized, target_cls)
         normalized = _drop_unapplied_options(normalized, target_cls)
         normalized = _normalize_quantize_config_payload_for_target_cls(target_cls, normalized)
+        if issubclass(target_cls, FTQConfig) and "fine_delta_mode" not in normalized:
+            # Checkpoints written before the step selection was recorded used
+            # the old 1 / 2**fine_bits encoder step.
+            normalized["fine_delta_mode"] = "legacy"
         if issubclass(target_cls, CPTCConfig):
             # Checkpoints that predate fitted codebooks use E2M5.
             legacy_format = normalized.pop("codebook_format", CPTC_CODEBOOK_E2M5)
@@ -8472,7 +8521,7 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         return config
 
     @classmethod
-    def from_pretrained(cls, save_dir: str, **kwargs):
+    def from_pretrained(cls, save_dir: str, *, _checkpoint_quantization_metadata=None, **kwargs):
         format = kwargs.pop("format", None)
         subfolder = kwargs.pop("subfolder", None)
         # The quantize config may live in a repo subfolder while the caller
@@ -8500,7 +8549,11 @@ class BaseQuantizeConfig(metaclass=QuantizeConfigMeta):
         with open(resolved_config_file, "r", encoding="utf-8") as f:
             args_from_json = json.load(f)
             if transformers_config:
-                args_from_json = args_from_json["quantization_config"]
+                args_from_json = (
+                    args_from_json["quantization_config"]
+                    if _checkpoint_quantization_metadata is None
+                    else _checkpoint_quantization_metadata
+                )
             config = cls.from_quant_config(args_from_json, format)
             # The sidecar wins the lookup above, but older writers can leave a
             # `-:` exclusion only in `config.json`; never drop either decision.
@@ -9062,6 +9115,12 @@ class TWLAConfig(GPTQConfig):
     The packed checkpoint is TWLA-only: it stores two-bit ternary lanes,
     FP16 shifts/scales, the two rotation factors, and the per-module activation
     quantizer settings.  It is not a GPTQ or AWQ checkpoint.
+
+    The input width must leave a balanced KOTMS factor pair ``(dim_l, dim_r)``
+    whose larger factor is at most 1024.  The rotation stores both factors as
+    dense FP32 ``dim_l x dim_l`` and ``dim_r x dim_r`` matrices per layer, so
+    wider prime factors are rejected instead of paying O(dim_l^3) construction
+    and O(dim_l^2 + dim_r^2) memory per layer.
     """
 
     bits: int = field(default=2, metadata={"choices": [2]})
@@ -11423,18 +11482,24 @@ class FTQConfig(PreProcessorConfig):
     format: FORMAT = field(default=FORMAT.FTQ)
     group_size: int = field(default=-1)
     desc_act: Optional[bool] = field(default=False)
+    fine_delta_mode: str = field(
+        default="canonical",
+        metadata={"choices": ["canonical", "legacy"]},
+    )
 
     _METHOD = METHOD.FTQ
     _DEFAULT_DESC_ACT = False
     _WEIGHT_ONLY_LIFECYCLE = True
     _EXPORT_FORMATS = (FORMAT.FTQ,)
     _FACTORY_FORMATS = (FORMAT.FTQ,)
-    _OUTPUT_FIELDS = ("sym",)
+    _OUTPUT_FIELDS = ("sym", "fine_delta_mode")
 
     def __post_init__(self):
         super().__post_init__()
         if self.group_size != -1 or self.desc_act or not self.sym:
             raise ValueError("FTQConfig requires group_size=-1, desc_act=False and sym=True")
+        if self.fine_delta_mode not in ("canonical", "legacy"):
+            raise ValueError("FTQConfig: `fine_delta_mode` must be `canonical` or `legacy`")
 
     def _normalize_bits_field(self, bits_value, checkpoint_format: FORMAT, *, field: str = "bits"):
         return normalize_ftq_bits(bits_value, field=field)
@@ -11446,6 +11511,10 @@ class FTQConfig(PreProcessorConfig):
         if "bits" in layer_dict:
             layer_dict["bits"] = normalize_ftq_bits(layer_dict["bits"])
 
+    def quant_linear_init_kwargs(self) -> Dict[str, Any]:
+        kwargs = super().quant_linear_init_kwargs()
+        kwargs["fine_delta_mode"] = self.fine_delta_mode
+        return kwargs
 
     def calculate_bits_per_weight(self):
         log.info("FTQ payload rate: %s bpw plus row scales, padding and rotation signs.", self.bits)
@@ -12839,7 +12908,8 @@ def _resolve_quantize_config_class(payload: Dict[str, Any]) -> type[BaseQuantize
 
 _CONCRETE_QUANTIZE_CONFIG_CLASSES = (
     GPTQConfig, ADMMQConfig, OstQuantConfig, AWQConfig, ParoConfig, QQQConfig, TWLAConfig, VPTQConfig,
-    TetraConfig, LLVQConfig, FITQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config, TTBlockfloatConfig,
+    TetraConfig, LLVQConfig, FITQConfig, FTQConfig, MacaqConfig, NVFP4Config, CPTCConfig, NF12Config,
+    TTBlockfloatConfig,
     FP8Config, BitsAndBytesConfig, EXL3Config, RTNConfig, SINQConfig, GGUFConfig,
 )
 

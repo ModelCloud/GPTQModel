@@ -64,6 +64,14 @@ CASES = {
         "vision_backbone",
         "projector",
     ],
+    "step5_vl": [
+        "model.token_embedding",
+        "model.final_layernorm",
+        "model.rotary_emb",
+        "vision_model",
+        "modality_projector",
+        "lm_head",
+    ],
 }
 
 

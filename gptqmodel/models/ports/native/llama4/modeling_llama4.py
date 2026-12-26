@@ -59,6 +59,7 @@ from ...runtime import (
 from ..auto import NativePreTrainedModel
 from ..llama.modeling_llama import LlamaRMSNorm, LlamaRotaryEmbedding, eager_attention_forward
 from .configuration_llama4 import Llama4Config, Llama4TextConfig, Llama4VisionConfig
+from ...runtime import initialization as init
 
 
 class Llama4TextExperts(nn.Module):
@@ -202,13 +203,13 @@ class Llama4PreTrainedModel(NativePreTrainedModel):
     def _init_weights(self, module):
         super()._init_weights(module)
         if isinstance(module, Llama4TextExperts):
-            nn.init.normal_(module.gate_up_proj, std=self.config.get_text_config().initializer_range)
-            nn.init.normal_(module.down, std=self.config.get_text_config().initializer_range)
+            init.normal_(module.gate_up_proj, std=self.config.get_text_config().initializer_range)
+            init.normal_(module.down, std=self.config.get_text_config().initializer_range)
         elif isinstance(module, Llama4VisionRotaryEmbedding):
-            module.freqs_ci.copy_(module._compute_freqs_ci(module.config))
+            init.copy_(module.freqs_ci, module._compute_freqs_ci(module.config))
         elif isinstance(module, Llama4VisionModel):
-            nn.init.normal_(module.class_embedding, std=module.scale)
-            nn.init.normal_(module.positional_embedding_vlm, std=module.scale)
+            init.normal_(module.class_embedding, std=module.scale)
+            init.normal_(module.positional_embedding_vlm, std=module.scale)
 
 
 class Llama4TextModel(Llama4PreTrainedModel):

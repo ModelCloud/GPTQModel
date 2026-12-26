@@ -92,7 +92,7 @@ def _source_equations(weights, config, ids, positions, padding=None, past=None, 
     for index in range(config.n_layer):
         prefix = f"transformer.h.{index}."
         normalized = norm(hidden, prefix + "input_layernorm")
-        packed_weight = weights[prefix + "attn.qkv.weight"]
+        packed_weight = weights[prefix + "self_attn.fused_qkv.weight"]
         queries, keys, values = [], [], []
         heads_per_shard = heads // 4
         shard_width = config.n_embd // 4
@@ -122,7 +122,7 @@ def _source_equations(weights, config, ids, positions, padding=None, past=None, 
             probabilities = probabilities * head_mask[index][None, :, None, None].to(hidden.dtype)
         attentions.append(probabilities)
         attended = (probabilities @ v).transpose(1, 2).reshape(batch, length, config.n_embd)
-        a = linear(attended, prefix + "attn.out")
+        a = linear(attended, prefix + "self_attn.out")
         activated = linear(normalized, prefix + "mlp.up")
         if config.activation_function == "gelu_new":
             activated = 0.5 * activated * (1 + torch.tanh((2 / torch.pi) ** 0.5 *
@@ -360,7 +360,7 @@ def test_moss_public_awq_all_linears_two_roundtrips(tmp_path, rotary, offload):
     assert len(emitted) == 2 and all((True, 2) in groups for groups in emitted)
     linears = {name for name, module in wrapper.model.named_modules() if isinstance(module, AwqTorchLinear)}
     assert linears == {f"transformer.h.{i}.{leaf}" for i in range(2)
-                       for leaf in ("attn.qkv", "attn.out", "mlp.up", "mlp.down")}
+                       for leaf in ("self_attn.fused_qkv", "self_attn.out", "mlp.up", "mlp.down")}
     ids = torch.tensor([[3, 4, 5]])
     with torch.no_grad():
         logits = wrapper.model(ids, use_cache=False).logits
@@ -421,7 +421,7 @@ def test_moss_public_safetensors_failure_repair_retry(tmp_path, dtype):
     torch.testing.assert_close(loaded.model(ids).logits, source(ids).logits, atol=0, rtol=0)
     assert loaded.model.transformer.token_embedding.weight is not loaded.model.lm_head.weight
     assert loaded.model.lm_head.bias is not None
-    assert loaded.model.transformer.h[0].attn.causal_mask.dtype == torch.bool
+    assert loaded.model.transformer.h[0].self_attn.causal_mask.dtype == torch.bool
 
 
 @torch.inference_mode()
