@@ -1,0 +1,5 @@
+Gemma 4 and Gemma 4 Unified speculative assistants
+Independent wrapper using GPTQModel's native Gemma text backbones.
+Published configurations and checkpoints
+https://huggingface.co/google/gemma-4-E2B-it-assistant/tree/2d874ef7d29f9a30599a1e4b3c1cbc9595f005df
+https://huggingface.co/google/gemma-4-12B-it-assistant/tree/3b0b0a4a3b31b5556516329227fb55f275c23c9f

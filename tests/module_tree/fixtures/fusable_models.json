@@ -1216,6 +1216,14 @@
         }
       ]
     },
+    "gemma4_assistant": {
+      "definition": "Gemma4AssistantQModel",
+      "reason": "The assistant consumes shared keys and values from the parent model."
+    },
+    "gemma4_unified_assistant": {
+      "definition": "Gemma4UnifiedAssistantQModel",
+      "reason": "The assistant consumes shared keys and values from the parent model."
+    },
     "gemma4": {
       "definition": "Gemma4ForConditionalGenerationGPTQ",
       "profiles": {

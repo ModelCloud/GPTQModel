@@ -135,6 +135,7 @@ from .definitions.falcon_mamba import FalconMambaQModel  # noqa: E402
 from .definitions.gemma2 import Gemma2QModel  # noqa: E402
 from .definitions.gemma3 import Gemma3ForConditionalGenerationGPTQ, Gemma3QModel  # noqa: E402
 from .definitions.gemma3n import Gemma3nForConditionalGenerationGPTQ, Gemma3nTextQModel  # noqa: E402
+from .definitions.gemma4_assistant import Gemma4AssistantQModel, Gemma4UnifiedAssistantQModel  # noqa: E402
 from .definitions.gemma4 import Gemma4ForConditionalGenerationGPTQ, Gemma4TextQModel  # noqa: E402
 from .definitions.gemma4_unified import Gemma4UnifiedForConditionalGenerationGPTQ, Gemma4UnifiedTextQModel  # noqa: E402
 from .definitions.gigachat35 import GigaChat35QModel  # noqa: E402
@@ -624,6 +625,8 @@ MODEL_MAP = {
     "gemma3n_text": Gemma3nTextQModel,
     "gemma3n": Gemma3nForConditionalGenerationGPTQ,
     "gemma4_text": Gemma4TextQModel,
+    "gemma4_assistant": Gemma4AssistantQModel,
+    "gemma4_unified_assistant": Gemma4UnifiedAssistantQModel,
     "gemma4": Gemma4ForConditionalGenerationGPTQ,
     "gemma4_unified_text": Gemma4UnifiedTextQModel,
     "gemma4_unified": Gemma4UnifiedForConditionalGenerationGPTQ,

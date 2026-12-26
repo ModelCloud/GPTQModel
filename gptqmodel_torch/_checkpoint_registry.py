@@ -198,6 +198,12 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.fuyu.FuyuConfig": [
         "fuyu"
     ],
+    "gptqmodel.models.ports.gemma4_assistant.modeling.Gemma4AssistantConfig": [
+        "gemma4_assistant"
+    ],
+    "gptqmodel.models.ports.gemma4_assistant.modeling.Gemma4UnifiedAssistantConfig": [
+        "gemma4_unified_assistant"
+    ],
     "gptqmodel.models.ports.gigachat35.GigaChat35Config": [
         "gigachat3_5"
     ],

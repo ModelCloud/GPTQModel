@@ -938,6 +938,24 @@
       }
     }
   },
+  "gemma4_assistant": {
+    "default": {
+      "layers": {
+        "model.layers": [
+          {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
+  "gemma4_unified_assistant": {
+    "default": {
+      "layers": {
+        "model.layers": [
+          {"layers": "0-3", "groups": []}
+        ]
+      }
+    }
+  },
   "gemma4": {
     "default": {
       "layers": {
