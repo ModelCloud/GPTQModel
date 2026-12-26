@@ -30,7 +30,7 @@ from gptqmodel_torch.linalg._gpu_dispatch import linalg_dispatch
 
 from ..utils.logger import setup_logger
 from ..utils.torch_linalg import cholesky_upper
-from .device_order import device_reduction_key as _device_reduction_key
+from ._gram import GramCapture
 
 
 if TYPE_CHECKING:
@@ -1010,6 +1010,7 @@ class NVFP4Task:
         self.fallback = getattr(self.qcfg, "fallback", None)
         self.expected_nsamples: Optional[float] = None
         self.lock = threading.Lock()
+        self._gram = GramCapture()
         self.hessian: Optional[torch.Tensor] = None
         self._device_partials: dict = {}
         self._shared_hessian_cache: SharedHessianFactorCache | None = None
@@ -1039,6 +1040,7 @@ class NVFP4Task:
         flat = flat.to(dtype=torch.float32)
 
         with self.lock:
+            self._gram.check()
             self._shared_hessian_cache = None
             self._captured_hessian = None
             self.fwd_counter += 1
@@ -1063,26 +1065,9 @@ class NVFP4Task:
             source, copies = self._captured_hessian
             (snapshot,) = copies.get_or_compute((target_device,), lambda: (source.to(target_device),))
             return snapshot
-        if not self._device_partials:
-            if self.hessian is not None:
-                return self.hessian.to(target_device, dtype=torch.float32)
-            self.hessian = torch.zeros(
-                (self.columns, self.columns), dtype=torch.float32, device=target_device
-            )
-            return self.hessian
-
-        if self.hessian is None:
-            merged = torch.zeros(
-                (self.columns, self.columns), dtype=torch.float32, device=target_device
-            )
-        else:
-            # Earlier callers or cohort followers can still own this snapshot.
-            merged = self.hessian.to(target_device, dtype=torch.float32, copy=True)
-        for device in sorted(self._device_partials, key=_device_reduction_key):
-            partial = self._device_partials.pop(device)
-            merged.add_(partial.to(target_device) if partial.device != target_device else partial)
-            del partial
-        self.hessian = merged
+        self.hessian = self._gram.merge(
+            self.hessian, self._device_partials, self.columns, target_device
+        )
         return self.hessian
 
     def adopt_hessian_from(self, leader: "NVFP4Task") -> None:
@@ -1108,6 +1093,7 @@ class NVFP4Task:
         with self.lock:
             self._shared_hessian_cache = None
             self._captured_hessian = captured
+            self._gram = GramCapture()
             self._device_partials.clear()
             self.hessian = self._materialize_hessian_locked(self.dev)
             self.nsamples = nsamples
@@ -1128,6 +1114,8 @@ class NVFP4Task:
         from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 
         started = time.time()
+        with self.lock:
+            self._gram.check()
         weight = self._layer_weight().to(self.dev)
         fallback_requested = should_use_fallback(
             self.fallback, float(self.nsamples), self.expected_nsamples
