@@ -436,7 +436,14 @@ class WeightLoader:
                 shutil.rmtree(staged_dir, ignore_errors=True)
 
         loaded = set(report.loaded)
-        _retie_loaded_groups(model, tied, loaded, runtime_sources)
+        _retie_loaded_groups(
+            model,
+            tied,
+            loaded,
+            runtime_sources,
+            in_scope=in_scope if scope is not None else None,
+            skipped=frozenset(self.skip),
+        )
         return report
 
     def read(
@@ -697,23 +704,87 @@ def _loaded_tensors_equal(first: torch.Tensor, second: torch.Tensor) -> bool:
     return True
 
 
-def _loaded_tied_values_equal(model: nn.Module, names: List[str]) -> Optional[bool]:
-    """Compare loaded slots directly when they are materialized on one device."""
+def _materialized_pair_equal(
+    model: nn.Module,
+    first_name: str,
+    second_name: str,
+    stored_shape: Tuple[int, ...],
+    stored_dtype: torch.dtype,
+) -> Optional[bool]:
+    """Compare two materialized slots only when their loaded dtype is a lossless cast."""
 
-    values = [recursive_getattr(model, name) for name in names]
-    if any(value.device.type == "meta" for value in values):
+    from ..utils.tied_weights import is_lossless_dtype_cast
+
+    try:
+        first = recursive_getattr(model, first_name)
+        second = recursive_getattr(model, second_name)
+    except AttributeError:
         return None
-    first = values[0]
-    for value in values[1:]:
-        if (
-            value.device != first.device
-            or value.dtype != first.dtype
-            or tuple(value.shape) != tuple(first.shape)
-        ):
-            return None
-        if not _loaded_tensors_equal(first, value):
-            return False
-    return True
+    if (
+        not torch.is_tensor(first)
+        or not torch.is_tensor(second)
+        or first.device.type == "meta"
+        or second.device.type == "meta"
+    ):
+        return None
+    if (
+        first.device != second.device
+        or first.dtype != second.dtype
+        or tuple(first.shape) != stored_shape
+        or tuple(second.shape) != stored_shape
+        or not is_lossless_dtype_cast(stored_dtype, first.dtype)
+    ):
+        return None
+    return _loaded_tensors_equal(first, second)
+
+
+def _compare_tied_pair(
+    model: nn.Module,
+    first_name: str,
+    second_name: str,
+    runtime_sources: Dict[str, Tuple[str, TensorRef]],
+    *,
+    cache: Dict[Tuple[str, str], Optional[bool]],
+) -> Optional[bool]:
+    """Compare two runtime parameter names against their original checkpoint tensors.
+
+    Materialized tensor equality is used as a fast path only when both slots
+    are materialized on the same device with a lossless cast from the stored
+    checkpoint dtype. For lossy casts (such as FP32 -> FP16/BF16) or meta/disk
+    slots, bounded slice comparison reads the original checkpoint tensors.
+    """
+
+    if first_name == second_name:
+        return True
+    key = (first_name, second_name) if first_name < second_name else (second_name, first_name)
+    if key in cache:
+        return cache[key]
+
+    first_src = runtime_sources.get(first_name)
+    second_src = runtime_sources.get(second_name)
+    if first_src is None or second_src is None:
+        cache[key] = None
+        return None
+
+    first_ckpt_name, first_ref = first_src
+    second_ckpt_name, second_ref = second_src
+    stored_shape = tuple(first_ref.shape)
+    if stored_shape != tuple(second_ref.shape) or first_ref.dtype != second_ref.dtype:
+        cache[key] = False
+        return False
+    if first_ref.path == second_ref.path and first_ckpt_name == second_ckpt_name:
+        cache[key] = True
+        return True
+
+    result = _materialized_pair_equal(
+        model, first_name, second_name, stored_shape, first_ref.dtype
+    )
+    if result is None:
+        result = _checkpoint_tensors_equal(
+            first_ckpt_name, first_ref, second_ckpt_name, second_ref
+        )
+    cache[key] = result
+    return result
 
 
 def _separate_tied_group(model: nn.Module, group: List[str]) -> None:
@@ -757,54 +828,94 @@ def _retie_loaded_groups(
     tied: List[List[str]],
     loaded: Set[str],
     runtime_sources: Dict[str, Tuple[str, TensorRef]],
+    *,
+    in_scope: Optional[Callable[[str], bool]] = None,
+    skipped: frozenset = frozenset(),
 ) -> None:
-    """Re-tie a loaded group only when the checkpoint copies agree.
+    """Resolve declared ties before re-tying and stamp the load snapshot.
 
     A shell is tied before its checkpoint is loaded. When the checkpoint stores
-    both members of a declared tie with distinct values, loading each member
-    already separated materialized slots; re-tying here would overwrite the
-    embedding with the head and hide the difference from the post-load tie
-    check. Disk-offloaded meta slots also need to be separated explicitly.
-    Members omitted by the checkpoint follow the declared source so a partial
-    duplicate set does not leave them on meta or a stale shared placeholder.
+    both members of a declared tie with distinct stored values (including small
+    differences that a lossy dtype cast such as FP32 -> FP16/BF16 rounds
+    together), the members must remain independent parameters and the resolved
+    tie snapshot must drop that pair. Disk-offloaded meta slots also need to be
+    separated explicitly. Members omitted by the checkpoint follow their
+    declared source so a partial duplicate set does not leave them on meta or a
+    stale shared placeholder.
     """
 
+    from ..utils.tied_weights import (
+        _declared_tied_weights_keys,
+        snapshot_tied_weights_keys,
+    )
+
+    pair_cache: Dict[Tuple[str, str], Optional[bool]] = {}
+    declared_ties = _declared_tied_weights_keys(model)
+    resolved: Optional[Dict[str, str]] = None
+
+    if declared_ties and (
+        in_scope is None
+        or any(in_scope(target) or in_scope(source) for target, source in declared_ties.items())
+    ):
+        def _has_tensor(name: str) -> Optional[bool]:
+            if name in skipped or (in_scope is not None and not in_scope(name)):
+                return None
+            return name in runtime_sources
+
+        def _tensors_equal(target: str, source: str) -> Optional[bool]:
+            if (
+                target in skipped
+                or source in skipped
+                or (in_scope is not None and (not in_scope(target) or not in_scope(source)))
+            ):
+                return None
+            return _compare_tied_pair(model, target, source, runtime_sources, cache=pair_cache)
+
+        resolved = snapshot_tied_weights_keys(
+            model,
+            checkpoint_has_tensor=_has_tensor,
+            checkpoint_tensors_equal=_tensors_equal,
+        )
+
     retie: List[List[str]] = []
+    tie_map = resolved if resolved is not None else declared_ties
     for group in tied:
         loaded_members = [name for name in group if name in loaded]
         if len(loaded_members) < 2:
             retie.append(group)
             continue
-        equal = _loaded_tied_values_equal(model, loaded_members)
-        if equal is None:
-            sources = [runtime_sources.get(name) for name in loaded_members]
-            if all(source is not None for source in sources):
-                first_name, first_ref = sources[0]
-                equal = True
-                for other_name, other_ref in sources[1:]:
-                    comparison = _checkpoint_tensors_equal(
-                        first_name, first_ref, other_name, other_ref
-                    )
-                    if comparison is None:
-                        equal = None
-                        break
-                    if not comparison:
-                        equal = False
-                        break
-        if equal is False:
-            _separate_tied_group(model, loaded_members)
-            unloaded_members = [name for name in group if name not in loaded]
-            if unloaded_members:
-                from ..utils.tied_weights import resolve_tied_weights_keys
 
-                declared = resolve_tied_weights_keys(model)
-                loaded_set = set(loaded_members)
-                fallback = loaded_members[0]
-                for name in unloaded_members:
-                    source_name = _loaded_tie_source(name, declared, loaded_set) or fallback
-                    _retie(model, [[source_name, name]], {source_name})
+        clusters: List[List[str]] = []
+        for member in loaded_members:
+            placed = False
+            for cluster in clusters:
+                comparison = _compare_tied_pair(
+                    model, cluster[0], member, runtime_sources, cache=pair_cache
+                )
+                if comparison is not False:
+                    cluster.append(member)
+                    placed = True
+                    break
+            if not placed:
+                clusters.append([member])
+
+        if len(clusters) == 1:
+            retie.append(group)
             continue
-        retie.append(group)
+
+        _separate_tied_group(model, [cluster[0] for cluster in clusters])
+        for cluster in clusters:
+            if len(cluster) > 1:
+                retie.append(cluster)
+
+        unloaded_members = [name for name in group if name not in loaded]
+        if unloaded_members:
+            loaded_set = set(loaded_members)
+            fallback = loaded_members[0]
+            for name in unloaded_members:
+                source_name = _loaded_tie_source(name, tie_map, loaded_set) or fallback
+                _retie(model, [[source_name, name]], {source_name})
+
     _retie(model, retie, loaded)
 
 
@@ -907,6 +1018,6 @@ def load_into_existing(model, checkpoint, *, strict: bool = False, key_converter
             report.loaded.append(runtime)
         gc.collect()
     loaded = set(report.loaded)
-    _retie_loaded_groups(model, tied, loaded, runtime_sources)
+    _retie_loaded_groups(model, tied, loaded, runtime_sources, skipped=skip)
     return report
 

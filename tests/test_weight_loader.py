@@ -709,6 +709,277 @@ def test_disk_offload_distinct_tied_copies_with_missing_alias_dispatch(tmp_path)
     remove_hook_from_submodules(model)
 
 
+class _DeclaredTiedModel(nn.Module):
+    def __init__(self, *, vocab=4, dim=2, dtype=torch.float32, tie=True):
+        super().__init__()
+        self.config = SimpleNamespace(tie_word_embeddings=tie)
+        self.all_tied_weights_keys = {"lm_head.weight": "embed.weight"}
+        self.embed = nn.Embedding(vocab, dim, dtype=dtype)
+        self.lm_head = nn.Linear(dim, vocab, bias=False, dtype=dtype)
+        if tie:
+            self.lm_head.weight = self.embed.weight
+
+    def get_input_embeddings(self):
+        return self.embed
+
+    def get_output_embeddings(self):
+        return self.lm_head
+
+    def tie_weights(self):
+        if getattr(self.config, "tie_word_embeddings", False):
+            self.lm_head.weight = self.embed.weight
+
+    def forward(self, ids):
+        return self.lm_head(self.embed(ids))
+
+
+@pytest.mark.parametrize(
+    ("dtype", "tiny_delta"),
+    [
+        (torch.float16, 2**-12),
+        (torch.bfloat16, 2**-9),
+        (torch.float32, 2**-12),
+    ],
+    ids=["fp16", "bf16", "fp32-nocast"],
+)
+@pytest.mark.parametrize("delta_kind", ["zero", "sub_ulp", "visible"])
+def test_tied_copies_resolve_before_dtype_cast_across_loaders(tmp_path, dtype, tiny_delta, delta_kind):
+    """Eager, strict in-place, disk dispatch, and lazy loaders agree on tied vs distinct heads."""
+
+    from gptqmodel.utils.tied_weights import lm_head_quantization_is_tied, tied_weights_keys
+    from gptqmodel.weight_loader.session import CheckpointSession
+    from gptqmodel.weight_loader.source import CheckpointSource
+
+    delta = {"zero": 0.0, "sub_ulp": tiny_delta, "visible": 0.5}[delta_kind]
+    expected_shared = delta == 0.0
+    expected_mapping = {"lm_head.weight": "embed.weight"} if expected_shared else {}
+
+    embed = torch.ones(4, 2, dtype=torch.float32)
+    head = embed.clone()
+    head[-1, -1] += delta
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    save_file(
+        {"embed.weight": embed, "lm_head.weight": head},
+        str(ckpt / "model.safetensors"),
+        metadata={"format": "pt"},
+    )
+
+    ref = _DeclaredTiedModel(dtype=dtype, tie=False)
+    with torch.no_grad():
+        ref.embed.weight.copy_(embed.to(dtype))
+        ref.lm_head.weight.copy_(head.to(dtype))
+        ids = torch.tensor([[0, 3]])
+        expected_logits = ref(ids)
+
+    for mode in ("cpu", "existing", "disk>cpu", "lazy"):
+        if mode in ("cpu", "disk>cpu", "lazy"):
+            with init_empty_weights():
+                model = _DeclaredTiedModel(dtype=dtype, tie=True)
+            model.lm_head.weight = model.embed.weight
+        else:
+            model = _DeclaredTiedModel(dtype=dtype, tie=True)
+
+        if mode == "existing":
+            report = load_into_existing(model, str(ckpt), strict=True)
+            assert report.missing == [] and report.unexpected == []
+        elif mode == "lazy":
+            source = CheckpointSource(
+                session=CheckpointSession(str(ckpt)),
+                config=model.config,
+                model_init_kwargs={"dtype": dtype},
+                target_model=model,
+            )
+            source.sync_all_meta(shell_model=model)
+        else:
+            offload_dir = tmp_path / f"off_{mode.replace('>', '_')}"
+            loader = WeightLoader(
+                Placement({"": mode}),
+                dtype=dtype,
+                offload_dir=str(offload_dir),
+            )
+            loader.load(model, str(ckpt))
+
+        assert (model.embed.weight is model.lm_head.weight) is expected_shared
+        assert tied_weights_keys(model) == expected_mapping
+        assert model.all_tied_weights_keys == expected_mapping
+        assert (
+            lm_head_quantization_is_tied(SimpleNamespace(model=model, lm_head="lm_head"))
+            is expected_shared
+        )
+
+        if mode == "disk>cpu":
+            with open(offload_dir / "index.json") as handle:
+                stored = json.load(handle)
+            torch.testing.assert_close(
+                load_offloaded_weight(str(offload_dir / "embed.weight.dat"), stored["embed.weight"]),
+                embed,
+                rtol=0,
+                atol=0,
+            )
+            torch.testing.assert_close(
+                load_offloaded_weight(str(offload_dir / "lm_head.weight.dat"), stored["lm_head.weight"]),
+                head,
+                rtol=0,
+                atol=0,
+            )
+            loader.dispatch(model)
+            with torch.no_grad():
+                torch.testing.assert_close(model(ids), expected_logits, rtol=0, atol=0)
+            remove_hook_from_submodules(model)
+        else:
+            torch.testing.assert_close(model.embed.weight, embed.to(dtype), rtol=0, atol=0)
+            torch.testing.assert_close(model.lm_head.weight, head.to(dtype), rtol=0, atol=0)
+            with torch.no_grad():
+                torch.testing.assert_close(model(ids), expected_logits, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_tied_one_key_checkpoint_stays_tied_under_lossy_cast(tmp_path, dtype):
+    """Single-key tied checkpoints stay tied across all loaders even with lossy dtype casts."""
+
+    from gptqmodel.utils.tied_weights import lm_head_quantization_is_tied, tied_weights_keys
+    from gptqmodel.weight_loader.session import CheckpointSession
+    from gptqmodel.weight_loader.source import CheckpointSource
+
+    embed = torch.arange(8, dtype=torch.float32).reshape(4, 2) * 0.25
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    save_file({"embed.weight": embed}, str(ckpt / "model.safetensors"), metadata={"format": "pt"})
+
+    for mode in ("cpu", "existing", "disk>cpu", "lazy"):
+        if mode == "existing":
+            model = _DeclaredTiedModel(dtype=dtype, tie=True)
+            report = load_into_existing(model, str(ckpt), strict=True)
+            assert report.missing == [] and report.unexpected == []
+        elif mode == "lazy":
+            with init_empty_weights():
+                model = _DeclaredTiedModel(dtype=dtype, tie=True)
+            model.lm_head.weight = model.embed.weight
+            source = CheckpointSource(
+                session=CheckpointSession(str(ckpt)),
+                config=model.config,
+                model_init_kwargs={"dtype": dtype},
+                target_model=model,
+            )
+            source.sync_all_meta(shell_model=model)
+        else:
+            with init_empty_weights():
+                model = _DeclaredTiedModel(dtype=dtype, tie=True)
+            model.lm_head.weight = model.embed.weight
+            loader = WeightLoader(
+                Placement({"": mode}),
+                dtype=dtype,
+                offload_dir=str(tmp_path / f"off_{mode.replace('>', '_')}"),
+            )
+            loader.load(model, str(ckpt))
+
+        assert model.lm_head.weight is model.embed.weight
+        assert tied_weights_keys(model) == {"lm_head.weight": "embed.weight"}
+        assert lm_head_quantization_is_tied(SimpleNamespace(model=model, lm_head="lm_head")) is True
+
+
+@pytest.mark.parametrize("alias_source", ["embed", "head"])
+@pytest.mark.parametrize("mode", ["cpu", "existing", "disk>cpu"])
+def test_three_way_missing_alias_routes_to_declared_source_under_lossy_cast(tmp_path, alias_source, mode):
+    """A sub-ULP head difference keeps head distinct and routes an omitted third alias to its declared source."""
+
+    from gptqmodel.utils.tied_weights import tied_weights_keys
+
+    embed = torch.ones(4, 4, dtype=torch.float32)
+    head = embed.clone()
+    head[-1, -1] += 2**-12
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    save_file(
+        {"embed.weight": embed, "head.weight": head},
+        str(ckpt / "model.safetensors"),
+        metadata={"format": "pt"},
+    )
+
+    dtype = torch.float16
+    if mode == "existing":
+        model = _ThreeWayTied(tie=True, alias_source=alias_source).to(dtype=dtype)
+        load_into_existing(model, str(ckpt), strict=True)
+    else:
+        model = _meta_three_way(alias_source=alias_source)
+        loader = WeightLoader(
+            Placement({"": mode}),
+            dtype=dtype,
+            offload_dir=str(tmp_path / "off"),
+        )
+        loader.load(model, str(ckpt))
+
+    assert model.head.weight is not model.embed.weight
+    assert model.alias.weight is getattr(model, alias_source).weight
+    assert tied_weights_keys(model) == {"alias.weight": f"{alias_source}.weight"}
+
+    x = torch.randn(2, 4, dtype=dtype)
+    ref = _ThreeWayTied(tie=False, alias_source=alias_source).to(dtype=dtype)
+    with torch.no_grad():
+        ref.embed.weight.copy_(embed.to(dtype))
+        ref.head.weight.copy_(head.to(dtype))
+        ref.alias.weight.copy_((head if alias_source == "head" else embed).to(dtype))
+    if mode == "disk>cpu":
+        loader.dispatch(model)
+        torch.testing.assert_close(model(x), ref(x), rtol=0, atol=0)
+        remove_hook_from_submodules(model)
+    else:
+        torch.testing.assert_close(model(x), ref(x), rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("mode", ["cpu", "existing", "disk>cpu"])
+def test_lossy_cast_checkpoint_comparison_bounds_slice_for_last_row_diff(tmp_path, monkeypatch, mode):
+    """Lossy-cast tie resolution reads bounded checkpoint slices even when only the last row differs."""
+
+    from gptqmodel.utils import tied_weights as tied_weights_module
+
+    rows, cols = 64, 16
+    embed = torch.ones(rows, cols, dtype=torch.float32)
+    head = embed.clone()
+    head[-1, -1] += 2**-12
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    save_file(
+        {"embed.weight": embed, "lm_head.weight": head},
+        str(ckpt / "model.safetensors"),
+        metadata={"format": "pt"},
+    )
+
+    window_bytes = 256
+    monkeypatch.setattr(tied_weights_module, "_TIED_WEIGHT_COMPARE_WINDOW_BYTES", window_bytes)
+    seen = []
+    original_equal = torch.equal
+
+    def record(first, second):
+        seen.append(first.numel())
+        return original_equal(first, second)
+
+    monkeypatch.setattr(torch, "equal", record)
+
+    dtype = torch.float16
+    if mode == "existing":
+        model = _DeclaredTiedModel(vocab=rows, dim=cols, dtype=dtype, tie=True)
+        load_into_existing(model, str(ckpt), strict=True)
+    else:
+        with init_empty_weights():
+            model = _DeclaredTiedModel(vocab=rows, dim=cols, dtype=dtype, tie=True)
+        model.lm_head.weight = model.embed.weight
+        loader = WeightLoader(
+            Placement({"": mode}),
+            dtype=dtype,
+            offload_dir=str(tmp_path / "off"),
+        )
+        loader.load(model, str(ckpt))
+
+    row_bytes = cols * embed.element_size()
+    max_rows_per_slice = max(1, window_bytes // row_bytes)
+    assert seen and len(seen) > 1
+    assert max(seen) <= max_rows_per_slice * cols
+    assert model.lm_head.weight is not model.embed.weight
+    assert tied_weights_module.tied_weights_keys(model) == {}
+
+
 def test_inplace_checkpoint_plans_skipped_and_unowned_tensors_before_reads(tmp_path, monkeypatch):
     from gptqmodel.weight_loader import reader
 
