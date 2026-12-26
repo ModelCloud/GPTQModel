@@ -357,3 +357,20 @@ quantize_config = GPTQConfig(
 
 This option quantizes the thinker's text head; the talker and audio decoder
 retain their original weights. Tied output-head weights must be untied first.
+
+### YuE2 audio codec
+
+The standalone PyTorch codec accepts a local copy of the standard
+`m-a-p/YuE2-Vae` release. Its convolutional layers run in floating point
+outside the GPTQ and AWQ model registry.
+
+```python
+from gptqmodel.models.ports.yue2_vae.modeling import YuE2VAE
+
+codec = YuE2VAE.from_pretrained("/models/YuE2-Vae")
+latents = codec.encode(audio)  # 48 kHz stereo input with shape [batch, 2, samples]
+reconstructed = codec.decode(latents)
+```
+
+Strided convolutions can shorten the reconstructed waveform. Check the
+returned sample count before aligning it with the input.
