@@ -3329,6 +3329,10 @@
       "definition": "NemotronLabsDiffusionQModel",
       "reason": "Package-owned Nemotron Labs Diffusion tri-mode decoder with read-only diffusion drafting and causal verification; fusion executor has not been qualified."
     },
+    "paligemma": {
+      "definition": "PaliGemmaQModel",
+      "reason": "Image-prefix decoder. Fused projection execution has not been qualified."
+    },
     "cohere_asr_v2": {
       "definition": "CohereAsrV2QModel",
       "reason": "Cross-attention keys and values consume speech encoder features."

@@ -243,6 +243,7 @@
     "nemotron_h_puzzle": "NemotronHPuzzleQModel",
     "nemotron_labs_diffusion": "NemotronLabsDiffusionQModel",
     "cohere_asr_v2": "CohereAsrV2QModel",
+    "paligemma": "PaliGemmaQModel",
     "nemotron_parse": "NemotronParseQModel",
     "nemotronh_nano_omni_reasoning_v3": "NemotronOmniQModel",
     "olmo": "LlamaQModel",
@@ -4414,6 +4415,17 @@
     },
     "NemotronLabsDiffusionQModel/gptq": {
       "layers": ["encoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "PaliGemmaQModel/gptq": {
+      "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],
         ["self_attn.q", "self_attn.k", "self_attn.v"],
