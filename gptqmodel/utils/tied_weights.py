@@ -33,7 +33,7 @@ it to decide whether the output head may be dropped as a duplicate.
 
 from __future__ import annotations
 
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 import torch
 
@@ -41,6 +41,33 @@ import torch
 # Snapshot attribute stamped on the loaded model: ``{target: source}`` parameter
 # names for the pairs the checkpoint really ties.
 TIED_WEIGHTS_SNAPSHOT_ATTR = "_gptqmodel_tied_weights_keys"
+
+# Exact widening pairs where every representable value of ``source`` maps to a
+# distinct value in ``target`` (no rounding collisions).
+_LOSSLESS_DTYPE_WIDENINGS = frozenset(
+    {
+        (torch.float16, torch.float32),
+        (torch.float16, torch.float64),
+        (torch.bfloat16, torch.float32),
+        (torch.bfloat16, torch.float64),
+        (torch.float32, torch.float64),
+        (torch.int8, torch.int16),
+        (torch.int8, torch.int32),
+        (torch.int8, torch.int64),
+        (torch.uint8, torch.int16),
+        (torch.uint8, torch.int32),
+        (torch.uint8, torch.int64),
+        (torch.int16, torch.int32),
+        (torch.int16, torch.int64),
+        (torch.int32, torch.int64),
+    }
+)
+
+
+def is_lossless_dtype_cast(source_dtype: torch.dtype, target_dtype: torch.dtype) -> bool:
+    """Return whether casting ``source_dtype`` to ``target_dtype`` cannot merge distinct values."""
+
+    return source_dtype == target_dtype or (source_dtype, target_dtype) in _LOSSLESS_DTYPE_WIDENINGS
 
 
 def text_config_tie_word_embeddings(config) -> Optional[bool]:
@@ -138,12 +165,29 @@ def resolve_tied_weights_keys(
     if config is None or not bool(getattr(config, "tie_word_embeddings", False)):
         return {}
 
+    def _backed_source(name: str) -> Tuple[Optional[str], Optional[bool]]:
+        seen = set()
+        current = name
+        while current not in seen:
+            present = checkpoint_has_tensor(current)
+            if present is True:
+                return current, True
+            if present is None:
+                return current, None
+            seen.add(current)
+            nxt = declared.get(current)
+            if nxt is None:
+                return None, False
+            current = nxt
+        return None, False
+
     resolved: Dict[str, str] = {}
     for target, source in declared.items():
         if not isinstance(target, str) or not isinstance(source, str):
             continue
         if checkpoint_has_tensor is not None:
-            if checkpoint_has_tensor(source) is False:
+            backed_source, source_present = _backed_source(source)
+            if source_present is False:
                 # A tied checkpoint may store the shared tensor under either
                 # member. Keep the declared pair when the checkpoint stores the
                 # other side, so the missing member is materialized from the
@@ -155,8 +199,9 @@ def resolve_tied_weights_keys(
                 continue
             if (
                 checkpoint_tensors_equal is not None
+                and backed_source is not None
                 and checkpoint_has_tensor(target) is True
-                and checkpoint_tensors_equal(target, source) is False
+                and checkpoint_tensors_equal(target, backed_source) is False
             ):
                 # The checkpoint stores both sides with different values, so the
                 # head is a real separate tensor, not a tie.
@@ -396,15 +441,16 @@ def tensors_equal_in_chunks(slice_a, slice_b) -> bool:
     if shape_a != tuple(slice_b.get_shape()):
         return False
     if not shape_a:
-        return bool(torch.equal(slice_a[()], slice_b[()]))
+        val_a, val_b = slice_a[()], slice_b[()]
+        return val_a.dtype == val_b.dtype and bool(torch.equal(val_a, val_b))
     rows = shape_a[0]
     if rows == 0:
-        return True
+        return slice_a[:0].dtype == slice_b[:0].dtype
 
     # Read one row to establish the real materialized dtype and row width
     # on both sides. Also reject an early mismatch before reading a window.
     first_a, first_b = slice_a[:1], slice_b[:1]
-    if not torch.equal(first_a, first_b):
+    if first_a.dtype != first_b.dtype or not torch.equal(first_a, first_b):
         return False
     row_bytes = max(first_a.nbytes, first_b.nbytes)
     del first_a, first_b
