@@ -53,7 +53,7 @@ def _source(tmp_path, *, bias=False):
 def _quantize(source, **config_kwargs):
     model = GPTQModel.load(
         str(source),
-        quantize_config=MacaqConfig(bits=4, group_size=32, device="cpu", **config_kwargs),
+        quant=MacaqConfig(bits=4, group_size=32, device="cpu", **config_kwargs),
         dtype=torch.float16,
         backend=BACKEND.TORCH,
     )
@@ -143,7 +143,7 @@ def test_macaq_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint), max_shard_size="2KB")
+    model.save(str(checkpoint), shard_size="2KB")
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float32, device="cpu")
 

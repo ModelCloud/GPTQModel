@@ -103,7 +103,7 @@ def quantized_model(tmp_path_factory):
     # without it a CPU load picks bfloat16 for the unquantized layers.
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )

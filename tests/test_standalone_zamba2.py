@@ -36,7 +36,7 @@ def packed_zamba2(request, tmp_path_factory):
                 value.normal_(0.0, 0.13)
     root = tmp_path_factory.mktemp("zamba2")
     dense = root / "dense"
-    model.save(dense, max_shard_size="64KB", save_original_format=False)
+    model.save(dense, shard_size="64KB", save_original_format=False)
     options = json.loads((dense / "config.json").read_text())
     options["auto_map"] = {"AutoModelForCausalLM": "never.Import"}
     (dense / "config.json").write_text(json.dumps(options))

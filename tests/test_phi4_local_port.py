@@ -180,7 +180,7 @@ def test_generation_cache_safetensors_and_failure_retry(tmp_path, dtype, mode):
             model(ids, input_mode=8)
         torch.testing.assert_close(model(ids, input_mode=mode).logits, expected, atol=0, rtol=0)
         for _ in range(2):
-            model.save(tmp_path, safe_serialization=True)
+            model.save(tmp_path)
             assert (tmp_path / "model.safetensors").is_file()
             model = Phi4MMForCausalLM.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
             torch.testing.assert_close(model(ids, input_mode=mode).logits, expected, atol=0, rtol=0)
@@ -363,7 +363,7 @@ def _checkpoint(path, **overrides):
     values = {"vocab_size": 200064, "bos_token_id": 199999, "eos_token_id": 199999, "pad_token_id": 199999}
     values.update(overrides)
     model = _model(**values)
-    model.save(path, safe_serialization=True)
+    model.save(path)
     _assets(path)
     marker = path / "checkpoint_executed"
     (path / "evil.py").write_text(
@@ -424,7 +424,7 @@ def test_public_owned_model_tokenizer_processor_and_asset_repair(tmp_path, monke
         assert wrapped.model.generate(**inputs, max_new_tokens=2).shape[-1] == 4
     for i in range(2):
         destination = tmp_path / f"dense-{i}"
-        wrapped.model.save(destination, safe_serialization=True)
+        wrapped.model.save(destination)
         wrapped.processor.save(destination)
         wrapped = GPTQModel.load(
             str(destination), device="cpu", dtype=torch.float32, trust_remote_code=trust, attn_implementation="eager"
@@ -539,7 +539,7 @@ def test_media_generation_cache_and_two_safetensors_cycles(tmp_path, mode, dtype
             assert torch.equal(cached, uncached)
         baseline = expected.logits.clone()
         for _ in range(2):
-            model.save(tmp_path, safe_serialization=True)
+            model.save(tmp_path)
             model = Phi4MMForCausalLM.load(tmp_path, dtype=dtype, attn_implementation="eager").eval()
             torch.testing.assert_close(model(**inputs).logits, baseline, atol=0, rtol=0)
 
@@ -597,7 +597,7 @@ def test_public_awq_scale_search_pack_infer_two_reloads_preserve_loras_and_media
     )
     model = GPTQModel.load(
         str(tmp_path / "source"),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         trust_remote_code=False,

@@ -4,8 +4,13 @@
 # Loading and saving checkpoints
 
 Use `src` to read a checkpoint and `dst` to write one. The same calls work
-for dense and packed models. Pass `quantize_config=` to prepare a model for
+for dense and packed models. Pass `quant=` to prepare a model for
 quantization. Packed checkpoints supply their own settings.
+Options after `src` and `dst` are keyword-only. For a gated repository, pass
+`auth=True` to use the configured Hub credential, `auth=False` to disable it,
+or `auth=os.environ["HF_TOKEN"]` to provide a credential explicitly.
+Use `dtype=` for the load precision and `shard_size=` to limit output shard size.
+
 
 For a dense text model, save the tokenizer alongside the weights so the
 export can be loaded on its own. For a multimodal model, save its processor

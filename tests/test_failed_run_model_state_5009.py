@@ -95,7 +95,7 @@ def _load(model_dir: str, method: str, offload: bool) -> GPTQModel:
     # fp16: the CPU AWQ torch kernel supports fp16/bf16 only, and an
     # unsupported dtype fails at pack time (asynchronously), which would
     # make the stop point nondeterministic.
-    return GPTQModel.load(model_dir, quantize_config=quantize_config, dtype=torch.float16)
+    return GPTQModel.load(model_dir, quant=quantize_config, dtype=torch.float16)
 
 
 def _run_expecting_failure(model: GPTQModel) -> Exception | None:

@@ -304,7 +304,7 @@ def test_dense_safetensors_two_cycles_assignment_and_repair(tmp_path, dtype, ass
     clone.load_state_dict(source.state_dict(), assign=assign)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        clone.save(path, safe_serialization=True)
+        clone.save(path)
         tensors = path / "model.safetensors"
         original = tensors.read_bytes()
         tensors.write_bytes(b"broken tensor header")
@@ -357,7 +357,7 @@ def test_public_dense_hostile_checkpoint_policy_two_reloads(tmp_path, monkeypatc
             assert wrapper.generate(ids, max_new_tokens=2, do_sample=False).shape[1] > ids.shape[1]
         if cycle < 2:
             target = tmp_path / f"saved-{cycle}"
-            wrapper.model.save(target, safe_serialization=True)
+            wrapper.model.save(target)
             wrapper.tokenizer.save(target)
             wrapper = GPTQModel.load(
                 str(target), backend=BACKEND.TORCH, device="cpu", dtype=torch.float32, trust_remote_code=trust
@@ -388,7 +388,7 @@ def test_public_awq_all_projections_two_exact_reloads(tmp_path, offload, full_pr
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    wrapper = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     samples = [
         {
             "input_ids": torch.tensor([[1, 7, 9, 5, 12, 17, 21, 32, 15, 24, 36, 42, 51, 61, 11, 8]]),

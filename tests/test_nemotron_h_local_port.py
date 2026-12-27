@@ -445,7 +445,7 @@ def test_native_safetensors_two_roundtrips_assignment_and_failed_load_retry(tmp_
         expected = source(ids).logits
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            source.save(path, safe_serialization=True)
+            source.save(path)
             payload = path / "model.safetensors"
             original = payload.read_bytes()
             payload.write_bytes(b"incomplete safetensors")
@@ -532,7 +532,7 @@ def test_public_awq_packs_every_decoder_linear_and_reload_is_exact(tmp_path, off
              and name not in fold_sources}
     qcfg = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload"))
-    loaded = GPTQModel.load(str(tmp_path / "source"), quantize_config=qcfg, backend=BACKEND.AWQ_TORCH,
+    loaded = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.AWQ_TORCH,
                            dtype=torch.float16, attn_implementation="eager")
     groups = []
     original = loaded.awq_get_modules_for_scaling

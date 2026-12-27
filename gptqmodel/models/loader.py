@@ -2624,6 +2624,8 @@ def _accepted_quantized_load_kwargs(cls, consumed):
         # A shim without a Python signature: the Hub options are then simply
         # not offered as close-match suggestions.
         pass
+    accepted.discard("token")
+    accepted.add("auth")
     return accepted
 
 
@@ -3413,6 +3415,9 @@ def ModelLoader(cls):
             src, checkpoint_selection=checkpoint_selection,
             auto_bin_to_safetensor=auto_bin_to_safetensor, **model_init_kwargs_without_internal
         )
+        # The snapshot is local. Keep credentials out of model and processor kwargs.
+        model_init_kwargs_without_internal.pop("token", None)
+        model_init_kwargs.pop("token", None)
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.
         _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
@@ -3946,6 +3951,7 @@ def ModelLoader(cls):
             src, checkpoint_selection=checkpoint_selection,
             auto_bin_to_safetensor=auto_bin_to_safetensor, **kwargs_without_internal
         )
+        kwargs_without_internal.pop("token", None)
         # Every GGUF source (dense import or native quantized) is validated
         # before transformers or GPT-QModel reads a tensor from it.
         _resolve_local_gguf_checkpoint_path(model_local_path, hf_gguf_load_kwargs)
@@ -3975,7 +3981,6 @@ def ModelLoader(cls):
         resume_download = kwargs_without_internal.pop("resume_download", False)
         proxies = kwargs_without_internal.pop("proxies", None)
         local_files_only = kwargs_without_internal.pop("local_files_only", False)
-        use_auth_token = kwargs_without_internal.pop("use_auth_token", None)
         revision = kwargs_without_internal.pop("revision", None)
         subfolder = kwargs_without_internal.pop("subfolder", "")
         # The selection was materialized once above. The quantize config, the
@@ -3996,12 +4001,12 @@ def ModelLoader(cls):
         # consume their own runtime options.
         if backend not in (BACKEND.VLLM, BACKEND.SGLANG):
             accepted = _accepted_quantized_load_kwargs(cls, kwargs_without_internal.consumed)
-            # The Hub staging options (`token`, `max_workers`, `local_dir`,
+            # The Hub staging options (`max_workers`, `local_dir`,
             # `endpoint`, ...) are forwarded un-popped to `snapshot_download`
             # above, so they are consumed by the load even though they never
             # reach `pop`. Comparing against the accepted set keeps the check
             # and its message consistent: rejecting a keyword the message lists
-            # as accepted made `GPTQModel.load(repo, token=...)` always fail
+            # as accepted made `GPTQModel.load(repo, auth=...)` always fail
             # (#5007).
             leftover = set(kwargs_without_internal) - accepted
             if leftover:
@@ -4052,7 +4057,6 @@ def ModelLoader(cls):
             "proxies": proxies,
             "resume_download": resume_download,
             "local_files_only": local_files_only,
-            "use_auth_token": use_auth_token,
             "revision": revision,
             "subfolder": subfolder,
             "_raise_exceptions_for_missing_entries": False,
@@ -4186,7 +4190,7 @@ def ModelLoader(cls):
             trust_remote_code=tokenizer_trust_remote_code,
             selection_kwargs={
                 "cache_dir": cache_dir, "force_download": force_download, "resume_download": resume_download,
-                "proxies": proxies, "local_files_only": local_files_only, "use_auth_token": use_auth_token,
+                "proxies": proxies, "local_files_only": local_files_only,
                 "revision": revision, "subfolder": subfolder,
             },
             **hf_gguf_load_kwargs,

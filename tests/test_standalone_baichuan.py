@@ -38,7 +38,7 @@ def packed(request, tmp_path_factory):
             # the initial table is generated independently in float32.
             for layer in model.model.layers:
                 layer.self_attn.rotary_emb.inv_freq.mul_(1.25)
-        model.save(dense, max_shard_size="40KB")
+        model.save(dense, shard_size="40KB")
     if kind == "rope" and not normalize:
         config_path = dense / "config.json"
         raw = json.loads(config_path.read_text())

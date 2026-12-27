@@ -250,7 +250,7 @@ def _normalize_metadata(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:
     if meta is None:
         return {}
     if not isinstance(meta, dict):
-        raise TypeError("safetensors_metadata must be a dictionary.")
+        raise TypeError("metadata must be a dictionary.")
     normalized: Dict[str, str] = {}
     for key, value in meta.items():
         try:
@@ -258,7 +258,7 @@ def _normalize_metadata(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:
             new_value = str(value)
         except Exception as exc:
             raise TypeError(
-                f"safetensors_metadata: both keys and values must be strings and conversion failed for ({key}, {value}): {exc}"
+                f"metadata: both keys and values must be strings and conversion failed for ({key}, {value}): {exc}"
             )
         if new_key in normalized:
             log.warn(
@@ -915,7 +915,7 @@ def _stamp_quantizer_meta(quantize_config, meta_quantizer: Optional[str]) -> Non
         if len(meta_quantizer.split(":")) == 2:
             quantizers.append(meta_quantizer.replace(" ", ""))
         else:
-            log.warn(f"meta_quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
+            log.warn(f"quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
     quantize_config.meta_set_versionable(key=META_FIELD_QUANTIZER, value=quantizers)
     quantize_config.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
 

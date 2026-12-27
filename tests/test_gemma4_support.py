@@ -332,7 +332,7 @@ def test_gemma4_composite_default_offload_quantize_materializes_audio_tower(tmp_
 
     qmodel = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4,
             group_size=16,
             desc_act=False,
@@ -494,7 +494,7 @@ def _write_tiny_gemma4_multimodal_checkpoint(root, *, unified):
         processor_class = "Gemma4Processor"
 
     torch.manual_seed(0)
-    model_class(config).save(root, safe_serialization=True)
+    model_class(config).save(root)
     with open(os.path.join(root, "processor_config.json"), "w", encoding="utf-8") as handle:
         json.dump(
             {
@@ -526,7 +526,7 @@ def test_gemma4_quantized_save_keeps_processor_config(tmp_path, unified):
 
     model = GPTQModel.load(
         source,
-        QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
         device="cpu",
         dtype=torch.float32,
     )

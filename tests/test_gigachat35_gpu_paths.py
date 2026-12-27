@@ -262,7 +262,7 @@ def test_gpu_quantization_uses_gpu_pack_and_reloads(tmp_path, monkeypatch, metho
         config = GPTQConfig(**config_kwargs)
         packed_type = TorchLinear
     wrapper = GPTQModel.load(
-        str(source_dir), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16
+        str(source_dir), quant=config, backend=BACKEND.TORCH, dtype=torch.float16
     )
     if method == "AWQ":
         for layer in wrapper.model.model.layers:

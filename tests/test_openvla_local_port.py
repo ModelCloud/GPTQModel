@@ -262,7 +262,7 @@ def test_openvla_cache_generation_safetensors_and_assignment(tmp_path, fused, dt
             del target
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, max_shard_size="1MB")
+            model.save(path, shard_size="1MB")
             assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
             loaded = OpenVLAQModel.loader.load(path, dtype=dtype, attn_implementation=implementation)
             for key, value in model.state_dict().items():
@@ -570,7 +570,7 @@ def test_openvla_public_image_awq_pack_and_two_exact_reloads(tmp_path, monkeypat
              if k.rsplit(".", 1)[0] not in expected_paths and k not in folded}
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
                        offload_to_disk_path=str(tmp_path / "offload"))
-    wrapper = GPTQModel.load(str(source), quantize_config=config, backend=BACKEND.TORCH, dtype=torch.float16,
+    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=torch.float16,
                             trust_remote_code=False, attn_implementation="eager")
     image = Image.fromarray(np.arange(23 * 31 * 3, dtype=np.uint8).reshape(23, 31, 3))
     calibration = [[{"role": "user", "content": [

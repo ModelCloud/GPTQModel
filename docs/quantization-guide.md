@@ -103,7 +103,7 @@ if qcfg.requires_calibration_dataset():
         batch_size=1,
     )
 
-model = GPTQModel.load(src=model_id, quantize_config=qcfg, device="cuda:0", dtype=torch.float16)
+model = GPTQModel.load(src=model_id, quant=qcfg, device="cuda:0", dtype=torch.float16)
 model.quantize(calibration, backend=backend)
 model.save(dst=quant_path)
 

@@ -322,7 +322,7 @@ def test_public_awq_preserves_shared_tokenizer_across_two_save_reloads(tmp_path,
     save_real_tokenizer(tmp_path)
     reference = TikTokenTokenizer.load(TOKENIZER_FIXTURES)
     config = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=config, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, backend=BACKEND.TORCH,
                             dtype=torch.float16, attn_implementation="eager", trust_remote_code=False)
     assert wrapper.processor.tokenizer is wrapper.tokenizer.tokenizer
     assert_shared_tokenizer_contract(wrapper.tokenizer.tokenizer, reference)
@@ -669,7 +669,7 @@ def test_native_conversion_cache_generation_and_safetensors(tmp_path, released, 
     assert model.state_dict().keys() == runtime_state(model, split_expert_state(reference)).keys()
     for step in range(2):
         output = tmp_path / f"saved{step}"
-        model.save(output, safe_serialization=True)
+        model.save(output)
         assert (output / "model.safetensors").exists()
         assert not list(output.glob("*.bin")) and not list(output.glob("*.pt"))
         model = KimiK25QModel.loader.load(output, attn_implementation="eager").eval()

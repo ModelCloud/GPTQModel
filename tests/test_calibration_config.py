@@ -197,7 +197,7 @@ def test_quantize_rejects_a_bound_config():
 def test_requantize_rejects_a_bare_dataset_and_old_kwargs(name):
     model = _bare_model(quantized=True)
     with pytest.raises(TypeError, match="CalibrationConfig"):
-        model.requantize(["text"], embed_quant_mode="output")
+        model.requantize(["text"], embed="output")
     with pytest.raises(TypeError, match=name):
         model.requantize(CalibrationConfig(dataset=["text"]), **{name: OLD_QUANTIZE_KWARGS[name]})
 
@@ -265,7 +265,7 @@ def test_quantize_forwards_every_field_to_dataset_preparation(tiny_llama_dir, mo
         return original(self, **kwargs)
 
     monkeypatch.setattr(BaseQModel, "prepare_dataset", recording_prepare)
-    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(
         CalibrationConfig(
             dataset=_texts(),
@@ -294,14 +294,14 @@ def test_quantize_forwards_every_field_to_dataset_preparation(tiny_llama_dir, mo
 def test_default_run_on_a_non_llama3_checkpoint_writes_no_sink_provenance(tiny_llama_dir):
     """``None`` resolves to off for a checkpoint whose definition does not opt in (#6498)."""
 
-    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(CalibrationConfig(dataset=_texts(), batch_size=4))
     assert model.quantized
     assert META_FIELD_CALIBRATION_EXCLUDE_ATTENTION_SINKS not in (model.quantize_config.meta or {})
 
 
 def test_quantize_end_to_end_with_sink_provenance(tiny_llama_dir, tmp_path):
-    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(CalibrationConfig(
             dataset=_texts(),
             batch_size=4,
@@ -326,7 +326,7 @@ def test_quantized_reload_records_checkpoint_name_or_path(tiny_llama_dir, tmp_pa
     ``config.name_or_path`` to ``serve()`` and downstream tooling.
     """
 
-    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(CalibrationConfig(dataset=_texts(), batch_size=4))
     model.save(str(tmp_path))
 
@@ -340,7 +340,7 @@ def test_quantized_reload_records_checkpoint_name_or_path(tiny_llama_dir, tmp_pa
 
 
 def test_adapter_dataset_requires_a_lora_adapter(tiny_llama_dir):
-    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     with pytest.raises(ValueError, match="adapter_dataset requires a `Lora` adapter"):
         model.quantize(CalibrationConfig(dataset=_texts(), adapter_dataset=_texts(4)))
     assert not model.quantized
@@ -359,7 +359,7 @@ def test_adapter_dataset_feeds_only_the_eora_pass(tiny_llama_dir, tmp_path, monk
     monkeypatch.setattr(BaseQModel, "prepare_dataset", recording_prepare)
     main_texts = _texts(8)
     adapter_texts = [text.upper() for text in _texts(4)]
-    model = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(
         CalibrationConfig(dataset=main_texts, batch_size=4, adapter_dataset=adapter_texts),
         adapter=Lora(rank=4, path=str(tmp_path / "lora")),
@@ -372,11 +372,11 @@ def test_adapter_dataset_feeds_only_the_eora_pass(tiny_llama_dir, tmp_path, monk
 def test_weight_only_quantize_takes_no_calibration(tmp_path, tiny_llama_dir):
     from gptqmodel.quantization.config import RTNConfig
 
-    model = GPTQModel.load(tiny_llama_dir, RTNConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(tiny_llama_dir, quant=RTNConfig(bits=4, group_size=32), device="cpu")
     model.quantize()
     assert model.quantized
 
-    calibrated = GPTQModel.load(tiny_llama_dir, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    calibrated = GPTQModel.load(tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     with pytest.raises(ValueError, match="CalibrationConfig.dataset is required"):
         calibrated.quantize()
 
@@ -422,7 +422,7 @@ def test_failed_calibration_restores_default_model_cache(tiny_llama_dir, device)
     from gptqmodel import BACKEND
 
     model = GPTQModel.load(
-        tiny_llama_dir, QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
+        tiny_llama_dir, quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
         device=device, backend=BACKEND.TORCH,
     )
     model.model.config.use_cache = True

@@ -324,7 +324,7 @@ def test_public_awq_scales_packs_every_decoder_and_preserves_dense_mtp(tmp_path,
     source = tmp_path / "source"
     expected, marker = checkpoint(source, num_key_value_heads=kv)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False)
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     # MTP, embeddings, the final norm and lm_head stay outside the decoder loop.
     dense = {k: v.clone() for k, v in model.model.state_dict().items() if not k.startswith("model.layers.")}
     decoder_norms = {k: v.clone() for k, v in model.model.state_dict().items()

@@ -33,7 +33,7 @@ def packed(tmp_path_factory, request):
     )
     torch.manual_seed(932)
     model = Qwen4ForCausalLM(config).half().eval()
-    model.save(root / "source", max_shard_size="48KB")
+    model.save(root / "source", shard_size="48KB")
     save_tokenizer(root / "source")
     publish_checkpoint(root, request.param)
     return root / "packed"
@@ -48,7 +48,7 @@ def publish_checkpoint(root, mode):
 
         quant = AWQConfig(bits=4, group_size=32, sym=False, device="cpu", offload_to_disk=False, fallback=None)
         wrapper = GPTQModel.load(
-            str(root / "source"), quant, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+            str(root / "source"), quant=quant, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
         )
         ids = torch.randint(3, 96, (5, 48), generator=torch.Generator().manual_seed(55))
         batches = [{"input_ids": row.tolist(), "attention_mask": [1] * len(row)} for row in ids]

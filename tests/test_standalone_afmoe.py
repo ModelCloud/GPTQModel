@@ -42,7 +42,7 @@ def packed_models(tmp_path_factory):
         root = tmp_path_factory.mktemp(f"afmoe-{mode}")
         source = root / "dense"
         weights = split_expert_checkpoint(model) if mode == "convert" else model.state_dict()
-        model.save(source, state_dict=weights, max_shard_size="24KB", save_original_format=False)
+        model.save(source, state_dict=weights, shard_size="24KB", save_original_format=False)
         save_tokenizer(source)
         config_path = source / "config.json"
         payload = json.loads(config_path.read_text())

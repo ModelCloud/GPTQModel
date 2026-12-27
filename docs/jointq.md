@@ -34,7 +34,7 @@ from gptqmodel.quantization import JointQConfig
 
 model = GPTQModel.load(
     src="Qwen/Qwen3-0.6B",
-    quantize_config=GPTQConfig(
+    quant=GPTQConfig(
         bits=4,
         group_size=128,
         desc_act=False,

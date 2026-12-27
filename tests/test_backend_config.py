@@ -272,7 +272,7 @@ def test_quantize_falls_back_from_an_inherited_auto_trainable_backend(tmp_path):
         LlamaForCausalLM(config).save_pretrained(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=config.vocab_size)
     qcfg = qconfig.QQQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(tmp_path), qcfg, backend=BACKEND.AUTO_TRAINABLE, dtype=torch.float16)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.AUTO_TRAINABLE, dtype=torch.float16)
     calibration = CalibrationConfig(
         dataset=[{"input_ids": list(range(start, start + 24))} for start in (4, 23, 49)],
         min_length=1,
@@ -375,7 +375,7 @@ def test_quantize_packs_with_the_default_backend(monkeypatch, make_config, devic
         quantize_config=make_config(device),
         model=SimpleNamespace(dtype=torch.bfloat16),
         quantized=False,
-        _normalize_embed_quant_config=lambda **kwargs: None,
+        _normalize_embed_quant_config=lambda embed: None,
         support_batch_quantize=True,
         _calibration_batch_size=lambda calibration: 1,
     )
@@ -420,7 +420,7 @@ def test_public_entry_points_forward_typed_selection(monkeypatch, tmp_path, sour
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: not source)
     kwargs = {"backend": MarlinConfig(fp32=False)}
     if source:
-        kwargs["quantize_config"] = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
+        kwargs["quant"] = QuantizeConfig(runtime=RuntimeConfig(max_packers=2))
     assert GPTQModel.load(str(tmp_path), **kwargs) is result
     if source:
         # The model definition re-resolves the caller's own arguments against

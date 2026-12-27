@@ -41,7 +41,7 @@ def checkpoint(request, tmp_path_factory):
     with torch.no_grad():
         for layer in model.model.layers:
             layer.altup.correct_output_scale.fill_(0.65)
-    model.save(root / "source", max_shard_size="64KB")
+    model.save(root / "source", shard_size="64KB")
     if request.param == "convert_gptq_v2":
         # E2B/E4B release writers included inactive consumer K/V matrices.
         from safetensors.torch import save_file

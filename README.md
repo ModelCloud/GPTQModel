@@ -631,7 +631,7 @@ dataset = load_dataset(
 calibration = [row["text"] for row in dataset.take(256)]
 
 model = GPTQModel.load(
-    src="Qwen/Qwen3-0.6B", quantize_config=GPTQConfig(bits=4, group_size=128),
+    src="Qwen/Qwen3-0.6B", quant=GPTQConfig(bits=4, group_size=128),
 )
 model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
 model.save(dst="Qwen3-0.6B-GPTQ-4bit")

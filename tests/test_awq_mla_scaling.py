@@ -177,7 +177,7 @@ def test_mla_awq_quantization_completes(tmp_path: Path):
         quant_method=METHOD.AWQ,
         device="cpu",
     )
-    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
 
     modules = dict(model.model.named_modules())

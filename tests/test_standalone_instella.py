@@ -26,7 +26,7 @@ def packed(request, tmp_path_factory):
             if "norm" in name or name.endswith("bias"):
                 weight.add_(torch.randn_like(weight) * 0.15)
     source = root / "source"
-    model.save(source, max_shard_size="32KB")
+    model.save(source, shard_size="32KB")
     write_tokenizer(source)
     return convert_sharded(source, root / "packed", request.param)
 

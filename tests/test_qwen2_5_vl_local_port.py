@@ -206,7 +206,7 @@ def test_text_safetensors_two_cycles_assignment_and_failure_repair(tmp_path, dty
             torch.testing.assert_close(target(ids).last_hidden_state, expected, rtol=0, atol=0)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        model.save(path, safe_serialization=True)
+        model.save(path)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         from gptqmodel.utils.hf import load_model_config
 
@@ -392,7 +392,7 @@ def test_composite_lm_head_dynamic_rule_matches_vllm_prefix(tmp_path, monkeypatc
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, lm_head=True, device="cpu")
     wrapped = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float32,
         attn_implementation="eager",
@@ -458,7 +458,7 @@ def test_public_headless_dense_two_save_cycles_and_generation_rejection(tmp_path
         destination = tmp_path / str(index)
         with pytest.raises(NotImplementedError, match="headless backbone"):
             loaded.generate(input_ids=ids, max_new_tokens=1)
-        loaded.model.save(destination, safe_serialization=True)
+        loaded.model.save(destination)
         loaded.tokenizer.save(str(destination))
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         loaded = GPTQModel.load(
@@ -493,7 +493,7 @@ def test_public_awq_packs_all_linears_and_reloads_twice(tmp_path, offload, kv_he
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     wrapped = GPTQModel.load(
-        str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
     )
     calibration = [
         {"input_ids": torch.tensor([[1, 4, 5, 6, 7, 4, 6, 5]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},
@@ -581,7 +581,7 @@ def test_awq_export_publishes_definition_dense_vision_tower(tmp_path):
     save_processor(source)
     wrapped = GPTQModel.load(
         str(source),
-        quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         attn_implementation="eager",

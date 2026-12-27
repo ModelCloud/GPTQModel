@@ -544,7 +544,7 @@ def test_tiny_awq_quantize_save_reload(work_dir, attention_backend):
     )
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         attn_implementation=attention_backend,

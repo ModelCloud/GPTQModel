@@ -33,7 +33,7 @@ def test_resume_preserves_replay_mask_reuse_and_packed_tensors(tmp_path, monkeyp
             offload_to_disk_path=str(tmp_path / f"offload-{label}"),
         )
         model = GPTQModel.load(
-            str(native), quantize_config=qcfg, backend=BACKEND.TORCH, attn_implementation="eager",
+            str(native), quant=qcfg, backend=BACKEND.TORCH, attn_implementation="eager",
         )
         model.quantize(calibration, backend=BACKEND.TORCH, checkpoint=checkpoint)
         model.save(tmp_path / label)

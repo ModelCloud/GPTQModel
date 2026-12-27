@@ -76,7 +76,7 @@ def test_nvfp4_quantize_save_reload(tmp_path, device):
         desc_act=False,
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -290,7 +290,7 @@ def test_nvfp4_shared_input_reuses_factor_and_preserves_packed_bytes(
             method="nvfp4", device=target, offload_to_disk=False, dynamic=dynamic,
             compute_device_filter=lambda devices: [candidate for candidate in devices if candidate == target],
         )
-        model = GPTQModel.load(str(source), qcfg, dtype=torch.bfloat16)
+        model = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
         model.quantize(CalibrationConfig(dataset=[
             "A short calibration sentence about a fox. A short calibration sentence about a fox.",
             "Another sentence about the moon. Another sentence about the moon.",
@@ -333,7 +333,7 @@ def test_nvfp4_fused_forward_matches_the_portable_path(tmp_path, monkeypatch):
     qcfg = QuantizeConfig(
         method="nvfp4", bits=4, group_size=16, desc_act=False, offload_to_disk=False
     )
-    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",

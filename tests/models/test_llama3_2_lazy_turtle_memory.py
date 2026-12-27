@@ -177,7 +177,7 @@ class TestLlama3_2LazyTurtleMemory(ModelTest):
 
             model = GPTQModel.load(
                 self.NATIVE_MODEL_ID,
-                quantize_config=quantize_config,
+                quant=quantize_config,
                 dtype=self.TORCH_DTYPE,
                 attn_implementation="eager",
             )

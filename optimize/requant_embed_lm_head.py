@@ -146,7 +146,7 @@ def requant_embed_lm_head(args: argparse.Namespace) -> Path:
             batch_size=args.batch_size,
         ),
         backend=BACKEND.AUTO,
-        embed_quant_mode=mode,
+        embed=mode,
     )
     print(
         f"[requant] Requantization finished in {time.time() - start:.1f}s", flush=True

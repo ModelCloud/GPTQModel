@@ -39,7 +39,7 @@ def packed(tmp_path_factory, request):
     if shared:
         settings.update(num_hidden_layers=4, first_k_dense_replace=3, index_topk_pattern="FSFS")
     model = GlmMoeDsaForCausalLM(GlmMoeDsaConfig(**settings))
-    model.save(source, max_shard_size="32KB")
+    model.save(source, shard_size="32KB")
     save_tokenizer(source)
     return convert_sharded(source, path / "packed", request.param.removeprefix("shared_")), 48 if shared else 32
 

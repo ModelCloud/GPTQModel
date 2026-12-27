@@ -41,7 +41,7 @@ class TestSharded(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             model.save(
                 tmp_dir,
-                max_shard_size="100MB"
+                shard_size="100MB"
             )
 
             del model
@@ -76,7 +76,7 @@ class TestSharded(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             model.save(
                 tmp_dir,
-                max_shard_size=None,
+                shard_size=None,
             )
 
             del model

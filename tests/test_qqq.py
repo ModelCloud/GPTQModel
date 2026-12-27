@@ -67,7 +67,7 @@ class TestGroupSize(unittest.TestCase):
 
         model = GPTQModel.load(
             self.pretrained_model_id,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1, concat_size=2048))
 

@@ -2709,8 +2709,8 @@ def test_public_export_keeps_the_save_contract(tmp_path):
     second = str(tmp_path / "second")
     loaded.save(
         second,
-        max_shard_size="1KB",
-        safetensors_metadata={"review": "preserve-me"},
+        shard_size="1KB",
+        metadata={"review": "preserve-me"},
     )
 
     # Generation settings survive the round trip.

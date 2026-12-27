@@ -65,7 +65,7 @@ def packed_decoder(request, tmp_path_factory):
         for key, weight in model.named_parameters():
             if "norm" in key or key.endswith(".bias"):
                 weight.add_(torch.randn_like(weight) * 0.05)
-    model.save(source, max_shard_size="64KB")
+    model.save(source, shard_size="64KB")
     write_tokenizer(source)
     target = source / "packed"
     _worker(mode, source, "cpu", target)

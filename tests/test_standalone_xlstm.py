@@ -27,7 +27,7 @@ def packed_xlstm(request, tmp_path_factory):
         weight_mode=layout,
     )
     torch.manual_seed(7778)
-    xLSTMForCausalLM(config).half().eval().save(root, max_shard_size="40KB")
+    xLSTMForCausalLM(config).half().eval().save(root, shard_size="40KB")
     write_tokenizer(root)
     target = root / "packed"
     _worker(conversion, root, "cpu", target)

@@ -95,7 +95,7 @@ def _quantize_patched(model_dir: str, method: METHOD, dedup: bool, monkeypatch) 
         device="cpu",
         hessian=HessianConfig(dedup_shared_inputs=dedup),
     )
-    model = GPTQModel.load(model_dir, quantize_config=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(model_dir, quant=qcfg, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
     return elections, weights, captured
 

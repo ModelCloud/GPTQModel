@@ -393,8 +393,8 @@ def test_paro_benchmark_fused_opt_rotation_is_not_a_noop(
         def named_modules(self):
             return []
 
-    def fake_load(_path, quantize_config=None, **_kwargs):
-        captured["qcfg"] = quantize_config
+    def fake_load(_path, quant=None, **_kwargs):
+        captured["qcfg"] = quant
         return _FakeModel()
 
     monkeypatch.setattr(paro_benchmark_module.GPTQModel, "load", fake_load)

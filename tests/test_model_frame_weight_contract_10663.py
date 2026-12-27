@@ -443,7 +443,7 @@ def test_weight_only_processor_measure_weight_error_gguf_orientation(shape):
     model = _make_one_proj_model(qcfg, in_features, out_features, dtype=torch.bfloat16)
     reference_weight = model.model.model.layers[0].proj.weight.detach().clone()
 
-    result = model.quantize(measure_weight_error=True)
+    result = model.quantize(measure_error=True)
     [entry] = result["weight_only_gguf"]
     qmodule = model.model.model.layers[0].proj
 
@@ -460,7 +460,7 @@ def test_weight_only_processor_measure_weight_error_nf12():
     model = _make_one_proj_model(qcfg, 128, 64, dtype=torch.bfloat16)
     reference_weight = model.model.model.layers[0].proj.weight.detach().clone()
 
-    result = model.quantize(measure_weight_error=True)
+    result = model.quantize(measure_error=True)
     [entry] = result["weight_only_nf12"]
     qmodule = model.model.model.layers[0].proj
 

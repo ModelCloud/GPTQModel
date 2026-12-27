@@ -56,12 +56,12 @@ def exl3_source(tmp_path):
     )
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(17)
-        Qwen3_5ForCausalLM(config).eval().half().save(source, max_shard_size=10_000)
+        Qwen3_5ForCausalLM(config).eval().half().save(source, shard_size=10_000)
     build_wordlevel_tokenizer(128).save(source)
     expected = _add_auxiliary_weights(source)
 
     qcfg = EXL3Config(bits=3, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload"))
-    model = GPTQModel.load(str(source), quantize_config=qcfg, device="cuda:0", dtype=torch.float16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda:0", dtype=torch.float16)
     tokens = torch.randint(4, 128, (8, 32), generator=torch.Generator().manual_seed(119)).tolist()
     dataset = [{"input_ids": row, "attention_mask": [1] * len(row)} for row in tokens]
     model.quantize(CalibrationConfig(dataset=dataset, batch_size=2))
@@ -74,18 +74,18 @@ def test_passthrough_rejected_save_preserves_original_checkpoint(exl3_source, tm
     before = {p.name: p.read_bytes() for p in source.iterdir() if p.is_file()}
 
     with pytest.raises(ValueError, match="inside the export directory"):
-        model.save(str(source), max_shard_size=None)
+        model.save(str(source), shard_size=None)
 
     assert {p.name: p.read_bytes() for p in source.iterdir() if p.is_file()} == before
     output = tmp_path / "retry"
-    model.save(str(output), max_shard_size=None)
+    model.save(str(output), shard_size=None)
     assert (output / "model.safetensors").is_file()
 
 
 def test_passthrough_preserves_only_declared_auxiliary_weights(exl3_source, tmp_path):
     source, model, expected = exl3_source
     output = tmp_path / "export"
-    model.save(str(output), max_shard_size=None)
+    model.save(str(output), shard_size=None)
     tensors = load_file(output / "model.safetensors")
 
     assert MTP in tensors

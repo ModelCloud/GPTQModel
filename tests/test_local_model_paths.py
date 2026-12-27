@@ -243,7 +243,7 @@ def test_gptqmodel_source_load_forwards_dtype_kwarg(monkeypatch):
 
     result = GPTQModel.load(
         "/tmp/fake-model",
-        quantize_config=None,
+        quant=None,
         dtype=torch.float16,
     )
 
@@ -274,7 +274,7 @@ def test_gptqmodel_source_load_forwards_backend_and_profile(monkeypatch):
 
     result = GPTQModel.load(
         "/tmp/fake-model",
-        quantize_config=None,
+        quant=None,
         backend="gguf_torch",
         profile=2,
     )
@@ -418,7 +418,7 @@ def test_gptqmodel_load_treats_supported_floatx_checkpoint_as_source_with_auto_d
         raising=False,
     )
 
-    result = GPTQModel.load(str(model_dir), quantize_config=target_config)
+    result = GPTQModel.load(str(model_dir), quant=target_config)
 
     assert result is sentinel
     assert captured["path"] == str(model_dir)
@@ -445,7 +445,7 @@ def test_gptqmodel_source_load_allows_supported_floatx_source_with_auto_decoder(
     monkeypatch.setattr(auto, "check_and_get_model_definition", lambda *args, **kwargs: FakeModelDefinition)
 
 
-    assert GPTQModel.load("native-floatx-source", quantize_config=target_config) is sentinel
+    assert GPTQModel.load("native-floatx-source", quant=target_config) is sentinel
 
 
 def test_gptqmodel_load_rejects_a_quantize_config_for_a_quantized_source(
@@ -471,7 +471,7 @@ def test_gptqmodel_load_rejects_a_quantize_config_for_a_quantized_source(
 
 
     with pytest.raises(ValueError, match="quantize_config.*quantized checkpoint"):
-        GPTQModel.load(str(model_dir), quantize_config=target_config)
+        GPTQModel.load(str(model_dir), quant=target_config)
 
 
 def test_quantized_load_preserves_explicit_load_options(monkeypatch):
@@ -502,7 +502,7 @@ def test_quantized_load_preserves_explicit_load_options(monkeypatch):
 
     result = GPTQModel.load(
         "quantized-checkpoint",
-        quantize_config=None,
+        quant=None,
         backend=BACKEND.TORCH,
         device="cpu",
         placement="cpu",
@@ -536,7 +536,7 @@ def test_quantized_load_rejects_inapplicable_profile(monkeypatch):
     with pytest.raises(ValueError, match="profile"):
         GPTQModel.load(
             "quantized-checkpoint",
-            quantize_config=None,
+            quant=None,
             profile=PROFILE.FAST,
         )
 
@@ -616,7 +616,7 @@ def test_gptqmodel_source_load_normalizes_direct_gguf_path(monkeypatch, tmp_path
 
     result = GPTQModel.load(
         "/tmp/fake-model/bonsai.gguf",
-        quantize_config=None,
+        quant=None,
     )
 
     assert result is sentinel

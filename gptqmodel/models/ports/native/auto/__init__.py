@@ -352,6 +352,15 @@ def _require_vendored_config(config):
         )
 
 
+def _hub_options(auth, kwargs):
+    """Keep credential names local to the Hub transport."""
+    for key in ("token", "use_auth_token", "torch_dtype"):
+        if key in kwargs:
+            raise TypeError(f"Unexpected load option `{key}`")
+    if auth is not None:
+        kwargs["token"] = auth
+
+
 class NativeConfig:
     """Load the checkpoint config with the vendored config class for its model_type."""
 
@@ -360,7 +369,8 @@ class NativeConfig:
         return CONFIG_MAPPING[model_type](*args, **kwargs)
 
     @classmethod
-    def load(cls, src, **kwargs):
+    def load(cls, src, *, auth=None, **kwargs):
+        _hub_options(auth, kwargs)
         source_model_type = _checkpoint_model_type(src, **kwargs)
         model_type = _canonical_model_type(source_model_type)
         config_class = CONFIG_MAPPING[model_type]
@@ -408,10 +418,12 @@ class _NativeModel:
         return model_class.build(cls._task_config(model_class, config), **kwargs)
 
     @classmethod
-    def load(cls, src, *, config=None, **kwargs):
+    def load(cls, src, *, config=None, dtype=None, auth=None, **kwargs):
+        if dtype is not None:
+            kwargs["dtype"] = dtype
         if config is None:
             selection = {k: v for k, v in kwargs.items() if k in _SELECTION_KEYS or k == "gguf_file"}
-            config = NativeConfig.load(src, **selection)
+            config = NativeConfig.load(src, auth=auth, **selection)
         model_class = cls._model_class(config)
         if cls._table is _local.CAUSAL_LM:
             from ....auto import MODEL_MAP
@@ -423,7 +435,7 @@ class _NativeModel:
                 "NativeForCausalLM", model_class.__name__,
             ):
                 loader.validate_checkpoint(config)
-        return model_class.load(src, config=cls._task_config(model_class, config), **kwargs)
+        return model_class.load(src, config=cls._task_config(model_class, config), auth=auth, **kwargs)
 
 
 class NativeModel(_NativeModel):
@@ -723,10 +735,11 @@ class NativeTokenizer:
         return default
 
     @classmethod
-    def load(cls, src, *, model_type=None, **kwargs):
+    def load(cls, src, *, model_type=None, auth=None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_serialized import enable_owned_serialized_decode
 
+        _hub_options(auth, kwargs)
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
         tokenizer_class = cls.tokenizer_class(src, model_type=model_type, config=config, **kwargs)
@@ -880,7 +893,8 @@ class NativeProcessor:
         return _resolve(table, model_type, kind)
 
     @classmethod
-    def load(cls, src, *, config=None, tokenizer=None, **kwargs):
+    def load(cls, src, *, config=None, tokenizer=None, auth=None, **kwargs):
+        _hub_options(auth, kwargs)
         kwargs.pop("trust_remote_code", None)
         model_type = getattr(config, "model_type", None) or _checkpoint_model_type(src, **kwargs)
         model_type = _canonical_model_type(model_type)
@@ -888,6 +902,7 @@ class NativeProcessor:
             processor = _resolve(_local.PROCESSOR_LOADERS, model_type, "processor")
             return processor.load(src, config=config, tokenizer=tokenizer, **kwargs)
         backend = _resolve_backend(kwargs.pop("backend", None), kwargs.pop("use_fast", None))
+        tokenizer_kwargs = {k: v for k, v in kwargs.items() if k != "token"}
         declared = None
         for filename in ("processor_config.json", "preprocessor_config.json", "tokenizer_config.json"):
             declared = _checkpoint_json(src, filename, **kwargs).get("processor_class")
@@ -900,12 +915,12 @@ class NativeProcessor:
                     extractor = _resolve(_local.FEATURE_EXTRACTOR, model_type, "feature extractor")
                     return extractor.load(src, **kwargs)
                 if _checkpoint_json(src, "tokenizer_config.json", **kwargs):
-                    return tokenizer if tokenizer is not None else NativeTokenizer.load(src, **kwargs)
+                    return tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **tokenizer_kwargs)
             processor_class = _resolve(_local.PROCESSOR, model_type, "processor")
         arguments = []
         for attribute in processor_class.get_attributes():
             if "tokenizer" in attribute:
-                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.load(src, **kwargs))
+                arguments.append(tokenizer if tokenizer is not None else NativeTokenizer.load(src, auth=auth, **tokenizer_kwargs))
                 continue
             sub_class = cls.sub_processor_class(
                 processor_class, attribute, src, model_type=model_type, config=config, backend=backend, **kwargs

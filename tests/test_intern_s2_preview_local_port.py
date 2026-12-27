@@ -342,7 +342,7 @@ def test_public_awq_scaled_quantized_safetensors_roundtrip(tmp_path, monkeypatch
 
     torch.manual_seed(53)
     save_tiny_owned_checkpoint(tmp_path)
-    wrapped = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapped = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtype=torch.float16, trust_remote_code=False)
     assert type(wrapped.model) is InternS2PreviewForConditionalGeneration
     calibration = [{"input_ids": torch.arange(1,17).reshape(1,-1),

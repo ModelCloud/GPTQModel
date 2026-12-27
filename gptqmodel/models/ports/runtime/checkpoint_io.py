@@ -986,7 +986,8 @@ def load(
     ignore_mismatched_sizes=False,
     force_download=False,
     local_files_only=False,
-    token=None,
+    auth=None,
+    dtype=None,
     revision="main",
     use_safetensors=None,
     weights_only=True,
@@ -1001,7 +1002,9 @@ def load(
     proxies = kwargs.pop("proxies", None)
     kwargs.pop("tqdm_class", None)
     output_loading_info = kwargs.pop("output_loading_info", False)
-    dtype = kwargs.pop("dtype", None)
+    for key in ("token", "use_auth_token", "torch_dtype"):
+        if key in kwargs:
+            raise TypeError(f"Unexpected load option `{key}`")
     device_map = kwargs.pop("device_map", None)
     kwargs.pop("max_memory", None)
     kwargs.pop("offload_folder", None)
@@ -1065,7 +1068,7 @@ def load(
         "force_download": force_download,
         "proxies": proxies,
         "local_files_only": local_files_only,
-        "token": token,
+        "token": auth,
         "revision": revision,
         "subfolder": subfolder,
     }
@@ -1370,19 +1373,22 @@ def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None,
 def save(
     model,
     dst,
+    *,
     is_main_process=True,
     state_dict=None,
     push_to_hub=False,
-    max_shard_size="50GB",
+    shard_size="50GB",
+    metadata=None,
     variant=None,
-    token=None,
     save_peft_format=True,
     save_original_format=True,
     distributed_checkpoint=False,
-    **kwargs,
 ):
     """Save the model's config, generation config and safetensors weights."""
 
+    from ...writer import _normalize_metadata
+
+    metadata = {**_normalize_metadata(metadata), "format": "pt"}
     if push_to_hub:
         raise NotImplementedError("GPT-QModel does not upload checkpoints from `save`.")
     if distributed_checkpoint:
@@ -1415,7 +1421,7 @@ def save(
     from huggingface_hub import split_torch_state_dict_into_shards
 
     state_dict_split = split_torch_state_dict_into_shards(
-        state_dict, filename_pattern=filename_pattern, max_shard_size=max_shard_size
+        state_dict, filename_pattern=filename_pattern, max_shard_size=shard_size
     )
 
     weights_no_suffix = weights_name.replace(".safetensors", "")
@@ -1431,7 +1437,6 @@ def save(
         ):
             os.remove(full_filename)
 
-    metadata = {"format": "pt"}
     for shard_file, tensor_names in state_dict_split.filename_to_tensors.items():
         shard_state_dict = {}
         for tensor_name in tensor_names:

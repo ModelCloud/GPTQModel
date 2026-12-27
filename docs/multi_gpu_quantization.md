@@ -31,7 +31,7 @@ quant_config = GPTQConfig(
     moe_vram_strategy_devices=["cuda:0", "cuda:1"],
 )
 
-model = GPTQModel.load(src=model_id, quantize_config=quant_config, dtype="bfloat16")
+model = GPTQModel.load(src=model_id, quant=quant_config, dtype="bfloat16")
 model.quantize(CalibrationConfig(dataset=calibration_dataset))
 model.save(dst="DeepSeek-GPTQ-4bit")
 ```

@@ -97,7 +97,7 @@ def test_assistant_quantization_roundtrip(tmp_path, kind):
     model.save(tmp_path)
     write_tiny_tokenizer(tmp_path, vocab_size=64)
     quant_config = quant(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=quant_config, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    wrapper = GPTQModel.load(str(tmp_path), quant=quant_config, backend=BACKEND.TORCH, dtype=torch.bfloat16)
     dtype = torch.bfloat16
     shared = {k: tuple(torch.randn(1, 2, 20, 8, dtype=dtype) for _ in range(2))
               for k in config.text_config.layer_types}

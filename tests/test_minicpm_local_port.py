@@ -186,7 +186,7 @@ def test_public_loader_ignores_all_checkpoint_code(tmp_path, monkeypatch, trust,
         (tmp_path / "config.json").write_text(json.dumps(payload))
     config = load_model_config(tmp_path, trust_remote_code=trust)
     assert type(config) is MiniCPMConfig
-    loaded = GPTQModel.load(str(tmp_path), quantize_config=None, trust_remote_code=trust,
+    loaded = GPTQModel.load(str(tmp_path), quant=None, trust_remote_code=trust,
                             device="cpu", dtype=torch.float32, attn_implementation="eager")
     assert isinstance(loaded, MiniCPMGPTQ)
     assert type(loaded.model) is MiniCPMForCausalLM
@@ -212,7 +212,7 @@ def test_released_moe_router_gate_key_loads_into_canonical_router(tmp_path):
     assert not any(".mlp.router." in name for name in released)
     save_file(released, str(source / "model.safetensors"))
     loaded = GPTQModel.load(
-        str(source), quantize_config=None, device="cpu", dtype=torch.float32, attn_implementation="eager"
+        str(source), quant=None, device="cpu", dtype=torch.float32, attn_implementation="eager"
     )
     assert hasattr(loaded.model.model.layers[0].mlp, "router")
     assert not hasattr(loaded.model.model.layers[0].mlp, "gate")
@@ -226,7 +226,7 @@ def test_batched_gptq_save_and_reload_ignores_checkpoint_python(tmp_path):
     _, marker = _checkpoint(source, num_hidden_layers=1)
     model = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False),
         trust_remote_code=True,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
@@ -310,7 +310,7 @@ def test_legacy_sentencepiece_bpe_is_not_rewritten_as_mistral_bytelevel(tmp_path
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(metadata))
     config = _config(vocab_size=len(vocab))
     source = MiniCPMForCausalLM(config).eval()
-    source.save(tmp_path, safe_serialization=True)
+    source.save(tmp_path)
     payload = config.to_dict()
     payload.pop("model_type")
     payload["transformers_version"] = "4.36.0"
@@ -321,7 +321,7 @@ def test_legacy_sentencepiece_bpe_is_not_rewritten_as_mistral_bytelevel(tmp_path
     assert native.encode(text, add_special_tokens=False) == expected
     loaded = load_hf_tokenizer(tmp_path, model_config=config, trust_remote_code=False)
     assert loaded.encode(text, add_special_tokens=False) == expected
-    public = GPTQModel.load(str(tmp_path), quantize_config=None, device="cpu", dtype=torch.float32,
+    public = GPTQModel.load(str(tmp_path), quant=None, device="cpu", dtype=torch.float32,
                            trust_remote_code=False, attn_implementation="eager")
     assert public.tokenizer.encode(text, add_special_tokens=False) == expected
     ids = torch.tensor([expected])
@@ -612,7 +612,7 @@ def test_public_awq_scale_search_pack_infer_two_safetensors_cycles(tmp_path, mon
                                   num_experts=3 if moe else 0, num_experts_per_tok=2 if moe else 0)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False,
                      moe=MoEConfig(routing=ExpertsRoutingOverride()) if all_experts and moe else None)
-    model = GPTQModel.load(str(tmp_path / "source"), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    model = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     applied = []
     original_apply_scale = awq_processor.apply_scale
 

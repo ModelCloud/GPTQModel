@@ -81,7 +81,7 @@ def _load_qmodel(source: Path):
         offload_to_disk=True,
         auto_dtype_cast=AutoDtypeCast.OFF,
     )
-    return GPTQModel.load(str(source), quantize_config=quantize_config, dtype=torch.float16)
+    return GPTQModel.load(str(source), quant=quantize_config, dtype=torch.float16)
 
 
 def _cancel_hook(error):

@@ -191,7 +191,7 @@ def test_dynamic_fallback_override_survives_a_real_quantize(tmp_path, monkeypatc
             },
         },
     )
-    model = GPTQModel.load(str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(model_dir), quant=quantize_config, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(
             dataset=calibration,

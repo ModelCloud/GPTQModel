@@ -204,7 +204,7 @@ def test_awq_quantizes_tiny_deepseek_v4_with_decoupled_rope_types(tmp_path):
 
     model = GPTQModel.load(
         str(source),
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             bits=4,
             group_size=16,
             device="cpu",

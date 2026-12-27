@@ -227,7 +227,7 @@ def test_phi3small_gptq_capture_pack_save_reload_generate(tmp_path, device, monk
     )
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         attn_implementation="eager",
@@ -298,7 +298,7 @@ def test_phi3small_awq_policy_replay_and_supported_paths(tmp_path, device):
     )
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         attn_implementation="eager",

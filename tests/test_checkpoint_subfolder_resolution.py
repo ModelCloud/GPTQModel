@@ -363,7 +363,7 @@ def test_public_resave_keeps_selected_config_and_exact_checkpoint(tmp_path, subf
     torch.manual_seed(417)
     _tiny_source(selected)
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(source), subfolder=subfolder, quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), subfolder=subfolder, quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     assert model.model.config.hidden_size == 32
     assert Path(model.model_local_path) == selected
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
@@ -445,7 +445,7 @@ def test_public_source_retains_config_selection_without_model_init_state(tmp_pat
         local_files_only=True,
         device="cpu",
         dtype=torch.bfloat16,
-        quantize_config=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
     )
     del model.model._model_init_kwargs
     assert model._config_load_kwargs == {
@@ -642,7 +642,7 @@ def _quantize_gemma3(source: Path, destination: Path) -> None:
 
     wrapped = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4,
             group_size=-1,
             desc_act=False,
@@ -681,7 +681,7 @@ def test_public_load_reads_the_processor_from_the_requested_subfolder(tmp_path):
     _write_gemma3_processor(tmp_path, image_seq_length=8)
 
     # Check that the native processor loader resolves the nested processor.
-    assert Processor.load(src=tmp_path, subfolder="nested").image_seq_length == 4
+    assert Processor.load(src=tmp_path, auth=False, subfolder="nested").image_seq_length == 4
 
     direct = GPTQModel.load(str(nested), device="cpu")
     assert direct.processor.image_seq_length == 4
@@ -965,7 +965,7 @@ def test_native_floatx_probe_receives_the_selected_directory(tmp_path, monkeypat
             str(root),
             subfolder="nested",
             device="cpu",
-            quantize_config=QuantizeConfig(
+            quant=QuantizeConfig(
                 bits=4, group_size=32, device="cpu", offload_to_disk=False
             ),
         )

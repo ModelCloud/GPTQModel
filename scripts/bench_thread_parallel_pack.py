@@ -88,7 +88,7 @@ def capture(model_dir: str, jobs_file: str) -> list:
             for text in TEXTS
         ]
         qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, device="cpu")
-        model = GPTQModel.load(model_dir, quantize_config=qcfg, backend=BACKEND.TORCH)
+        model = GPTQModel.load(model_dir, quant=qcfg, backend=BACKEND.TORCH)
         start = time.perf_counter()
         model.quantize(
             CalibrationConfig(dataset=calib, batch_size=1, min_length=1),

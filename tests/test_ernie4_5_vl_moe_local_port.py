@@ -130,7 +130,7 @@ def poison(path, alias):
 @pytest.mark.parametrize("bypass", [False, True])
 def test_native_loading_ignores_hostile_automap(tmp_path, monkeypatch, alias, trust, bypass):
     model = Ernie4_5_VLMoeQModel.loader.build(tiny_config()).eval()
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     marker = poison(tmp_path, alias)
     monkeypatch.setenv(BYPASS_ENV, "1") if bypass else monkeypatch.delenv(BYPASS_ENV, raising=False)
     config = load_model_config(str(tmp_path), trust_remote_code=trust)
@@ -163,7 +163,7 @@ def test_native_forward_cache_generation_and_reload(tmp_path, attention):
         tokens = model.generate(ids[:, :3], max_new_tokens=3, do_sample=False)
         assert tokens.shape == (1, 6)
         assert torch.isfinite(complete).all()
-        model.save(tmp_path, safe_serialization=True)
+        model.save(tmp_path)
         loaded = Ernie4_5_VLMoeQModel.loader.load(str(tmp_path), attn_implementation=attention)
         torch.testing.assert_close(loaded(ids).logits, complete, atol=0, rtol=0)
         assert torch.equal(loaded.generate(ids[:, :3], max_new_tokens=3, do_sample=False), tokens)
@@ -238,7 +238,7 @@ def test_public_gptqmodel_dispatch_and_processor_reuse(public_bundle, tmp_path, 
 
     config = tiny_config()
     original = Ernie4_5_VLMoeQModel.loader.build(config).eval()
-    original.save(tmp_path, safe_serialization=True)
+    original.save(tmp_path)
     for source in public_bundle.iterdir():
         if source.name not in {"config.json", "model.safetensors.index.json"}:
             shutil.copyfile(source, tmp_path / source.name)

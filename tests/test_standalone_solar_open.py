@@ -58,7 +58,7 @@ def packed(request, tmp_path_factory):
     source = tmp_path_factory.mktemp("solar-open") / "dense"
     state = model.state_dict()
     model.save(source, state_dict=_split_banks(state) if use_legacy else state,
-                          max_shard_size="32KB", save_original_format=False)
+                          shard_size="32KB", save_original_format=False)
     save_tokenizer(source)
     if use_legacy:
         path = source / "config.json"

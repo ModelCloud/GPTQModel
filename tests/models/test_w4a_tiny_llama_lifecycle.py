@@ -56,7 +56,7 @@ def test_tiny_llama_quantize_save_reload(tmp_path, activation, recipe, backend, 
         rotation=rotation, offload_to_disk=False,
         gptaq=GPTAQConfig(alpha=1.0, device="cpu") if gptaq else None,
     )
-    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -146,7 +146,7 @@ def test_tiny_llama_mixed_fp8_attention_nvfp4_mlp(tmp_path):
         activation={"mode": "w4a_nvfp4", "attention": {"mode": "w4afp8"}},
         rotation=None, offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -218,7 +218,7 @@ def test_tiny_llama_per_layer_mlp_fp8_override(tmp_path):
         },
         rotation=None, offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",
@@ -296,7 +296,7 @@ def test_calibrated_producers_survive_standard_model_save(tmp_path):
     with torch.inference_mode():
         expected = wrapper.model(input_ids=samples[0][None].cuda(), use_cache=False).logits.cpu()
     original_tensors = load_file(str(source / "model.safetensors"))
-    wrapper.save(str(calibrated), max_shard_size=None)
+    wrapper.save(str(calibrated), shard_size=None)
     saved_tensors = load_file(str(calibrated / "model.safetensors"))
     assert set(saved_tensors) == set(original_tensors)
     for name in original_tensors:
@@ -351,7 +351,7 @@ def test_fixed_producer_scales_installed_during_fresh_quantization(tmp_path):
                     "global_scales": fixed},
         rotation="hadamard", offload_to_disk=False,
     )
-    model = GPTQModel.load(str(source), qcfg, device="cuda", dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda", dtype=torch.bfloat16)
     calibration = [
         "A short calibration sentence about a fox. A short calibration sentence about a fox.",
         "Another sentence about the moon. Another sentence about the moon.",

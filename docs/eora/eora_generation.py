@@ -105,7 +105,7 @@ if __name__ == '__main__':
 
     model = GPTQModel.load(
         src=NATIVE_MODEL_ID,
-        quantize_config=quant_config,
+        quant=quant_config,
     )
 
     if args.eora_dataset == "c4":

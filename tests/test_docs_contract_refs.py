@@ -207,24 +207,24 @@ ILLUSTRATIVE_BLOCKS = {
 # the prose. Keep the reason specific; "does not run" is not a reason.
 NOT_EXECUTED_BLOCKS = {
     ("docs/admmq.md", 0): (
-        "efac0c09b5f8",
+        "ebd2a7454267",
         "needs a CUDA device and downloads `Qwen/Qwen2.5-0.5B-Instruct`; `calibration_texts` comes from the prose"),
     ("docs/backend-selection.md", 0): (
-        "f4379b5684ce", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
+        "acbfd973916f", "loads placeholder Hub ids (`org/model`); no checkpoint is available in CI"),
     ("docs/calibration-config.md", 0): (
-        "bce782667188", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
+        "69a6d3a1db1a", "downloads `Qwen/Qwen3-0.6B`; `calibration_texts` comes from the prose"),
     ("docs/cptc.md", 0): (
-         "7c2d1f322303", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
+         "a7b4b477d02d", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/cptc.md", 1): (
-        "67095f46d7f6", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
+        "2e0a7d20a2f1", "uses placeholder `path/to/...` checkpoint paths and CUDA"),
     ("docs/fitq.md", 0): (
-        "852dfc1f27cb", "downloads a model and quantizes it; `calibration` comes from the prose"),
+        "5d6e4143a5ca", "downloads a model and quantizes it; `calibration` comes from the prose"),
     ("docs/deepseek-v41-module-inventory.md", 0): (
          "e77a12d5ecd6", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 1): (
-        "efa88a75c66b", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+        "60648083a768", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/deepseek-v41-module-inventory.md", 2): (
-        "044574520884", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
+        "d89881c58552", "downloads the 101B `deepseek-ai/DeepSeek-V4.1-Flash` checkpoint"),
     ("docs/eora/README.md", 0): (
          "91cd9300bacb", "downloads a Hub model and adapter"),
     ("docs/exl3-native-decode.md", 1): (
@@ -232,17 +232,17 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/fusion-planner.md", 0): (
          "0382ea0e78b9", "placeholder `/path/to/quantized-llama` checkpoint"),
     ("docs/fusion-planner.md", 4): (
-         "0ac85dc0955d", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
+         "95a634dc852c", "placeholder `/path/to/Llama-3.2-1B-Instruct` checkpoint and CUDA"),
     ("docs/ftq.md", 0): (
-        "675bb39b988f", "downloads `unsloth/Llama-3.2-1B` and needs CUDA"),
+        "bae779432a25", "downloads `unsloth/Llama-3.2-1B` and needs CUDA"),
     ("docs/g2ptq.md", 0): (
-         "14789cd6d436", "placeholder `model-path` and undefined `calibration`"),
+         "cbd6d255da34", "placeholder `model-path` and undefined `calibration`"),
     ("docs/gguf-cpp-activation-quantization.md", 0): (
         "fd3b3c8f892d", "requires the optional llama-cpp-python package"),
     ("docs/gguf-package.md", 0): (
          "c0a3fecb007d", "requires an existing local package directory"),
     ("docs/gptq-w4a-gb10.md", 0): (
-         "df7bbe9ffa33",
+         "028f967fbfee",
          "continuation snippet: `model_path`, `calibration_data`, and `output_path` are defined in the prose; CUDA"),
     ("docs/hf_packing_api.md", 1): (
          "1f0f998865c6",
@@ -254,13 +254,13 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/humming.md", 0): (
           "01137521ad4b", "requires the optional `humming-kernels` package and a Hub model"),
     ("docs/jointq.md", 0): (
-          "b268e7b6accb", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
+          "052d285cee5c", "downloads `Qwen/Qwen3-0.6B`; `calibration` comes from the prose"),
     ("docs/kernel-config.md", 0): (
           "bfed421085b9", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/kernel-config.md", 1): (
           "2cbfe7e3d36a", "downloads placeholder Hub ids (`org/model`)"),
     ("docs/leapquant.md", 0): (
-          "bfdb5bb2e8c9", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
+          "dce56ec99148", "downloads `Kimi/Kimi-K3`; the prompt is the literal `...`"),
     ("docs/turboquant.md", 0): (
           "f1431454d106", "downloads `meta-llama/Llama-3.1-8B-Instruct`; the prompt is the literal `...`"),
     ("docs/turboquant.md", 1): (
@@ -270,7 +270,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/looper-checkpoint-redesign.md", 0): (
           "5bfa4c88654e", "continuation snippet: `model` and `calibration` are defined in the prose"),
     ("docs/macaq.md", 0): (
-          "dc242ecbce78", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
+          "4d62294b51ed", "downloads `meta-llama/Llama-3.2-1B-Instruct` and needs CUDA"),
     ("docs/marlin_scratch.md", 0): (
           "baa187c82d60", "requires a CUDA device; `model` and `inputs` are defined in the prose"),
     ("docs/measurement.md", 0): (
@@ -283,15 +283,15 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/mlx-runtime.md", 0): (
            "136bf6ff6927", "requires the optional `mlx` package; its inputs are defined in the prose"),
     ("docs/moequant.md", 0): (
-           "d840515ee1ce", "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint"),
+           "20138bff56a6", "downloads the 30B `Qwen/Qwen3-30B-A3B` checkpoint"),
     ("docs/multi_gpu_quantization.md", 0): (
-           "0fc68d1ed086", "placeholder model id and undefined `calibration_dataset`; CUDA"),
+           "a5b07877ac19", "placeholder model id and undefined `calibration_dataset`; CUDA"),
     ("docs/multi_gpu_quantization.md", 1): (
            "b467f288d12d", "placeholder `/path/to/quantized` checkpoint"),
     ("docs/nf12-tenstorrent.md", 0): (
            "ee6b147e6d6e", "requires the optional Tenstorrent TTNN runtime; `model` is defined in the prose"),
     ("docs/parallel-module-trees.md", 1): (
-           "1c4ebe83890e", "placeholder `path-or-repo` model id and CUDA"),
+           "e475fae8c3ba", "placeholder `path-or-repo` model id and CUDA"),
     ("docs/prism-bonsai-gguf.md", 0): (
            "9c7432c16093", "downloads `prism-ml/Bonsai-1.7B-gguf`"),
     ("docs/protocol-actions.md", 0): (
@@ -302,7 +302,7 @@ NOT_EXECUTED_BLOCKS = {
     # `quantization-guide.md` block 0 is the full end-to-end run; blocks 2 and
     # 5-13 are config-only recipes and do run.
     ("docs/quantization-guide.md", 0): (
-            "e5989e90d617", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
+            "926e67625c19", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
     ("docs/quantization-guide.md", 1): (
             "b92befebeaed", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
     ("docs/quantization-grid-bounds.md", 0): (
@@ -315,16 +315,16 @@ NOT_EXECUTED_BLOCKS = {
             "77ac43b6fe65",
             "continuation snippet: `extensions`, `model`, `processors`, and `looper` are defined in the prose; `run_layer_stage(...)` is a literal placeholder"),
     ("docs/rocm-rdna4.md", 0): (
-            "c888b30f2bc6", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
+            "16f9e56f3ac1", "downloads placeholder Hub id (`org/model`); `calibration_dataset` comes from the prose"),
     ("docs/sealkv-k2v2-research.md", 1): (
         "89e4efb28518", "requires a supplied Hub model id and the MLX runtime"),
     ("docs/sinq.md", 0): (
-            "1de06cd1f8c7", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
+            "0d2bbbdee546", "downloads `Qwen/Qwen3-0.6B` and needs CUDA"),
     ("docs/sinq.md", 1): (
-            "736d6f620e23",
+            "920bbe1d9706",
             "downloads `Qwen/Qwen2.5-0.5B-Instruct` and needs accelerator calibration"),
     ("docs/supported-models.md", 0): (
-        "d704fcb1e9e5", "requires a local MusicGen decoder checkpoint and calibration_batches"),
+        "58e2f6d6dc06", "requires a local MusicGen decoder checkpoint and calibration_batches"),
     ("docs/tenstorrent.md", 1): (
             "c8803cfe9ce5", "continuation snippet: `chain`, `hidden`, and `mesh` are defined in the prose"),
     ("docs/transformers5-model-ports.md", 0): (

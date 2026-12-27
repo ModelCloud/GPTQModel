@@ -146,7 +146,7 @@ def save_tiny_checkpoint(path, architecture="Qwen3ForCausalLM", **kwargs):
     kwargs["llm"] = llm
     kwargs.setdefault("template", json.loads((assets / "config.json").read_text())["template"])
     model = InternVLChatModel(tiny_config(architecture, **kwargs)).eval()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     for name in TOKENIZER_ASSETS[architecture]["files"]:
         if name != "config.json":
             shutil.copyfile(assets / name, path / name)
@@ -321,7 +321,7 @@ def test_real_tokenizer_public_security_and_model_image_reload(architecture, tru
     with torch.no_grad():
         expected = wrapper.model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"], pixel_values=batch["pixel_values"]).logits
     saved = tmp_path / "saved"
-    wrapper.model.save(saved, safe_serialization=True)
+    wrapper.model.save(saved)
     wrapper.tokenizer.save(saved)
     reloaded = GPTQModel.load(str(saved), device="cpu", dtype=torch.float32, trust_remote_code=trust)
     assert len(normalized) == 2 and reloaded.tokenizer is normalized[1][0]
@@ -426,7 +426,7 @@ def test_public_awq_packs_and_reloads_actual_decoder_weights(tmp_path, architect
     original = save_tiny_checkpoint(tmp_path, architecture, llm={"hidden_size": 32, "intermediate_size": 64,
                                     "head_dim": 16, "moe_intermediate_size": 64})
     vision_before = {name: value.clone() for name, value in original.vision_model.state_dict().items()}
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None,
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None,
                             offload_to_disk=False), backend=BACKEND.TORCH, dtype=torch.float16)
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]
@@ -520,7 +520,7 @@ def test_real_decoder_multimodal_oracle_cache_generation_and_reload(architecture
         assert torch.equal(beam, direct_beam)
         assert model(input_ids=torch.tensor([[7, 8]]), labels=torch.tensor([[7, 8]])).loss.isfinite()
         assert isinstance(model(input_ids=ids, return_dict=False), tuple)
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     assert not list(tmp_path.glob("*.bin"))
     saved = load_file(tmp_path / "model.safetensors")
     if architecture != "Qwen3MoeForCausalLM":
@@ -543,7 +543,7 @@ def test_tied_embedding_checkpoint_aliases_reload_without_renaming(architecture,
     assert model.get_input_embeddings().weight is model.get_output_embeddings().weight
     ids = torch.tensor([[7, 8, 9]])
     expected = model(input_ids=ids).logits
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     restored, info = InternVLChatQModel.loader.load(tmp_path, output_loading_info=True, dtype=torch.float32)
     assert not info["missing_keys"] and not info["unexpected_keys"]
     assert restored.get_input_embeddings().weight is restored.get_output_embeddings().weight

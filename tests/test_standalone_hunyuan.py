@@ -42,7 +42,7 @@ def source(request, tmp_path_factory):
                 layer.mlp.router.wg.float()
                 layer.mlp.router.wg.weight.add_(torch.linspace(-2e-5, 2e-5, settings["hidden_size"]))
     path = tmp_path_factory.mktemp(family) / "source"
-    model.save(path, max_shard_size="40KB", save_original_format=False)
+    model.save(path, shard_size="40KB", save_original_format=False)
     save_tokenizer(path)
     config_path = path / "config.json"
     config = json.loads(config_path.read_text())

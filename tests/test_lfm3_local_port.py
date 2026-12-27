@@ -247,7 +247,7 @@ def test_public_awq_quantizes_every_linear_and_roundtrips(tmp_path, kv_heads, bi
                                                              conv_bias=bias, attention_bias=bias,
                                                              use_attention_gate=gate_and_sandwich,
                                                              use_sandwich_norm=gate_and_sandwich))
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager")
     excluded = {key: value.to(torch.float16).clone() for key, value in reference.state_dict().items()
                 if any(name in key for name in (".g_proj.", ".conv.conv.", "norm.weight"))}
@@ -307,7 +307,7 @@ def test_gptq_save_declares_definition_excluded_gate_for_plain_hf(tmp_path):
     reference, marker = save_checkpoint(tmp_path, tiny_config())
     qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
     wrapper = GPTQModel.load(
-        str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH,
+        str(tmp_path), quant=qcfg, backend=BACKEND.TORCH,
         dtype=torch.float16, attn_implementation="eager",
     )
     calibration = [

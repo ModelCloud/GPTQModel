@@ -103,7 +103,7 @@ def test_awq_gpt2_conv1d_quantize_save_reload(tmp_path, model_type):
 
     model = GPTQModel.load(
         str(model_dir),
-        AWQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False),
+        quant=AWQConfig(bits=4, group_size=128, device="cpu", offload_to_disk=False),
         dtype=torch.bfloat16,
         backend=BACKEND.AWQ_TORCH,
     )

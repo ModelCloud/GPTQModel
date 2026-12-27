@@ -30,7 +30,7 @@ def _source(root):
     torch.manual_seed(841)
     model = FuyuForCausalLM(config).half().eval()
     source = root / "source"
-    model.save(source, max_shard_size="16KB")
+    model.save(source, shard_size="16KB")
     # Adept's released language dimensions are present on the outer config.
     raw = json.loads((source / "config.json").read_text())
     raw["text_config"] = {"model_type": "persimmon"}

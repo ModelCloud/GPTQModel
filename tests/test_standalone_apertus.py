@@ -43,7 +43,7 @@ def packed_checkpoint(request, tmp_path_factory):
             if "norm" in key or "alpha" in key or key.endswith(".bias"):
                 value.add_(torch.randn_like(value) * 0.125)
     source = tmp_path_factory.mktemp(family)
-    model.save(source, max_shard_size="64KB")
+    model.save(source, shard_size="64KB")
     write_tokenizer(source)
     target = source / "packed"
     _worker(conversion, source, "cpu", target)

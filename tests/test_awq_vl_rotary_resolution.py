@@ -229,7 +229,7 @@ def test_tiny_qwen2_vl_quantizes_with_awq_and_gptq(method, tmp_path, monkeypatch
     )
     model = GPTQModel.load(
         str(target),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         trust_remote_code=True,
         # `AwqTorchLinear` only supports fp16/bf16.
         dtype=torch.float16,

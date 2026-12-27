@@ -2724,7 +2724,7 @@ def test_sinq_quantize_save_reload_round_trip(
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(source_dir), qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(str(source_dir), quant=qcfg, dtype=torch.bfloat16)
     model.quantize(None)
 
     input_ids = torch.tensor([[1, 3, 5, 7, 9, 11]])
@@ -4430,7 +4430,7 @@ def test_sinq_awq_conv1d_tiny_model_calibrates_and_quantizes(tmp_path):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(tmp_path), qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
     dense_targets = {
         name: module
         for name, module in model.model.named_modules()
@@ -4543,7 +4543,7 @@ def test_sinq_awq_tiny_model_requires_and_uses_calibration(tmp_path):
         offload_to_disk=False,
         device="cpu",
     )
-    model = GPTQModel.load(str(tmp_path), qcfg, dtype=torch.float32)
+    model = GPTQModel.load(str(tmp_path), quant=qcfg, dtype=torch.float32)
     with pytest.raises(ValueError, match="requires CalibrationConfig.dataset"):
         model.quantize()
 

@@ -69,7 +69,7 @@ def _stub(*, quantized: bool, replacement_only: bool = False) -> BaseQModel:
     return model
 
 
-def test_save_dense_delegates_to_transformers_saver(tmp_path):
+def test_save_dense_delegates_to_native_writer(tmp_path):
     """A dense wrapper has no quantized writer; the HF model owns the save."""
 
     model = _stub(quantized=False)
@@ -86,12 +86,12 @@ def test_save_dense_delegates_to_transformers_saver(tmp_path):
         "a dense model must not be routed to save_quantized"
     )
 
-    result = model.save(dst=str(tmp_path / "dense"), max_shard_size="1MB")
+    result = model.save(dst=str(tmp_path / "dense"), shard_size="1MB")
 
     assert result == "native-result"
     assert calls == {
         "save_dir": str(tmp_path / "dense"),
-        "kwargs": {"max_shard_size": "1MB"},
+        "kwargs": {"shard_size": "1MB"},
     }
 
 
@@ -106,7 +106,7 @@ def test_save_replacement_uses_module_replacement_writer(tmp_path):
     )
 
     model.save(
-        dst=str(tmp_path / "replacement"), meta_quantizer="test-quantizer:1.0"
+        dst=str(tmp_path / "replacement"), quantizer="test-quantizer:1.0"
     )
 
     assert captured["save_dir"] == str(tmp_path / "replacement")
@@ -123,13 +123,13 @@ def test_save_ordinary_quantized_redirects_to_save_quantized(tmp_path):
         "an ordinary quantized model must not use the module-replacement writer"
     )
 
-    model.save(dst=str(tmp_path / "quantized"), max_shard_size="2MB")
+    model.save(dst=str(tmp_path / "quantized"), shard_size="2MB")
 
     assert captured["save_dir"] == str(tmp_path / "quantized")
     assert captured["max_shard_size"] == "2MB"
 
 
-def test_dense_save_match_the_native_transformers_saver(
+def test_dense_save_matches_native_writer(
     tiny_dense: Path, tmp_path: Path
 ):
     """The wrapper writes the same dense layout as the wrapped model."""
@@ -147,7 +147,12 @@ def test_dense_save_match_the_native_transformers_saver(
         expected = wrapper.model(input_ids=ids).logits
 
     output = tmp_path / "saved"
-    wrapper.save(str(output))
+    wrapper.save(dst=output, shard_size="8KB", metadata={"run": "dense"})
+    shards = list(output.glob("*.safetensors"))
+    assert len(shards) > 1
+    for shard in shards:
+        with safe_open(shard, framework="pt") as handle:
+            assert handle.metadata() == {"format": "pt", "run": "dense"}
 
     assert _saved_tensor_keys(output) == native_keys
     reloaded = LlamaForCausalLM.from_pretrained(str(output))
@@ -164,7 +169,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
 
     quantized_dir = tmp_path / "quantized"
     quantizer = GPTQModel.load(
-        str(tiny_dense), QuantizeConfig(bits=4, group_size=32), device="cpu"
+        str(tiny_dense), quant=QuantizeConfig(bits=4, group_size=32), device="cpu"
     )
     quantizer.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     quantizer.save(str(quantized_dir))
@@ -182,7 +187,7 @@ def test_requantized_input_embedding_keeps_packed_layout_through_save(
     model.quantize_config.pack_impl = "original"
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.INPUT,
+        embed=QuantizeEmbed.INPUT,
     )
     assert isinstance(model.get_input_embeddings(), TorchQuantEmbeddings)
     assert model._model_free_weight_only_replacements_only is True

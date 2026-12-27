@@ -173,7 +173,7 @@ def main():
         if config.model_type == "qwen3_moe"
         else None,
     )
-    model = GPTQModel.load(args.model, quantize_config=qcfg, backend=backend)
+    model = GPTQModel.load(args.model, quant=qcfg, backend=backend)
 
     if args.require_gpus:
         import json

@@ -40,7 +40,7 @@ def packed_bailing(request, tmp_path_factory):
             model.model.layers[1].mlp.router.expert_bias.copy_(torch.linspace(-0.03, 0.02, 4))
     root = tmp_path_factory.mktemp("bailing-moe")
     source = root / "dense"
-    model.save(source, max_shard_size="24KB", save_original_format=False)
+    model.save(source, shard_size="24KB", save_original_format=False)
     save_tokenizer(source)
     config_path = source / "config.json"
     payload = json.loads(config_path.read_text())

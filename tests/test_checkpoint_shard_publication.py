@@ -21,7 +21,7 @@ def _quantize(source, seed):
         _tiny_source(source)
     model = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False,
         ),
         backend=BACKEND.TORCH,
@@ -44,7 +44,7 @@ def test_interrupted_shard_write_preserves_previous_generation(tmp_path, monkeyp
     old = _quantize(tmp_path / "dense-old", 17)
     new = _quantize(tmp_path / "dense-new", 23)
     output = tmp_path / "quant"
-    old.save(str(output), max_shard_size=1024, split_by=split_by)
+    old.save(str(output), shard_size=1024, split_by=split_by)
     previous = _files(output)
     old_id = _export_id(output)
 
@@ -60,12 +60,12 @@ def test_interrupted_shard_write_preserves_previous_generation(tmp_path, monkeyp
     with monkeypatch.context() as fault:
         fault.setattr(writer_utils, "_write_shard_file", fail_second)
         with pytest.raises(OSError, match="second shard write failed"):
-            new.save(str(output), max_shard_size=1024, split_by=split_by)
+            new.save(str(output), shard_size=1024, split_by=split_by)
 
     assert len(attempted) == 2
     assert _files(output) == previous
 
-    new.save(str(output), max_shard_size=1024, split_by=split_by)
+    new.save(str(output), shard_size=1024, split_by=split_by)
     assert _export_id(output) != old_id
     reloaded = GPTQModel.load(str(output), backend=BACKEND.TORCH, device="cpu")
     tokens = torch.tensor([[1, 4, 6, 2]])
@@ -77,7 +77,7 @@ def test_interrupted_shard_write_preserves_previous_generation(tmp_path, monkeyp
 def test_unchanged_save_authenticates_existing_shards(tmp_path, monkeypatch, split_by, shard_size):
     model = _quantize(tmp_path / "dense", 44)
     output = tmp_path / "quant"
-    model.save(str(output), max_shard_size=shard_size, split_by=split_by)
+    model.save(str(output), shard_size=shard_size, split_by=split_by)
     old_id = _export_id(output)
     previous_shards = {name: value for name, value in _files(output).items() if name.suffix == ".safetensors"}
 
@@ -89,7 +89,7 @@ def test_unchanged_save_authenticates_existing_shards(tmp_path, monkeypatch, spl
         return real_write(path, *args, **kwargs)
 
     monkeypatch.setattr(writer_utils, "_write_shard_file", observe_write)
-    model.save(str(output), max_shard_size=shard_size, split_by=split_by)
+    model.save(str(output), shard_size=shard_size, split_by=split_by)
 
     assert _export_id(output) == old_id
     assert not writes
@@ -100,7 +100,7 @@ def test_failed_publish_restores_previously_installed_files(tmp_path, monkeypatc
     old = _quantize(tmp_path / "dense-old", 6)
     new = _quantize(tmp_path / "dense-new", 7)
     output = tmp_path / "quant"
-    old.save(str(output), max_shard_size=1024)
+    old.save(str(output), shard_size=1024)
     previous = _files(output)
     real_replace = writer_utils.os.replace
     visible = []
@@ -120,7 +120,7 @@ def test_failed_publish_restores_previously_installed_files(tmp_path, monkeypatc
 
     monkeypatch.setattr(writer_utils.os, "replace", fail_second_visible_shard)
     with pytest.raises(OSError, match="publish interrupted"):
-        new.save(str(output), max_shard_size=1024)
+        new.save(str(output), shard_size=1024)
 
     assert len(visible) == 2
     assert _files(output) == previous

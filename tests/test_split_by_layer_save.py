@@ -329,11 +329,11 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
 
     source = _tiny_source(tmp_path / "source")
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", offload_to_disk=False)
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.GPTQ_TORCH)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.GPTQ_TORCH)
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=1, min_length=1), backend=BACKEND.GPTQ_TORCH)
 
     destination = tmp_path / "checkpoint"
-    model.save(str(destination), split_by="layer", max_shard_size=None)
+    model.save(str(destination), split_by="layer", shard_size=None)
     index = json.loads((destination / "model.safetensors.index.json").read_text())
     old_weights = {destination / name for name in index["weight_map"].values()}
     assert any(path.parent != destination for path in old_weights)
@@ -341,7 +341,7 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
     independent = destination / "keep.txt"
     independent.write_text("independent metadata")
 
-    model.save(str(destination), max_shard_size=shard_size)
+    model.save(str(destination), shard_size=shard_size)
     assert independent.read_text() == "independent metadata"
     reshaped = tmp_path / "reshard"
     reshard(destination, reshaped, ShardLayout.SINGLE)

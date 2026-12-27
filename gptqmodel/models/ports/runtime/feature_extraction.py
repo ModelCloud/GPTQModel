@@ -186,7 +186,7 @@ class PushToHubMixin:
         model_card = _create_and_tag_model_card(repo_id, tags, token=token)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            self.save(tmp_dir, max_shard_size=max_shard_size)
+            self.save(tmp_dir, shard_size=max_shard_size)
             model_card.save(os.path.join(tmp_dir, "README.md"))
             return self._upload_modified_files(
                 tmp_dir,

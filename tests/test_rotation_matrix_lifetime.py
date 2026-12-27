@@ -35,7 +35,7 @@ def test_quantization_releases_its_auxiliary_rotation_matrix(tmp_path, monkeypat
     TokenizersBackend(
         tokenizer_object=tokenize, pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
     ).save(tmp_path)
-    qmodel = GPTQModel.load(str(tmp_path), quantize_config=QuantizeConfig(
+    qmodel = GPTQModel.load(str(tmp_path), quant=QuantizeConfig(
         bits=4, group_size=16, desc_act=False, device=device, format=FORMAT.GPTQ_V2,
         rotation="hadamard", offload_to_disk=False, pack_impl="original",
     ), backend=BACKEND.TORCH, dtype=torch.float16)

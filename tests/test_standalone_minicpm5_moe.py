@@ -34,7 +34,7 @@ def packed_minicpm5(request, tmp_path_factory):
             for name, weight in _split_banks(weights).items()
         }
     source = tmp_path_factory.mktemp("minicpm5-moe") / "dense"
-    model.save(source, state_dict=weights, max_shard_size="32KB", save_original_format=False)
+    model.save(source, state_dict=weights, shard_size="32KB", save_original_format=False)
     write_tokenizer(source)
     return convert_sharded(source, source.parent / "packed", request.param)
 

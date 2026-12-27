@@ -30,23 +30,15 @@ def test_quantize_embed_config_is_exported_from_public_packages():
     assert QuantizeEmbedConfig is QuantizationEmbedConfig
 
 
-def test_normalize_embed_quant_config_accepts_config_and_compatibility_mode():
+def test_normalize_embed_quant_config_accepts_config_and_mode():
     config = QuantizeEmbedConfig(embed_quant_mode=QuantizeEmbed.INPUT, embed_only=False)
-    assert BaseQModel._normalize_embed_quant_config(config, None) is config
+    assert BaseQModel._normalize_embed_quant_config(config) is config
     assert BaseQModel._normalize_embed_quant_config(
-        QuantizeEmbed.BOTH, None
+        QuantizeEmbed.BOTH
     ) == QuantizeEmbedConfig(embed_quant_mode=QuantizeEmbed.BOTH)
     assert BaseQModel._normalize_embed_quant_config(
-        None, QuantizeEmbed.OUTPUT
+        QuantizeEmbed.OUTPUT
     ) == QuantizeEmbedConfig(embed_quant_mode=QuantizeEmbed.OUTPUT)
-
-
-def test_normalize_embed_quant_config_rejects_conflicting_arguments():
-    with pytest.raises(ValueError, match="Pass only one"):
-        BaseQModel._normalize_embed_quant_config(
-            QuantizeEmbedConfig(embed_quant_mode=QuantizeEmbed.INPUT),
-            QuantizeEmbed.OUTPUT,
-        )
 
 
 @pytest.mark.parametrize("bad", ["inptu", "outputs", "Both ", "", None, 1, ["input"]])
@@ -93,7 +85,7 @@ def _mutated_embed_config(**fields):
 def test_normalize_embed_quant_config_revalidates_a_mutated_instance():
     config = _mutated_embed_config(embed_quant_mode="inptu")
     with pytest.raises(ValueError, match=r"`embed_quant_mode` must be one of"):
-        BaseQModel._normalize_embed_quant_config(config, None)
+        BaseQModel._normalize_embed_quant_config(config)
 
 
 def test_requantize_rejects_a_mutated_embed_config_before_quantizing():
@@ -103,7 +95,7 @@ def test_requantize_rejects_a_mutated_embed_config_before_quantizing():
     with pytest.raises(ValueError, match=r"`embed_quant_mode` must be one of"):
         model.requantize(
             CalibrationConfig(dataset=["sample"]),
-            embed_quant_config=_mutated_embed_config(embed_quant_mode="inptu"),
+            embed=_mutated_embed_config(embed_quant_mode="inptu"),
         )
 
 
@@ -114,7 +106,7 @@ def test_requantize_rejects_a_mutated_embed_only_before_quantizing():
     with pytest.raises(TypeError, match=r"`embed_only` must be a bool"):
         model.requantize(
             CalibrationConfig(dataset=["sample"]),
-            embed_quant_config=_mutated_embed_config(embed_only="False"),
+            embed=_mutated_embed_config(embed_only="False"),
         )
 
 
@@ -127,7 +119,7 @@ def test_quantize_rejects_a_mutated_embed_config_before_any_layer_work():
     with pytest.raises(ValueError, match=r"`embed_quant_mode` must be one of"):
         model.quantize(
             CalibrationConfig(dataset=["sample"]),
-            embed_quant_config=_mutated_embed_config(embed_quant_mode="inptu"),
+            embed=_mutated_embed_config(embed_quant_mode="inptu"),
         )
 
 
@@ -170,7 +162,7 @@ def test_requantize_rejects_a_bad_mode_before_replaying_a_real_checkpoint():
         with pytest.raises(ValueError, match=r"`embed_quant_mode` must be one of"):
             model.requantize(
                 CalibrationConfig(dataset=["The capital of France is Paris."]),
-                embed_quant_config=_mutated_embed_config(embed_quant_mode="inptu"),
+                embed=_mutated_embed_config(embed_quant_mode="inptu"),
             )
         assert type(dict(model.model.named_modules())[embed_name]) is before
     finally:
@@ -187,22 +179,21 @@ def test_requantize_forwards_canonical_embedding_config():
 
     model.quantize = quantize
     config = QuantizeEmbedConfig(embed_quant_mode=QuantizeEmbed.BOTH, embed_only=False)
-    assert model.requantize(CalibrationConfig(dataset=["sample"]), embed_quant_config=config) == {
+    assert model.requantize(CalibrationConfig(dataset=["sample"]), embed=config) == {
         "ok": []
     }
-    assert captured["embed_quant_config"] is config
-    assert "embed_quant_mode" not in captured
+    assert captured["embed"] is config
     assert model._module_replacement_prefixes == {"model.embed_tokens", "lm_head"}
 
 
-def test_requantize_keeps_embedding_mode_compatibility():
+def test_requantize_normalizes_embedding_mode():
     model = _bare_model(quantized=True)
     captured = {}
     model.quantize = lambda **kwargs: captured.update(kwargs)
 
-    model.requantize(CalibrationConfig(dataset=["sample"]), embed_quant_mode=QuantizeEmbed.INPUT)
+    model.requantize(CalibrationConfig(dataset=["sample"]), embed=QuantizeEmbed.INPUT)
 
-    assert captured["embed_quant_config"] == QuantizeEmbedConfig(
+    assert captured["embed"] == QuantizeEmbedConfig(
         embed_quant_mode=QuantizeEmbed.INPUT
     )
 
@@ -246,7 +237,7 @@ def test_requantize_loaded_checkpoint_configures_embedding_only_save_source(tmp_
         CalibrationConfig(
             dataset=["sample"],
         ),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
     )
 
     assert result == {"ok": []}
@@ -298,7 +289,7 @@ def test_requantize_checks_persistence_before_dispatch(tmp_path, operation, brok
     if operation != "embedding":
         kwargs["norm"] = NormConfig(teacher="must-not-load")
     if operation != "norm":
-        kwargs["embed_quant_mode"] = QuantizeEmbed.OUTPUT
+        kwargs["embed"] = QuantizeEmbed.OUTPUT
     with pytest.raises(ValueError if broken == "invalid-index" else FileNotFoundError):
         model.requantize(CalibrationConfig(dataset=["unused"]), **kwargs)
     assert not getattr(model, "_module_replacement_prefixes", set())

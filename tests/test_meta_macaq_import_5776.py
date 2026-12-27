@@ -98,7 +98,7 @@ for method, fmt, name in (
         format=fmt,
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
-    model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH)
     model.quantize(
         CalibrationConfig(dataset=calibration, batch_size=1, min_length=1),
         backend=BACKEND.TORCH,

@@ -107,7 +107,7 @@ def test_public_awq_scale_search_packs_every_linear_and_reloads(tmp_path, monkey
     vocab = {"<pad>": 0, "<unk>": 1} | {f"t{index}": index for index in range(2, 31)}
     PreTrainedTokenizerFast(tokenizer_object=Tokenizer(WordLevel(vocab, unk_token="<unk>")),
                             pad_token="<pad>", unk_token="<unk>").save_pretrained(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
                              backend=BACKEND.TORCH, dtype=torch.float16)
     applied = []
     original_apply_scale = awq_processor.apply_scale

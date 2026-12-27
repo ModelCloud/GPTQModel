@@ -58,7 +58,7 @@ def test_omitted_physical_rows_reload_from_checkpoint(tmp_path):
     with torch.inference_mode():
         expected = model(ids).logits
     assert expected.shape[-1] == 63
-    model.save(tmp_path, max_shard_size="32KB")
+    model.save(tmp_path, shard_size="32KB")
     path = tmp_path / "config.json"
     data = json.loads(path.read_text())
     del data["lm_head_size"]

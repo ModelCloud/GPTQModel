@@ -59,7 +59,7 @@ def packed(request, tmp_path_factory):
     state = model.state_dict()
     if request.param == "released_pattern":
         state = {("backbone." + k[len("model.") :] if k.startswith("model.") else k): v for k, v in state.items()}
-    model.save(root / "dense", max_shard_size="32KB", state_dict=state)
+    model.save(root / "dense", shard_size="32KB", state_dict=state)
     if request.param == "released_pattern":
         path = root / "dense/config.json"
         serialized = json.loads(path.read_text())
@@ -122,7 +122,7 @@ def packed_puzzle(request, tmp_path_factory):
                     weights.pop(f"{parent}.{expert}.{projection}.weight") for expert in range(4)
                 ])
     source = tmp_path_factory.mktemp("nemotron-puzzle") / "dense"
-    model.save(source, max_shard_size="32KB", state_dict=weights, save_original_format=False)
+    model.save(source, shard_size="32KB", state_dict=weights, save_original_format=False)
     save_tokenizer(source)
     result = convert_sharded(source, source.parent / "packed", request.param)
     from gptqmodel_torch.checkpoint import _checkpoint_index

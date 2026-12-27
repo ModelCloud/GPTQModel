@@ -505,7 +505,7 @@ def test_public_tiny_awq_quantizes_packs_and_roundtrips_all_linears(tmp_path, he
     MiniCPMV4_6Processor(image_processor=MiniCPMV4_6ImageProcessor(),
                         video_processor=MiniCPMV4_6VideoProcessor(), tokenizer=tokenizer).save_pretrained(tmp_path)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
-    loaded = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=dtype)
+    loaded = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH, dtype=dtype)
     plan = loaded.module_plan()
     for name in ("linear_attn.in_proj_b", "linear_attn.in_proj_a"):
         assert not plan.find(name).quantize

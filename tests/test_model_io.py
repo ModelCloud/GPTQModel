@@ -13,16 +13,21 @@ from gptqmodel.models.base import BaseQModel
 
 
 @pytest.mark.parametrize("packed", [True, False])
-def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeypatch, packed):
+@pytest.mark.parametrize("auth", [False, True, "fixture-credential"])
+def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeypatch, packed, auth):
     config = SimpleNamespace(model_type="llama")
     calls = []
     result = SimpleNamespace(log_budget=lambda: None)
 
     def read(path, **kwargs):
+        assert kwargs["token"] == auth
         calls.append(path)
         return config
 
     def dispatch(**kwargs):
+        selection = kwargs[auto.INTERNAL_CHECKPOINT_SELECTION_KWARG]
+        assert selection.hub_kwargs["token"] == auth
+        assert "token" not in selection.persisted_kwargs
         assert kwargs["device"] == "cpu"
         assert kwargs["dtype"] == torch.float32
         return result
@@ -32,7 +37,7 @@ def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeyp
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda cfg: packed)
     monkeypatch.setattr(auto, "select_model_definition", lambda name, cfg: definition)
-    assert GPTQModel.load(src=tmp_path, device="cpu", dtype=torch.float32) is result
+    assert GPTQModel.load(src=tmp_path, device="cpu", dtype=torch.float32, auth=auth) is result
     assert calls == [str(tmp_path)]
 
 
@@ -70,11 +75,11 @@ def test_native_assets_round_trip(tmp_path):
     tokenizer.save(dst=tmp_path)
 
     assert not list(tmp_path.rglob("*.py"))
-    config = ModelConfig.load(src=tmp_path)
+    config = ModelConfig.load(src=tmp_path, auth=False)
     assert isinstance(config, ConfigBase)
     assert config.hidden_size == 16
     assert config.auto_map == metadata
-    restored = Tokenizer.load(src=tmp_path)
+    restored = Tokenizer.load(src=tmp_path, auth=False)
     assert isinstance(restored, TokenizerBase)
     assert isinstance(restored, type(tokenizer))
     assert restored.encode("hello world") == tokenizer.encode("hello world")

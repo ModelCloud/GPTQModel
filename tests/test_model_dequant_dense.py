@@ -430,7 +430,7 @@ def test_gptq_dense_export_preserves_gpt2_conv1d_layout(tmp_path):
     )
     model = GPTQModel.load(
         str(source),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         dtype=torch.float16,
         backend=BACKEND.TORCH,
         device="cpu",

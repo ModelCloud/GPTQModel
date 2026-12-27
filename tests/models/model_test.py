@@ -1869,7 +1869,7 @@ class ModelTest(unittest.TestCase):
             trust_remote_code=trust_remote_code,
             load_kwargs=load_kwargs,
         ):
-            load_call_kwargs["quantize_config"] = quantize_config
+            load_call_kwargs["quant"] = quantize_config
         model = GPTQModel.load(src, **load_call_kwargs)
 
         self._layer_stop_callback = None

@@ -66,7 +66,7 @@ def packed(request, tmp_path_factory):
             .replace(".mlp.router.weight", ".block_sparse_moe.router.layer.weight"): v
             for k, v in weights.items()
         }
-    model.save(root / "dense", max_shard_size="64KB", state_dict=weights, save_original_format=False)
+    model.save(root / "dense", shard_size="64KB", state_dict=weights, save_original_format=False)
     save_tokenizer(root / "dense")
     if released:
         path = root / "dense/config.json"

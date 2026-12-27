@@ -210,7 +210,7 @@ def test_awq_gemm_non_4bit_global_width_quantizes_with_default_backend(bits):
     source = _tiny_awq_model_dir()
     model = GPTQModel.load(
         source,
-        quantize_config=AWQConfig(bits=bits, group_size=32, sym=False),
+        quant=AWQConfig(bits=bits, group_size=32, sym=False),
         dtype=torch.bfloat16,
         device="cuda:0",
     )

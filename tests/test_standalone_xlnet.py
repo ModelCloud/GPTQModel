@@ -31,7 +31,7 @@ def xlnet_checkpoints(request, tmp_path_factory):
                 getattr(layer.rel_attn, name).uniform_(-0.25, 0.25)
     root = tmp_path_factory.mktemp("xlnet-source")
     source = root / "source"
-    model.save(source, max_shard_size="16KB")
+    model.save(source, shard_size="16KB")
     save_tokenizer(source)
     mode = "convert_gptq_v2" if variant == "bounded" else "convert"
     return source, convert_sharded(source, root / "packed", mode), variant

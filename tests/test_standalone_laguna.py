@@ -130,7 +130,7 @@ def _save_dense(directory, gating):
     weights = model.state_dict()
     if gating == "per-head":
         weights = _release_weights(weights)
-    model.save(directory, state_dict=weights, max_shard_size="30KB", save_original_format=False)
+    model.save(directory, state_dict=weights, shard_size="30KB", save_original_format=False)
     save_tokenizer(directory)
     config_path = directory / "config.json"
     metadata = json.loads(config_path.read_text())

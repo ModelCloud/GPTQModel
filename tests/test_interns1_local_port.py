@@ -60,7 +60,7 @@ def hostile_metadata(path, config):
 @pytest.mark.parametrize("trust,bypass,moe", [(False, False, False), (True, True, True), (True, False, True)])
 def test_selected_configuration_never_executes_checkpoint_code(tmp_path, monkeypatch, trust, bypass, moe):
     original = InternS1ForConditionalGeneration(tiny_config(moe)).eval()
-    original.save(tmp_path, safe_serialization=True)
+    original.save(tmp_path)
     hostile_metadata(tmp_path, tiny_config(moe))
     if bypass:
         monkeypatch.setenv(BYPASS_ENV, "1")  # Existing security bypass, not a new behavior switch.
@@ -84,7 +84,7 @@ def test_partially_missing_modules_keep_loaded_tensors_and_attention_is_settable
     from safetensors.torch import load_file, save_file
 
     original = InternS1ForConditionalGeneration(tiny_config()).eval()
-    original.save(tmp_path, safe_serialization=True)
+    original.save(tmp_path)
     missing = ["model.multi_modal_projector.linear_1.bias", "model.vision_tower.encoder.layer.0.mlp.up.bias"]
     state = load_file(tmp_path / "model.safetensors")
     save_file({k: v for k, v in state.items() if k not in missing}, tmp_path / "model.safetensors", {"format": "pt"})
@@ -196,14 +196,14 @@ def test_native_text_logits_cache_generation_and_safetensors(tmp_path, moe, dtyp
         static = model.generate(ids[1:], max_new_tokens=3, do_sample=False,
                                 cache_implementation="static", disable_compile=True)
         torch.testing.assert_close(generated, static)
-        model.save(tmp_path, safe_serialization=True)
+        model.save(tmp_path)
         assert list(tmp_path.glob("*.safetensors")) and not list(tmp_path.glob("*.bin"))
         restored = InternS1QModel.loader.load(tmp_path, dtype=dtype).eval()
         assert restored.state_dict().keys() == model.state_dict().keys()
         for key, value in model.state_dict().items():
             torch.testing.assert_close(restored.state_dict()[key], value, rtol=0, atol=0)
         torch.testing.assert_close(restored(ids, attention_mask=mask).logits, output.logits, rtol=1e-5, atol=1e-6)
-        restored.save(tmp_path / "again", safe_serialization=True)
+        restored.save(tmp_path / "again")
         again = InternS1QModel.loader.load(tmp_path / "again", dtype=dtype).eval()
         torch.testing.assert_close(again(ids, attention_mask=mask).logits, output.logits, rtol=1e-5, atol=1e-6)
 
@@ -364,7 +364,7 @@ def test_public_load_owned_scientific_tokenizer_processor_and_media(tokenizer_as
     config = tiny_config(moe)
     config.image_token_id = original_tokenizer.context_image_token_id
     original = InternS1ForConditionalGeneration.build(config).eval()
-    original.save(tokenizer_assets, safe_serialization=True)
+    original.save(tokenizer_assets)
     hostile_metadata(tokenizer_assets, config)
     for filename in ("tokenizer_config.json", "processor_config.json", "preprocessor_config.json", "video_preprocessor_config.json"):
         path = tokenizer_assets / filename

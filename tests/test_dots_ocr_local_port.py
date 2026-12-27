@@ -584,7 +584,7 @@ def test_text_only_quantizes_decoder_projections_and_round_trips(method):
             )
         wrapper = GPTQModel.load(
             str(staged),
-            quantize_config=config,
+            quant=config,
             backend=BACKEND.TORCH,
             dtype=torch.float16,
             attn_implementation="eager",

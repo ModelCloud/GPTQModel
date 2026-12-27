@@ -92,7 +92,7 @@ def _load(path):
     # that affects a dense BF16 decoder.
     return GPTQModel.load(
         path,
-        GPTQConfig(bits=4, group_size=32),
+        quant=GPTQConfig(bits=4, group_size=32),
         device="cpu",
         dtype=torch.float32,
     )
@@ -127,7 +127,7 @@ def test_fresh_input_endpoint_is_refused_before_calibration(
     with pytest.raises(NotImplementedError, match="requantize"):
         model.quantize(
             CalibrationConfig(dataset=_texts(), batch_size=2),
-            embed_quant_mode=mode,
+            embed=mode,
         )
 
     assert calls == []
@@ -146,7 +146,7 @@ def test_fresh_output_on_tied_model_is_refused_before_calibration(
     with pytest.raises(NotImplementedError, match="tied"):
         model.quantize(
             CalibrationConfig(dataset=_texts(), batch_size=2),
-            embed_quant_mode=mode,
+            embed=mode,
         )
 
     # The refusal is before the looper mutates the run config or replaces a
@@ -163,7 +163,7 @@ def test_fresh_output_on_untied_model_still_quantizes_and_forwards(tiny_untied_d
     model = _load(tiny_untied_dir)
     model.quantize(
         CalibrationConfig(dataset=_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
     )
 
     assert model.quantized is True
@@ -196,7 +196,7 @@ def test_fresh_output_save_reloads_with_matching_metadata(
     model = _load(tiny_untied_dir)
     model.quantize(
         CalibrationConfig(dataset=_texts(), batch_size=2),
-        embed_quant_config=QuantizeEmbedConfig(
+        embed=QuantizeEmbedConfig(
             embed_quant_mode=QuantizeEmbed.OUTPUT,
             embed_only=embed_only,
         ),
@@ -265,7 +265,7 @@ def test_requantize_both_on_tied_quantized_checkpoint_still_works(tied_quantized
 
     result = model.requantize(
         CalibrationConfig(dataset=_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.BOTH,
+        embed=QuantizeEmbed.BOTH,
     )
 
     assert isinstance(result, dict)

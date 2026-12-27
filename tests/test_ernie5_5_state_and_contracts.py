@@ -472,7 +472,7 @@ def test_projection_gptq_selection_and_failure_preservation(tmp_path, monkeypatc
         offload_to_disk=False,
     )
     wrapper = GPTQModel.load(
-        str(FIXTURES / "2"), quantize_config=config, device="cpu", backend="torch"
+        str(FIXTURES / "2"), quant=config, device="cpu", backend="torch"
     )
     for path in (
         "layers.0.self_attn.gate",
@@ -519,7 +519,7 @@ def test_awq_rejection():
     )
     with pytest.raises(ValueError):
         GPTQModel.load(
-            str(FIXTURES / "2"), quantize_config=awq, device="cpu", backend="torch"
+            str(FIXTURES / "2"), quant=awq, device="cpu", backend="torch"
         )
 
 
@@ -908,7 +908,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     wrapper = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(),
+        quant=config(),
         device="cpu",
         backend="torch",
     )
@@ -953,7 +953,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     duplicate = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(),
+        quant=config(),
         device="cpu",
         backend="torch",
     )
@@ -965,7 +965,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     excluded = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(
+        quant=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
         device="cpu",
@@ -981,7 +981,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     all_excluded = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(
+        quant=config(
             dynamic={r"-:^layers\.0\.self_attn\.wq_a$": {}}
         ),
         device="cpu",
@@ -996,7 +996,7 @@ def test_projection_gptq_grouped_dynamic_and_exercise(tmp_path, monkeypatch):
 
     unexercised = GPTQModel.load(
         str(FIXTURES / "2"),
-        quantize_config=config(),
+        quant=config(),
         device="cpu",
         backend="torch",
     )

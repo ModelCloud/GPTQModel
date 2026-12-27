@@ -155,7 +155,7 @@ def test_awq_batch_size_one_quantizes_a_mamba_hybrid(tmp_path):
 
     quantized = GPTQModel.load(
         str(tmp_path),
-        AWQConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=AWQConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
         dtype=torch.bfloat16,
     )
     # The port module is imported while loading, so pin its CPU references for

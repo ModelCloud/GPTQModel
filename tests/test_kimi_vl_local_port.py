@@ -961,7 +961,7 @@ def test_tiny_gptq_quantize_pack_save_reload_and_generate(work_root, offload_to_
     inputs = _fixture_tensors("inputs.safetensors")
     model = GPTQModel.load(
         str(checkpoint),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4,
             group_size=-1,
             desc_act=False,
