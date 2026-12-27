@@ -13,8 +13,9 @@ import shutil
 import stat
 import tempfile
 import uuid
+from dataclasses import replace
 from os.path import isfile, join
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Sequence, Union
 
 import pcre
 import torch
@@ -2078,7 +2079,7 @@ def _normalize_out_of_model_tensors_entries(
     return copy_files, prefixes, suffixes, tensor_names
 
 
-def _resolve_layer_split_group(tensor_name: str, layer_prefixes: List[str]) -> tuple[str, bool]:
+def _resolve_layer_split_group(tensor_name: str, layer_prefixes: Sequence[str]) -> tuple[str, bool]:
     for prefix in sorted((prefix for prefix in layer_prefixes if prefix), key=len, reverse=True):
         expected_prefix = f"{prefix}."
         if not tensor_name.startswith(expected_prefix):
@@ -2101,21 +2102,6 @@ def _module_is_leaf(model, module_name: str) -> bool:
     except Exception:
         return False
     return not any(True for _ in module.named_children())
-
-
-def _cleanup_legacy_leaf_group_dir(save_dir: str, group_name: str) -> None:
-    legacy_dir = join(save_dir, group_name)
-    if not os.path.isdir(legacy_dir):
-        return
-
-    for cleanup_base_name in ("layer", "model"):
-        _remove_weight_files(legacy_dir, cleanup_base_name)
-
-    try:
-        if not os.listdir(legacy_dir):
-            os.rmdir(legacy_dir)
-    except OSError:
-        pass
 
 
 def _authenticate_checkpoint_generation(save_dir, weight_map, state_dict, metadata):
@@ -2233,14 +2219,10 @@ def _write_checkpoint_shards(
         if shard.per_layer:
             files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
                 state_dict,
-                save_dir=dst,
-                model_base_name="layer",
-                metadata=meta,
-                max_shard_size=shard.max_shard_size,
-                layer_prefixes=shard.layer_prefixes or _detect_layer_prefixes(list(state_dict)),
+                dst=dst,
+                meta=meta,
+                shard=shard,
                 model=model,
-                single_global=shard.single_global,
-                retire_old_shards=False,
                 staging_dir=stage,
             )
         else:
@@ -2269,23 +2251,20 @@ def _write_checkpoint_shards(
 
 def _stream_state_dict_to_layer_dirs(
     state_dict: Dict[str, Any],
-    save_dir: str,
-    model_base_name: str,
-    metadata: Dict[str, str],
-    max_shard_size: Optional[int],
-    layer_prefixes: List[str],
-    model,
+    dst: str,
     *,
-    single_global: bool = False,
-    retire_old_shards: bool = True,
-    staging_dir: Optional[str] = None,
+    meta: Dict[str, str],
+    shard: ShardConfig,
+    model,
+    staging_dir: str,
     authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
 ) -> tuple[List[str], Dict[str, str], int]:
+    layer_prefixes = shard.layer_prefixes or _detect_layer_prefixes(list(state_dict))
     grouped_state_dict: Dict[str, Dict[str, Any]] = {}
     layer_groups: Dict[str, bool] = {}
     for tensor_name, tensor_source in state_dict.items():
         group_name, is_layer_group = _resolve_layer_split_group(tensor_name, layer_prefixes)
-        if single_global and not is_layer_group:
+        if shard.single_global and not is_layer_group:
             group_name = ""
         if group_name:
             try:
@@ -2304,43 +2283,25 @@ def _stream_state_dict_to_layer_dirs(
     expected_files: List[str] = []
     tensor_to_filename: Dict[str, str] = {}
     total_size = 0
-    root_expected_files: List[str] = []
-    cleanup_base_names = {model_base_name, "model"}
-
     for group_dir_name, group_state_dict in grouped_state_dict.items():
-        is_layer_group = layer_groups.get(group_dir_name, False)
-        is_leaf_group = (not is_layer_group) and _module_is_leaf(model, group_dir_name)
+        is_layer_group = layer_groups[group_dir_name]
+        directory = group_dir_name
+        stem = "layer"
+        if not is_layer_group:
+            if shard.single_global:
+                stem = "global"
+            elif _module_is_leaf(model, group_dir_name):
+                directory = ""
+                stem = group_dir_name
 
-        if is_layer_group:
-            group_dir = join(save_dir, group_dir_name)
-            group_model_base_name = model_base_name
-            relative_prefix = f"{group_dir_name}/"
-            group_cleanup_base_names = cleanup_base_names
-        elif single_global:
-            group_dir = save_dir
-            group_model_base_name = "global"
-            relative_prefix = ""
-            group_cleanup_base_names = {"global"}
-        elif is_leaf_group and group_dir_name:
-            group_dir = save_dir
-            group_model_base_name = group_dir_name
-            relative_prefix = ""
-            group_cleanup_base_names = {group_model_base_name}
-        else:
-            group_dir = save_dir if not group_dir_name else join(save_dir, group_dir_name)
-            group_model_base_name = model_base_name
-            relative_prefix = "" if not group_dir_name else f"{group_dir_name}/"
-            group_cleanup_base_names = cleanup_base_names
-
-        if staging_dir is None:
-            os.makedirs(group_dir, exist_ok=True)
-            staged_group = None
-        elif relative_prefix:
+        group_dir = join(dst, directory) if directory else dst
+        relative_prefix = f"{directory}/" if directory else ""
+        if directory:
             # The group name came from a checkpoint tensor. Re-resolve it at the
             # write boundary so staging cannot be redirected through a symlink.
             staged_group = resolve_checkpoint_path(
                 staging_dir,
-                group_dir_name,
+                directory,
                 kind="per-layer staged group path",
             )
         else:
@@ -2349,39 +2310,21 @@ def _stream_state_dict_to_layer_dirs(
         group_expected_files, group_tensor_to_filename, group_total_size = streaming_state_dict_to_shards(
             group_state_dict,
             dst=group_dir,
-            stem=group_model_base_name,
-            meta=metadata,
-            limit=None if single_global and not is_layer_group else max_shard_size,
+            stem=stem,
+            meta=meta,
+            limit=shard.max_shard_size if is_layer_group else shard.limit,
             staging_dir=staged_group,
             authenticated_shards=authenticated_shards,
         )
         total_size += group_total_size
 
-        if retire_old_shards:
-            for cleanup_base_name in group_cleanup_base_names:
-                _remove_weight_files(group_dir, cleanup_base_name, keep=group_expected_files)
-
-            if is_leaf_group and group_dir_name:
-                _cleanup_legacy_leaf_group_dir(save_dir=save_dir, group_name=group_dir_name)
-            elif group_dir_name:
-                _remove_weight_files(save_dir, group_dir_name)
-
-        if not group_dir_name and not is_leaf_group:
-            root_expected_files.extend(group_expected_files)
-
-        for filename in group_expected_files:
-            relative_filename = f"{relative_prefix}{filename}" if relative_prefix else filename
-            expected_files.append(relative_filename)
+        expected_files.extend(relative_prefix + name for name in group_expected_files)
 
         for tensor_name, filename in group_tensor_to_filename.items():
-            relative_filename = f"{relative_prefix}{filename}" if relative_prefix else filename
-            tensor_to_filename[tensor_name] = relative_filename
-
-    if retire_old_shards:
-        for cleanup_base_name in cleanup_base_names:
-            _remove_weight_files(save_dir, cleanup_base_name, keep=root_expected_files)
+            tensor_to_filename[tensor_name] = relative_prefix + filename
 
     return expected_files, tensor_to_filename, total_size
+
 
 def _export_shell_device(qcfg) -> Optional[DEVICE]:
     """Device constraint the re-save export shell asks the kernel selector for.
@@ -2674,6 +2617,8 @@ def ModelWriter(cls):
             raise ValueError("Save aborted: `quantize()` ran but quantized no module. Check the `dynamic` exclusions.")
 
         save_dir = os.fspath(dst)
+        if shard.per_layer and not shard.layer_prefixes:
+            shard = replace(shard, layer_prefixes=self.extract_layers_node())
 
         if getattr(self.quantize_config, "method", None) == METHOD.TT_BLOCKFLOAT:
             # Block float is a pre-quantized storage format: the modules already
@@ -2691,10 +2636,6 @@ def ModelWriter(cls):
             # Honour the same shard limit and header metadata the generic path
             # uses. Ignoring them silently changed the published layout and
             # dropped caller metadata.
-            if shard.per_layer and not shard.layer_prefixes:
-                from dataclasses import replace
-
-                shard = replace(shard, layer_prefixes=self.extract_layers_node())
             info = save_blockfloat_model(
                 self.model,
                 save_dir,
@@ -2719,7 +2660,7 @@ def ModelWriter(cls):
         max_shard_size_bytes = shard.max_shard_size if shard.per_layer else shard.limit
         if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size_bytes is not None:
             log.warn("Sharding is not supported for this quant. Disabling sharding.")
-            max_shard_size_bytes = None
+            shard = replace(shard, max_shard_size=None)
 
         (
             copy_tensor_files,
@@ -2955,14 +2896,10 @@ def ModelWriter(cls):
             if shard.per_layer:
                 expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(
                     state_dict,
-                    save_dir=save_dir,
-                    model_base_name="layer",
-                    metadata=metadata_dict,
-                    max_shard_size=max_shard_size_bytes,
-                    layer_prefixes=shard.layer_prefixes or self.extract_layers_node(),
-                    single_global=shard.single_global,
+                    dst=save_dir,
+                    meta=metadata_dict,
+                    shard=shard,
                     model=model_for_save,
-                    retire_old_shards=False,
                     staging_dir=stage,
                     authenticated_shards=authenticated_shards,
                 )
@@ -2972,7 +2909,7 @@ def ModelWriter(cls):
                     dst=save_dir,
                     stem=model_base_name,
                     meta=metadata_dict,
-                    limit=max_shard_size_bytes,
+                    limit=shard.limit,
                     staging_dir=stage,
                     authenticated_shards=authenticated_shards,
                 )
