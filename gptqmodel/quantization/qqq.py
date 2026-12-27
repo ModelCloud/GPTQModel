@@ -57,6 +57,7 @@ from .gptq import (
     _uniform_column_group,
     gather_symmetric_permutation,
     get_number_of_rows_and_cols,
+    native_correction_precision,
     recover_damped_hessian_factor,
 )
 
@@ -1003,6 +1004,16 @@ class QQQ:
 
     @torch.inference_mode()
     def quantize(self, blocksize=128):
+        with native_correction_precision(
+            self.dev,
+            self.layer.weight.device,
+            None if self.H is None else self.H.device,
+            *self._device_hessian_partials.keys(),
+            *self._gsq_moments.keys(),
+        ):
+            return self._quantize_guarded(blocksize=blocksize)
+
+    def _quantize_guarded(self, blocksize=128):
         if not self._gsq_enabled:
             return self._quantize_impl(blocksize=blocksize)
         self._validate_inputs()
@@ -1502,7 +1513,7 @@ class QQQ:
                     # The next column consumes the corrected FP32 weights.
                     # Scope one whole block to keep the original matmul and
                     # subtraction rounding under ambient autocast.
-                    with torch.autocast(device_type=W1.device.type, enabled=False):
+                    with native_correction_precision(W1.device):
                         for i in range(count):
                             w = W1[:, i]
                             d = Hinv1[i, i]

@@ -470,7 +470,9 @@ class FOEM(GPTQ):
             self.dXXT = None
             return self._fallback_quantize(strategy, blocksize)
 
-        with native_correction_precision(self.H.device):
+        with native_correction_precision(
+            self.H.device, None if self.dXXT is None else self.dXXT.device
+        ):
             return self._quantize_calibrated(blocksize)
 
     def _quantize_calibrated(self, blocksize: int):
