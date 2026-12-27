@@ -3,8 +3,19 @@
 """Quantize T5-family text decoders from paired source and target batches."""
 
 from ..base import BaseQModel
-from ..local import DecoderCheckpointLoader
+from ..local import DecoderCheckpointLoader, _checkpoint_keys
 from ..ports.t5.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key, checkpoint_key_for_lazy_load
+
+
+class T5SharedHeadCheckpointLoader(DecoderCheckpointLoader):
+    def load_config(self, src, **kwargs):
+        config = super().load_config(src, **kwargs)
+        if not config.tie_word_embeddings and kwargs.get("gguf_file") is None:
+            keys = _checkpoint_keys(src, subfolder=kwargs.get("subfolder"))
+            # These legacy exports can omit the output head independently of its logit scaling.
+            if "shared.weight" in keys and not any(name.startswith("lm_head.") for name in keys):
+                config.tie_word_embeddings = True
+        return config
 
 
 class T5QModel(BaseQModel):
@@ -48,6 +59,16 @@ class MT5QModel(T5QModel):
     loader = DecoderCheckpointLoader(
         config_class="gptqmodel.models.ports.t5.configuration.MT5Config",
         model_class="gptqmodel.models.ports.t5.modeling.MT5ForConditionalGeneration",
+        checkpoint_key_for_load=checkpoint_key,
+    )
+    module_tree = T5QModel._gated_module_tree
+
+
+class UMT5QModel(T5QModel):
+    loader = T5SharedHeadCheckpointLoader(
+        config_class="gptqmodel.models.ports.t5.configuration.UMT5Config",
+        model_class="gptqmodel.models.ports.t5.modeling.UMT5ForConditionalGeneration",
+        config_architectures=("UMT5ForConditionalGeneration",),
         checkpoint_key_for_load=checkpoint_key,
     )
     module_tree = T5QModel._gated_module_tree

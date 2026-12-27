@@ -5782,6 +5782,10 @@
       "definition": "MT5QModel",
       "reason": "mT5 uses the split T5 attention projections with learned relative bias and encoder memory."
     },
+    "umt5": {
+      "definition": "UMT5QModel",
+      "reason": "UMT5 uses split T5 attention projections with independently learned relative bias in every self-attention layer."
+    },
     "longt5": {
       "definition": "LongT5QModel",
       "reason": "LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory."

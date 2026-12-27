@@ -8,17 +8,25 @@ import pytest
 import torch
 
 from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel, ModelConfig
-from gptqmodel.models.definitions.t5 import MT5QModel, T5QModel
+from gptqmodel.models.definitions.t5 import MT5QModel, T5QModel, UMT5QModel
 from gptqmodel.models.module_plan import ModulePlan
 from gptqmodel.models.ports.t5.checkpoint import checkpoint_key
-from gptqmodel.models.ports.t5.configuration import MT5Config, T5Config, T5StackConfig
+from gptqmodel.models.ports.t5.configuration import MT5Config, T5Config, T5StackConfig, UMT5Config
 from gptqmodel.models.ports.t5.modeling import (
     MT5ForConditionalGeneration,
     T5ForConditionalGeneration,
     T5Layer,
     T5RelativeAttentionBias,
+    UMT5ForConditionalGeneration,
 )
 from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
+
+
+_FAMILIES = {
+    "t5": (T5QModel, T5Config, T5ForConditionalGeneration),
+    "mt5": (MT5QModel, MT5Config, MT5ForConditionalGeneration),
+    "umt5": (UMT5QModel, UMT5Config, UMT5ForConditionalGeneration),
+}
 
 
 # Released Small/Base checkpoint shapes after consolidating shared embeddings.
@@ -40,11 +48,15 @@ from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
     ("mt5", {
         "d_model": 768, "d_ff": 2048, "num_heads": 12, "num_layers": 12, "tie_word_embeddings": False,
     }, 282, "e9bdcf8e5b0bb178db00e1cbd7cef8fca36da4394987838114dfe8fb1f5ef281"),
+    ("umt5", {"vocab_size": 256384, "tie_word_embeddings": False}, 204,
+     "9ccff11ee4979310ab6e530b4c6735c7b652c5771c0abfc7573e4fc8f4021e40"),
+    ("umt5", {
+        "d_model": 768, "d_ff": 2048, "num_heads": 12, "num_layers": 12,
+        "vocab_size": 256384, "tie_word_embeddings": False,
+    }, 304, "04286c491ab15cb58f0328b624de616fb820d7d0ae684d1ad94ace0bbfed367e"),
 ])
 def test_released_t5_inventory_and_plan(model_type, geometry, count, digest):
-    definition, model_class = (MT5QModel, MT5ForConditionalGeneration) if model_type == "mt5" else (
-        T5QModel, T5ForConditionalGeneration,
-    )
+    definition, _, model_class = _FAMILIES[model_type]
     config = ModelConfig.build(model_type, **geometry)
     with torch.device("meta"):
         model = model_class(config)
@@ -59,10 +71,11 @@ def test_released_t5_inventory_and_plan(model_type, geometry, count, digest):
                 for projection in ("q", "k", "v", "out")} | {"mlp.up", "mlp.down"}
     if config.decoder.gated_mlp:
         expected.add("mlp.gate")
-    for name in model.decoder.layers[0].state_dict():
-        owner = name.rsplit(".", 1)[0]
-        spec = plan.find(owner)
-        assert spec is not None and spec.quantize == (owner in expected)
+    for layer in model.decoder.layers:
+        for name in layer.state_dict():
+            owner = name.rsplit(".", 1)[0]
+            spec = plan.find(owner)
+            assert spec is not None and spec.quantize == (owner in expected)
     blocks = definition.build_layer_modules(tree)
     assert {name for group in blocks for name in group if not name.endswith(":!")} == expected
 
@@ -120,11 +133,8 @@ def checkpoint(tmp_path, gated, model_type="t5"):
     T5Tokenizer(vocab=[(piece, -float(index)) for index, piece in enumerate(pieces)], extra_ids=0).save(tmp_path)
     with torch.random.fork_rng():
         torch.manual_seed(37)
-        settings = tiny_settings(gated)
-        model = (
-            MT5ForConditionalGeneration(MT5Config(**settings)) if model_type == "mt5"
-            else T5ForConditionalGeneration(T5Config(**settings))
-        ).eval()
+        _, config_class, model_class = _FAMILIES[model_type]
+        model = model_class(config_class(**tiny_settings(gated))).eval()
     state = model.state_dict()
     for source, runtime in (
         ("shared.weight", "encoder.token_embedding.weight"),
@@ -137,10 +147,21 @@ def checkpoint(tmp_path, gated, model_type="t5"):
     if model_type == "t5":
         state["decoder.block.0.layer.1.EncDecAttention.relative_attention_bias.weight"] = torch.full((8, 3), 9.0)
     else:
-        # XLSum serializes all three paths for its shared input embedding.
+        # Published multilingual ZIP checkpoints may serialize all three input embedding paths.
         state["encoder.embed_tokens.weight"] = state["shared.weight"].clone()
         state["decoder.embed_tokens.weight"] = state["shared.weight"].clone()
+    if model_type == "umt5":
+        for stack in ("encoder", "decoder"):
+            for layer in range(len(getattr(model, stack).layers)):
+                key = f"{stack}.layers.{layer}.self_attn.relative_attention_bias.weight"
+                if key in state:
+                    state[f"{stack}.block.{layer}.layer.0.SelfAttention.relative_attention_bias.weight"] = state.pop(key)
     model.save(tmp_path, state_dict=state)
+    if model_type == "umt5":
+        config_path = tmp_path / "config.json"
+        config = json.loads(config_path.read_text())
+        config.pop("model_type")
+        config_path.write_text(json.dumps(config))
     return model
 
 
@@ -180,6 +201,7 @@ def test_local_t5_cached_decoder_and_embedding_ownership(tmp_path, gated):
     ("t5", False, GPTQConfig), ("t5", False, AWQConfig),
     ("t5", True, GPTQConfig), ("t5", True, AWQConfig),
     ("mt5", True, GPTQConfig), ("mt5", True, AWQConfig),
+    ("umt5", True, GPTQConfig), ("umt5", True, AWQConfig),
 ])
 def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, method):
     original = checkpoint(tmp_path, gated, model_type)
@@ -192,7 +214,29 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
         source, *_ = wrapped.checkpoint_source.resolve_tensor_source("encoder.token_embedding", "weight")
         assert source == "shared.weight"
     row = example()
-    wrapped.quantize(CalibrationConfig(dataset=[row], batch_size=1), backend=BACKEND.TORCH)
+    observed = set()
+
+    def observe_relative_bias(module, _args, kwargs):
+        assert kwargs["relative_bias"] is None
+        assert kwargs["relative_buckets"].dtype == torch.long
+        actual = module.relative_attention_bias.weight
+        expected = original.decoder.layers[module.layer_idx].self_attn.relative_attention_bias.weight
+        torch.testing.assert_close(actual, expected.to(actual))
+        observed.add(module.layer_idx)
+
+    hooks = []
+    if model_type == "umt5":
+        hooks = [
+            layer.self_attn.register_forward_pre_hook(observe_relative_bias, with_kwargs=True)
+            for layer in wrapped.model.decoder.layers
+        ]
+    try:
+        wrapped.quantize(CalibrationConfig(dataset=[row], batch_size=1), backend=BACKEND.TORCH)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    if model_type == "umt5":
+        assert observed == {0, 1, 2}
     output = tmp_path / "packed"
     wrapped.save(output)
     loaded = GPTQModel.load(output, device="cpu", dtype=torch.bfloat16, backend=BACKEND.TORCH)
@@ -202,6 +246,10 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
     assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == (not gated)
     for name, value in model.encoder.state_dict().items():
         torch.testing.assert_close(value, original.encoder.state_dict()[name].to(value.dtype))
+    if model_type == "umt5":
+        for layer, original_layer in zip(model.decoder.layers, original.decoder.layers, strict=True):
+            bias = layer.self_attn.relative_attention_bias.weight
+            torch.testing.assert_close(bias, original_layer.self_attn.relative_attention_bias.weight.to(bias))
     head = model.get_output_embeddings().weight
     torch.testing.assert_close(head, original.get_output_embeddings().weight.to(head.dtype))
     with torch.no_grad():
@@ -210,23 +258,22 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
     assert output_ids.shape[0] == 2 and output_ids.shape[-1] > 1
 
 
-@pytest.mark.parametrize(("model_type", "gated"), [("t5", False), ("t5", True), ("mt5", True)])
+@pytest.mark.parametrize(("model_type", "gated", "scale"), [
+    ("t5", False, None), ("t5", True, None), ("mt5", True, None),
+    ("umt5", True, False), ("umt5", True, True),
+])
 @torch.no_grad()
-def test_independent_t5_reference(model_type, gated):
+def test_independent_t5_reference(model_type, gated, scale):
     reference_framework = pytest.importorskip("transformers")
     settings = tiny_settings(gated)
-    if model_type == "mt5":
-        # Shared-head mT5 still projects without T5's inverse-width scaling.
+    if model_type in {"mt5", "umt5"}:
         settings["tie_word_embeddings"] = True
-        reference_config = reference_framework.MT5Config(**settings)
-        reference_class = reference_framework.MT5ForConditionalGeneration
-        native_config = MT5Config(**settings)
-        native_class = MT5ForConditionalGeneration
-    else:
-        reference_config = reference_framework.T5Config(**settings)
-        reference_class = reference_framework.T5ForConditionalGeneration
-        native_config = T5Config(**settings)
-        native_class = T5ForConditionalGeneration
+    if scale is not None:
+        settings["scale_decoder_outputs"] = scale
+    _, config_class, native_class = _FAMILIES[model_type]
+    reference_config = getattr(reference_framework, config_class.__name__)(**settings)
+    reference_class = getattr(reference_framework, native_class.__name__)
+    native_config = config_class(**settings)
     reference_config._attn_implementation = "eager"
     torch_reference = reference_class(reference_config).eval()
     native_config._attn_implementation = "eager"
@@ -238,3 +285,7 @@ def test_independent_t5_reference(model_type, gated):
     expected = torch_reference(**row, use_cache=False)
     torch.testing.assert_close(actual.logits, expected.logits, atol=1e-6, rtol=1e-5)
     torch.testing.assert_close(actual.encoder_last_hidden_state, expected.encoder_last_hidden_state)
+    if model_type == "umt5":
+        generation = {key: row[key] for key in ("input_ids", "attention_mask")}
+        tokens = torch_reference.generate(**generation, max_new_tokens=4, num_beams=2, use_cache=False)
+        torch.testing.assert_close(native.generate(**generation, max_new_tokens=4, num_beams=2), tokens)

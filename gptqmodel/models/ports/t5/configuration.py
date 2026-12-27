@@ -16,6 +16,7 @@ class T5StackConfig(ModelingConfig):
     attention_head_dim: int = 64
     relative_attention_num_buckets: int = 32
     relative_attention_max_distance: int = 128
+    relative_attention_per_layer: bool = False
     layer_norm_epsilon: float = 1e-6
     initializer_factor: float = 1.0
     dropout: float = 0.1
@@ -27,6 +28,7 @@ class T5StackConfig(ModelingConfig):
 
 class T5Config(ModelingConfig):
     model_type = "t5"
+    _relative_attention_per_layer = False
     attribute_map = {
         "hidden_size": "d_model", "intermediate_size": "d_ff", "head_dim": "d_kv",
         "num_attention_heads": "num_heads", "num_hidden_layers": "num_layers",
@@ -73,6 +75,7 @@ class T5Config(ModelingConfig):
             "num_key_value_heads": self.attention_heads, "vocab_size": self.vocab,
             "relative_attention_num_buckets": buckets,
             "relative_attention_max_distance": self.relative_attention_max_distance,
+            "relative_attention_per_layer": self._relative_attention_per_layer,
             "layer_norm_epsilon": self.layer_norm_epsilon, "initializer_factor": self.initializer_factor,
             "dropout": self.dropout_rate, "activation_function": activation,
             "gated_mlp": gated, "pad_token_id": self.pad_token_id, "use_cache": self.use_cache,
@@ -97,3 +100,14 @@ class MT5Config(T5Config):
     num_heads: int = 6
     num_layers: int = 8
     feed_forward_proj: str = "gated-gelu"
+
+
+class UMT5Config(MT5Config):
+    model_type = "umt5"
+    _relative_attention_per_layer = True
+    scale_decoder_outputs: bool | None = None
+
+    def __post_init__(self, **kwargs):
+        if self.scale_decoder_outputs is None:
+            self.scale_decoder_outputs = self.tie_word_embeddings
+        super().__post_init__(**kwargs)

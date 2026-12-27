@@ -773,6 +773,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.t5.configuration.T5Config": [
         "t5"
     ],
+    "gptqmodel.models.ports.t5.configuration.UMT5Config": [
+        "umt5"
+    ],
     "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config": [
         "telechat"
     ],
@@ -839,5 +842,8 @@ LEGACY_ARCHITECTURES = {
     ],
     "StepVLForConditionalGeneration": [
         "step_robotics"
+    ],
+    "UMT5ForConditionalGeneration": [
+        "umt5"
     ]
 }

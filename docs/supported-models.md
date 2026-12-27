@@ -194,6 +194,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
+| UMT5 | `umt5` |
 | LongT5 Local and Transient-Global | `longt5` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
@@ -857,6 +858,18 @@ layouts outside the current converter's row-major support.
 
 For `csebuetnlp/mT5_multilingual_XLSum`, pass `auto_bin_to_safetensor=True`
 on the first load to convert and cache its original weights.
+
+### UMT5
+
+UMT5 uses a learned relative attention bias table in each encoder and decoder
+self-attention layer. GPTQ and plain AWQ pack eleven decoder linears per block
+using the same paired source and target calibration as T5. The encoder and
+each layer's bias table stay in floating point.
+
+Load `google/umt5-small` or `google/umt5-base` with
+`auto_bin_to_safetensor=True` on the first load. GPT-QModel recognizes their
+`UMT5ForConditionalGeneration` architecture and reuses the converted weights
+on subsequent loads.
 
 ### LongT5
 
