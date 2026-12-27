@@ -35,7 +35,7 @@ from ..runtime import (
     OutputRecorder,
     can_return_tuple,
     capture_outputs,
-    load_pretrained_model,
+    load_checkpoint_weights,
     merge_with_config_defaults,
     slice_logits_to_keep,
     use_experts_implementation,
@@ -1273,14 +1273,7 @@ class MistralLarge4PreTrainedModel(NativePreTrainedModel):
             if not is_ignored_checkpoint_key(name)
         }
 
-    @staticmethod
-    def _load_pretrained_model(
-        model,
-        state_dict,
-        checkpoint_files,
-        load_config,
-        expected_keys=None,
-    ):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         from .checkpoint import (
             checkpoint_index_has_fp8,
             checkpoint_mapping,
@@ -1298,7 +1291,7 @@ class MistralLarge4PreTrainedModel(NativePreTrainedModel):
             state_dict = decode_checkpoint_state_dict(
                 state_dict, target_dtype=target_dtype
             )
-            model.config.__dict__.pop("quantization_config", None)
+            self.config.__dict__.pop("quantization_config", None)
         elif (
             state_dict is None
             and checkpoint_files
@@ -1308,7 +1301,7 @@ class MistralLarge4PreTrainedModel(NativePreTrainedModel):
                 read_checkpoint_tensors(checkpoint_files),
                 target_dtype=target_dtype,
             )
-            model.config.__dict__.pop("quantization_config", None)
+            self.config.__dict__.pop("quantization_config", None)
             checkpoint_files = None
 
         selected = replace(
@@ -1319,14 +1312,13 @@ class MistralLarge4PreTrainedModel(NativePreTrainedModel):
             ],
         )
         selected = canonical_checkpoint_load_config(
-            model, state_dict, checkpoint_files, selected
+            self, state_dict, checkpoint_files, selected
         )
-        return load_pretrained_model(
-            model,
+        return load_checkpoint_weights(
+            self,
             state_dict,
             checkpoint_files,
             selected,
-            expected_keys,
         )
 
 

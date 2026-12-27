@@ -788,8 +788,7 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
         """Resolve checkpoint aliases that depend on which source keys are present."""
         return state_dict
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
-        from .checkpoint_io import load_pretrained_model
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
+        from .checkpoint_io import load_checkpoint_weights
 
-        return load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys)
+        return load_checkpoint_weights(self, state_dict, checkpoint_files, load_config)

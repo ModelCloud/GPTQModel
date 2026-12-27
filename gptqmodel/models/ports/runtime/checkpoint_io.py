@@ -777,7 +777,7 @@ def _fill_checkpoint_sidecar(model, state_dict, load_config) -> None:
             state_dict[target] = handle.get_slice(source)
 
 
-def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+def load_checkpoint_weights(model, state_dict, checkpoint_files, load_config):
     """Load a checkpoint's tensors into ``model`` through the conversion engine."""
 
     from_files = state_dict is None
@@ -800,14 +800,13 @@ def load_pretrained_model(model, state_dict, checkpoint_files, load_config, expe
     if from_files:
         _fill_checkpoint_sidecar(model, state_dict, load_config)
 
-    loading_info, disk_offload_index = convert_and_load_state_dict_in_model(
+    loading_info, _ = convert_and_load_state_dict_in_model(
         model=model,
         state_dict=state_dict,
         load_config=load_config,
-        disk_offload_index=None,
         ordered_converters=extra_converters,
     )
-    return loading_info, disk_offload_index
+    return loading_info
 
 
 def _mark_tied_weights_as_initialized(model, loading_info) -> None:
@@ -1150,9 +1149,7 @@ def load(
         disable_mmap=disable_mmap,
         checkpoint_sidecar=_checkpoint_sidecar,
     )
-    loading_info, _disk_offload_index = cls._load_pretrained_model(
-        model, state_dict, checkpoint_files, load_config
-    )
+    loading_info = model._load_checkpoint_weights(state_dict, checkpoint_files, load_config)
     loading_info = _finalize_model_loading(model, load_config, loading_info)
     model.eval()
     model.use_kernels = False

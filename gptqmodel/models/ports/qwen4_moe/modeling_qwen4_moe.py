@@ -41,13 +41,12 @@ class Qwen4MoeModel(Qwen4Model):
 
 
 class _LoadShardedPLE:
-    @classmethod
-    def _load_pretrained_model(cls, model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         rules = get_checkpoint_conversion_mapping("qwen4_exp_text")
-        if model.config.model_type == "qwen4_moe":
+        if self.config.model_type == "qwen4_moe":
             rules = [rule for rule in rules if not is_prefix_change(rule)]
         selected = replace(load_config, weight_mapping=[*rules, *(load_config.weight_mapping or ())])
-        return super()._load_pretrained_model(model, state_dict, checkpoint_files, selected, expected_keys)
+        return super()._load_checkpoint_weights(state_dict, checkpoint_files, selected)
 
 
 class Qwen4MoeForCausalLM(_LoadShardedPLE, Qwen4ForCausalLM):

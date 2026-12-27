@@ -141,8 +141,7 @@ class WavTokenizerModel(WavTokenizerPreTrainedModel):
 
     config_class = WavTokenizerConfig
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         renames = [
             WeightRenaming(rf"backbone\.pos_net\.{index}\.norm1\.", f"backbone.pos_net.{index}.input_layernorm.")
             for index in (0, 1, 3, 4)
@@ -153,8 +152,8 @@ class WavTokenizerModel(WavTokenizerPreTrainedModel):
         )
         renames.append(WeightRenaming(r"backbone\.final_layer_norm\.", "backbone.final_layernorm."))
         mappings = [*renames, *(load_config.weight_mapping or ())]
-        return PreTrainedModel._load_pretrained_model(
-            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=mappings), expected_keys,
+        return PreTrainedModel._load_checkpoint_weights(
+            self, state_dict, checkpoint_files, replace(load_config, weight_mapping=mappings),
         )
 
     def __init__(self, config):

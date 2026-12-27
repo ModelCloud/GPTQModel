@@ -634,14 +634,7 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
             prepared.pop("image_grid_hws", None)
         return prepared
 
-    @staticmethod
-    def _load_pretrained_model(
-        model,
-        state_dict,
-        checkpoint_files,
-        load_config,
-        expected_keys=None,
-    ):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         checkpoint_keys = set()
         if state_dict is not None:
             checkpoint_keys.update(state_dict.keys())
@@ -662,7 +655,7 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
             and not quantized
             and load_config.hf_quantizer is None
         ):
-            runtime_keys = set(model.state_dict().keys())
+            runtime_keys = set(self.state_dict().keys())
             mapped = {}
             for key in sorted(checkpoint_keys):
                 if is_derived_rope_key(key):
@@ -680,8 +673,8 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
                 raise ValueError(
                     f"Missing Kimi-VL checkpoint tensors: {sorted(missing)}"
                 )
-        return PreTrainedModel._load_pretrained_model(
-            model, state_dict, checkpoint_files, load_config, expected_keys
+        return PreTrainedModel._load_checkpoint_weights(
+            self, state_dict, checkpoint_files, load_config
         )
 
     def save(self, *args, save_original_format=False, **kwargs):

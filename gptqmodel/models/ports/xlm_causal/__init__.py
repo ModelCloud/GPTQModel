@@ -174,18 +174,16 @@ class XLMWithLMHeadModel(NativePreTrainedModel, GenerationMixin):
     def save(self, *args, save_original_format=False, **kwargs):
         return super().save(*args, save_original_format=save_original_format, **kwargs)
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         conversions = [
             WeightRenaming("^" + old.replace(".", r"\.") + "$", new)
-            for new, old in release_names(model.config).items()
+            for new, old in release_names(self.config).items()
         ]
-        return PreTrainedModel._load_pretrained_model(
-            model,
+        return PreTrainedModel._load_checkpoint_weights(
+            self,
             state_dict,
             checkpoint_files,
             replace(load_config, weight_mapping=[*conversions, *(load_config.weight_mapping or ())]),
-            expected_keys,
         )
 
     def prepare_inputs_for_generation(self, input_ids, **kwargs):

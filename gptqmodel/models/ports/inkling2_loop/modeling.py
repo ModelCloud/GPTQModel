@@ -154,13 +154,10 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
         "forget_gate_proj",
     ]
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
-        # Transformers 5.23 exposes object-based conversion rules through the
-        # load config. The released checkpoint needs indexed renames that the
-        # string-only key_mapping argument cannot express.
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
+        # Indexed renames require conversion rules in the load config.
         mapping = build_checkpoint_mapping()
-        text_config = model.config.get_text_config()
+        text_config = self.config.get_text_config()
         mapping.extend(dense_expert_conversions(text_config))
         load_config = replace(
             load_config,
@@ -169,14 +166,14 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
         # The root mapping already carries the text-decoder renames, so adding
         # the scoped submodule copy would apply them twice.
         load_config = canonical_checkpoint_load_config(
-            model,
+            self,
             state_dict,
             checkpoint_files,
             load_config,
             include_scoped_submodules=False,
         )
-        return PreTrainedModel._load_pretrained_model(
-            model, state_dict, checkpoint_files, load_config, expected_keys,
+        return PreTrainedModel._load_checkpoint_weights(
+            self, state_dict, checkpoint_files, load_config,
         )
 
     def _init_weights(self, module):

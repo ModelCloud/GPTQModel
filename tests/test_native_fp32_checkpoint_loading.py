@@ -214,10 +214,10 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
 
     source = tmp_path / "source"
     reference, _ = checkpoint(source, num_hidden_layers=2, intermediate_size=32, moe_intermediate_size=16)
-    bias_name = "model.layers.1.mlp.gate.moe_statics.e_score_correction_bias"
-    bias = reference.state_dict()[bias_name]
+    bias_name = "model.layers.1.mlp.router.moe_statics.e_score_correction_bias"
+    bias = reference.state_dict()["model.layers.1.mlp.gate.moe_statics.e_score_correction_bias"]
     bias.copy_(torch.tensor([0.001234567, -0.1234567, 0.2345678]))
-    reference.save(source)
+    reference.save_pretrained(source)
     model = GPTQModel.load(
         str(source), quantize_config=AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=False),
         backend=BACKEND.TORCH, dtype=dtype, attn_implementation="eager",
@@ -243,9 +243,9 @@ def test_public_awq_reload_preserves_nonzero_native_router_bias_after_failure(tm
     # ERNIE AWQ folds post_attention_layernorm scales into the routed experts
     # and compensates the native-fp32 router, so the saved router equals the
     # quantized model's fp32 router, not the unquantized reference.
-    router_name = "model.layers.1.mlp.gate.weight"
+    router_name = "model.layers.1.mlp.router.weight"
     assert expected[router_name].dtype == torch.float32
-    assert not torch.equal(expected[router_name], reference.state_dict()[router_name])
+    assert not torch.equal(expected[router_name], reference.state_dict()["model.layers.1.mlp.gate.weight"])
     torch.testing.assert_close(verified.model.state_dict()[router_name], expected[router_name], rtol=0, atol=0)
     broken = dict(stored)
     del broken[bias_name]

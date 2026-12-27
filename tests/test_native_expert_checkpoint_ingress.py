@@ -48,17 +48,10 @@ def test_stock_conversion_installs_canonical_weights(family, pairs, tmp_path):
                 stock.get_parameter(stock_key).copy_(torch.linspace(0.8, 1.2, config.hidden_size))
     stock.save_pretrained(tmp_path)
     if family == "nemotron_h":
-        from tokenizers import Tokenizer
-        from tokenizers.models import WordLevel
-        from transformers import PreTrainedTokenizerFast
-
         from gptqmodel import GPTQModel
+        from tests.tiny_remote_models import build_wordlevel_tokenizer
 
-        vocabulary = {str(i): i for i in range(config.vocab_size)}
-        tokenizer = PreTrainedTokenizerFast(
-            tokenizer_object=Tokenizer(WordLevel(vocabulary, unk_token="0")),
-            unk_token="0",
-        )
+        tokenizer = build_wordlevel_tokenizer(config.vocab_size)
         loaded = GPTQModel.load(str(tmp_path), tokenizer=tokenizer, device="cpu", dtype=torch.float32).model.eval()
     else:
         loaded = local_model_loader(family).load(tmp_path).eval()

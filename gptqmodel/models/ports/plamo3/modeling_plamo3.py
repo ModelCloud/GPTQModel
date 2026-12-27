@@ -362,15 +362,7 @@ class Plamo3PreTrainedModel(TypedPreTrainedModel):
     }
     _checkpoint_conversion_mapping = LOAD_CONVERSION_MAPPING
 
-    @classmethod
-    def _load_pretrained_model(
-        cls,
-        model,
-        state_dict,
-        checkpoint_files,
-        load_config,
-        expected_keys=None,
-    ):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         selected = replace(
             load_config,
             weight_mapping=[
@@ -378,8 +370,8 @@ class Plamo3PreTrainedModel(TypedPreTrainedModel):
                 *(load_config.weight_mapping or ()),
             ],
         )
-        return super()._load_pretrained_model(
-            model, state_dict, checkpoint_files, selected, expected_keys
+        return super()._load_checkpoint_weights(
+            state_dict, checkpoint_files, selected
         )
 
     def save(self, *args, save_original_format=False, **kwargs):

@@ -32,7 +32,7 @@ from ..runtime import (
     MultimodalMoeBaseModelOutputWithPast,
     can_return_tuple,
     create_causal_mask,
-    load_pretrained_model,
+    load_checkpoint_weights,
     merge_with_config_defaults,
     use_experts_implementation,
 )
@@ -526,16 +526,15 @@ class HYV4VLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         rules = checkpoint_mapping() + list(load_config.weight_mapping or ())
         # Container renames produce released spellings; resolve the remaining
         # leaf aliases against the runtime tree after those rules run.
         load_config = canonical_checkpoint_load_config(
-            model, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules)
+            self, state_dict, checkpoint_files, replace(load_config, weight_mapping=rules)
         )
-        return load_pretrained_model(
-            model, state_dict, checkpoint_files, load_config, expected_keys
+        return load_checkpoint_weights(
+            self, state_dict, checkpoint_files, load_config
         )
 
     @can_return_tuple

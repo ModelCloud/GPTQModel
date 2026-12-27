@@ -220,9 +220,8 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
         elif isinstance(module, BeamAttention):
             init.zeros_(module.gate_bias)
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
-        # Iris stores separate expert projections. Pack experts in checkpoint index order.
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
+        # Pack separate Iris projections in checkpoint index order.
         mappings = list(load_config.weight_mapping or [])
         mappings.extend([
             WeightConverter(
@@ -236,8 +235,9 @@ class BeamPreTrainedModel(TypedPreTrainedModel):
                 operations=[MergeModulelist(dim=0)],
             ),
         ])
-        return PreTrainedModel._load_pretrained_model(model, state_dict, checkpoint_files,
-                                                     replace(load_config, weight_mapping=mappings), expected_keys)
+        return PreTrainedModel._load_checkpoint_weights(
+            self, state_dict, checkpoint_files, replace(load_config, weight_mapping=mappings)
+        )
 
 
 class BeamModel(BeamPreTrainedModel):

@@ -54,12 +54,11 @@ class NativePreTrainedModel(TypedPreTrainedModel):
     _INPUT_EMBEDDING_LEGACY_NAMES = ("embeddings",)
     _INPUT_EMBEDDING_OWNERS = ("embeddings", "model", "language_model", "base_model")
 
-    @staticmethod
-    def _load_pretrained_model(model, state_dict, checkpoint_files, load_config, expected_keys=None):
+    def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         from .checkpoint import canonical_checkpoint_load_config
 
-        config = canonical_checkpoint_load_config(model, state_dict, checkpoint_files, load_config)
-        return TypedPreTrainedModel._load_pretrained_model(model, state_dict, checkpoint_files, config, expected_keys)
+        config = canonical_checkpoint_load_config(self, state_dict, checkpoint_files, load_config)
+        return TypedPreTrainedModel._load_checkpoint_weights(self, state_dict, checkpoint_files, config)
 
     @classmethod
     def is_custom_code(cls) -> bool:

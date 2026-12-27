@@ -82,7 +82,7 @@ from .checkpoint import (
     is_weight_renaming,
     register_checkpoint_conversion_mapping,
 )
-from .checkpoint_io import load_pretrained_model
+from .checkpoint_io import load_checkpoint_weights
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
 from .configuration import (
     PreTrainedConfig,
@@ -451,7 +451,7 @@ __all__ = [
     "prepare_inputs",
     "read_marks",
     "load_checkpoint",
-    "load_pretrained_model",
+    "load_checkpoint_weights",
     "Chunk",
     "Concatenate",
     "ConversionOps",
