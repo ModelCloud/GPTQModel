@@ -79,6 +79,11 @@ class MBartConfig(StandaloneDecoderConfig):
     model_type = "mbart"
     decoder_start_token_id: int | None = None
 
+    def __post_init__(self, **kwargs):
+        super().__post_init__(**kwargs)
+        if self.decoder_vocab_size is None:
+            self.decoder_vocab_size = self.vocab
+
 
 class MvpConfig(StandaloneDecoderConfig):
     model_type = "mvp"

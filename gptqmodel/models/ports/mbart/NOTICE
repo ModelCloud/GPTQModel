@@ -1,0 +1,11 @@
+mBART and mBART-50
+Independent implementation using published configurations, checkpoint
+inventories, and observed behavior. Reuses GPT-QModel's pre-norm Fairseq
+stacks, BART positions, and translation tokenizers.
+
+Published checkpoints
+https://huggingface.co/facebook/mbart-large-en-ro/tree/3f6705eea8aef516fdbdbf3ec20f63a6a522a6ae
+https://huggingface.co/facebook/mbart-large-50-many-to-many-mmt/tree/e30b6cb8eb0d43a0b73cab73c7676b9863223a30
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/mbart

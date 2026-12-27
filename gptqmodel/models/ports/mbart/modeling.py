@@ -1,0 +1,165 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""mBART translation with learned positions and pre-norm attention."""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from ..model_entry import TypedModelBase
+from ..native.bart.modeling_bart import BartLearnedPositionalEmbedding
+from ..runtime import (
+    BaseModelOutput,
+    GenerationMixin,
+    Seq2SeqLMOutput,
+    can_return_tuple,
+    capture_outputs,
+    create_bidirectional_mask,
+    merge_with_config_defaults,
+    slice_logits_to_keep,
+)
+from ..runtime import initialization as init
+from ..seq_decoders.configuration import MBartConfig
+from ..speech_to_text.modeling import Speech2TextDecoder, Speech2TextStack
+from .configuration import MBartStackConfig
+
+
+def shift_translation_tokens(ids, pad_token_id):
+    if ids.size(1) == 0:
+        raise ValueError("mBART requires a nonempty token sequence")
+    tokens = ids.masked_fill(ids == -100, pad_token_id)
+    last = (tokens.ne(pad_token_id).sum(dim=1, keepdim=True) - 1).clamp_min(0)
+    return torch.cat((tokens.gather(1, last), tokens[:, :-1]), dim=1)
+
+
+class _MBartStack:
+    @staticmethod
+    def build_position_embedding(config):
+        return BartLearnedPositionalEmbedding(config.max_position_embeddings, config.hidden_size)
+
+    def _text_input_states(self, input_ids, inputs_embeds, seen):
+        hidden = self.token_embedding(input_ids) * self.embedding_scale if inputs_embeds is None else inputs_embeds
+        if hidden.size(1) == 0:
+            raise ValueError("mBART requires a nonempty token sequence")
+        positions = self.position_embedding(hidden, seen)
+        return self.token_embedding_layernorm(hidden + positions.to(hidden))
+
+
+class MBartEncoder(_MBartStack, Speech2TextStack):
+    config_class = MBartStackConfig
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.token_embedding_layernorm = nn.LayerNorm(config.hidden_size)
+        self.post_init()
+
+    @merge_with_config_defaults
+    @capture_outputs
+    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Supply exactly one mBART encoder input representation")
+        hidden = self._text_input_states(input_ids, inputs_embeds, 0)
+        mask = create_bidirectional_mask(self.config, hidden, attention_mask)
+        return BaseModelOutput(last_hidden_state=self.run_layers(hidden, mask))
+
+
+class MBartDecoder(_MBartStack, Speech2TextDecoder):
+    config_class = MBartStackConfig
+
+    def __init__(self, config):
+        embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        super().__init__(config, token_embedding=embedding)
+        self.token_embedding_layernorm = nn.LayerNorm(config.hidden_size)
+        self.post_init()
+
+    def input_states(self, input_ids, inputs_embeds, attention_mask, seen):
+        return self._text_input_states(input_ids, inputs_embeds, seen)
+
+
+class MBartModel(TypedModelBase):
+    config_class = MBartConfig
+    _supports_sdpa = True
+    _tied_weights_keys = {
+        "encoder.token_embedding.weight": "shared.weight",
+        "decoder.token_embedding.weight": "shared.weight",
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.shared = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
+        self.encoder = MBartEncoder(MBartStackConfig.from_mbart(config))
+        self.decoder = MBartDecoder(MBartStackConfig.from_mbart(config, decoder=True))
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.shared
+
+    def set_input_embeddings(self, embeddings):
+        self.shared = self.encoder.token_embedding = self.decoder.token_embedding = embeddings
+
+
+class MBartForConditionalGeneration(TypedModelBase, GenerationMixin):
+    config_class = MBartConfig
+    base_model_prefix = "model"
+    _supports_sdpa = True
+    supports_gradient_checkpointing = True
+    _no_split_modules = ["Speech2TextLayer"]
+    _tied_weights_keys = {"lm_head.weight": "model.shared.weight"}
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.model = MBartModel(config)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.register_buffer("final_logits_bias", torch.zeros(1, config.vocab))
+        self.post_init()
+
+    def _init_weights(self, module):
+        super()._init_weights(module)
+        if module is self:
+            init.zeros_(self.final_logits_bias)
+
+    def resize_token_embeddings(self, *args, **kwargs):
+        embeddings = super().resize_token_embeddings(*args, **kwargs)
+        vocab = embeddings.num_embeddings
+        bias = self.final_logits_bias
+        if vocab != bias.size(1):
+            self.config.vocab_size = self.config.decoder_vocab_size = vocab
+            self.model.encoder.config.vocab_size = self.model.decoder.config.vocab_size = vocab
+            self.final_logits_bias = F.pad(bias[:, :vocab], (0, max(0, vocab - bias.size(1))))
+        return embeddings
+
+    def prepare_decoder_input_ids_from_labels(self, labels):
+        return shift_translation_tokens(labels, self.config.pad_token_id)
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+                encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None, labels=None,
+                use_cache=None, logits_to_keep=0, **kwargs):
+        if labels is not None:
+            use_cache = False
+        if decoder_input_ids is None and decoder_inputs_embeds is None:
+            symbols = input_ids if labels is None else labels
+            if symbols is None:
+                raise ValueError("Decoder input is required without source token IDs or labels")
+            decoder_input_ids = self.prepare_decoder_input_ids_from_labels(symbols)
+        if encoder_outputs is None:
+            encoder_outputs = self.model.encoder(input_ids, attention_mask, inputs_embeds=inputs_embeds, **kwargs)
+        elif isinstance(encoder_outputs, (list, tuple)):
+            encoder_outputs = BaseModelOutput(*encoder_outputs)
+        decoded = self.model.decoder(
+            decoder_input_ids, decoder_attention_mask, memory=encoder_outputs.last_hidden_state,
+            memory_attention_mask=attention_mask, cache=cache, inputs_embeds=decoder_inputs_embeds,
+            use_cache=use_cache, **kwargs,
+        )
+        state = slice_logits_to_keep(decoded.last_hidden_state, logits_to_keep if labels is None else 0)
+        logits = self.lm_head(state)
+        logits = logits + self.final_logits_bias.to(device=logits.device)
+        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        return Seq2SeqLMOutput(
+            loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
+            decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
+            encoder_last_hidden_state=encoder_outputs.last_hidden_state, encoder_hidden_states=encoder_outputs.hidden_states,
+            encoder_attentions=encoder_outputs.attentions,
+        )
