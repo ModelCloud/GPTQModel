@@ -26,11 +26,13 @@ from gptqmodel import FTQLinear
 
 dense = torch.nn.Linear(384, 128, bias=True)
 packed = FTQLinear.from_linear(dense, bits=3.125)
-packed.save_safetensors("projection.safetensors", "proj.weight")
+packed.save(dst="projection.safetensors", key="proj.weight")
 
-projection = FTQLinear.from_safetensors("projection.safetensors", "proj.weight")
+projection = FTQLinear.load(src="projection.safetensors", key="proj.weight")
 result = projection(torch.randn(2, 384))
 ```
+
+Both `save` and `load` default to `key="weight"`. For a named projection, pass the same key to both calls.
 
 The stand-alone reader accepts FTQ Safetensors v1 entries for 16×16 tiles, including per-band rates, custom codebooks, and input/output rotation. Binary blobs, row-lookup tiles, and tensor-parallel fragments are outside this interface. The `backend` argument accepts `"auto"`, `"torch"`, and `"gb10"` for individual and grouped projections.
 
@@ -70,7 +72,7 @@ flowchart TD
     A[FTQConfig or FTQLinear.from_linear] --> B[WeightOnlyProcessor or direct pack]
     B --> C[GB10 beam or portable beam]
     C --> D[Packed FTQ payload and row scales]
-    E[FTQLinear.from_safetensors] --> F[Validate manifest and packed sections]
+    E[FTQLinear.load] --> F[Validate manifest and packed sections]
     F -->|Invalid or unsupported| G[Raise error]
     F -->|Valid| D
     D --> H[FTQLinear or FTQModelLinear forward]
