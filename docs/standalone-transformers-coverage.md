@@ -33,7 +33,7 @@ For a local packed checkpoint from a supported architecture, pass token IDs dire
 import torch
 from gptqmodel_torch import load_checkpoint
 
-model = load_checkpoint("/path/to/packed", device="cpu")
+model = load_checkpoint(src="/path/to/packed", device="cpu")
 with torch.inference_mode():
     logits = model(input_ids=torch.tensor([[1, 2, 3]])).logits
 ```
@@ -279,7 +279,7 @@ from pathlib import Path
 from gptqmodel_torch import load_tokenizer
 
 packed = Path("/path/to/packed")
-tokenizer = load_tokenizer(packed / "tokenizer.json")
+tokenizer = load_tokenizer(src=packed / "tokenizer.json")
 input_ids = tokenizer.encode("Hello", add_special_tokens=True)
 ```
 
@@ -686,7 +686,7 @@ The complete prompt contributes to every valid prefill position. Continuous disp
 
 ## Decode LongLLaMA with Focused Transformer memory
 
-The `longllama` route accepts weight-only INT4 AWQ GEMM and GPTQ v2 checkpoints. Convert the released Base 3B safetensors with `quantize_checkpoint(source, output, group_size=64)`. The released feed-forward width is 8,640, so it uses a group size that divides that width. The 182 language projections are packed. The embeddings, head, layer norms, and 26 FP32 rotary tables retain their floating-point layouts.
+The `longllama` route accepts weight-only INT4 AWQ GEMM and GPTQ v2 checkpoints. Convert the released Base 3B safetensors with `quantize_checkpoint(src=source, dst=output, group_size=64)`. The released feed-forward width is 8,640, so it uses a group size that divides that width. The 182 language projections are packed. The embeddings, head, layer norms, and 26 FP32 rotary tables retain their floating-point layouts.
 
 | Entry point | Before | After |
 | --- | --- | --- |
@@ -794,7 +794,7 @@ Load a packed `WhisperForConditionalGeneration` checkpoint and pass one fixed-le
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.whisper_audio import WhisperWaveformProcessor
 
-model = load_checkpoint("/path/to/packed", device="cuda")
+model = load_checkpoint(src="/path/to/packed", device="cuda")
 processor = WhisperWaveformProcessor.load(src="/path/to/packed")
 source = processor(mono_pcm, sampling_rate=16000)
 engine = model.continuous_dispatch()
@@ -821,7 +821,7 @@ from gptqmodel_torch.qwen2_audio import Qwen2AudioProcessor
 checkpoint = "/path/to/packed-qwen2-audio"
 prepare = Qwen2AudioProcessor.load(src=checkpoint)
 row = prepare(rendered_prompt, audio=pcm, sampling_rate=16000)
-model = load_checkpoint(checkpoint, device="cpu")
+model = load_checkpoint(src=checkpoint, device="cpu")
 dispatch = model.continuous_dispatch()
 dispatch.submit("audio", row["input_ids"][0].tolist(), processor_inputs=row, max_new_tokens=32)
 ```
@@ -1554,7 +1554,7 @@ rows. [Base checkpoint](https://huggingface.co/Kwai-Klear/Klear-46B-A2.5B-Base/t
 
 The `kimi_k25` route runs Kimi K2.5 from prepared image or video patches with the standalone Kimi K2 latent-attention decoder. MoonViT uses learned spatial positions, fixed frame positions, and attention within each image or clip. Temporal pooling keeps one language placeholder per merged spatial block. The vision tower and projector stay floating point.
 
-Convert the publisher checkpoint with `quantize_checkpoint(source, destination, group_size=32, checkpoint_format="gptq_v2")`. It transposes the stored INT4 expert words and scales into GPTQ v2 and writes the corresponding zero points and group indices. All expert values and the original floating tensors are preserved. Floating K2.5 checkpoints also support weight-only AWQ GEMM or GPTQ conversion and media-conditioned GPTQ calibration.
+Convert the publisher checkpoint with `quantize_checkpoint(src=source, dst=destination, group_size=32, checkpoint_format="gptq_v2")`. It transposes the stored INT4 expert words and scales into GPTQ v2 and writes the corresponding zero points and group indices. All expert values and the original floating tensors are preserved. Floating K2.5 checkpoints also support weight-only AWQ GEMM or GPTQ conversion and media-conditioned GPTQ calibration.
 
 | Operation | Before | Current |
 | --- | --- | --- |
@@ -1639,8 +1639,8 @@ Use the standalone converter to extract and pack the language weights from a loc
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import quantize_minimax_m3_text_checkpoint
 
-path = quantize_minimax_m3_text_checkpoint("/path/to/MiniMax-M3", "/path/to/m3-text-awq")
-model = load_checkpoint(path, device="cuda")
+path = quantize_minimax_m3_text_checkpoint(src="/path/to/MiniMax-M3", dst="/path/to/m3-text-awq")
+model = load_checkpoint(src=path, device="cuda")
 engine = model.continuous_dispatch()
 ```
 
@@ -1754,7 +1754,7 @@ for filename in ("config.json", "generation_config.json", "tokenizer.json", "tok
     if (source / filename).is_file():
         copyfile(source / filename, dense / filename)
 (dense / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
-quantize_checkpoint(dense, "/path/to/moss-awq")
+quantize_checkpoint(src=dense, dst="/path/to/moss-awq")
 ```
 
 ```mermaid
@@ -2617,7 +2617,7 @@ flowchart LR
 
 The seven ChatGLM3-6B shard headers contain 200 tensors, including 112 packable projections and the optional rotary buffer. Their canonical name and shape SHA-256 is `0b81d47b5f7b80f3ac32f626c8303a332256cc1f47ef9d0e47e67efdf3037c02`. The ten GLM-4-9B-Chat headers contain 284 tensors, including 160 packable projections, with SHA-256 `17339871026cb8916ed08759bed3981fee273366aad4d22c88645d58947d8e95`. ChatGLM2-6B's official index names match ChatGLM3's layout. Its released payload is legacy PyTorch binary. Original ChatGLM1 uses a different tensor layout and two-axis positions. [ChatGLM3-6B](https://huggingface.co/zai-org/chatglm3-6b/tree/e9e0406d062cdb887444fe5bd546833920abd4ac) · [GLM-4-9B-Chat](https://huggingface.co/zai-org/glm-4-9b-chat/tree/bd8234fe5e0c09c48637a92abb0c797cb5fa0e73) · [ChatGLM2-6B](https://huggingface.co/zai-org/chatglm2-6b/tree/d2e2d91789248536a747d9ce60642a336444186c) · [ChatGLM-6B](https://huggingface.co/zai-org/chatglm-6b/tree/bf0f5cfb575eebebf9b655c5861177acfee03f16)
 
-Read ChatGLM3's `tokenizer.model` with `load_tokenizer(path, asset_format="sentencepiece")`. For text GLM-4, use `asset_format="tiktoken"` with the checkpoint's regex pattern and an explicit special-token map. Apply the checkpoint's prompt formatting and prefix before calling the decoder.
+Read ChatGLM3's `tokenizer.model` with `load_tokenizer(src=path, asset_format="sentencepiece")`. For text GLM-4, use `asset_format="tiktoken"` with the checkpoint's regex pattern and an explicit special-token map. Apply the checkpoint's prompt formatting and prefix before calling the decoder.
 
 The Qwen4 dense, released MoE and Qwen4-Exp conditional generators use the same Qwen3.5 vision tower, image and video positions, and request-local media prefill. Both routed variants retain the original placeholder IDs for n-gram embeddings and reconstruct sharded PLE tables under `model.language_model.layers`. Conversion preserves the released `tokenizer-compat` assets when present. All three variants use the Qwen4 decoder's compressed attention and recurrent state across decoding steps.
 
@@ -2907,7 +2907,7 @@ from gptqmodel_torch.onevision15_processor import OneVision15Processor
 
 processor = OneVision15Processor.load(src=packed_path)
 row = processor(rendered_prompt, images=[image], videos=[frames])
-model = load_checkpoint(packed_path, device="cuda")
+model = load_checkpoint(src=packed_path, device="cuda")
 dispatch = model.continuous_dispatch()
 dispatch.submit("request", row["input_ids"][0].tolist(), processor_inputs=row, max_new_tokens=32)
 ```
@@ -3077,7 +3077,7 @@ from gptqmodel_torch.qwen_video import QwenVLVideoProcessor
 
 processor = QwenVLVideoProcessor.load(src=checkpoint)
 prepared = processor(rendered_prompt, videos=frames, source_fps=30.0)
-model = load_checkpoint(checkpoint, device="cpu")
+model = load_checkpoint(src=checkpoint, device="cpu")
 dispatch = model.continuous_dispatch()
 dispatch.submit("video", prepared["input_ids"][0].tolist(), max_new_tokens=32,
                 processor_inputs=prepared)

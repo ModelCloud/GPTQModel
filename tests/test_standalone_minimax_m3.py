@@ -225,7 +225,7 @@ def _run(mode, source, destination, argument):
     if mode == "convert":
         from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_minimax_m3_text_checkpoint
 
-        quantize_minimax_m3_text_checkpoint(source, destination, group_size=32, checkpoint_format=argument)
+        quantize_minimax_m3_text_checkpoint(src=source, dst=destination, group_size=32, checkpoint_format=argument)
         assert not any("vision_tower" in name for name, _ in checkpoint_tensors(destination))
         return
     from gptqmodel_torch import load_checkpoint

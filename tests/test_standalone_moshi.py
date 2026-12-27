@@ -62,7 +62,7 @@ def test_moshi_temporal_pack_cache_and_isolated_fused_prompts(tmp_path, kind):
         quantize_checkpoint(source, packed, group_size=16, checkpoint_format=kind)
     assert not packed.exists()
     quantize_moshi_temporal_checkpoint(
-        source, packed, group_size=16, checkpoint_format=kind, calibration_data=rows, desc_act=bool(rows),
+        src=source, dst=packed, group_size=16, checkpoint_format=kind, calibration_data=rows, desc_act=bool(rows),
     )
     tensors = dict(checkpoint_tensors(packed))
     assert sum(name.endswith(".qweight") for name in tensors) == 12
