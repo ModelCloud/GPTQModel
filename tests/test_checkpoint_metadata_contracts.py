@@ -27,7 +27,8 @@ def test_max_shard_size_uses_hugging_face_units():
         ShardConfig(max_shard_size="4iB")
 
 
-def test_index_total_size_counts_tensor_bytes_not_file_bytes(tmp_path):
+@pytest.mark.parametrize("limit", [None, 16])
+def test_index_total_size_counts_tensor_bytes_not_file_bytes(tmp_path, limit):
     entries = {
         f"layer.{index}.weight": TensorSource(
             name=f"layer.{index}.weight",
@@ -39,14 +40,19 @@ def test_index_total_size_counts_tensor_bytes_not_file_bytes(tmp_path):
     }
     filenames, weight_map, total_size = streaming_state_dict_to_shards(
         entries,
-        save_dir=str(tmp_path),
-        model_base_name="model",
-        single_file_name="model.safetensors",
-        metadata={"format": "pt"},
-        max_shard_size=16,
+        dst=str(tmp_path),
+        meta={"format": "pt"},
+        stem="layer",
+        limit=limit,
     )
 
-    assert len(filenames) == 3
+    expected = ["layer.safetensors"] if limit is None else [
+        "layer-00001-of-00003.safetensors",
+        "layer-00002-of-00003.safetensors",
+        "layer-00003-of-00003.safetensors",
+    ]
+    assert filenames == expected
+    assert set(weight_map.values()) == set(expected)
     assert set(weight_map) == set(entries)
     assert total_size == sum(entry.num_bytes for entry in entries.values())
     assert total_size < sum(os.path.getsize(tmp_path / name) for name in filenames)

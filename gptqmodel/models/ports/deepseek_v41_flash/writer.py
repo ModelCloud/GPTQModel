@@ -69,8 +69,7 @@ def save_checkpoint(wrapper, dst, *, meta, shard: ShardConfig, quantizer):
         metadata["quantizer"] = str(quantizer)
     with TemporaryDirectory(prefix=f".{destination.name}-", dir=destination.parent) as staging:
         _, weight_map, total_size = streaming_state_dict_to_shards(
-            _checkpoint_sources(model), staging, "model", "model.safetensors", metadata,
-            shard.limit,
+            _checkpoint_sources(model), staging, meta=metadata, limit=shard.limit,
         )
         root = Path(staging)
         for filename, data in (

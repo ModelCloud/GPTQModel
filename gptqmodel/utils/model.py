@@ -6378,18 +6378,18 @@ def _physical_shard_identity(path: str) -> Optional[tuple[int, int, int, int]]:
 
 def streaming_state_dict_to_shards(
     state_dict: Dict[str, TensorSource],
-    save_dir: str,
-    model_base_name: str,
-    single_file_name: str,
-    metadata: Dict[str, str],
-    max_shard_size: Optional[int],
+    dst: str,
     *,
+    meta: Dict[str, str],
+    limit: Optional[int],
+    stem: str = "model",
     staging_dir: Optional[str] = None,
     authenticated_shards: Optional[Dict[str, tuple[tuple[str, ...], tuple[int, int, int, int]]]] = None,
 ) -> Tuple[List[str], Dict[str, str], int]:
-    _validate_offload_sources_outside_save_dir(state_dict, save_dir)
+    """Write one flat group using the byte limit resolved by the layout planner."""
+    _validate_offload_sources_outside_save_dir(state_dict, dst)
     entries = list(state_dict.values())
-    shards = _plan_shards(entries, max_shard_size)
+    shards = _plan_shards(entries, limit)
     num_shards = len(shards)
     filenames: List[str] = []
     tensor_to_filename: Dict[str, str] = {}
@@ -6397,21 +6397,21 @@ def streaming_state_dict_to_shards(
 
     for idx, shard_entries in enumerate(shards, start=1):
         if num_shards == 1:
-            filename = single_file_name
+            filename = f"{stem}.safetensors"
         else:
-            filename = f"{model_base_name}-{idx:05d}-of-{num_shards:05d}.safetensors"
+            filename = f"{stem}-{idx:05d}-of-{num_shards:05d}.safetensors"
 
-        path = os.path.abspath(os.path.join(save_dir, filename))
+        path = os.path.abspath(os.path.join(dst, filename))
         authenticated = authenticated_shards is not None and authenticated_shards.get(path) == (
             tuple(entry.name for entry in shard_entries), _physical_shard_identity(path),
         )
-        if authenticated or _existing_shard_matches(path, shard_entries, metadata):
+        if authenticated or _existing_shard_matches(path, shard_entries, meta):
             log.info(f"Reusing authenticated safetensors shard: {filename}")
         else:
             write_path = path if staging_dir is None else os.path.join(staging_dir, filename)
             if staging_dir is not None:
                 os.makedirs(staging_dir, exist_ok=True)
-            _write_shard_file(write_path, shard_entries, metadata)
+            _write_shard_file(write_path, shard_entries, meta)
         # Hugging Face's index describes the tensor payload, not the on-disk
         # file size. The latter includes the safetensors header and padding and
         # made `metadata.total_size` disagree with every other writer.
