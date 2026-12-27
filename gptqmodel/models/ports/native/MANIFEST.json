@@ -1672,7 +1672,7 @@
   "status": "patched"
  },
  "whisper/generation_whisper.py": {
-  "sha256": "8e9b82b39fa018719b009041e953241ad1a8c1a238b528721398bb6c8670f3dc",
+  "sha256": "fccba30ec4240380847e157e4d9d26769367200b5eb4b74aacde8b1dd5912043",
   "status": "patched"
  },
  "whisper/processing_whisper.py": {
