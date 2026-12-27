@@ -2678,6 +2678,15 @@
       }
     }
   },
+  "moonshine": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+          {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "cohere_asr_v2": {
     "default": {
       "layers": {

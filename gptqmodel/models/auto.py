@@ -372,6 +372,7 @@ from .definitions.mamba_ssm import Mamba2QModel, MambaQModel  # noqa: E402
 from .definitions.mellum import MellumQModel  # noqa: E402
 from .definitions.modernbert_decoder import ModernBertDecoderQModel  # noqa: E402
 from .definitions.moshi import MoshiQModel  # noqa: E402
+from .definitions.moonshine import MoonshineQModel  # noqa: E402
 from .definitions.moss_transcribe_diarize import MossTranscribeDiarizeQModel  # noqa: E402
 from .definitions.musicgen import (  # noqa: E402
     MusicgenCompositeQModel,
@@ -489,6 +490,7 @@ MODEL_MAP = {
     "ministral": MinistralQModel,
     "modernbert-decoder": ModernBertDecoderQModel,
     "moshi": MoshiQModel,
+    "moonshine": MoonshineQModel,
     "moss_transcribe_diarize": MossTranscribeDiarizeQModel,
     "musicgen": MusicgenCompositeQModel,
     "musicgen_melody": MusicgenMelodyCompositeQModel,

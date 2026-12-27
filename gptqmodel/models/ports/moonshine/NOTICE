@@ -1,0 +1,10 @@
+Moonshine
+Independent implementation using the published Moonshine configuration,
+checkpoint schemas, and observed reference behavior.
+
+Published checkpoints and processors
+https://huggingface.co/moonshine-ai/moonshine-tiny/tree/390624ed33d594443aa4aa221f5b9f283b545b5a7
+https://huggingface.co/moonshine-ai/moonshine-base/tree/a73d8d55ac0ba2ef3ae761593f6784b51f96dcf
+
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/moonshine

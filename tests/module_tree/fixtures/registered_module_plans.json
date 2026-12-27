@@ -246,6 +246,7 @@
     "nemotron_h_puzzle": "NemotronHPuzzleQModel",
     "nemotron_labs_diffusion": "NemotronLabsDiffusionQModel",
     "cohere_asr_v2": "CohereAsrV2QModel",
+    "moonshine": "MoonshineQModel",
     "paligemma": "PaliGemmaQModel",
     "qwen3_asr": "Qwen3ASRQModel",
     "nemotron_parse": "NemotronParseQModel",
@@ -4504,6 +4505,20 @@
         ["self_attn.out"],
         ["post_attention_layernorm:!"],
         ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "MoonshineQModel/gptq": {
+      "layers": ["model.decoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q", "cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.fused_gate_up"],
         ["mlp.down"]
       ]
     },

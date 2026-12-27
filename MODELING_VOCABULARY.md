@@ -704,6 +704,8 @@ buffer, scaling, or phase plumbing.
 | `modality_projector` | A learned projection between a non-text tower and the text tower. Qualify source and target when a model has more than one. |
 | `video_pool`, `spatial_pool_stride` | LLaVA-NeXT-Video's per-frame reduction on the patch grid before the language projector. The stride counts patches per spatial axis. |
 | `encoder_feature_layers` | Granite Speech Plus's zero-based block indices. Concatenate those block inputs in execution order before the final encoder output along the feature axis. |
+| `head_dim_padding` | Zero channels appended to each Moonshine attention head for the attention operation. Scaling and the output projection use the unpadded width. |
+| Moonshine `fused_gate_up` | The fused decoder input projection stores up rows first and gate rows second. Apply the activation to the gate half before multiplying. |
 | `image_token_id`, `video_token_id`, `audio_token_id` | Modality placeholder IDs in the token sequence. Use `vision_start_token_id` and `vision_end_token_id` for delimiters. |
 
 Shared vision helpers live in one place: `VisionRotaryEmbedding` in
