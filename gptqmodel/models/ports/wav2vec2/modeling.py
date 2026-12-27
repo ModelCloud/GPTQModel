@@ -35,9 +35,9 @@ class Wav2Vec2FeatureLayer(nn.Module):
         self.conv = nn.Conv1d(in_channels, out_channels, kernel, stride, bias=config.conv_bias)
         self.channel_last_norm = config.feat_extract_norm == "layer"
         if self.channel_last_norm:
-            self.layernorm = nn.LayerNorm(out_channels, eps=config.layer_norm_eps)
+            self.layernorm = nn.LayerNorm(out_channels, eps=config.feature_norm_eps)
         elif index == 0:
-            self.layernorm = nn.GroupNorm(out_channels, out_channels, eps=config.layer_norm_eps)
+            self.layernorm = nn.GroupNorm(out_channels, out_channels, eps=config.feature_norm_eps)
         else:
             self.layernorm = nn.Identity()
         self.activation = ACT2FN[config.feat_extract_activation]
@@ -129,6 +129,7 @@ class Wav2Vec2EncoderLayer(GradientCheckpointingLayer):
 
 class Wav2Vec2Encoder(TypedModelBase):
     config_class = Wav2Vec2Config
+    position_embedding_class = Wav2Vec2PositionEmbedding
     _supports_sdpa = True
     _can_record_outputs = {
         "hidden_states": Wav2Vec2EncoderLayer,
@@ -137,7 +138,7 @@ class Wav2Vec2Encoder(TypedModelBase):
 
     def __init__(self, config):
         super().__init__(config)
-        self.position_embedding = Wav2Vec2PositionEmbedding(config)
+        self.position_embedding = self.position_embedding_class(config)
         self.layernorm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
         self.layers = nn.ModuleList(Wav2Vec2EncoderLayer(config, index) for index in range(config.layers_hidden))
         self.dropout = nn.Dropout(config.dropout)
@@ -183,6 +184,7 @@ class Wav2Vec2MaskEmbedding(nn.Module):
 
 class Wav2Vec2Model(TypedModelBase):
     config_class = Wav2Vec2Config
+    encoder_class = Wav2Vec2Encoder
     _supports_sdpa = True
     main_input_name = "input_values"
 
@@ -190,7 +192,7 @@ class Wav2Vec2Model(TypedModelBase):
         super().__init__(config)
         self.feature_encoder = Wav2Vec2FeatureEncoder(config)
         self.feature_projection = Wav2Vec2FeatureProjection(config)
-        self.encoder = Wav2Vec2Encoder(config)
+        self.encoder = self.encoder_class(config)
         self.mask_embedding = (
             Wav2Vec2MaskEmbedding(config.hidden_size) if config.mask_time_prob or config.mask_feature_prob else None
         )

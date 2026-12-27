@@ -710,6 +710,8 @@ buffer, scaling, or phase plumbing.
 | Moonshine Streaming `frame_length` | Samples in each input waveform frame before the two stride-two convolutions. |
 | Moonshine Streaming `sliding_windows` | Left and right encoder attention bounds in downsampled waveform frames. Zero right excludes future frames. |
 | `encoder_position_embedding`, `encoder_projection` | Learned audio-frame positions added to Moonshine Streaming encoder states, then the optional linear map from encoder width to decoder cross-attention width. |
+| `position_depth`, `position_kernel`, `position_groups` | Acoustic positional convolution count, kernel width in downsampled frames, and channel groups. |
+| `feature_norm_eps` | Epsilon in the waveform feature encoder normalization. The projected features and Transformer blocks use their own layer-normalization epsilon. |
 | `subsampler` | Speech2Text's stride-two temporal convolutions and gated linear units. The encoder mask counts retained filterbank frames after subsampling. |
 | `image_token_id`, `video_token_id`, `audio_token_id` | Modality placeholder IDs in the token sequence. Use `vision_start_token_id` and `vision_end_token_id` for delimiters. |
 

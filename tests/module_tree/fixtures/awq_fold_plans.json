@@ -431,6 +431,15 @@
       }
     }
   },
+  "data2vec-audio": {
+    "default": {
+      "layers": {
+        "data2vec_audio.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "data2vec-text": {
     "default": {
       "spec": {"overrides": {"is_decoder": true}},
