@@ -1003,8 +1003,6 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         revision = kwargs.pop("revision", None)
         trust_remote_code = kwargs.pop("trust_remote_code", None)
         subfolder = kwargs.pop("subfolder", "")
-        from_pipeline = kwargs.pop("_from_pipeline", None)
-        from_auto_class = kwargs.pop("_from_auto", False)
 
         gguf_file = kwargs.get("gguf_file")
 
@@ -1014,9 +1012,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
                 " ignored."
             )
 
-        user_agent = {"file_type": "config", "from_auto_class": from_auto_class}
-        if from_pipeline is not None:
-            user_agent["using_pipeline"] = from_pipeline
+        user_agent = {"file_type": "config"}
 
         pretrained_model_name_or_path = str(pretrained_model_name_or_path)
 
@@ -1108,8 +1104,7 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         """
         return_unused_kwargs = kwargs.pop("return_unused_kwargs", False)
 
-        # To remove arg here are those passed along for our internal telemetry but we still need to remove them
-        to_remove = ["_from_auto", "_from_pipeline"]
+        to_remove = []
         valid_fields = [
             "num_labels",
             "attn_implementation",

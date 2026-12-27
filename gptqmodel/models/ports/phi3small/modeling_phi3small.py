@@ -813,8 +813,8 @@ class Phi3SmallForCausalLM(Phi3SmallPreTrainedModel, GenerationMixin):
         describe_text_model(self)
         _configure_generation_config(self.generation_config, self.config)
 
-    def adjust_generation_fn(self, generation_config, *args, **kwargs):
-        super().adjust_generation_fn(generation_config, *args, **kwargs)
+    def configure_generation(self, generation_config, model_id_or_path, **kwargs):
+        super().configure_generation(generation_config, model_id_or_path, **kwargs)
         _configure_generation_config(self.generation_config, self.config)
 
     def get_input_embeddings(self):

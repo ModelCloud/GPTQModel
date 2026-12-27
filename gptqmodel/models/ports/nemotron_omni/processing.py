@@ -26,7 +26,7 @@ class NemotronOmniProcessor(NativeProcessor):
         )
         from ..native.parakeet.feature_extraction_parakeet import ParakeetFeatureExtractor
 
-        for name in ("trust_remote_code", "code_revision", "_from_auto"):
+        for name in ("trust_remote_code", "code_revision"):
             kwargs.pop(name, None)
         config = config or NemotronOmniConfig.load(path, **kwargs)
         if tokenizer is None:

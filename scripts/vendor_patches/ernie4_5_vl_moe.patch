@@ -236,7 +236,21 @@
  from ...runtime import BaseVideoProcessor
  from ...runtime import (
      VideoInput,
-@@ -291,7 +283,7 @@
+@@ -149,12 +141,7 @@
+             cache_dir=cache_dir,
+         )
+ 
+-        from_pipeline = kwargs.pop("_from_pipeline", None)
+-        from_auto_class = kwargs.pop("_from_auto", False)
+-
+-        user_agent = {"file_type": "video processor", "from_auto_class": from_auto_class}
+-        if from_pipeline is not None:
+-            user_agent["using_pipeline"] = from_pipeline
++        user_agent = {"file_type": "video processor"}
+ 
+         if is_offline_mode() and not local_files_only:
+             logger.info("Offline mode: forcing local_files_only=True")
+@@ -291,7 +278,7 @@
  
          return output
  
@@ -245,7 +259,7 @@
          """We additionally save a copy of the font to the `save_directory` (if we found a file there)"""
          os.makedirs(save_directory, exist_ok=True)
  
-@@ -301,7 +293,7 @@
+@@ -301,7 +288,7 @@
              except SameFileError:  # already exists which we allow (copy if needed)
                  pass
  

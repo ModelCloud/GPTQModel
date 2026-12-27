@@ -1402,21 +1402,13 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
             logits_to_keep=logits_to_keep,
         )
 
-    def adjust_generation_fn(
+    def configure_generation(
         self,
         generation_config,
-        from_auto_class,
-        from_pipeline,
-        pretrained_model_name_or_path,
-        cache_dir,
-        force_download,
-        proxies,
-        local_files_only,
-        token,
-        revision,
-        subfolder,
-        trust_remote_code,
-        **kwargs,
+        model_id_or_path,
+        *,
+        download_kwargs,
+        trust_remote_code=False,
     ):
         del trust_remote_code
         if generation_config is not None:
@@ -1424,33 +1416,19 @@ class CloverMoeModelLM(CloverMoePreTrainedModel, GenerationMixin):
                 generation_config.to_dict()
             )
             return
-        if pretrained_model_name_or_path is None:
+        if model_id_or_path is None:
             return
-        loading = {
-            "cache_dir": cache_dir,
-            "force_download": force_download,
-            "proxies": proxies,
-            "local_files_only": local_files_only,
-            "token": token,
-            "revision": revision,
-            "subfolder": subfolder,
-            **kwargs,
-        }
         try:
             self.generation_config = self.generation_config_class.load(
-                pretrained_model_name_or_path,
-                _from_auto=from_auto_class,
-                _from_pipeline=from_pipeline,
-                **loading,
+                model_id_or_path,
+                **download_kwargs,
             )
         except OSError:
             self.generation_config = self.generation_config_class.load(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 config_file_name="config.json",
-                _from_auto=from_auto_class,
-                _from_pipeline=from_pipeline,
                 _from_model_config=True,
-                **loading,
+                **download_kwargs,
             )
 
     @torch.no_grad()

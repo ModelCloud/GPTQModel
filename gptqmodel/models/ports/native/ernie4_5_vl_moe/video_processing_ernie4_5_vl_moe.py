@@ -141,12 +141,7 @@ class Ernie4_5_VLMoeVideoProcessor(BaseVideoProcessor):
             cache_dir=cache_dir,
         )
 
-        from_pipeline = kwargs.pop("_from_pipeline", None)
-        from_auto_class = kwargs.pop("_from_auto", False)
-
-        user_agent = {"file_type": "video processor", "from_auto_class": from_auto_class}
-        if from_pipeline is not None:
-            user_agent["using_pipeline"] = from_pipeline
+        user_agent = {"file_type": "video processor"}
 
         if is_offline_mode() and not local_files_only:
             logger.info("Offline mode: forcing local_files_only=True")

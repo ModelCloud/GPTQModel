@@ -1036,8 +1036,6 @@ class GenerationConfig(PushToHubMixin):
 
         proxies = kwargs.pop("proxies", None)
         subfolder = kwargs.pop("subfolder", "")
-        from_pipeline = kwargs.pop("_from_pipeline", None)
-        from_auto_class = kwargs.pop("_from_auto", False)
 
         # Resolve the revision once, so that all the files of this load come from the same repository state.
         revision = resolve_revision(
@@ -1048,9 +1046,7 @@ class GenerationConfig(PushToHubMixin):
             cache_dir=cache_dir,
         )
 
-        user_agent = {"file_type": "config", "from_auto_class": from_auto_class}
-        if from_pipeline is not None:
-            user_agent["using_pipeline"] = from_pipeline
+        user_agent = {"file_type": "config"}
 
         config_path = os.path.join(pretrained_model_name, config_file_name)
         config_path = str(config_path)
@@ -1132,10 +1128,6 @@ class GenerationConfig(PushToHubMixin):
             [`GenerationConfig`]: The configuration object instantiated from those parameters.
         """
         return_unused_kwargs = kwargs.pop("return_unused_kwargs", False)
-        # Those arguments may be passed along for our internal telemetry.
-        # We remove them so they don't appear in `return_unused_kwargs`.
-        kwargs.pop("_from_auto", None)
-        kwargs.pop("_from_pipeline", None)
 
         # The line below allows model-specific config to be loaded as well through kwargs, with safety checks.
         # See https://github.com/huggingface/transformers/pull/21269
