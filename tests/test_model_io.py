@@ -7,22 +7,27 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, ModelConfig, Processor, Tokenizer
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
 
 
 @pytest.mark.parametrize("packed", [True, False])
-def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeypatch, packed):
+@pytest.mark.parametrize("auth", [None, "fixture-credential"])
+def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeypatch, packed, auth):
     config = SimpleNamespace(model_type="llama")
     calls = []
     result = SimpleNamespace(log_budget=lambda: None)
 
     def read(path, **kwargs):
+        assert kwargs.get("token") == auth
         calls.append(path)
         return config
 
     def dispatch(**kwargs):
+        selection = kwargs[auto.INTERNAL_CHECKPOINT_SELECTION_KWARG]
+        assert selection.hub_kwargs.get("token") == auth
+        assert "token" not in selection.persisted_kwargs
         assert kwargs["device"] == "cpu"
         assert kwargs["dtype"] == torch.float32
         return result
@@ -32,8 +37,15 @@ def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeyp
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda cfg: packed)
     monkeypatch.setattr(auto, "select_model_definition", lambda name, cfg: definition)
-    assert GPTQModel.load(src=tmp_path, device="cpu", dtype=torch.float32) is result
+    assert GPTQModel.load(src=tmp_path, device="cpu", dtype=torch.float32, auth=auth) is result
     assert calls == [str(tmp_path)]
+
+
+@pytest.mark.parametrize("loader", [GPTQModel, ModelConfig, Tokenizer, Processor])
+@pytest.mark.parametrize("auth", [True, False])
+def test_boolean_auth_fails_before_checkpoint_resolution(loader, auth, tmp_path):
+    with pytest.raises(TypeError, match="auth must be a credential string"):
+        loader.load(src=tmp_path, auth=auth)
 
 
 def test_wrapper_exposes_only_its_own_checkpoint_interface():
@@ -59,7 +71,7 @@ def test_quantization_config_round_trip(tmp_path):
 
 
 def test_native_assets_round_trip(tmp_path):
-    from gptqmodel import ConfigBase, ModelConfig, Tokenizer, TokenizerBase
+    from gptqmodel import ConfigBase, TokenizerBase
     from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
     from tests.tiny_remote_models import build_wordlevel_tokenizer
 
@@ -70,11 +82,11 @@ def test_native_assets_round_trip(tmp_path):
     tokenizer.save(dst=tmp_path)
 
     assert not list(tmp_path.rglob("*.py"))
-    config = ModelConfig.load(src=tmp_path)
+    config = ModelConfig.load(src=tmp_path, auth="fixture-credential")
     assert isinstance(config, ConfigBase)
     assert config.hidden_size == 16
     assert config.auto_map == metadata
-    restored = Tokenizer.load(src=tmp_path)
+    restored = Tokenizer.load(src=tmp_path, auth="fixture-credential")
     assert isinstance(restored, TokenizerBase)
     assert isinstance(restored, type(tokenizer))
     assert restored.encode("hello world") == tokenizer.encode("hello world")

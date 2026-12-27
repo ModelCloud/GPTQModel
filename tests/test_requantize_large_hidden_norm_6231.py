@@ -72,7 +72,7 @@ def _quantized_checkpoint(tmp_path):
 
     model = GPTQModel.load(
         str(source),
-        QuantizeConfig(bits=4, group_size=GROUP_SIZE, desc_act=False),
+        quant=QuantizeConfig(bits=4, group_size=GROUP_SIZE, desc_act=False),
         device="cpu",
     )
     model.quantize(CalibrationConfig(dataset=_calibration_rows(), batch_size=1))
@@ -116,7 +116,7 @@ def test_requantize_output_head_with_final_norm_above_disk_offload_threshold(tmp
     _set_endpoint_dynamic(model)
     model.requantize(
         CalibrationConfig(dataset=_calibration_rows(), batch_size=1),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
         backend=BACKEND.TORCH,
     )
 

@@ -66,7 +66,7 @@ def _tiny_source(directory):
 
 
 def _quantize(source, save_dir, qcfg, backend):
-    model = GPTQModel.load(str(source), quantize_config=qcfg, backend=backend)
+    model = GPTQModel.load(str(source), quant=qcfg, backend=backend)
     model.quantize(
         CalibrationConfig(
             dataset=CALIBRATION,

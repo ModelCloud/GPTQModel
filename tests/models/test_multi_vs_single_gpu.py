@@ -185,7 +185,7 @@ class TestMultiVsSingleGPU(ModelTest):
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=quant_config,
+            quant=quant_config,
             trust_remote_code=self.TRUST_REMOTE_CODE,
             dtype=self.TORCH_DTYPE,
             **load_kwargs,

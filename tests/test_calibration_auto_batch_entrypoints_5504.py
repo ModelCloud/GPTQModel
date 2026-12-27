@@ -105,7 +105,7 @@ def _build_quantized(tmp_path: Path, calibration: CalibrationConfig | None = Non
 
     model = GPTQModel.load(
         str(source),
-        QuantizeConfig(bits=4, group_size=128),
+        quant=QuantizeConfig(bits=4, group_size=128),
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float16,

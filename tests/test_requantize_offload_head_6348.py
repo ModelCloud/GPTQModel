@@ -84,7 +84,7 @@ def quantized_checkpoint() -> str:
 
     source = _tiny_llama_dir()
     output = str(Path(tempfile.mkdtemp(prefix="requant_offload_6348_q_")) / "quantized")
-    model = GPTQModel.load(source, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     model.save(output)
     return output
@@ -101,7 +101,7 @@ def tied_quantized_checkpoint() -> str:
 
     source = _tiny_llama_dir(tie_word_embeddings=True)
     output = str(Path(tempfile.mkdtemp(prefix="requant_offload_6348_tied_q_")) / "quantized")
-    model = GPTQModel.load(source, QuantizeConfig(bits=4, group_size=32), device="cpu")
+    model = GPTQModel.load(source, quant=QuantizeConfig(bits=4, group_size=32), device="cpu")
     model.quantize(CalibrationConfig(dataset=_calibration_texts(), batch_size=2))
     model.save(output)
     return output
@@ -176,7 +176,7 @@ def test_requantize_output_repairs_the_offload_chain(quantized_checkpoint):
 
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
     )
 
     new_head = model.model.get_submodule(tail[-1])
@@ -211,7 +211,7 @@ def test_requantize_output_forwards_in_session_with_offload(quantized_checkpoint
 
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
     )
 
     _forward(model)
@@ -229,7 +229,7 @@ def test_plain_requantize_output_is_unaffected(quantized_checkpoint):
 
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
     )
 
     assert model.model.get_submodule(head_name) is not old_head
@@ -251,7 +251,7 @@ def test_tied_requantize_output_repairs_the_offload_chain(tied_quantized_checkpo
 
     model.requantize(
         CalibrationConfig(dataset=_calibration_texts(), batch_size=2),
-        embed_quant_mode=QuantizeEmbed.OUTPUT,
+        embed=QuantizeEmbed.OUTPUT,
     )
 
     new_head = model.model.get_submodule(tail[-1])

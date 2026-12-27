@@ -131,7 +131,7 @@ _QUANTIZE_BODY = textwrap.dedent(
         device="cpu",
         backend="torch",
         dtype=torch.float32,
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     assert type(loaded.model).__module__.startswith("gptqmodel.models.ports.native.llama")
     ids = loaded.tokenizer("eta", add_special_tokens=False).input_ids
@@ -159,7 +159,7 @@ _RTN_SAVE_RELOAD_BODY = textwrap.dedent(
         device="cpu",
         backend="torch",
         dtype=torch.float32,
-        quantize_config=RTNConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=RTNConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     loaded.quantize()
     assert loaded.quantized

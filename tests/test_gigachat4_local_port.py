@@ -1237,7 +1237,7 @@ def _quantized_roundtrip(tmp_path, source, method, expected_modules):
 
     wrapper = GPTQModel.load(
         str(path),
-        quantize_config=quant_config,
+        quant=quant_config,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )

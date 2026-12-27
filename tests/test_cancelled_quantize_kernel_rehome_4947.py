@@ -97,7 +97,7 @@ def _quantize_config(method: str):
 
 def _load_qmodel(source: Path, method: str):
     return GPTQModel.load(
-        str(source), quantize_config=_quantize_config(method), dtype=torch.float16
+        str(source), quant=_quantize_config(method), dtype=torch.float16
     )
 
 

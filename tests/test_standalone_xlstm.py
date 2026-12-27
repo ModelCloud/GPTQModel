@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 from tests.test_standalone_rwkv import write_tokenizer
 
@@ -27,7 +28,7 @@ def packed_xlstm(request, tmp_path_factory):
         weight_mode=layout,
     )
     torch.manual_seed(7778)
-    xLSTMForCausalLM(config).half().eval().save(root, max_shard_size="40KB")
+    xLSTMForCausalLM(config).half().eval().save(root, shard=ShardConfig(layout="flat", max_shard_size="40KB"))
     write_tokenizer(root)
     target = root / "packed"
     _worker(conversion, root, "cpu", target)

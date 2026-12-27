@@ -157,7 +157,7 @@ class Test(ModelTest):
 
             model = GPTQModel.load(
                 src=self.NATIVE_MODEL_ID,
-                quantize_config=quant_config,
+                quant=quant_config,
             )
 
             if not model.quantized:

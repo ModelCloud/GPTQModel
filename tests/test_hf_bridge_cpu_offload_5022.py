@@ -102,7 +102,7 @@ def checkpoints(tmp_path_factory):
     for name, quantize_config in formats.items():
         model = GPTQModel.load(
             str(base),
-            quantize_config=quantize_config,
+            quant=quantize_config,
             backend=BACKEND.TORCH,
             dtype=torch.float16,
             attn_implementation="eager",
@@ -1013,7 +1013,7 @@ def _build_v1_offload_checkpoint(root):
 
     model = GPTQModel.load(
         str(base),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=bits, group_size=group, desc_act=False, sym=True, device="cpu"
         ),
         backend=BACKEND.GPTQ_TORCH,

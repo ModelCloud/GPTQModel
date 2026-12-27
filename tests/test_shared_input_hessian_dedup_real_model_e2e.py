@@ -128,7 +128,7 @@ def test_shared_input_dedup_real_model_quantize_save_reload_generate(
     )
     model = GPTQModel.load(
         str(case.model_path),
-        quantize_config=quantize_config,
+        quant=quantize_config,
         backend=BACKEND.TORCH,
         local_files_only=True,
     )

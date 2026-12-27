@@ -109,7 +109,7 @@ def test_bf16_model_quantizes_with_fp32_calibration_rows(tmp_path):
     """The reported failure: default bf16 load, float32 rows."""
 
     source = _tiny_checkpoint(tmp_path)
-    model = GPTQModel.load(str(source), quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False,
+    model = GPTQModel.load(str(source), quant=QuantizeConfig(bits=4, group_size=32, desc_act=False,
                                                                  device="cpu"), dtype=torch.bfloat16)
     model.quantize(CalibrationConfig(dataset=_samples(dtype=torch.float32), batch_size=1, min_length=1),
                    backend=BACKEND.TORCH)

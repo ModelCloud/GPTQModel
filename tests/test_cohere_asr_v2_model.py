@@ -79,7 +79,7 @@ def test_speech_quantization_roundtrip(tmp_path, config, method):
                               "hop_length": 160, "preemphasis": 0.97, "max_audio_clip_s": 35},
     }))
     cfg = method(bits=4, group_size=16, device="cpu", offload_to_disk=False)
-    wrapped = GPTQModel.load(str(tmp_path), quantize_config=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
+    wrapped = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH, dtype=torch.bfloat16)
     data = {"input_features": torch.randn(1, 169, 16, dtype=torch.bfloat16),
             "attention_mask": torch.ones(1, 169, dtype=torch.bool),
             "decoder_input_ids": torch.randint(4, 55, (1, 24))}

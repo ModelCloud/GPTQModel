@@ -125,7 +125,7 @@ def save_processor(path):
 
 def poisoned_checkpoint(path, kind):
     model = tiny_model(kind)
-    model.save(path, safe_serialization=True)
+    model.save(path)
     marker = path / "EXECUTED"
     (path / "hostile.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\nraise RuntimeError('remote')\n")
     payload = json.loads((path / "config.json").read_text())
@@ -208,7 +208,7 @@ def test_forward_cache_generation_and_safetensors(tmp_path, kind, implementation
         assert torch.equal(cached, uncached)
         assert full.shape == (2, 5, 48 if kind.endswith("_pruned") else 96)
         assert torch.isfinite(model(ids, attention_mask=mask, labels=ids, use_cache=False).loss)
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     assert not list(tmp_path.glob("*.bin"))
     with safe_open(tmp_path / "model.safetensors", framework="pt") as saved:
         assert set(saved.keys()) == set(model.state_dict())
@@ -283,7 +283,7 @@ def test_multimodal_image_audio_splice_cache_and_failure_retry(tmp_path, kind):
             generated = model.generate(ids, **media, num_beams=beams, max_new_tokens=2, do_sample=False)
             expected = model.generate(discrete, num_beams=beams, max_new_tokens=2, do_sample=False)
             assert torch.equal(generated[:, ids.shape[1]:], expected[:, ids.shape[1]:])
-        model.save(tmp_path, safe_serialization=True)
+        model.save(tmp_path)
         restored = Apertus1p5ForConditionalGeneration.load(tmp_path).eval()
         torch.testing.assert_close(restored(ids, **media, use_cache=False).logits, reference, rtol=0, atol=0)
 
@@ -427,7 +427,7 @@ def test_supported_head_tying_width_loss_and_safetensors_roundtrip(tmp_path, kin
 
     reference = check(model)
     for path in (tmp_path, tmp_path / "resaved"):
-        model.save(path, safe_serialization=True)
+        model.save(path)
         assert (path / "model.safetensors").is_file()
         assert not list(path.glob("*.bin"))
         restored, info = type(model).load(path, output_loading_info=True)

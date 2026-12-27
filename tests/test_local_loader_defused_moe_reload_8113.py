@@ -74,7 +74,7 @@ def _assert_defused_roundtrip(tmp_path, model_key, config):
     defused_dir = tmp_path / f"{model_key}_defused"
 
     reference = qmodel.loader.build(config).eval()
-    reference.save(raw_dir, safe_serialization=True)
+    reference.save(raw_dir)
 
     # Control: raw fused checkpoint loads cleanly.
     model, raw_info = qmodel.loader.load(
@@ -86,7 +86,7 @@ def _assert_defused_roundtrip(tmp_path, model_key, config):
     # Defuse to per-expert canonical gate/up/down linears and save.
     assert _convert_model_with_defuser(qmodel, model, cleanup_original=True)
     model.eval()
-    model.save(defused_dir, safe_serialization=True)
+    model.save(defused_dir)
 
     # Reload defused checkpoint through LocalModelLoader.load.
     reloaded, defused_info = qmodel.loader.load(

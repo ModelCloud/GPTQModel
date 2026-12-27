@@ -180,7 +180,7 @@ def write_assets(path):
 
 def checkpoint(path, model=None):
     model = model if model is not None else tiny_model()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     write_assets(path)
     config = json.loads((path / "config.json").read_text())
     config["auto_map"] = dict.fromkeys(["AutoConfig", "AutoModel", "AutoModelForCausalLM"], "evil.Evil")
@@ -224,7 +224,7 @@ def test_public_hostile_maps_real_tokenizer_generation_and_two_dense_cycles(tmp_
             torch.testing.assert_close(loaded.model(ids, use_cache=False).logits, logits, rtol=1e-6, atol=1e-7)
         assert loaded.tokenizer.tokenizer.encode("Hello 世界", add_special_tokens=False) == [29864, 34912]
         destination = tmp_path / f"cycle-{index}"
-        loaded.model.save(destination, safe_serialization=True)
+        loaded.model.save(destination)
         loaded.tokenizer.save(destination)
         loaded = GPTQModel.load(str(destination), dtype=torch.float32, device="cpu", trust_remote_code=trust,
                                attn_implementation="eager")
@@ -251,7 +251,7 @@ def test_safetensors_assignment_retry_generation_and_optional_outputs(tmp_path, 
         assert torch.equal(fresh.generate(ids, max_new_tokens=3, do_sample=False), model.generate(ids, max_new_tokens=3, do_sample=False))
         assert torch.equal(fresh.generate(ids, max_new_tokens=3, num_beams=3, do_sample=False), model.generate(ids, max_new_tokens=3, num_beams=3, do_sample=False))
         torch.testing.assert_close(model(ids, return_dict=False, use_cache=False)[0], reference.logits, rtol=0, atol=0)
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     payload = tmp_path / "model.safetensors"
     original = payload.read_bytes()
     payload.write_bytes(b"bad header")
@@ -265,7 +265,7 @@ def test_safetensors_assignment_retry_generation_and_optional_outputs(tmp_path, 
         for name, value in model.state_dict().items():
             torch.testing.assert_close(restored.state_dict()[name], value, atol=0, rtol=0)
         assert not list(tmp_path.glob("*.bin"))
-        restored.save(tmp_path, safe_serialization=True)
+        restored.save(tmp_path)
 
 
 @pytest.mark.parametrize("offload", [False, True])
@@ -291,7 +291,7 @@ def test_public_awq_scale_search_every_linear_independent_stream_capture_two_rel
     payload = tmp_path / "source/model.safetensors"
     save_file(load_file(payload) | extra, payload, metadata={"format": "pt"})
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload)
-    wrapper = GPTQModel.load(str(tmp_path / "source"), quantize_config=qcfg, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH,
                             dtype=torch.float16, attn_implementation="eager")
     targets = {name for name, module in source.named_modules() if isinstance(module, torch.nn.Linear)
                and name.startswith("model.layers.") and not name.endswith(".router")}

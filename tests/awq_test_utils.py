@@ -92,7 +92,7 @@ def save_quantized_awq_artifact(
 
     model = GPTQModel.load(
         PRETRAINED_MODEL_ID,
-        quantize_config=quantize_config,
+        quant=quantize_config,
     )
     model.quantize(CalibrationConfig(dataset=get_awq_calibration_dataset(), batch_size=1))
     model.save(artifact_root)

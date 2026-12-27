@@ -37,7 +37,7 @@ from gptqmodel import GPTQModel, LeapQuantConfig
 
 model = GPTQModel.load(
     src="Kimi/Kimi-K3",
-    state_quant=LeapQuantConfig(bits=8, window=16, rank=4),
+    state=LeapQuantConfig(bits=8, window=16, rank=4),
 )
 out = model.generate("...", max_new_tokens=128)
 ```
@@ -128,7 +128,7 @@ flowchart TD
 | Cache ownership | A Transformers `LinearAttentionLayer` or `KimiDeltaCacheLayer` stores the dense recurrent tensor. | `LeapQuantLinearAttentionLayer` or `KimiDeltaCacheLayer(state_quant=...)` stores packed codes, scales, Compensator factors, and the window buffer; the dense slot stays empty. |
 | Prefill | The port kernel writes the final dense state. | The same dense kernel runs, then `LeapQuantState.quantize_` checkpoints the final state and clears the window. |
 | Invalid cache inputs | Ports process input masks and cache operations for their dense recurrence. | The packed path rejects padding, packed sequence boundaries, crop, live batch expansion, and a changed state shape before updating the cache. |
-| Default | Dense FP32 recurrent state. | Unchanged: `state_quant=None` returns the original cache and kernel path. |
+| Default | Dense FP32 recurrent state. | Unchanged: `state=None` returns the original cache and kernel path. |
 
 Prefill uses the port's existing FP32 delta-rule kernel: the packed checkpoint
 is materialized for the call, the prompt runs in the model dtype, and the final

@@ -179,7 +179,7 @@ def test_source_equations_dtype_cache_generation_and_safetensors(tmp_path, layou
         state = {k: v.clone() for k, v in model.state_dict().items()}
         for cycle in range(2):
             dest = tmp_path / str(cycle)
-            model.save(dest, safe_serialization=True)
+            model.save(dest)
             assert list(dest.glob("*.safetensors"))
             assert not list(dest.glob("*.bin"))
             model = FalconQModel.loader.load(dest, dtype=dtype, attn_implementation=backend).eval()
@@ -233,7 +233,7 @@ def save_tiny_checkpoint(path, layout, model_type=None, hostile=False):
     torch.manual_seed(943)
     config = tiny_config(layout)
     model = FalconQModel.loader.build(config).eval()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     backend = Tokenizer(WordLevel({"[PAD]": 0, "[BOS]": 1, "[EOS]": 2, "[UNK]": 3,
                                     **{f"t{i}": i for i in range(4, 64)}}, unk_token="[UNK]"))
     backend.pre_tokenizer = Whitespace()
@@ -333,7 +333,7 @@ def test_public_awq_scale_search_packs_every_projection_and_two_exact_reloads(tm
     qcfg = QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu", method=METHOD.AWQ,
                           format=FORMAT.GEMM, fallback=None, offload_to_disk=offload,
                           offload_to_disk_path=str(tmp_path / "offload"))
-    wrapped = GPTQModel.load(str(original_dir), quantize_config=qcfg, backend=BACKEND.TORCH,
+    wrapped = GPTQModel.load(str(original_dir), quant=qcfg, backend=BACKEND.TORCH,
                             attn_implementation="eager", dtype=torch.float16)
     # Actual public calibration, AWQ scale search, and packing.
     calibration = [{"input_ids": [1, 4, 6, 9, 3, 8, 5, 7] * 4, "attention_mask": [1] * 32},

@@ -56,7 +56,7 @@ def test_native_mpt_multiquery_checkpoint_calibrates(tmp_path):
     source = tmp_path / "source"
     MptForCausalLM(config).eval().save(source)
     save_tokenizer(source)
-    wrapper = GPTQModel.load(str(source), quantize_config=GPTQConfig(bits=4, group_size=32, device="cpu"),
+    wrapper = GPTQModel.load(str(source), quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
                              backend=BACKEND.TORCH, dtype=torch.float32)
     ids = torch.tensor([[1, 4, 6, 7, 9]])
     sample = {"input_ids": ids, "attention_mask": torch.ones_like(ids)}

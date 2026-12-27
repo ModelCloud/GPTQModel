@@ -114,7 +114,7 @@ def _collect_nsamples(
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
     model = GPTQModel.load(
-        str(model_dir), quantize_config=config, backend=BACKEND.TORCH
+        str(model_dir), quant=config, backend=BACKEND.TORCH
     )
 
     recorded = {}

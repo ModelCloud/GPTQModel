@@ -249,7 +249,7 @@ def test_public_plain_awq_pack_reload_multimodal_checkpoint(tmp_path, family):
             torch.testing.assert_close(original.state_dict()[name], weight, rtol=0, atol=0)
     wrap = GPTQModel.load(
         str(src),
-        quantize_config=AWQConfig(bits=4, group_size=16, device="cpu", fallback=None),
+        quant=AWQConfig(bits=4, group_size=16, device="cpu", fallback=None),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         attn_implementation="eager",

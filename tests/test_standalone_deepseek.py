@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _block_model_dependencies
 from tests.test_standalone_mixtral import check_packed_moe
 
@@ -95,9 +96,9 @@ def packed(request, tmp_path_factory):
         }
         weights["model.layers.1.post_mlp_layernorm.weight"] = torch.linspace(0.7, 1.4, cfg.hidden_size)
         weights["model.layers.0.post_mlp_layernorm.weight"] = torch.zeros(cfg.hidden_size)
-        model.save(source, state_dict=weights, max_shard_size="32KB", save_original_format=False)
+        model.save(source, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="32KB"), save_original_format=False)
     else:
-        model.save(source, max_shard_size="32KB")
+        model.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     assert (source / "model.safetensors.index.json").exists()
     if kimi:
         file = source / "config.json"

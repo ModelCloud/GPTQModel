@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import os
-import warnings
 
 from .._alloc_conf import apply_default_alloc_conf
 from ..utils.logger import setup_logger
@@ -53,6 +52,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING  # noqa: E402
 from typing import Any, Dict, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth  # noqa: E402
 from .ports.runtime import ConfigBase, TokenizerBase  # noqa: E402
 
 from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
@@ -1006,9 +1006,7 @@ def _has_legacy_quant_sidecar(
     # never turn that load into a remote listing.
     if hub_constants.HF_HUB_OFFLINE or lookup.get("local_files_only"):
         cache_dir = lookup.get("cache_dir")
-        token = selection.hub_kwargs.get("token") or selection.hub_kwargs.get(
-            "use_auth_token"
-        )
+        token = selection.hub_kwargs.get("token")
         cached_kwargs = {
             "subfolder": selection.subfolder,
             "revision": selection.revision,
@@ -1022,9 +1020,7 @@ def _has_legacy_quant_sidecar(
             for name in _legacy_sidecar_names()
         )
     list_kwargs = {"repo_id": selection.source, "revision": selection.revision}
-    token = selection.hub_kwargs.get("token") or selection.hub_kwargs.get(
-        "use_auth_token"
-    )
+    token = selection.hub_kwargs.get("token")
     if token is not None:
         list_kwargs["token"] = token
     files = set(list_repo_files(**list_kwargs))
@@ -1109,11 +1105,8 @@ def _explicit_prewarm_dtype(kwargs) -> Optional[torch.dtype]:
     Only real `torch.dtype` values count: the loader's own dtype resolution ignores
     string dtypes, so treating one as a decision here would warm the wrong dtype.
     """
-    for key in ("dtype", "torch_dtype"):
-        value = kwargs.get(key)
-        if isinstance(value, torch.dtype):
-            return value
-    return None
+    value = kwargs.get("dtype")
+    return value if isinstance(value, torch.dtype) else None
 
 
 def _config_prewarm_dtype(model_cfg, target: torch.device) -> Optional[torch.dtype]:
@@ -1142,7 +1135,7 @@ def _quantize_warmup_devices(quantize_config, device) -> Optional[List[torch.dev
     the loopers keep the full pool in that case, so the warmup must match.
 
     ``placement`` is not consulted on purpose: a quantization load runs the
-    dense model on CPU and places layers through ``quantize_config``, so a placement
+    dense model on CPU and places layers through ``quant``, so a placement
     describes inference placement rather than the quantization pool.
     """
 
@@ -1303,7 +1296,10 @@ class GPTQModel:
     def load(
             cls,
             src: Optional[Union[str, os.PathLike[str]]],
-            quantize_config: Optional[QuantizeConfig | Dict] = None,
+            *,
+            quant: Optional[QuantizeConfig | Dict] = None,
+            dtype: Optional[Union[str, torch.dtype]] = None,
+            auth: Optional[str] = None,
             placement=None,
             device: Optional[Union[str, torch.device]] = None,
             backend: Backend = BACKEND.AUTO,
@@ -1317,23 +1313,26 @@ class GPTQModel:
             kernel: Optional[Union[KernelConfig, Dict]] = None,
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
-            state_quant: Optional["LeapQuantConfig"] = None,
+            state: Optional["LeapQuantConfig"] = None,
             tokenizer: Optional[TokenizerBase] = None,
-            *,
             auto_bin_to_safetensor: bool = False,
             engram: Optional[EngramConfig] = None,
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
             **kwargs,
     ):
+        validate_checkpoint_auth(auth)
         ensure_nofile_limit()
-        if "kv_quant" in kwargs:
-            if kv is not None:
-                raise TypeError("Pass only one of kv and the deprecated kv_quant keyword.")
-            warnings.warn("kv_quant= is deprecated. Use kv= instead.", FutureWarning, stacklevel=2)
-            kv = kwargs.pop("kv_quant")
-        if state_quant is not None and kv is not None:
+        for key in ("token", "use_auth_token", "torch_dtype", "quantize_config", "state_quant", "kv_quant"):
+            if key in kwargs:
+                raise TypeError(f"GPTQModel.load: unexpected keyword argument `{key}`")
+        if auth is not None:
+            kwargs["token"] = auth
+        if dtype is not None:
+            kwargs["dtype"] = dtype
+        quantize_config = quant
+        if state is not None and kv is not None:
             raise ValueError(
-                "GPTQModel.load: `state_quant` (LeapQuant) and `kv` "
+                "GPTQModel.load: `state` (LeapQuant) and `kv` "
                 "cannot be combined yet."
             )
         if type(fuse) is not bool:
@@ -1455,9 +1454,9 @@ class GPTQModel:
         if is_gptqmodel_quantized:
             if quantize_config is not None:
                 raise ValueError(
-                    "GPTQModel.load: `quantize_config` cannot be applied to a "
+                    "GPTQModel.load: `quant` cannot be applied to a "
                     "quantized checkpoint; its quantization settings are read "
-                    "from the checkpoint. Load without `quantize_config` to use "
+                    "from the checkpoint. Load without `quant` to use "
                     "them, or pass an unquantized model to quantize."
                 )
             if profile != PROFILE.AUTO:
@@ -1506,8 +1505,8 @@ class GPTQModel:
 
         if engram is not None:
             quantize_engrams(m, engram)
-        if state_quant is not None:
-            m.enable_state_quant(state_quant)
+        if state is not None:
+            m.enable_state_quant(state)
         if kv is not None:
             m.enable_kv_quant(kv)
 
@@ -1564,7 +1563,7 @@ class GPTQModel:
             log.info("Model: Native Model Loading...")
             model = GPTQModel.load(
                 src=src,
-                quantize_config=qcfg,
+                quant=qcfg,
                 backend=BACKEND.GPTQ_TORCH,
                 trust_remote_code=trust_remote_code,
                 dtype=dtype,

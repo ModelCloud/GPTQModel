@@ -106,7 +106,7 @@ def test_unused_native_layer_type_metadata_does_not_cross_devices(tmp_path, monk
     monkeypatch.setattr(looper_helpers, "move_replay_kwarg_to_device", observe_transfer)
     packed = {}
     for eager in (True, False):
-        model = GPTQModel.load(str(tmp_path), cfg, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(tmp_path), quant=cfg, backend=BACKEND.TORCH)
         model.quantize(CalibrationConfig(dataset=rows, batch_size=2, min_length=1), backend=BACKEND.TORCH)
         assert model.quantized
         packed[eager] = {

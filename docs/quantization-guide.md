@@ -103,7 +103,7 @@ if qcfg.requires_calibration_dataset():
         batch_size=1,
     )
 
-model = GPTQModel.load(src=model_id, quantize_config=qcfg, device="cuda:0", dtype=torch.float16)
+model = GPTQModel.load(src=model_id, quant=qcfg, device="cuda:0", dtype=torch.float16)
 model.quantize(calibration, backend=backend)
 model.save(dst=quant_path)
 
@@ -124,21 +124,21 @@ print(loaded.tokenizer.decode(tokens, skip_special_tokens=True))
 Give each recipe a different `quant_path`. After validating the saved model,
 try `backend=BACKEND.AUTO` when reloading to select a faster installed kernel.
 
-`model.save(..., split_by="layer")` writes one sub-directory per decoder layer
+`model.save(..., shard=ShardConfig(layout="per_layer"))` writes one sub-directory per decoder layer
 (`model.layers.0/layer.safetensors`, ...) plus `model.safetensors.index.json`
 and root files for non-layer leaf modules such as the embedding, final norm
 and `lm_head`, with `max_shard_size` applied inside each layer directory.
 GPT-QModel loads this layout. SGLang currently has a loading bug with it, so
-load such a checkpoint with GPT-QModel or re-save it with `split_by=None` for
+load such a checkpoint with GPT-QModel or re-save it with `shard=None` for
 SGLang deployments. The same directory layout is produced by `reshard()` with
 a per-layer `ShardLayout`.
 
 ```mermaid
 flowchart TD
-    A["model.save(split_by=...)"] --> B["_parse_split_by"]
-    B -- "None" --> C["streaming_state_dict_to_shards"]
-    B -- "layer" --> W["log.warning: SGLang cannot load this layout"]
-    B -- "other" --> X["ValueError: unsupported split_by"]
+    A["model.save(shard=...)"] --> B["ShardConfig.layout"]
+    B -- "flat or single" --> C["streaming_state_dict_to_shards"]
+    B -- "per-layer layouts" --> W["log.warning: SGLang cannot load this layout"]
+    B -- "other" --> X["ValueError: unsupported layout"]
     W --> D["_stream_state_dict_to_layer_dirs"]
     D --> E["model.layers.N/layer.safetensors"]
     D --> F["model.safetensors.index.json"]

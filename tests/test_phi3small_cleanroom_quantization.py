@@ -91,7 +91,7 @@ def test_tiny_gptq_pack_save_reload_generate(work_dir):
         )
         wrapper = GPTQModel.load(
             str(source),
-            quantize_config=quantize_config,
+            quant=quantize_config,
             backend=BACKEND.TORCH,
             dtype=torch.float32,
             offload_dir=str(work_dir / "offload"),

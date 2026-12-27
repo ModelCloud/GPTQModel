@@ -76,7 +76,7 @@ def _capture_plan(monkeypatch, model_path: str):
         device="cpu",
         offload_to_disk=False,
     )
-    loaded = GPTQModel.load(model_path, qcfg)
+    loaded = GPTQModel.load(model_path, quant=qcfg)
     captured = {}
 
     def stop_before_layers(looper, **kwargs):

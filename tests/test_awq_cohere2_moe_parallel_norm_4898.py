@@ -123,7 +123,7 @@ def test_cohere2_moe_parallel_norm_group_keeps_awq(tmp_path: Path, caplog):
         format=FORMAT.GEMM,
     )
     model = GPTQModel.load(
-        str(model_dir), quantize_config=quantize_config, backend=BACKEND.TORCH
+        str(model_dir), quant=quantize_config, backend=BACKEND.TORCH
     )
     with caplog.at_level(logging.WARNING):
         model.quantize(

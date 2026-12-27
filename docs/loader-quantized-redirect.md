@@ -4,8 +4,18 @@
 # Loading and saving checkpoints
 
 Use `src` to read a checkpoint and `dst` to write one. The same calls work
-for dense and packed models. Pass `quantize_config=` to prepare a model for
+for dense and packed models. Pass `quant=` to prepare a model for
 quantization. Packed checkpoints supply their own settings.
+Options after `src` and `dst` are keyword-only. For a gated repository, pass
+`auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
+to use the Hub client’s default credential handling.
+Use `dtype=` for load precision. Saves default to flat output. Import
+`ShardConfig` from `gptqmodel` to select a layout and size limit, for example
+`model.save(dst="./output", shard=ShardConfig(layout="flat", max_shard_size="4GB"))`.
+Use `layout="single"` for a single file or `layout="per_layer"` for layer directories.
+An explicit `ShardConfig()` groups non-layer tensors in one `global.safetensors`.
+Pass `meta={"author": "ModelCloud"}` to add custom safetensors header fields.
+
 
 For a dense text model, save the tokenizer alongside the weights so the
 export can be loaded on its own. For a multimodal model, save its processor

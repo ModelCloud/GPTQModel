@@ -59,7 +59,7 @@ def fake_load(monkeypatch, tmp_path):
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda *args: False)
 
     def load(quantize_config, **kwargs):
-        return GPTQModel.load(str(tmp_path), quantize_config=quantize_config, **kwargs)
+        return GPTQModel.load(str(tmp_path), quant=quantize_config, **kwargs)
 
     load.calls = calls
     try:

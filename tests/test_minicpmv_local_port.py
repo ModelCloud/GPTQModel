@@ -100,7 +100,7 @@ def test_real_images_cache_generate_and_safetensors(tmp_path, version, implement
         changed = dict(inputs)
         changed["pixel_values"] = [[-x for x in inputs["pixel_values"][0]]]
         assert (model(**changed).logits - full).abs().max() > 1e-5
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     processor.save(tmp_path)
     restored = MiniCPMVQModel.loader.load(tmp_path, attn_implementation=implementation, dtype=dtype).eval()
     reprocessor = MiniCPMVQModel.loader.load_processor(tmp_path, config=restored.config, tokenizer=processor.tokenizer)
@@ -161,7 +161,7 @@ def test_public_hostile_checkpoint_processor_and_retry(tmp_path, monkeypatch, tr
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     config = tiny_config(version)
-    MiniCPMV(config).save(tmp_path, safe_serialization=True)
+    MiniCPMV(config).save(tmp_path)
     processor = processor_fixture(config, tmp_path)
     for filename in ["config.json", "tokenizer_config.json", "preprocessor_config.json", "processor_config.json"]:
         path = tmp_path / filename
@@ -433,11 +433,11 @@ def test_public_image_awq_scaled_quantize_pack_infer_and_reload(tmp_path, versio
     config = tiny_config(version, intermediate_size=128)
     source = MiniCPMVQModel.loader.build(config, dtype=torch.float16).eval()
     path = tmp_path / "source"
-    source.save(path, safe_serialization=True)
+    source.save(path)
     processor_fixture(config, path)
     qcfg = AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload"), fallback=None)
-    model = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
+    model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16,
                           trust_remote_code=False, attn_implementation="eager")
     inputs = media_fixture(model.processor)
     calibration = [[{"role": "user", "content": [

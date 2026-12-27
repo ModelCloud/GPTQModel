@@ -8,7 +8,7 @@ The looper processors consume the same class; there is no second definition.
 ```python
 from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, SinkTokenPolicy
 
-model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quantize_config=GPTQConfig(bits=4, group_size=128))
+model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quant=GPTQConfig(bits=4, group_size=128))
 model.quantize(
     CalibrationConfig(
         dataset=calibration_texts,  # strings, token ids, input_ids rows, HF datasets, ...
@@ -69,10 +69,10 @@ and AWQ 4-bit `g128` (626 tensors) are bitwise identical to `main` at
 `requantize(calibration, *, ...)` and
 `GPTQModel.adapter.generate(adapter, model, quantized_model, calibration, *, ...)`
 take the same object. `quantize()` keeps `tokenizer=`, `backend=`, `adapter=`,
-`embed_quant_config=`, `embed_quant_mode=`, `checkpoint=` and `fuse=` as
+`embed=`, `checkpoint=` and `fuse=` as
 keyword-only arguments: none of them describes calibration data.
 
-* `embed_quant_config=` / `embed_quant_mode=` select endpoint quantization and
+* `embed=` selects endpoint quantization and
   are only accepted by `requantize()` on a loaded quantized checkpoint. A fresh
   `quantize()` refuses `INPUT`/`BOTH` and refuses `OUTPUT`/`BOTH` on a tied
   head before calibration; `OUTPUT` on an untied head still works. See
@@ -243,14 +243,14 @@ flowchart LR
   dataset preparation.
 * `adapter_dataset` without a `Lora` adapter raises `ValueError` before any
   layer is quantized (previously the samples were silently ignored).
-* `quantize(embed_quant_mode=QuantizeEmbed.INPUT)` (or `BOTH`) raises
-  `NotImplementedError` before calibration; `quantize(embed_quant_mode=QuantizeEmbed.OUTPUT)`
+* `quantize(embed=QuantizeEmbed.INPUT)` (or `BOTH`) raises
+  `NotImplementedError` before calibration; `quantize(embed=QuantizeEmbed.OUTPUT)`
   (or `BOTH`) on a tied head raises the tied-head `NotImplementedError`.
   `requantize()` is unaffected.
 * Norm tuning (`requantize(norm=...)`) and post-quantization EoRA generation
   reject `attention_sink` and `adapter_dataset`, which they cannot
   apply.
-* A combined `requantize(embed_quant_mode=..., norm=...)` validates the whole
+* A combined `requantize(embed=..., norm=...)` validates the whole
   norm half first: the calibration flags, a non-empty
   `norm_module_names(norm.types, norm.skip)` selection, the tokenizer type and
   the teacher path/id. Those checks run before the embeddings are re-packed, so

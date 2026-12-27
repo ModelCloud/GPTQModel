@@ -130,7 +130,7 @@ def test_tiny_nemotron_h_rtn_quantize_completes(tmp_path):
     from gptqmodel.quantization.config import RTNConfig
 
     quantized = GPTQModel.load(
-        str(tmp_path), RTNConfig(bits=4, group_size=16, device="cpu"), dtype=torch.float32
+        str(tmp_path), quant=RTNConfig(bits=4, group_size=16, device="cpu"), dtype=torch.float32
     )
     quantized.quantize()
 

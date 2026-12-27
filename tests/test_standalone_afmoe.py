@@ -10,6 +10,7 @@ import pytest
 import torch
 from torch.nn import functional as F
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_falcon_h1 import compare_request_state, padding_probe
 from tests.test_standalone_llama import _PROMPTS, convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
@@ -42,7 +43,7 @@ def packed_models(tmp_path_factory):
         root = tmp_path_factory.mktemp(f"afmoe-{mode}")
         source = root / "dense"
         weights = split_expert_checkpoint(model) if mode == "convert" else model.state_dict()
-        model.save(source, state_dict=weights, max_shard_size="24KB", save_original_format=False)
+        model.save(source, state_dict=weights, shard=ShardConfig(layout="flat", max_shard_size="24KB"), save_original_format=False)
         save_tokenizer(source)
         config_path = source / "config.json"
         payload = json.loads(config_path.read_text())

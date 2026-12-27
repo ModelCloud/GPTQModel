@@ -189,7 +189,7 @@ def test_updates_only_selected_runtime_embedding_paths(
     output = requant_module.requant_embed_lm_head(args)
 
     assert set(model.quantize_config.dynamic) == expected_targets
-    assert model.requantize_kwargs["embed_quant_mode"] is QuantizeEmbed(mode)
+    assert model.requantize_kwargs["embed"] is QuantizeEmbed(mode)
     calibration = model.requantize_kwargs["calibration"]
     assert (calibration.dataset, calibration.concat_size, calibration.concat_separator, calibration.sort) == (
         ["calibration"], 128, "\n", "desc",

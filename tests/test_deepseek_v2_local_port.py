@@ -99,7 +99,7 @@ def load_native_state(native, state):
 
 def save_checkpoint(path, hf_model, malicious=False):
     path.mkdir(exist_ok=True)
-    hf_model.save(dst=path, safe_serialization=True)
+    hf_model.save(dst=path)
     # #6386 rejects a tokenizer that cannot encode text; a four-token
     # `WordLevel` vocabulary is all-special and therefore unusable.
     write_tiny_tokenizer(path, vocab_size=int(hf_model.config.vocab_size))
@@ -372,7 +372,7 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
         torch.testing.assert_close(layer.values, reference.values, rtol=0, atol=0)
     rtol, atol = {torch.float32: (2e-5, 2e-6), torch.float16: (2e-3, 2e-3), torch.bfloat16: (2e-2, 2e-2)}[dtype]
     torch.testing.assert_close(actual, native(ids, use_cache=False).logits, rtol=rtol, atol=atol)
-    hf_model.save(dst=tmp_path, safe_serialization=True)
+    hf_model.save(dst=tmp_path)
     restored = DeepseekV2ForCausalLM.load(tmp_path, dtype=dtype, experts_implementation="eager").eval()
     assert set(restored.state_dict()) == set(hf_model.state_dict())
     for name, tensor in hf_model.state_dict().items():
@@ -690,7 +690,7 @@ def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, cons
     load_native_state(reference, hf_model.state_dict())
     reference.model.rotary_emb = NativeRotaryEmbedding(config=native_cfg)
     torch.testing.assert_close(expected, reference(ids, position_ids=positions, use_cache=False).logits, rtol=0, atol=0)
-    hf_model.save(dst=tmp_path, safe_serialization=True)
+    hf_model.save(dst=tmp_path)
     restored = DeepseekV2ForCausalLM.load(tmp_path, dtype=dtype).eval()
     actual = restored(ids, position_ids=positions, use_cache=False).logits
     assert torch.isfinite(expected).all()
@@ -838,7 +838,7 @@ def test_public_quantization_shell_materializes_exact_checkpoint_weights(tmp_pat
     path = tmp_path / "lazy"
     save_checkpoint(path, original, malicious=True)
     wrapped = GPTQModel.load(
-        str(path), quantize_config=QuantizeConfig(device="cpu", group_size=-1, offload_to_disk=True),
+        str(path), quant=QuantizeConfig(device="cpu", group_size=-1, offload_to_disk=True),
         dtype=torch.float32,
     )
     assert wrapped.checkpoint_source is not None

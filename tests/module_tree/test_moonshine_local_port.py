@@ -119,7 +119,7 @@ def test_moonshine_decoder_quantization_and_reload(tmp_path, checkpoint, method)
     calibration = processor(wave(3230), text="transcribe this clip", sampling_rate=16000)
     assert int(calibration.labels.max()) < initial.config.vocab
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[calibration], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))

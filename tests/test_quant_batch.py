@@ -65,7 +65,7 @@ class TestQuantBatch(ModelTest):
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
 
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1))
@@ -86,7 +86,7 @@ class TestQuantBatch(ModelTest):
 
             model = GPTQModel.load(
                 self.NATIVE_MODEL_ID,
-                quantize_config=quantize_config,
+                quant=quantize_config,
             )
 
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=256))

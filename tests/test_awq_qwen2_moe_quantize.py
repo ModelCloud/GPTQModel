@@ -24,7 +24,7 @@ def test_awq_qwen2_moe_packs_the_live_decoder_layout(tmp_path, dense_layers):
     Qwen2MoeForCausalLM(config).save(tmp_path)
     _tiny_tokenizer().save(tmp_path)
     model = GPTQModel.load(
-        str(tmp_path), AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False),
+        str(tmp_path), quant=AWQConfig(bits=4, group_size=-1, device="cpu", offload_to_disk=False),
         dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH,
     )
     ids = torch.randint(3, config.vocab_size, (4, 16))

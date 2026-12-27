@@ -600,7 +600,7 @@ from gptqmodel.quantization.config import MacaqConfig
 
 model = GPTQModel.load(
     src="meta-llama/Llama-3.2-1B-Instruct",
-    quantize_config=MacaqConfig(
+    quant=MacaqConfig(
         n_flip_iters=256,
         had_block=32,
         pre_alpha=0.75,

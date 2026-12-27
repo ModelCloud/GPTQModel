@@ -160,7 +160,7 @@ def test_valid_smoother_config_still_quantizes(tmp_path):
         device="cpu",
         smoother=C.SmootherConfig(smooth=C.SmoothMAD(k=2.75)),
     )
-    model = GPTQModel.load(str(source), quantize_config=quantize_config, dtype=torch.float32)
+    model = GPTQModel.load(str(source), quant=quantize_config, dtype=torch.float32)
     model.quantize(backend=BACKEND.GPTQ_TORCH)
 
     quantized = [

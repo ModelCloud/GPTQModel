@@ -1009,7 +1009,7 @@ def test_rtn_round_trip_keeps_the_deepseek_v4_final_norm(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
+        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
         dtype=torch.bfloat16,
         backend=BACKEND.GPTQ_TORCH,
     )
@@ -1118,7 +1118,7 @@ def test_default_quantize_keeps_integrated_mtp_tensors_native(tmp_path):
 
     wrapped = GPTQModel.load(
         str(dense_dir),
-        RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
+        quant=RTNConfig(bits=4, group_size=-1, format=FORMAT.GPTQ, device="cpu"),
         dtype=torch.bfloat16,
         backend=BACKEND.GPTQ_TORCH,
     )

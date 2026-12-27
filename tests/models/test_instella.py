@@ -27,7 +27,7 @@ class TestInstella(ModelTest):
 
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=None,
+            quant=None,
             trust_remote_code=False,
             device="cuda:0",
             dtype=torch.bfloat16,

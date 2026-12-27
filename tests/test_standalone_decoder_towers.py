@@ -98,7 +98,7 @@ def test_text_decoder_awq_roundtrip(tmp_path, family, packed_count):
     save_tokenizer(src)
     qcfg = AWQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=True,
                      offload_to_disk_path=str(tmp_path / "offload"))
-    wrapper = GPTQModel.load(str(src), quantize_config=qcfg, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(src), quant=qcfg, backend=BACKEND.TORCH,
                              dtype=torch.float16, attn_implementation="eager")
     assert type(wrapper) is DEFINITIONS[family]
     ids = torch.tensor([[1, 3, 8, 4, 9, 12, 8, 2]])

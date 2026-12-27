@@ -31,7 +31,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
         source.model.layers[1].mlp.expert_bias = bias.clone()
         source.model.layers[1].mlp.router.weight.normal_(std=0.5)
     native = tmp_path / "native"
-    source.save(native, safe_serialization=True)
+    source.save(native)
     torch.testing.assert_close(load_file(native / "model.safetensors")[bias_name], bias, rtol=0, atol=0)
     tokenizer = _build_local_tokenizer(native)
     calibration = _build_calibration_dataset(tokenizer)
@@ -39,7 +39,7 @@ def test_public_awq_native_fp32_pack_and_two_reloads(tmp_path, dtype, offload):
         bits=4, group_size=16, device="cpu", fallback=None, offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    model = GPTQModel.load(str(native), quantize_config=config, backend=BACKEND.TORCH,
+    model = GPTQModel.load(str(native), quant=config, backend=BACKEND.TORCH,
                           dtype=dtype, attn_implementation="eager", trust_remote_code=False)
     assert (model.checkpoint_source is not None) is offload
     model.quantize(

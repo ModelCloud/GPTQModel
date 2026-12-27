@@ -28,7 +28,7 @@ class TestEstimateVram(unittest.TestCase):
         )
         model = GPTQModel.load(
             self.NATIVE_MODEL_ID,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
 
         total_size, all_layers = get_vram(model)

@@ -134,7 +134,7 @@ def test_tiny_llama_fusion_after_fresh_quantization(tmp_path, automatic):
     qcfg = QuantizeConfig(bits=4, group_size=128, sym=True, desc_act=False, format=FORMAT.GPTQ_V2,
                          offload_to_disk=False)
     options = {"fuse": True} if automatic else {}
-    model = GPTQModel.load(str(source), qcfg, device="cuda:0", dtype=torch.float16, **options,
+    model = GPTQModel.load(str(source), quant=qcfg, device="cuda:0", dtype=torch.float16, **options,
                           attn_implementation="eager")
     assert not model.quantized
     assert model._fusion_plan is None

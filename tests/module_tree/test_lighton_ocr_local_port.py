@@ -128,7 +128,7 @@ def test_lighton_ocr_packs_and_preserves_processor(tmp_path, checkpoint, method)
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
     if method is AWQConfig:
         config.fallback = None
-    wrapper = GPTQModel.load(tmp_path, quantize_config=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(tmp_path, quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     pixels_and_prompt = {"images": pixels(36, 44), "text": "<image>read this page"}
     data = wrapper.processor(**pixels_and_prompt)
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)

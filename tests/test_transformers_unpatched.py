@@ -228,7 +228,7 @@ _SCRIPT = textwrap.dedent(
     model_dir = sys.argv[1]
     loaded = GPTQModel.load(
         model_dir, device="cpu", dtype=torch.float32,
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     loaded_models.append(loaded.model)
     with torch.inference_mode():

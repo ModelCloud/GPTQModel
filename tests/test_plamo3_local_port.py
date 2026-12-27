@@ -899,7 +899,7 @@ def test_local_loader_released_checkpoint_save_reload_and_gptqmodel_load(work_di
         assert_close(direct(INPUT, use_cache=False).logits, expected["logits"], FORWARD_TOL)
 
     saved = work_dir / "saved"
-    loaded.save(saved, safe_serialization=True)
+    loaded.save(saved)
     saved_tensors = load_file(saved / "model.safetensors")
     assert set(saved_tensors) == set(loaded.state_dict())
     assert "model.token_embedding.weight" in saved_tensors
@@ -1014,7 +1014,7 @@ def test_tiny_quantization_cpu_roundtrip(work_dir, monkeypatch, method):
 
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=config,
+        quant=config,
         dtype=torch.float16,
         backend=backend,
         attn_implementation="eager",

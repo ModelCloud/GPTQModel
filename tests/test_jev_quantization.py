@@ -75,7 +75,7 @@ def test_public_quantize_judge_and_reload(tmp_path, backbone):
         bits=4, group_size=16, device="cpu", offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
     )
     loaded = GPTQModel.load(
-        str(source), quantize_config=quant, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(source), quant=quant, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
     )
     assert isinstance(loaded, JevQModel)
     ids = torch.tensor([[3, 5, 7, 9, 5, 7, 5, 3]])

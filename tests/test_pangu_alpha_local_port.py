@@ -45,7 +45,7 @@ def public_fixture(path, layers=2):
     model = GPTPanguForCausalLM(
         tiny_config(vocab_size=40000, num_layers=layers, eos_token_id=9, pad_token_id=9)
     ).eval()
-    model.save(path, safe_serialization=True)
+    model.save(path)
     tokenizer = GPTPanguTokenizer(path / "vocab.model", pad_token="<eot>")
     tokenizer.save(path)
     sentinel = "raise RuntimeError('CHECKPOINT PYTHON EXECUTED')\n"
@@ -231,7 +231,7 @@ def test_cache_generation_and_two_safetensors_cycles(tmp_path, dtype, tied):
             torch.testing.assert_close(cached, uncached, rtol=0, atol=0)
         for cycle in range(2):
             target = tmp_path / str(cycle)
-            model.save(target, safe_serialization=True)
+            model.save(target)
             assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
             restored = GPTPanguForCausalLM.load(target, dtype=dtype).eval()
             assert (restored.lm_head.weight is restored.transformer.token_embedding.weight) is tied
@@ -387,7 +387,7 @@ def test_public_real_tokenizer_model_security_and_reload(tmp_path, monkeypatch, 
         torch.testing.assert_close(wrapper.model(ids).logits, oracle, rtol=0, atol=0)
     for cycle in range(2):
         target = tmp_path / str(cycle)
-        wrapper.model.save(str(target), safe_serialization=True)
+        wrapper.model.save(str(target))
         wrapper.tokenizer.save(str(target))
         assert list(target.glob("*.safetensors")) and not list(target.glob("*.bin"))
         wrapper = GPTQModel.load(
@@ -417,7 +417,7 @@ def test_public_plain_awq_pack_infer_and_two_reloads(tmp_path, offload, dtype, l
         offload_to_disk=offload,
         offload_to_disk_path=str(tmp_path / "offload"),
     )
-    wrapper = GPTQModel.load(str(source), quantize_config=config, backend=BACKEND.TORCH, dtype=dtype)
+    wrapper = GPTQModel.load(str(source), quant=config, backend=BACKEND.TORCH, dtype=dtype)
     assert (wrapper.checkpoint_source is not None) is offload
     assert any(parameter.is_meta for parameter in wrapper.model.parameters()) is offload
     wrapper.quantize(

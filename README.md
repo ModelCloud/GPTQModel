@@ -69,7 +69,7 @@
 - **New `package()` API:** `gptqmodel.package(PackageConfig)` converts a quantized checkpoint into a single-file runtime container and is the long-term replacement for export. Its first target, `GGUFPackageConfig`, writes a llama.cpp `.gguf` byte-exactly, with no re-quantization ([GGUF packaging](docs/gguf-package.md)).
 - **Calibration accuracy:** `SinkTokenPolicy.exclude` (in `CalibrationConfig.attention_sink`) defaults to `None`, so each model decides. Llama 3 models exclude the BOS attention sink for GPTQ and QQQ by default. On Llama-3.2-1B this takes default QQQ from unusable (perplexity 135) to 10.9 ([attention sinks](docs/calibration-attention-sinks.md)).
 - **Calibration memory:** `CalibrationConfig(spill_path=...)` streams the layer-to-layer calibration activations to disk instead of RAM or VRAM, for every quantization method ([spilling layer inputs](docs/calibration-config.md#spilling-layer-inputs-to-disk)).
-- **Checkpoints:** Quantization runs can [resume at subset granularity](docs/looper-checkpoint-redesign.md), and resume validates the packed tensor schema. Interrupted and resumed GPTQ/AWQ runs produce bit-identical checkpoints. `model.save(..., split_by="layer")` is re-enabled and writes one directory per decoder layer; SGLang cannot load that layout yet, so save with `split_by=None` for SGLang ([per-layer save](docs/quantization-guide.md)).
+- **Checkpoints:** Quantization runs can [resume at subset granularity](docs/looper-checkpoint-redesign.md), and resume validates the packed tensor schema. Interrupted and resumed GPTQ/AWQ runs produce bit-identical checkpoints. `model.save(..., shard=ShardConfig(layout="per_layer"))` is re-enabled and writes one directory per decoder layer; SGLang cannot load that layout yet, so save with `shard=None` for SGLang ([per-layer save](docs/quantization-guide.md)).
 - **Inference:** New [TurboQuant](docs/turboquant.md) runtime KV-cache quantization for softmax attention (no checkpoint change). New [Humming](docs/humming.md) CUDA GEMM backend, a native BF16 epilogue for QQQ W4A8, and a retuned portable W4A8 GEMM. Whole-model `cpu>`/`disk>` placement keeps weights off the accelerator, tied embeddings stay with the output head under an explicit placement, and FNUZ FP8 checkpoints load. AWQ GEMV_FAST checkpoints dequantize much faster on ROCm.
 - **JIT kernel builds:** If `sccache` is on PATH it must be **0.18.0 or later**: older sccache breaks CUDA 13.3+ kernel builds, so GPT-QModel builds without it. Failed builds are remembered across processes; `RuntimeConfig(compiler_cache=...)` controls the compiler cache ([JIT kernel builds](docs/jit-kernel-builds.md)).
 - **GPU linear algebra** uses [shape-gated CUDA/HIP kernels](docs/gpu-linalg.md) on the RTX 4090, RTX 5090, and Radeon AI PRO R9700, including Cholesky factorization and inverse, symmetric eigendecomposition, reduced and complete QR, reduced SVD, pseudoinverse, pivoted LU, vector norms, and rank-2 triangular solves.
@@ -631,7 +631,7 @@ dataset = load_dataset(
 calibration = [row["text"] for row in dataset.take(256)]
 
 model = GPTQModel.load(
-    src="Qwen/Qwen3-0.6B", quantize_config=GPTQConfig(bits=4, group_size=128),
+    src="Qwen/Qwen3-0.6B", quant=GPTQConfig(bits=4, group_size=128),
 )
 model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
 model.save(dst="Qwen3-0.6B-GPTQ-4bit")

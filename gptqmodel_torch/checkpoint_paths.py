@@ -185,12 +185,22 @@ def assert_auxiliary_copy_allowed(source_root: str, source_path: str, *, kind: s
     _assert_real_target_allowed(source_root, source_path, kind=kind)
 
 
+def validate_checkpoint_auth(auth: str | None) -> None:
+    """Validate explicit credentials without echoing them in errors."""
+    if auth is None:
+        return
+    if not isinstance(auth, str):
+        raise TypeError("auth must be a credential string or None")
+    if not auth.strip():
+        raise ValueError("auth must be a non-empty credential string")
+
+
 # Internal hand-off between the public entry points and the model definitions:
 # the public loader resolves the selection once and the definition reuses it.
 INTERNAL_CHECKPOINT_SELECTION_KWARG = "_gptqmodel_checkpoint_selection"
 # Hub credentials are transport state. They stay in memory for the calls that
 # need them, but are never copied into the selection record a wrapper retains.
-_CHECKPOINT_TRANSPORT_KWARGS = ("token", "use_auth_token")
+_CHECKPOINT_TRANSPORT_KWARGS = ("token",)
 
 
 # Options that decide *which* config file a load reads. Model-type detection and
@@ -207,7 +217,6 @@ CONFIG_SELECTION_KWARGS = (
     # detection fail on a repository that `snapshot_download` could open
     # (#5007).
     "token",
-    "use_auth_token",
     "force_download",
     "resume_download",
     "proxies",
@@ -301,7 +310,7 @@ class CheckpointSelection:
       materialized. Filesystem-only readers must use it and must not receive
       ``subfolder`` as well.
 
-    Transport credentials (``token``/``use_auth_token``) are kept in memory for
+    Transport credentials (``token``) are kept in memory for
     Hub calls but are excluded from :attr:`persisted_kwargs` and from the
     dataclass representation, so a wrapper that retains the record does not
     persist them.

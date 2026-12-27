@@ -199,7 +199,7 @@ def test_public_awq_scale_search_quantizes_mla_and_moe_and_folds_norms(tmp_path)
         pad_token="[PAD]", bos_token="[BOS]", eos_token="[EOS]", unk_token="[UNK]",
     ).save_pretrained(tmp_path)
     wrapper = GPTQModel.load(
-        str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
         backend=BACKEND.TORCH, dtype=torch.float16,
     )
     norms = {key: value.half() for key, value in reference.state_dict().items() if key.endswith("layernorm.weight")}

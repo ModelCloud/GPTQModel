@@ -293,7 +293,7 @@ def test_mimo_cpu_gptq_roundtrip(
     )
     model = GPTQModel.load(
         str(source),
-        quantize_config=config,
+        quant=config,
         backend=BACKEND.TORCH,
         trust_remote_code=True,
         dtype=dtype,
@@ -320,7 +320,7 @@ def test_mimo_cpu_gptq_roundtrip(
     del model, baseline
     model = GPTQModel.load(
         str(source),
-        quantize_config=config,
+        quant=config,
         backend=BACKEND.TORCH,
         trust_remote_code=True,
         dtype=dtype,
@@ -517,7 +517,7 @@ def test_mimo_quantization_rejects_incompatible_dtypes_before_construction(
     with pytest.raises(ValueError, match=error):
         GPTQModel.load(
             str(source),
-            quantize_config=config,
+            quant=config,
             backend=BACKEND.TORCH,
             trust_remote_code=True,
             dtype=dtype,
@@ -552,7 +552,7 @@ def test_mimo_rejects_awq_before_construction(
     with pytest.raises(ValueError, match="MiMo mixed-source AWQ.*use GPTQ"):
         GPTQModel.load(
             str(source),
-            quantize_config=config,
+            quant=config,
             backend=BACKEND.TORCH,
             trust_remote_code=True,
             attn_implementation="eager",

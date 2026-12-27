@@ -195,7 +195,7 @@ def test_public_load_preserves_native_max_seq_len(tmp_path):
 
     loaded = GPTQModel.load(
         str(tmp_path), device="cpu", dtype=torch.float32,
-        quantize_config=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=16, offload_to_disk=False),
     )
     assert loaded.model.seqlen == 8192
     ids = torch.tensor([[1, 7, 9]])

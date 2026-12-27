@@ -450,7 +450,7 @@ def _single_case_main(args: argparse.Namespace) -> int:
                 self._record_snapshot("before_load")
                 model = GPTQModel.load(
                     self.NATIVE_MODEL_ID,
-                    quantize_config=quantize_config,
+                    quant=quantize_config,
                     trust_remote_code=self.TRUST_REMOTE_CODE,
                     dtype=args.dtype,
                     device_map=device_map,

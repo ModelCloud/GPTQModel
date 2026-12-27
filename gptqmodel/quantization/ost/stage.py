@@ -73,10 +73,7 @@ def stage_fused_model(owner, model: nn.Module, *, logger=None) -> bool:
         prefix="gptqmodel-ost-fused-", ignore_cleanup_errors=True
     )
     try:
-        model.save(
-            directory.name,
-            safe_serialization=True,
-        )
+        model.save(dst=directory.name)
         config = load_model_config(
             directory.name,
             trust_remote_code=trust_remote_code,

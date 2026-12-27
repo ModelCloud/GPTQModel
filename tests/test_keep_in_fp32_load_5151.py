@@ -79,7 +79,7 @@ def test_reload_keeps_strict_fp32_router_bias(tmp_path):
 
     quantized = GPTQModel.load(
         str(source),
-        RTNConfig(bits=4, group_size=32, device=DEVICE, offload_to_disk=False),
+        quant=RTNConfig(bits=4, group_size=32, device=DEVICE, offload_to_disk=False),
     )
     quantized.quantize()
     saved = tmp_path / "quantized"

@@ -7,6 +7,7 @@ import json
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import convert_sharded
 from tests.test_standalone_mixtral import check_packed_moe
 
@@ -42,7 +43,7 @@ def source(request, tmp_path_factory):
                 layer.mlp.router.wg.float()
                 layer.mlp.router.wg.weight.add_(torch.linspace(-2e-5, 2e-5, settings["hidden_size"]))
     path = tmp_path_factory.mktemp(family) / "source"
-    model.save(path, max_shard_size="40KB", save_original_format=False)
+    model.save(path, shard=ShardConfig(layout="flat", max_shard_size="40KB"), save_original_format=False)
     save_tokenizer(path)
     config_path = path / "config.json"
     config = json.loads(config_path.read_text())

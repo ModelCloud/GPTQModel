@@ -7,6 +7,7 @@ import pytest
 import torch
 from eager_ssm_kernels import eager_torch_ssm_kernels
 
+from gptqmodel import ShardConfig
 from tests.port_assets import read_port_json
 from tests.test_standalone_beam import unpack_weights
 from tests.test_zdtaichu5_local_port import FIXTURES, tiny_config
@@ -55,7 +56,7 @@ def test_taichu_packed_layout_and_media_dispatch(tmp_path, mode, ps, device):
     torch.manual_seed(81)
     ref = ZDTaichu5_0_ForConditionalGeneration(tiny_config(ps_version=ps)).eval()
     source = tmp_path / "dense"
-    ref.save(source, max_shard_size="64KB")
+    ref.save(source, shard=ShardConfig(layout="flat", max_shard_size="64KB"))
     ids, media = _prepared_media(2, 16)
     fmt = "gptq_v2" if mode == "calibrated" else mode
     calibration = [[3, 7, 8, 4], {"input_ids": ids, **media}] if mode == "calibrated" else None

@@ -398,7 +398,7 @@ def _quantize_tiny_llama(tmp_path):
 
     model = GPTQModel.load(
         str(native),
-        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, device="cpu"),
         backend=BACKEND.TORCH,
     )
     model.quantize(

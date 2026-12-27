@@ -121,7 +121,7 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
     else:
         monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", bypass)
     original = native_model()
-    original.save(tmp_path, safe_serialization=True)
+    original.save(tmp_path)
     tiny_processor().save(tmp_path)
     marker = hostile_metadata(tmp_path)
     assert not LFM3VLQModel.require_trust_remote_code
@@ -141,7 +141,7 @@ def test_public_native_load_ignores_hostile_checkpoint_code(tmp_path, monkeypatc
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype):
     initial = tmp_path / "initial"
-    native_model().save(initial, safe_serialization=True)
+    native_model().save(initial)
     model = Lfm3VlForConditionalGeneration.load(initial, dtype=dtype,
                                                          attn_implementation="eager").eval()
     processor = tiny_processor()
@@ -164,7 +164,7 @@ def test_native_media_cache_generation_and_safetensors(tmp_path, modality, dtype
         key = "pixel_values" if modality == "image" else "pixel_values_videos"
         changed[key] = inputs[key] + 2.0
         assert not torch.equal(model(**changed, use_cache=False).logits, expected)
-    model.save(tmp_path, safe_serialization=True)
+    model.save(tmp_path)
     processor.save(tmp_path)
     assert (tmp_path / "model.safetensors").exists()
     assert not list(tmp_path.glob("*.bin"))
@@ -220,7 +220,7 @@ def test_default_offload_to_disk_quantizes_legacy_lfm3_vl_checkpoint(tmp_path):
 
     qcfg = GPTQConfig(device="cpu", bits=4, group_size=16)
     assert qcfg.offload_to_disk is True
-    wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
                              dtype=torch.float16, attn_implementation="eager")
     assert wrapper.checkpoint_source is not None
     samples = [[{"role": "user", "content": [
@@ -298,10 +298,10 @@ def test_pinned_native_media_metadata_against_pixel_and_grid_oracles(tmp_path):
 @pytest.mark.parametrize("kv_heads,bias", [(1, False), (4, True)])
 def test_public_awq_quantization_packs_all_decoder_linears(tmp_path, kv_heads, bias):
     source = tmp_path / "source"
-    native_model(kv_heads=kv_heads, bias=bias).save(source, safe_serialization=True)
+    native_model(kv_heads=kv_heads, bias=bias).save(source)
     tiny_processor().save(source)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH,
                             dtype=torch.float16, attn_implementation="eager")
     expected_names = {f"model.language_model.layers.{i}.{name}" for i in range(3)
                       for name in (["conv.in_proj", "conv.out_proj"] if i == 0 else

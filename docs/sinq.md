@@ -824,7 +824,7 @@ quantize_config = SINQConfig(
     gate_scope="group",  # or "module" for layer-level gating
 )
 
-model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quantize_config=quantize_config)
+model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quant=quantize_config)
 model.quantize()
 model.save(dst="Qwen3-0.6B-sinq")
 ```
@@ -847,7 +847,7 @@ quantize_config = SINQConfig(
     awq_topk=4,
 )
 
-model = GPTQModel.load(src="Qwen/Qwen2.5-0.5B-Instruct", quantize_config=quantize_config)
+model = GPTQModel.load(src="Qwen/Qwen2.5-0.5B-Instruct", quant=quantize_config)
 model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1))
 model.save(dst="Qwen2.5-0.5B-asinq")
 ```

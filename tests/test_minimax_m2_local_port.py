@@ -287,7 +287,7 @@ def test_native_cache_causality_generation_and_safetensors(tmp_path, model_type,
         assert torch.equal(generated, manual)
     for cycle in range(2):
         path = tmp_path / str(cycle)
-        model.save(path, safe_serialization=True)
+        model.save(path)
         assert list(path.glob("*.safetensors")) and not list(path.glob("*.bin"))
         config = load_model_config(path)
         restored = MODEL_MAP[model_type].loader.load(path, config=config, dtype=dtype).eval()
@@ -555,7 +555,7 @@ def test_public_awq_pack_infer_and_two_reloads(tmp_path, model_type, shared, pos
     path = tmp_path / "native"
     original, marker = hostile_checkpoint(path, model_type, shared=shared, postnorm=postnorm)
     config = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload, fallback=None)
-    wrapper = GPTQModel.load(str(path), quantize_config=config, dtype=torch.float16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(path), quant=config, dtype=torch.float16, backend=BACKEND.TORCH)
     wrapper.quantize(
         CalibrationConfig(dataset=[{"input_ids": row[None], "attention_mask": torch.ones_like(row)[None]} for row in IDS], batch_size=1, min_length=1),
         backend=BACKEND.TORCH,
