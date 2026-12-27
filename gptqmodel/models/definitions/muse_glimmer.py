@@ -87,7 +87,9 @@ class MuseGlimmerQModel(BaseQModel):
 
         attention_mask = additional_inputs.get("attention_mask")
         if torch.is_tensor(attention_mask):
-            attention_mask = normalize_seq_mask(attention_mask, seq_len=sequence_length)
+            attention_mask = normalize_seq_mask(
+                attention_mask, seq_len=sequence_length, allow_compression_counts=True
+            )
 
         self_attention = getattr(layer, "self_attn", None)
         layer_config = getattr(layer, "config", None) or getattr(self_attention, "config", None)
