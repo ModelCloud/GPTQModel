@@ -31,7 +31,6 @@ from packaging import version
 from typing_extensions import dataclass_transform
 
 from ....utils.hub import cached_file, resolve_revision
-from ....utils.remote_code import custom_object_save
 from .heterogeneity import HeterogeneousConfigMixin
 from .hub_mixin import PushToHubMixin, copy_func, hf_api
 from .import_utils import config_format_version, is_torch_available
@@ -451,7 +450,6 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
     }
     base_model_pp_plan: ClassVar[dict[str, Sequence[list[str]]] | None] = None
     base_model_ep_plan: ClassVar[dict[str, Sequence[list[str]]] | None] = None
-    _auto_class: ClassVar[str | None] = None
     extra_config_files: ClassVar[tuple[str, ...]] = ()  # json configs
 
     # Attributes set internally when saving and used to infer model
@@ -822,12 +820,6 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         if "transformers_weights" in self:
             delattr(self, "transformers_weights")
 
-        # If we have a custom config, we copy the file defining it in the folder and set the attributes so it can be
-        # loaded from the Hub.
-        if self._auto_class is not None:
-            custom_object_save(self, save_directory, config=self)
-
-        # If we save using the predefined names, we can load using `from_pretrained`
         output_config_file = os.path.join(save_directory, CONFIG_NAME)
 
         # Strict validation at save-time: prevent bad patterns from propagating
@@ -1482,40 +1474,6 @@ class PreTrainedConfig(PushToHubMixin, RotaryEmbeddingConfigMixin, Heterogeneous
         for value in d.values():
             if isinstance(value, dict):
                 self._remove_keys_not_serialized(value)
-
-    @classmethod
-    def register_for_auto_class(cls, auto_class="AutoConfig"):
-        """
-        Register this class with a given auto class. This should only be used for custom configurations as the ones in
-        the library are already mapped with `AutoConfig`.
-
-
-
-        Args:
-            auto_class (`str` or `type`, *optional*, defaults to `"AutoConfig"`):
-                The auto class to register this new configuration with.
-        """
-        if not isinstance(auto_class, str):
-            auto_class = auto_class.__name__
-
-        from ..native import auto as auto_module
-
-        if not hasattr(auto_module, auto_class):
-            raise ValueError(f"{auto_class} is not a valid auto class.")
-
-        cls._auto_class = auto_class
-
-    @classmethod
-    def is_remote_code(cls) -> bool:
-        """Return whether the current config is custom code, i.e. code loaded from the hub, or class that we just
-        registered via `register_for_auto_class`."""
-        return cls._auto_class is not None
-
-    @classmethod
-    def is_custom_code(cls) -> bool:
-        """Return whether the current config is custom code, i.e. either code loaded from the hub, or defined in any
-        user-specific module/session."""
-        return cls.is_remote_code()
 
     @classmethod
     def default_config_fields(cls):

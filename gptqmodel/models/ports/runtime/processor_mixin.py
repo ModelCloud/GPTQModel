@@ -35,7 +35,6 @@ from ....utils.hub import (
     list_repo_templates,
     resolve_revision,
 )
-from ....utils.remote_code import custom_object_save
 from . import logging
 from .audio_utils import AudioInput, load_audio, make_list_of_audio
 from .chat_template_utils import _normalize_chat_messages, render_jinja_template
@@ -205,7 +204,6 @@ class ProcessorMixin(PushToHubMixin):
     video_processor: Any
     chat_template: str | dict[str, str] | None
 
-    _auto_class = None
     valid_processor_kwargs = ProcessingKwargs
     skip_tensor_conversion = ["video_metadata", "text_replacement_offsets"]
 
@@ -745,15 +743,6 @@ class ProcessorMixin(PushToHubMixin):
             repo_id = kwargs.pop("repo_id", save_directory.split(os.path.sep)[-1])
             repo_id = hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
             files_timestamps = self._get_files_timestamps(save_directory)
-        # If we have a custom config, we copy the file defining it in the folder and set the attributes so it can be
-        # loaded from the Hub.
-        if self._auto_class is not None:
-            from .tokenization import PreTrainedTokenizerBase
-
-            attrs = [getattr(self, attribute_name) for attribute_name in self.get_attributes()]
-            configs = [(a.init_kwargs if isinstance(a, PreTrainedTokenizerBase) else a) for a in attrs]
-            configs.append(self)
-            custom_object_save(self, save_directory, config=configs)
 
         for attribute_name in self.get_attributes():
             attribute = getattr(self, attribute_name)
@@ -766,20 +755,8 @@ class ProcessorMixin(PushToHubMixin):
                 else:
                     # if a model has multiple tokenizers, save the additional tokenizers in their own folders.
                     attribute.save(os.path.join(save_directory, attribute_name))
-            elif attribute._auto_class is not None:
-                custom_object_save(attribute, save_directory, config=attribute)
 
-        if self._auto_class is not None:
-            from .tokenization import PreTrainedTokenizerBase
-
-            # We added an attribute to the init_kwargs of the tokenizers, which needs to be cleaned up.
-            for attribute_name in self.get_attributes():
-                attribute = getattr(self, attribute_name)
-                if isinstance(attribute, PreTrainedTokenizerBase):
-                    del attribute.init_kwargs["auto_map"]
-
-        # If we save using the predefined names, we can load using `from_pretrained`
-        # plus we save chat_template in its own file
+        # Store chat templates separately from the processor config.
         output_processor_file = os.path.join(save_directory, PROCESSOR_NAME)
         output_chat_template_file_jinja = os.path.join(save_directory, CHAT_TEMPLATE_FILE)
         chat_template_dir = os.path.join(save_directory, CHAT_TEMPLATE_DIR)
@@ -1353,21 +1330,6 @@ class ProcessorMixin(PushToHubMixin):
                     attributes.append(inferred_attribute)
 
         return attributes
-
-    @classmethod
-    def register_for_auto_class(cls, auto_class="AutoProcessor"):
-        """
-        Register this class with a given auto class.
-        """
-        if not isinstance(auto_class, str):
-            auto_class = auto_class.__name__
-
-        from ..native import auto as auto_module
-
-        if auto_class != "AutoProcessor" and not hasattr(auto_module, auto_class):
-            raise ValueError(f"{auto_class} is not a valid auto class.")
-
-        cls._auto_class = auto_class
 
     @classmethod
     def _load_tokenizer_from_pretrained(

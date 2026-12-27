@@ -33,7 +33,6 @@ from huggingface_hub import is_offline_mode
 from huggingface_hub.dataclasses import validate_typed_dict
 
 from ....utils.hub import cached_file, resolve_revision
-from ....utils.remote_code import custom_object_save
 from . import logging
 from .constants import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME, VIDEO_PROCESSOR_NAME
 from .decorators import auto_docstring
@@ -276,12 +275,6 @@ class VideoProcessorMixin(BaseImageProcessor):
             repo_id = hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
             files_timestamps = self._get_files_timestamps(save_directory)
 
-        # If we have a custom config, we copy the file defining it in the folder and set the attributes so it can be
-        # loaded from the Hub.
-        if self._auto_class is not None:
-            custom_object_save(self, save_directory, config=self)
-
-        # If we save using the predefined names, we can load using `from_pretrained`
         output_video_processor_file = os.path.join(save_directory, VIDEO_PROCESSOR_NAME)
 
         self.to_json_file(output_video_processor_file)
@@ -535,32 +528,6 @@ class VideoProcessorMixin(BaseImageProcessor):
             text = reader.read()
         video_processor_dict = json.loads(text)
         return cls(**video_processor_dict)
-
-    @classmethod
-    def register_for_auto_class(cls, auto_class="AutoVideoProcessor"):
-        """
-        Register this class with a given auto class. This should only be used for custom video processors as the ones
-        in the library are already mapped with `AutoVideoProcessor `.
-
-        <Tip warning={true}>
-
-        This API is experimental and may have some slight breaking changes in the next releases.
-
-        </Tip>
-
-        Args:
-            auto_class (`str` or `type`, *optional*, defaults to `"AutoVideoProcessor "`):
-                The auto class to register this new video processor with.
-        """
-        if not isinstance(auto_class, str):
-            auto_class = auto_class.__name__
-
-        from ..native import auto as auto_module
-
-        if auto_class != "AutoVideoProcessor" and not hasattr(auto_module, auto_class):
-            raise ValueError(f"{auto_class} is not a valid auto class.")
-
-        cls._auto_class = auto_class
 
     def fetch_videos(self, video_url_or_urls: str | list[str] | list[list[str]], sample_indices_fn=None):
         """
