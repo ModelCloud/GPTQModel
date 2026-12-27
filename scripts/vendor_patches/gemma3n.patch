@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...runtime import auto_docstring, is_timm_available, requires_backends
 -
 -
@@ -24,7 +24,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict
--class Gemma3nTextConfig(PreTrainedConfig):
+-class Gemma3nTextConfig(ConfigBase):
 +class Gemma3nTextConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      vocab_size_per_layer_input (`int`, *optional*, defaults to 262144):
@@ -66,7 +66,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict
--class Gemma3nAudioConfig(PreTrainedConfig):
+-class Gemma3nAudioConfig(ConfigBase):
 +class Gemma3nAudioConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      vocab_offset (`int`, *optional*, defaults to 262272):
@@ -85,7 +85,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict
--class Gemma3nVisionConfig(PreTrainedConfig):
+-class Gemma3nVisionConfig(ConfigBase):
 +class Gemma3nVisionConfig(ModelingConfig):
      r"""
      architecture (`str`, *optional*, defaults to `"resnet50"`):
@@ -105,7 +105,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3n-E4B")
  @strict
--class Gemma3nConfig(PreTrainedConfig):
+-class Gemma3nConfig(ConfigBase):
 +class Gemma3nConfig(ModelingConfig):
      r"""
      audio_soft_tokens_per_image (`int`, *optional*, defaults to 188):

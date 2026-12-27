@@ -19,7 +19,7 @@ from typing import Literal
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -69,8 +69,8 @@ class LlavaConfig(ModelingConfig):
         "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama"),
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_index: int = 32000
     image_seq_length: int = 576
     projector_hidden_act: str = "gelu"

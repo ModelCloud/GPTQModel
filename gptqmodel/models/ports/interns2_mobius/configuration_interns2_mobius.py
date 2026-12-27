@@ -12,7 +12,7 @@ from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..native.configuration_vision_geometry import AxialVisionConfig
 from ..rope_parameters import RopeParameters
-from ..runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..runtime import ConfigBase, SubConfigSpec, auto_docstring
 
 
 @auto_docstring(checkpoint="internlm/Intern-S2-Mobius")
@@ -152,8 +152,8 @@ class InternS2MobiusConfig(ModelingConfig):
         "vision_config": SubConfigSpec(InternS2MobiusVisionConfig, optional=True),
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
 
     image_token_id: int = 248056
     video_token_id: int = 248057
@@ -165,13 +165,13 @@ class InternS2MobiusConfig(ModelingConfig):
         super().__post_init__(**kwargs)
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, **kwargs):
-        config_dict, _ = cls.get_config_dict(pretrained_model_name_or_path, **kwargs)
+    def load(cls, model_id_or_path, **kwargs):
+        config_dict, _ = cls.get_config_dict(model_id_or_path, **kwargs)
         if config_dict.get("model_type") == "interns2_mobius_text":
             return InternS2MobiusTextConfig.load(
-                pretrained_model_name_or_path, **kwargs
+                model_id_or_path, **kwargs
             )
-        return super().load(pretrained_model_name_or_path, **kwargs)
+        return super().load(model_id_or_path, **kwargs)
 
 
 __all__ = [

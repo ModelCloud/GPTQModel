@@ -42,7 +42,7 @@ class LLaDA2MoeConfig(ModelingConfig):
         use_bias=True,  # llada2 only
         rms_norm_eps=1e-05,
         norm_head=False,  # llada2 only
-        tie_word_embeddings=False,  # PreTrainedConfig key, here change default value.
+        tie_word_embeddings=False,  # ConfigBase key, here change default value.
         embedding_dropout=0.1,
         attention_dropout=0.1,
         output_dropout=0.1,

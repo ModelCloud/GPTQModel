@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel_torch.expert_selection import V2ExpertSelectionConfig
 +from gptqmodel_torch.mla_config import LatentProjectionConfig
 +
@@ -19,7 +19,7 @@
  
  @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V2-Lite")
  @strict
--class DeepseekV2Config(PreTrainedConfig):
+-class DeepseekV2Config(ConfigBase):
 +class DeepseekV2Config(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
      r"""
      first_k_dense_replace (`int`, *optional*, defaults to 0):

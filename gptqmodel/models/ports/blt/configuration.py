@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 from ..configuration import ModelingConfig
 from ..native.llama.configuration_llama import LlamaConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class _ByteTransformerConfig(LlamaConfig):
@@ -87,10 +87,10 @@ class BltConfig(ModelingConfig):
     bos_token_id: int | None = None
     eos_token_id: int | None = None
     pad_token_id: int | None = None
-    encoder_config: dict | PreTrainedConfig | None = None
-    decoder_config: dict | PreTrainedConfig | None = None
-    patcher_config: dict | PreTrainedConfig | None = None
-    global_config: dict | PreTrainedConfig | None = None
+    encoder_config: dict | ConfigBase | None = None
+    decoder_config: dict | ConfigBase | None = None
+    patcher_config: dict | ConfigBase | None = None
+    global_config: dict | ConfigBase | None = None
 
     def __post_init__(self, **kwargs):
         if self.encoder_hash_byte_group_size is None:

@@ -6,14 +6,14 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...runtime import auto_docstring
 +from ..classification_config import DefaultClassifierDropoutConfig
  
  
  @auto_docstring(checkpoint="bigcode/gpt_bigcode-santacoder")
  @strict
--class GPTBigCodeConfig(PreTrainedConfig):
+-class GPTBigCodeConfig(ConfigBase):
 +class GPTBigCodeConfig(DefaultClassifierDropoutConfig):
      r"""
      scale_attn_weights (`bool`, *optional*, defaults to `True`):

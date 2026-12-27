@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from gptqmodel_torch.deltanet_config import DeltaNetConfig
@@ -192,8 +192,8 @@ class Qwen3_5MoeConfig(ModelingConfig):
         "text_config": Qwen3_5MoeTextConfig,
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
 
     image_token_id: int = 248056
     video_token_id: int = 248057

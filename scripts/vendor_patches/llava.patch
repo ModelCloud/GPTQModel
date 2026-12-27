@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="llava-hf/llava-1.5-7b-hf")
  @strict
--class LlavaConfig(PreTrainedConfig):
+-class LlavaConfig(ConfigBase):
 +class LlavaConfig(ModelingConfig):
      r"""
      Example:
@@ -36,7 +36,7 @@
 +        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama"),
      }
  
-     vision_config: dict | PreTrainedConfig | None = None
+     vision_config: dict | ConfigBase | None = None
 --- a/llava/image_processing_llava.py
 +++ b/llava/image_processing_llava.py
 @@ -23,9 +23,13 @@

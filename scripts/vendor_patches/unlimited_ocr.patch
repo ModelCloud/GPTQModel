@@ -5,7 +5,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +
 +from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
@@ -18,7 +18,7 @@
 -
 -@auto_docstring(checkpoint="baidu/Unlimited-OCR")
 -@strict
--class UnlimitedOcrSamVisionConfig(PreTrainedConfig):
+-class UnlimitedOcrSamVisionConfig(ConfigBase):
 +
 +
 +@auto_docstring(checkpoint="baidu/Unlimited-OCR")
@@ -31,7 +31,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
--class UnlimitedOcrVisionEncoderConfig(PreTrainedConfig):
+-class UnlimitedOcrVisionEncoderConfig(ConfigBase):
 +class UnlimitedOcrVisionEncoderConfig(ModelingConfig):
      r"""
      Example:
@@ -40,7 +40,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
--class UnlimitedOcrVisionConfig(PreTrainedConfig):
+-class UnlimitedOcrVisionConfig(ConfigBase):
 +class UnlimitedOcrVisionConfig(ModelingConfig):
      r"""
      sam_config (`dict` or `UnlimitedOcrSamVisionConfig`, *optional*):
@@ -49,7 +49,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
--class UnlimitedOcrTextConfig(PreTrainedConfig):
+-class UnlimitedOcrTextConfig(ConfigBase):
 +class UnlimitedOcrTextConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      n_group (`int`, *optional*):
@@ -103,7 +103,7 @@
  
  @auto_docstring(checkpoint="baidu/Unlimited-OCR")
  @strict
--class UnlimitedOcrConfig(PreTrainedConfig):
+-class UnlimitedOcrConfig(ConfigBase):
 +class UnlimitedOcrConfig(ModelingConfig):
      r"""
      vision_config (`dict` or `UnlimitedOcrVisionConfig`, *optional*):

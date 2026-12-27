@@ -22,7 +22,7 @@ from huggingface_hub.dataclasses import strict
 from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
 from ..auto import NativeConfig
 
 
@@ -209,7 +209,7 @@ class DiffusionGemmaConfig(ModelingConfig):
     }
 
     text_config: DiffusionGemmaTextConfig | dict[str, Any] | None = None
-    vision_config: PreTrainedConfig | dict[str, Any] | None = None
+    vision_config: ConfigBase | dict[str, Any] | None = None
     boi_token_id: int | None = 255_999
     eoi_token_id: int | None = 258_882
     image_token_id: int | None = 258_880
@@ -224,8 +224,8 @@ class DiffusionGemmaConfig(ModelingConfig):
         self.self_conditioning_intermediate_size = self_conditioning_size(self)
 
     @classmethod
-    def _read_pretrained_config_dict(cls, model_id_or_path, **kwargs):
-        data, remaining = super()._read_pretrained_config_dict(model_id_or_path, **kwargs)
+    def _read_config_dict(cls, model_id_or_path, **kwargs):
+        data, remaining = super()._read_config_dict(model_id_or_path, **kwargs)
         width = remaining.get(
             "self_conditioning_intermediate_size",
             data.get("self_conditioning_intermediate_size"),
@@ -243,15 +243,15 @@ class DiffusionGemmaConfig(ModelingConfig):
         return data, remaining
 
     @classmethod
-    def get_config_dict(cls, pretrained_model_name_or_path, **kwargs):
-        data, unused = super().get_config_dict(pretrained_model_name_or_path, **kwargs)
+    def get_config_dict(cls, model_id_or_path, **kwargs):
+        data, unused = super().get_config_dict(model_id_or_path, **kwargs)
         width = kwargs.get("self_conditioning_intermediate_size", data.get("self_conditioning_intermediate_size"))
-        if width is None and Path(pretrained_model_name_or_path).is_dir():
+        if width is None and Path(model_id_or_path).is_dir():
             from gptqmodel.utils.hf import resolve_checkpoint_subfolder
             from gptqmodel_torch.checkpoint import _checkpoint_index
             from gptqmodel_torch.checkpoint_metadata import source_file
 
-            directory = resolve_checkpoint_subfolder(pretrained_model_name_or_path, kwargs.get("subfolder"))
+            directory = resolve_checkpoint_subfolder(model_id_or_path, kwargs.get("subfolder"))
             if any(source_file(directory, name).is_file() for name in ("model.safetensors", "model.safetensors.index.json")):
                 # Older GPT-QModel exports used a square self-conditioning MLP.
                 index = _checkpoint_index(directory, model_type=cls.model_type)

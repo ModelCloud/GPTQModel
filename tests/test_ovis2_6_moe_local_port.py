@@ -743,14 +743,14 @@ def test_independent_float64_navit_soft_vocabulary_and_image_merge(implementatio
 
 
 def test_vision_uses_tf5_attention_interface_and_config_return_dict(monkeypatch):
-    from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, PreTrainedConfig
+    from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, ConfigBase, GradientCheckpointingLayer
 
     model = build(*CASES[0], implementation="sdpa")
     vit = model.visual_tokenizer.vit
     assert all(isinstance(layer, GradientCheckpointingLayer) for layer in vit.vision_model.encoder.layers)
     # `use_return_dict` is deprecated in TF5; tuple conversion is owned by `can_return_tuple`.
     monkeypatch.setattr(
-        PreTrainedConfig, "use_return_dict", property(lambda self: pytest.fail("use_return_dict")), raising=False
+        ConfigBase, "use_return_dict", property(lambda self: pytest.fail("use_return_dict")), raising=False
     )
     calls = []
     sdpa = ALL_ATTENTION_FUNCTIONS["sdpa"]

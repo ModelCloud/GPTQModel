@@ -18,7 +18,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -38,8 +38,8 @@ class Lfm2VlConfig(ModelingConfig):
         "text_config": SubConfigSpec(config_class=NativeConfig, model_type="lfm2"),
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_id: int = 396
     projector_hidden_act: str = "gelu"
     projector_hidden_size: int = 2560

@@ -16,7 +16,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 from ..liquid_config import LiquidFeedForwardConfig
 
@@ -65,8 +65,8 @@ class Lfm3VlConfig(ModelingConfig):
         "text_config": SubConfigSpec(config_class=NativeConfig, model_type="lfm3"),
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_id: int = 125_030
     video_token_id: int = 125_029
     vision_start_token_id: int = 125_009

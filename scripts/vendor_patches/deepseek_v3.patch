@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel_torch.expert_selection import ExpertSelectionConfig
 +from gptqmodel_torch.mla_config import LatentProjectionConfig
 +
@@ -19,7 +19,7 @@
  
  @auto_docstring(checkpoint="bzantium/tiny-deepseek-v3")
  @strict
--class DeepseekV3Config(PreTrainedConfig):
+-class DeepseekV3Config(ConfigBase):
 +class DeepseekV3Config(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
      r"""
      n_group (`int`, *optional*, defaults to 8):

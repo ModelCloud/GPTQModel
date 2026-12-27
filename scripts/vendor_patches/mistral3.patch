@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="mistralai/Mistral-Small-3.1-24B-Instruct-2503")
  @strict
--class Mistral3Config(PreTrainedConfig):
+-class Mistral3Config(ConfigBase):
 +class Mistral3Config(ModelingConfig):
      r"""
      Example:

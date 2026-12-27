@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel_torch.hunyuan_layers import hunyuan_rope_parameters
 +
 +from ...configuration import ModelingConfig
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="tencent/Hunyuan-A13B-Instruct")
  @strict
--class HunYuanMoEV1Config(PreTrainedConfig):
+-class HunYuanMoEV1Config(ConfigBase):
 +class HunYuanMoEV1Config(ModelingConfig):
      r"""
      eod_token_id (int, *optional*, defaults to 3):

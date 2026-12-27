@@ -17,7 +17,7 @@
 from dataclasses import dataclass
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from gptqmodel_torch.config_group import FlatConfigGroup
@@ -273,9 +273,9 @@ class Qwen2_5OmniThinkerConfig(OmniThinkerSpatialConfig, ModelingConfig):
         "audio_config": Qwen2_5OmniAudioEncoderConfig,
     }
 
-    audio_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    audio_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     audio_token_index: int = 151646
     image_token_index: int = 151655
     video_token_index: int = 151656
@@ -564,8 +564,8 @@ class Qwen2_5OmniToken2WavConfig(ModelingConfig):
         "bigvgan_config": Qwen2_5OmniBigVGANConfig,
     }
 
-    dit_config: dict | PreTrainedConfig | None = None
-    bigvgan_config: dict | PreTrainedConfig | None = None
+    dit_config: dict | ConfigBase | None = None
+    bigvgan_config: dict | ConfigBase | None = None
 
 
 @auto_docstring(checkpoint="Qwen/Qwen2.5-Omni-7B")
@@ -622,9 +622,9 @@ class Qwen2_5OmniConfig(OmniSpatialConfig, ModelingConfig):
         "token2wav_config": Qwen2_5OmniToken2WavConfig,
     }
 
-    thinker_config: dict | PreTrainedConfig | None = None
-    talker_config: dict | PreTrainedConfig | None = None
-    token2wav_config: dict | PreTrainedConfig | None = None
+    thinker_config: dict | ConfigBase | None = None
+    talker_config: dict | ConfigBase | None = None
+    token2wav_config: dict | ConfigBase | None = None
     enable_audio_output: bool = True
 
     def get_text_config(self, *args, **kwargs):

@@ -107,7 +107,7 @@ class DeciLMConfig(ModelingConfig):
 
     def to_dict(self):
         payload = super().to_dict()
-        # PreTrainedConfig writes the class attribute. This package-owned
+        # ConfigBase writes the class attribute. This package-owned
         # config deliberately represents both serialized architecture aliases.
         payload["model_type"] = self.model_type
         return payload

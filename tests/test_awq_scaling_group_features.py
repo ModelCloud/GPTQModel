@@ -161,7 +161,7 @@ def _feature_config(family, overrides):
         from gptqmodel.models.ports.deepseek_v2.configuration_deepseek_v2 import DeepseekV2Config
 
         # The local config uses None for an absent shared expert.
-        config = DeepseekV2Config.from_framework_config(config)
+        config = DeepseekV2Config.from_dict(config.to_dict())
     if family == "gemma3n":
         _shrink_gemma3n(config)
     decoder = _decoder_config(config, family)

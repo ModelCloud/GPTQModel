@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..configuration import ModelingConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 from .configuration_text_step3p7 import Step3p7TextBaseConfig
 
 
@@ -530,7 +530,7 @@ class Step3p7Config(ModelingConfig):
 
     @staticmethod
     def _component(value, config_class):
-        if isinstance(value, PreTrainedConfig):
+        if isinstance(value, ConfigBase):
             return value
         return config_class(**(value or {}))
 

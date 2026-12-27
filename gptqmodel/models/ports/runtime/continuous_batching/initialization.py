@@ -20,7 +20,7 @@ from math import ceil
 
 import torch
 
-from ..configuration import PretrainedConfig
+from ..configuration import ConfigBase
 from ..generation_config import CompileConfig, ContinuousBatchingConfig
 from ..generic import is_flash_attention_requested
 from ..import_utils import is_torch_xpu_available
@@ -51,7 +51,7 @@ BOUNDS = {
 
 
 def resolve_continuous_batching_config(
-    config: PretrainedConfig,
+    config: ConfigBase,
     cb_config: ContinuousBatchingConfig,
     workload_hints: WorkloadHints | None,
     has_logit_processors: bool,
@@ -136,7 +136,7 @@ def resolve_without_hints(cb_config: ContinuousBatchingConfig) -> None:
 
 
 def ensure_decode_fast_path_is_available(
-    config: PretrainedConfig, cb_config: ContinuousBatchingConfig, user_requested: bool
+    config: ConfigBase, cb_config: ContinuousBatchingConfig, user_requested: bool
 ) -> None:
     """Ensures the decode fast path is available. If it is not, set the max blocks per request to 0. If it is
     available, and no user-provided max blocks per request, set it to the fallback default."""

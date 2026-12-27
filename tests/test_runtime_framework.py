@@ -6,9 +6,9 @@ import ast
 from pathlib import Path
 
 from gptqmodel.models.ports.runtime import (
+    ConfigBase,
     DynamicCache,
     ModelBase,
-    PreTrainedConfig,
     PreTrainedTokenizerBase,
     framework,
 )
@@ -17,7 +17,7 @@ from gptqmodel.models.ports.runtime import (
 def test_resolve_framework_class_returns_runtime_infrastructure_classes():
     assert framework.resolve_framework_class("ModelBase") is ModelBase
     assert framework.resolve_framework_class("DynamicCache") is DynamicCache
-    assert framework.resolve_framework_class("PreTrainedConfig") is PreTrainedConfig
+    assert framework.resolve_framework_class("ConfigBase") is ConfigBase
     assert framework.resolve_framework_class("PreTrainedTokenizerBase") is PreTrainedTokenizerBase
 
 

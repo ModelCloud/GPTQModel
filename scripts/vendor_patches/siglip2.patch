@@ -1,7 +1,7 @@
 --- a/siglip2/configuration_siglip2.py
 +++ b/siglip2/configuration_siglip2.py
 @@ -20,10 +20,12 @@
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
  from ...runtime import auto_docstring
  
 +from ...configuration import ModelingConfig
@@ -9,7 +9,7 @@
  
  @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
  @strict
--class Siglip2TextConfig(PreTrainedConfig):
+-class Siglip2TextConfig(ConfigBase):
 +class Siglip2TextConfig(ModelingConfig):
      r"""
      Example:
@@ -18,7 +18,7 @@
  
  @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
  @strict
--class Siglip2VisionConfig(PreTrainedConfig):
+-class Siglip2VisionConfig(ConfigBase):
 +class Siglip2VisionConfig(ModelingConfig):
      r"""
      vision_use_head ('bool', *optional*):
@@ -27,7 +27,7 @@
  
  @auto_docstring(checkpoint="google/siglip2-base-patch16-naflex")
  @strict
--class Siglip2Config(PreTrainedConfig):
+-class Siglip2Config(ConfigBase):
 +class Siglip2Config(ModelingConfig):
      r"""
      Example:

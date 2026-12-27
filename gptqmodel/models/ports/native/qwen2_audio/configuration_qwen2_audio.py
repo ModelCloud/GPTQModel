@@ -17,7 +17,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -112,8 +112,8 @@ class Qwen2AudioConfig(ModelingConfig):
         ),
     }
 
-    audio_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    audio_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     audio_token_index: int = 151646
     ignore_index: int = -100
 

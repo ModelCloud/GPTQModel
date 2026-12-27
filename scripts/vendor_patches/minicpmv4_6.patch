@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
  @strict
--class MiniCPMV4_6VisionConfig(PreTrainedConfig):
+-class MiniCPMV4_6VisionConfig(ConfigBase):
 +class MiniCPMV4_6VisionConfig(ModelingConfig):
      r"""
      insert_layer_id (`int`, *optional*, defaults to 6):
@@ -23,7 +23,7 @@
  
  @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
  @strict
--class MiniCPMV4_6Config(PreTrainedConfig):
+-class MiniCPMV4_6Config(ConfigBase):
 +class MiniCPMV4_6Config(ModelingConfig):
      r"""
      insert_layer_id (`int`, *optional*, defaults to 6):

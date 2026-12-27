@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="LiquidAI/LFM2-VL-1.6B")
  @strict
--class Lfm2VlConfig(PreTrainedConfig):
+-class Lfm2VlConfig(ConfigBase):
 +class Lfm2VlConfig(ModelingConfig):
      r"""
      projector_use_layernorm (`bool`, *optional*, defaults to `True`):
@@ -29,7 +29,7 @@
 +        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="lfm2"),
      }
  
-     vision_config: dict | PreTrainedConfig | None = None
+     vision_config: dict | ConfigBase | None = None
 --- a/lfm2_vl/image_processing_lfm2_vl.py
 +++ b/lfm2_vl/image_processing_lfm2_vl.py
 @@ -22,9 +22,14 @@

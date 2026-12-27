@@ -5,7 +5,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +
 +from gptqmodel_torch.deltanet_config import DeltaNetConfig
@@ -19,7 +19,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3.5-35B-A3B")
  @strict
--class Qwen3_5MoeTextConfig(PreTrainedConfig):
+-class Qwen3_5MoeTextConfig(ConfigBase):
 +class Qwen3_5MoeTextConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      linear_conv_kernel_dim (`int`, *optional*, defaults to 4):
@@ -92,7 +92,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3.5-35B-A3B")
  @strict
--class Qwen3_5MoeVisionConfig(PreTrainedConfig):
+-class Qwen3_5MoeVisionConfig(ConfigBase):
 +class Qwen3_5MoeVisionConfig(AxialVisionConfig, ModelingConfig):
      r"""
      out_hidden_size (`int`, *optional*, defaults to 3584):
@@ -109,7 +109,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3.5-35B-A3B")
  @strict
--class Qwen3_5MoeConfig(PreTrainedConfig):
+-class Qwen3_5MoeConfig(ConfigBase):
 +class Qwen3_5MoeConfig(ModelingConfig):
      r"""
      Example:

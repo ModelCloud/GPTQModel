@@ -4,10 +4,10 @@
  # See the License for the specific language governing permissions and
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
-+from ...runtime import PreTrainedConfig
++from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
  @strict
--class Qwen3VLMoeTextConfig(PreTrainedConfig):
+-class Qwen3VLMoeTextConfig(ConfigBase):
 +class Qwen3VLMoeTextConfig(ModelingConfig):
      r"""
      decoder_sparse_step (`int`, *optional*, defaults to 1):
@@ -74,7 +74,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
  @strict
--class Qwen3VLMoeVisionConfig(PreTrainedConfig):
+-class Qwen3VLMoeVisionConfig(ConfigBase):
 +class Qwen3VLMoeVisionConfig(AxialVisionConfig, ModelingConfig):
      r"""
      out_hidden_size (`int`, *optional*, defaults to 3584):
@@ -83,7 +83,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-VL-30B-A3B-Instruct")
  @strict
--class Qwen3VLMoeConfig(PreTrainedConfig):
+-class Qwen3VLMoeConfig(ConfigBase):
 +class Qwen3VLMoeConfig(ModelingConfig):
      r"""
      Example:

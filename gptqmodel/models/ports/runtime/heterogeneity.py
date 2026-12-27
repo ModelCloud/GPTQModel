@@ -4,7 +4,7 @@
 
 Adapted from ``transformers.integrations.heterogeneity.configuration_utils``
 (Apache-2.0, Copyright 2026 The HuggingFace Inc. team and NVIDIA CORPORATION)
-so the configuration layer can own ``PreTrainedConfig`` without importing the
+so the configuration layer can own ``ConfigBase`` without importing the
 framework.
 """
 
@@ -19,7 +19,7 @@ from .logging import get_logger
 
 
 if TYPE_CHECKING:
-    from .configuration import PreTrainedConfig
+    from .configuration import ConfigBase
 
 
 logger = get_logger(__name__)
@@ -57,7 +57,7 @@ def _normalize_layer_overrides(layer_overrides: dict[str, Any]) -> dict[str, Any
     return normalized
 
 
-def _validate_layer_indices(config: PreTrainedConfig, per_layer_overrides: dict[int, dict[str, Any]]) -> None:
+def _validate_layer_indices(config: ConfigBase, per_layer_overrides: dict[int, dict[str, Any]]) -> None:
     if not per_layer_overrides:
         return
 
@@ -73,7 +73,7 @@ def _validate_layer_indices(config: PreTrainedConfig, per_layer_overrides: dict[
 
 
 def _validate_sliding_window_and_attention_chunk_size(
-    config: PreTrainedConfig, per_layer_overrides: dict[int, dict[str, Any]]
+    config: ConfigBase, per_layer_overrides: dict[int, dict[str, Any]]
 ) -> None:
     problematic_indices = []
     for layer_idx in range(config.num_hidden_layers):
@@ -108,7 +108,7 @@ def _get_per_layer_attributes(per_layer_overrides: dict[int, dict[str, Any]]) ->
 
 
 def _modify_config_and_create_heterogeneity_spec(
-    config: PreTrainedConfig, per_layer_overrides: dict[int, dict[str, Any]]
+    config: ConfigBase, per_layer_overrides: dict[int, dict[str, Any]]
 ) -> _HeterogeneitySpec:
     explicit_per_layer_attributes = _get_per_layer_attributes(per_layer_overrides)
 
@@ -156,7 +156,7 @@ def _modify_config_and_create_heterogeneity_spec(
 
 
 def _apply_heterogeneous_config(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     per_layer_config: dict[int | str, dict[str, Any]],
 ) -> None:
     """Register per-layer configuration overrides on a model config.
@@ -188,9 +188,9 @@ def _apply_heterogeneous_config(
 
 
 def _get_layer_config(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     layer_overrides: dict[str, Any],
-) -> PreTrainedConfig:
+) -> ConfigBase:
     output_config = copy.copy(config)
     output_config.__dict__.pop("_heterogeneity_spec", None)
 
@@ -204,14 +204,14 @@ def _get_layer_config(
     return output_config
 
 
-class _PerLayerConfigView(Sequence["PreTrainedConfig"]):
-    def __init__(self, config: PreTrainedConfig) -> None:
+class _PerLayerConfigView(Sequence["ConfigBase"]):
+    def __init__(self, config: ConfigBase) -> None:
         self._config = config
 
     def __len__(self) -> int:
         return self._config.num_hidden_layers
 
-    def __getitem__(self, layer_idx: int | slice | str) -> PreTrainedConfig | list[PreTrainedConfig]:
+    def __getitem__(self, layer_idx: int | slice | str) -> ConfigBase | list[ConfigBase]:
         # Return the config for a specific layer type, if the model is homogeneous for that layer type
         if isinstance(layer_idx, str):
             if (layer_types := getattr(self._config, "layer_types", None)) is None:
@@ -259,7 +259,7 @@ class _PerLayerConfigView(Sequence["PreTrainedConfig"]):
         )
 
 
-def _get_explicit_per_layer_overrides(config: PreTrainedConfig) -> dict[int, dict[str, Any]]:
+def _get_explicit_per_layer_overrides(config: ConfigBase) -> dict[int, dict[str, Any]]:
     heterogeneity_spec = config._heterogeneity_spec
     explicit_per_layer_overrides = {}
 
@@ -279,7 +279,7 @@ def _get_explicit_per_layer_overrides(config: PreTrainedConfig) -> dict[int, dic
 class HeterogeneousConfigMixin:
     """Mixin for heterogeneous per-layer config behavior.
 
-    This mixin owns heterogeneity-specific state and rules. ``PreTrainedConfig`` assigns the ``per_layer_config``
+    This mixin owns heterogeneity-specific state and rules. ``ConfigBase`` assigns the ``per_layer_config``
     property in the post-init phase and calls hook methods where heterogeneity needs to participate in the config lifecycle: attribute
     access, key iteration, and serialization.
     """
@@ -312,7 +312,7 @@ class HeterogeneousConfigMixin:
         return hasattr(self, "_heterogeneity_spec")
 
     @property
-    def per_layer_config(self) -> Sequence[PreTrainedConfig]:
+    def per_layer_config(self) -> Sequence[ConfigBase]:
         return _PerLayerConfigView(self)
 
     @per_layer_config.setter

@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +
 +from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
@@ -20,7 +20,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
  @strict
--class Qwen2_5_VLVisionConfig(PreTrainedConfig):
+-class Qwen2_5_VLVisionConfig(ConfigBase):
 +class Qwen2_5_VLVisionConfig(GroupedConfigMixin, AxialVisionConfig, ModelingConfig):
      r"""
      tokens_per_second (`int`, *optional*, defaults to 41):
@@ -49,7 +49,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
  @strict
--class Qwen2_5_VLTextConfig(PreTrainedConfig):
+-class Qwen2_5_VLTextConfig(ConfigBase):
 +class Qwen2_5_VLTextConfig(InferredHeadDim, ModelingConfig):
      r"""
      ```python
@@ -91,7 +91,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
  @strict
--class Qwen2_5_VLConfig(PreTrainedConfig):
+-class Qwen2_5_VLConfig(ConfigBase):
 +class Qwen2_5_VLConfig(ModelingConfig):
      r"""
      Example:

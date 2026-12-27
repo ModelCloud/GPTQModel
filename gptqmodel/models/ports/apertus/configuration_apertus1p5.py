@@ -16,7 +16,7 @@ from huggingface_hub.dataclasses import strict
 from ..configuration import ModelingConfig
 from ..native.decoder_geometry import InferredHeadDim
 from ..rope_parameters import RopeParameters
-from ..runtime import PreTrainedConfig, auto_docstring
+from ..runtime import ConfigBase, auto_docstring
 from .configuration_wavtokenizer import WavTokenizerEncoderConfig
 
 
@@ -235,7 +235,7 @@ class Apertus1p5Config(ModelingConfig):
 
     text_config: dict | Apertus1p5TextConfig | None = None
     vision_config: dict | Apertus1p5VisionTokenizerConfig | None = None
-    audio_config: dict | PreTrainedConfig | None = None
+    audio_config: dict | ConfigBase | None = None
     image_token_id: int = 131079
     audio_token_id: int = 131085
     image_token_offset: int = 131272

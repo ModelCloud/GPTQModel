@@ -19,7 +19,7 @@ from typing import Any
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -198,8 +198,8 @@ class Gemma3Config(ModelingConfig):
         "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip_vision_model"),
     }
 
-    text_config: PreTrainedConfig | dict[str, Any] | None = None
-    vision_config: PreTrainedConfig | dict[str, Any] | None = None
+    text_config: ConfigBase | dict[str, Any] | None = None
+    vision_config: ConfigBase | dict[str, Any] | None = None
     mm_tokens_per_image: int | None = 256
     boi_token_index: int | None = 255_999
     eoi_token_index: int | None = 256_000

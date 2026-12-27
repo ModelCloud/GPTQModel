@@ -133,3 +133,26 @@ flowchart TD
     D --> E[LlamaModel]
     D --> F[LlamaForCausalLM]
 ```
+
+## Configuration classes
+
+Import `ConfigBase` from `gptqmodel` for type checks and custom configuration
+classes. Use `ModelConfig.load` to resolve a checkpoint’s model family or
+`ModelConfig.build` to construct a family config. Pass a dictionary to the
+family’s `from_dict` method when working with external metadata.
+
+```python
+from gptqmodel import ConfigBase, ModelConfig
+
+config = ModelConfig.load(model_id_or_path="./checkpoint")
+assert isinstance(config, ConfigBase)
+config.save("./export")
+```
+
+```mermaid
+flowchart LR
+    A[ModelConfig.load] --> B[Read checkpoint metadata]
+    B --> C[Resolve family]
+    C --> D[Build typed ConfigBase subclass]
+    D --> E[Model constructor]
+```

@@ -85,8 +85,7 @@ from .checkpoint import (
 from .checkpoint_io import load_checkpoint_weights
 from .compiler import is_torchdynamo_compiling, is_tracing, torch_compilable_check, torch_int
 from .configuration import (
-    PreTrainedConfig,
-    PretrainedConfig,
+    ConfigBase,
     SubConfigSpec,
     classproperty,
     remap_legacy_layer_types,
@@ -430,8 +429,7 @@ __all__ = [
     "AudioTokenizerBase",
     "ModelBase",
     "LOSS_MAPPING",
-    "PreTrainedConfig",
-    "PretrainedConfig",
+    "ConfigBase",
     "SubConfigSpec",
     "classproperty",
     "remap_legacy_layer_types",

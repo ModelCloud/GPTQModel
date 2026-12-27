@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from ...configuration import ModelingConfig
@@ -200,8 +200,8 @@ class MuseGlimmerConfig(ModelingConfig):
         "vision_projection": "colwise_gather_output",
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     image_token_id: int = 200092
     video_token_id: int = 200091
     out_hidden_size: int = 6144

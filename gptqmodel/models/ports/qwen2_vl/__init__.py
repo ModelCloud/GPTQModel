@@ -12,7 +12,7 @@ from ..native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig, Qwen2VLTextC
 from ..native.qwen2_vl.modeling_qwen2_vl import Qwen2VLForConditionalGeneration, Qwen2VLTextModel
 from ..native.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor
 from ..qwen.tokenization_qwen2 import load_owned_qwen2_provider
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 __all__ = [
@@ -25,7 +25,7 @@ class Qwen2VLConfigLoader:
     def load(cls, model_id_or_path, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+        payload, _ = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
         model_type = payload.get("model_type")
         config_class = {"qwen2_vl": Qwen2VLConfig, "qwen2_vl_text": Qwen2VLTextConfig}.get(model_type)
         if config_class is None:

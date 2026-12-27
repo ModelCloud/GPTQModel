@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +
 +from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
@@ -18,7 +18,7 @@
 -
 -@auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
 -@strict
--class DeepseekOcr2SamVisionConfig(PreTrainedConfig):
+-class DeepseekOcr2SamVisionConfig(ConfigBase):
 +from ..decoder_geometry import InferredHeadDim
 +from ..mlp_schedule import DensePrefixMLPConfig
 +
@@ -33,7 +33,7 @@
  
  @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
  @strict
--class DeepseekOcr2VisionEncoderConfig(PreTrainedConfig):
+-class DeepseekOcr2VisionEncoderConfig(ConfigBase):
 +class DeepseekOcr2VisionEncoderConfig(InferredHeadDim, ModelingConfig):
      r"""
      Example:
@@ -75,7 +75,7 @@
  
  @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
  @strict
--class DeepseekOcr2VisionConfig(PreTrainedConfig):
+-class DeepseekOcr2VisionConfig(ConfigBase):
 +class DeepseekOcr2VisionConfig(ModelingConfig):
      r"""
      sam_config (`dict` or `DeepseekOcr2SamVisionConfig`, *optional*):
@@ -84,7 +84,7 @@
  
  @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
  @strict
--class DeepseekOcr2TextConfig(PreTrainedConfig):
+-class DeepseekOcr2TextConfig(ConfigBase):
 +class DeepseekOcr2TextConfig(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
      r"""
      n_group (`int`, *optional*):
@@ -143,7 +143,7 @@
  
  @auto_docstring(checkpoint="deepseek-community/DeepSeek-OCR-2")
  @strict
--class DeepseekOcr2Config(PreTrainedConfig):
+-class DeepseekOcr2Config(ConfigBase):
 +class DeepseekOcr2Config(ModelingConfig):
      r"""
      vision_config (`dict` or `DeepseekOcr2VisionConfig`, *optional*):

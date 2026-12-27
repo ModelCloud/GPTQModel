@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -15,7 +15,7 @@
  
  @auto_docstring(checkpoint="MiniMaxAI/MiniMax-Text-01-hf")
  @strict
--class MiniMaxConfig(PreTrainedConfig):
+-class MiniMaxConfig(ConfigBase):
 +class MiniMaxConfig(DecoderGeometryOverrides, ModelingConfig):
      r"""
      block_size (`int`, *optional*, defaults to 256):

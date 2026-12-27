@@ -25,7 +25,7 @@ from . import logging
 from .attention import attention_backend_name
 from .cache import ALL_COMPRESSED_CACHES, Cache
 from .compiler import is_tracing
-from .configuration import PreTrainedConfig
+from .configuration import ConfigBase
 from .decorators import deprecate_kwarg
 from .generic import GeneralInterface, is_flash_attention_requested
 from .import_utils import is_torch_flex_attn_available, is_torch_xpu_available, is_torchdynamo_exporting
@@ -766,7 +766,7 @@ def find_packed_sequence_indices(position_ids: torch.Tensor) -> torch.Tensor | N
 
 
 def _preprocess_mask_arguments(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | BlockMask | None,
     cache: Cache | None,
@@ -779,7 +779,7 @@ def _preprocess_mask_arguments(
     key-value length and offsets, and if we should early exit or not.
 
     Args:
-        config (`PreTrainedConfig`):
+        config (`ConfigBase`):
             The model config.
         inputs_embeds (`torch.Tensor`):
             The input embeddings of shape (batch_size, query_length, hidden_dim). This is used only to infer the
@@ -892,7 +892,7 @@ def find_first_full_attention_index(cache: Cache | None) -> int:
 
 @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_causal_mask(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     cache: Cache | None,
@@ -909,7 +909,7 @@ def create_causal_mask(
     to what is needed in the `modeling_xxx.py` files).
 
     Args:
-        config (`PreTrainedConfig`):
+        config (`ConfigBase`):
             The model config.
         inputs_embeds (`torch.Tensor`):
             The input embeddings of shape (batch_size, query_length, hidden_dim). This is used only to infer the
@@ -1022,7 +1022,7 @@ def create_causal_mask(
 
 @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_bidirectional_mask(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     encoder_hidden_states: torch.Tensor | None = None,
@@ -1037,7 +1037,7 @@ def create_bidirectional_mask(
     Create a standard bidirectional mask based on the attention implementation used (stored in the config).
 
     Args:
-        config (`PreTrainedConfig`):
+        config (`ConfigBase`):
             The model config.
         inputs_embeds (`torch.Tensor`):
             The input embeddings of shape (batch_size, query_length, hidden_dim). This is only used to infer metadata
@@ -1133,7 +1133,7 @@ def create_bidirectional_mask(
 
 @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_sliding_window_causal_mask(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     cache: Cache | None,
@@ -1151,7 +1151,7 @@ def create_sliding_window_causal_mask(
     `modeling_xxx.py` files).
 
     Args:
-        config (`PreTrainedConfig`):
+        config (`ConfigBase`):
             The model config.
         inputs_embeds (`torch.Tensor`):
             The input embeddings of shape (batch_size, query_length, hidden_dim). This is used only to infer the
@@ -1271,7 +1271,7 @@ def create_sliding_window_causal_mask(
 
 @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_bidirectional_sliding_window_mask(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     encoder_hidden_states: torch.Tensor | None = None,
@@ -1286,7 +1286,7 @@ def create_bidirectional_sliding_window_mask(
     Create a standard bidirectional sliding window mask based on the attention implementation used (stored in the config).
 
     Args:
-        config (`PreTrainedConfig`):
+        config (`ConfigBase`):
             The model config.
         inputs_embeds (`torch.Tensor`):
             The input embeddings of shape (batch_size, query_length, hidden_dim). This is only used to infer metadata
@@ -1382,7 +1382,7 @@ def create_bidirectional_sliding_window_mask(
 
 @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_chunked_causal_mask(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     cache: Cache | None,
@@ -1400,7 +1400,7 @@ def create_chunked_causal_mask(
     `modeling_xxx.py` files).
 
     Args:
-        config (`PreTrainedConfig`):
+        config (`ConfigBase`):
             The model config.
         inputs_embeds (`torch.Tensor`):
             The input embeddings of shape (batch_size, query_length, hidden_dim). This is used only to infer the
@@ -1521,7 +1521,7 @@ def create_chunked_causal_mask(
 
 @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_recurrent_attention_mask(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     cache: Cache | None = None,
@@ -1643,7 +1643,7 @@ def _create_varlen_compression_mask(
 
 
 def create_compression_mask(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     cache: Cache | None = None,
@@ -1724,7 +1724,7 @@ LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING = {
 
 @deprecate_kwarg("past_key_values", "5.40.0", new_name="cache", expose_in_signature=True)
 def create_masks_for_generate(
-    config: PreTrainedConfig,
+    config: ConfigBase,
     inputs_embeds: torch.Tensor,
     attention_mask: torch.Tensor | None,
     cache: Cache | None,
@@ -1739,7 +1739,7 @@ def create_masks_for_generate(
     in order to easily create the masks in advance, when we compile the forwards with Static caches.
 
     Args:
-        config (`PreTrainedConfig`):
+        config (`ConfigBase`):
             The model config.
         inputs_embeds (`torch.Tensor`):
             The input embeddings of shape (batch_size, query_length, hidden_dim). This is used only to infer the

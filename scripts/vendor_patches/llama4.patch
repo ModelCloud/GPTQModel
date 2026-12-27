@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +from ...runtime import logging
 +
@@ -19,7 +19,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict
--class Llama4VisionConfig(PreTrainedConfig):
+-class Llama4VisionConfig(ConfigBase):
 +class Llama4VisionConfig(ModelingConfig):
      r"""
      vision_output_dim (`int`, *optional*, defaults to 7680):
@@ -43,7 +43,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict
--class Llama4TextConfig(PreTrainedConfig):
+-class Llama4TextConfig(ConfigBase):
 +class Llama4TextConfig(ModelingConfig):
      r"""
      intermediate_size_mlp (`int`, *optional*, defaults to 16384):
@@ -85,7 +85,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-4-Scout-17B-16E")
  @strict
--class Llama4Config(PreTrainedConfig):
+-class Llama4Config(ConfigBase):
 +class Llama4Config(ModelingConfig):
      r"""
      boi_token_index (`int`, *optional*, defaults to 200080):

@@ -17,7 +17,7 @@ from huggingface_hub.dataclasses import strict
 
 from ..configuration import ModelingConfig
 from ..native.lfm2.configuration_lfm2 import Lfm2Config
-from ..runtime import PreTrainedConfig, auto_docstring
+from ..runtime import ConfigBase, auto_docstring
 from .configuration_lfm3 import Lfm3Config
 from .configuration_lfm3_vl import Lfm3VlVisionConfig
 
@@ -71,7 +71,7 @@ class Lfm3OmniEncoderConfig(ModelingConfig):
     model_type = "lfm3_omni_encoder"
     sub_configs = {"text_config": Lfm2Config}
 
-    text_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
     num_mel_bins: int = 128
     conv_channels: int = 256
     hidden_size: int = 768
@@ -171,9 +171,9 @@ class Lfm3OmniConfig(ModelingConfig):
         "vision_config": Lfm3VlVisionConfig,
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    audio_encoder_config: dict | PreTrainedConfig | None = None
-    depth_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    audio_encoder_config: dict | ConfigBase | None = None
+    depth_config: dict | ConfigBase | None = None
     num_codebooks: int = 12
     codebook_size: int = 2017
     audio_eos_code: int = 2016
@@ -198,7 +198,7 @@ class Lfm3OmniConfig(ModelingConfig):
         "text_end_token_id",
         "mixed_start_token_id",
     )
-    vision_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
     image_token_id: int = 125_030
     video_token_id: int = 125_029
     projector_hidden_size: int = 4096

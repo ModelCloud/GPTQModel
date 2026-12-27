@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 _MISSING = object()
@@ -188,7 +188,7 @@ class Step5SparseConfig:
         return cls(**payload)
 
 
-class Step5TextConfig(PreTrainedConfig):
+class Step5TextConfig(ConfigBase):
     """Configuration for the Step-5 text decoder."""
 
     model_type = "step5"
@@ -1073,7 +1073,7 @@ class Step5TextConfig(PreTrainedConfig):
         return output
 
 
-class Step5VisionConfig(PreTrainedConfig):
+class Step5VisionConfig(ConfigBase):
     """Configuration for the Step-5 perception encoder."""
 
     model_type = "perception_encoder"
@@ -1195,7 +1195,7 @@ class Step5VisionConfig(PreTrainedConfig):
         return output
 
 
-class Step5Config(PreTrainedConfig):
+class Step5Config(ConfigBase):
     """Configuration for the Step-5 vision-language model."""
 
     model_type = "step5_vl"

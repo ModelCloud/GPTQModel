@@ -4,11 +4,11 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring, logging
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
 +from ..auto import NativeConfig
  
  
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16")
  @strict
--class NemotronH_Omni_Reasoning_V3_Config(PreTrainedConfig):
+-class NemotronH_Omni_Reasoning_V3_Config(ConfigBase):
 +class NemotronH_Omni_Reasoning_V3_Config(ModelingConfig):
      r"""
      vision_config (`dict` or `RadioConfig`, *optional*):

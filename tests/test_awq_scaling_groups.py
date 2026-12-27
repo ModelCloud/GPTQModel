@@ -14,6 +14,7 @@ still reproduces its own consumer.
 import dataclasses
 import importlib
 from contextlib import ExitStack
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
@@ -379,7 +380,7 @@ def _tiny_model(model_type, config=None):
     config = _tiny_config(model_type) if config is None else config
     torch.manual_seed(0)
     with TemporaryDirectory() as directory:
-        config.save_pretrained(directory)
+        config.to_json_file(Path(directory) / "config.json")
         config = qmodel_cls.loader.load_config(directory)
     hf_model = qmodel_cls.loader.build(config).eval()
     try:

@@ -18,8 +18,8 @@ class InternVisionConfig(ModelingConfig):
     This is the configuration class to store the configuration of a [`InternVisionModel`]. It is used to
     instantiate a vision encoder according to the specified arguments, defining the model architecture.
 
-    Configuration objects inherit from [`PretrainedConfig`] and can be used to control the model outputs. Read the
-    documentation from [`PretrainedConfig`] for more information.
+    Configuration objects inherit from [`ConfigBase`] and can be used to control the model outputs. Read the
+    documentation from [`ConfigBase`] for more information.
 
     Args:
         num_channels (`int`, *optional*, defaults to 3):
@@ -105,8 +105,8 @@ class InternVisionConfig(ModelingConfig):
         self.use_flash_attn = use_flash_attn
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path: Union[str, os.PathLike], **kwargs) -> 'ModelingConfig':
-        config_dict, kwargs = cls.get_config_dict(pretrained_model_name_or_path, **kwargs)
+    def load(cls, model_id_or_path: Union[str, os.PathLike], **kwargs) -> 'ModelingConfig':
+        config_dict, kwargs = cls.get_config_dict(model_id_or_path, **kwargs)
 
         if 'vision_config' in config_dict:
             config_dict = config_dict['vision_config']

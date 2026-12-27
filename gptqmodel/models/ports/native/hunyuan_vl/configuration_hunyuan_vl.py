@@ -15,7 +15,7 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from gptqmodel_torch.hunyuan_patch_grid import PatchGridConfig
@@ -265,8 +265,8 @@ class HunYuanVLConfig(ModelingConfig):
         "text_config": HunYuanVLTextConfig,
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
 
     image_token_id: int = 120120
     tie_word_embeddings: bool = True

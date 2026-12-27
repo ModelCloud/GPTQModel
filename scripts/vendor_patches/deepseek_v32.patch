@@ -4,7 +4,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
  from ...runtime import auto_docstring
 +
 +from gptqmodel_torch.mla_config import LatentProjectionConfig
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="deepseek-ai/DeepSeek-V3.2-Exp")
  @strict
--class DeepseekV32Config(PreTrainedConfig):
+-class DeepseekV32Config(ConfigBase):
 +class DeepseekV32Config(GroupedConfigMixin, DensePrefixMLPConfig, ModelingConfig):
      r"""
      n_group (`int`, *optional*, defaults to 1):

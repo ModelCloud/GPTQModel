@@ -5,7 +5,7 @@
 import json
 
 from ....utils.hub import cached_file
-from ..configuration import read_pretrained_config_dict
+from ..configuration import read_config_dict
 from ..native.qwen2.tokenization_qwen2 import Qwen2Tokenizer
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3.modeling_qwen3 import Qwen3ForCausalLM
@@ -39,7 +39,7 @@ class NativeQwen3Config:
 
     @classmethod
     def load(cls, model_id_or_path, **kwargs):
-        payload, kwargs = read_pretrained_config_dict(model_id_or_path, **kwargs)
+        payload, kwargs = read_config_dict(model_id_or_path, **kwargs)
         if payload.get("model_type") != "qwen3":
             raise ValueError(
                 "The supported Marin-32B checkpoint declares model_type=qwen3; "

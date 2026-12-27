@@ -4,7 +4,7 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
  from ...runtime import auto_docstring
 +
 +from gptqmodel_torch.lfm_config import lfm3_default_rope_parameters, lfm3_layer_types
@@ -15,7 +15,7 @@
  
  @auto_docstring(checkpoint="LiquidAI/LFM3-1.7B")
  @strict
--class Lfm3Config(PreTrainedConfig):
+-class Lfm3Config(ConfigBase):
 +class Lfm3Config(LiquidDecoderConfig, ModelingConfig):
      r"""
      conv_bias (`bool`, *optional*, defaults to `False`):

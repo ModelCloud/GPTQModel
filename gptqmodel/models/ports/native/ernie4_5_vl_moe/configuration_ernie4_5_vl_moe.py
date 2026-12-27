@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 from ...runtime import logging
 
@@ -184,8 +184,8 @@ class Ernie4_5_VLMoeConfig(ModelingConfig):
         "text_config": Ernie4_5_VLMoeTextConfig,
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     image_start_token_id: int = 101304
     image_end_token_id: int = 101305
     image_token_id: int = 100295

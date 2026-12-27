@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
  from ...runtime import auto_docstring
  
 +from ...configuration import ModelingConfig
@@ -13,7 +13,7 @@
  
  @auto_docstring(checkpoint="nvidia/parakeet-ctc-1.1b")
  @strict
--class ParakeetEncoderConfig(PreTrainedConfig):
+-class ParakeetEncoderConfig(ConfigBase):
 +class ParakeetEncoderConfig(ModelingConfig):
      r"""
      convolution_bias (`bool`, *optional*, defaults to `True`):
@@ -30,7 +30,7 @@
  
  @auto_docstring(checkpoint="nvidia/parakeet-ctc-1.1b")
  @strict
--class ParakeetCTCConfig(PreTrainedConfig):
+-class ParakeetCTCConfig(ConfigBase):
 +class ParakeetCTCConfig(ModelingConfig):
      r"""
      ctc_loss_reduction (`str`, *optional*, defaults to `"mean"`):
@@ -39,7 +39,7 @@
  
  @auto_docstring(checkpoint="nvidia/parakeet-rnnt-0.6b")
  @strict
--class ParakeetRNNTConfig(PreTrainedConfig):
+-class ParakeetRNNTConfig(ConfigBase):
 +class ParakeetRNNTConfig(ModelingConfig):
      r"""
      decoder_hidden_size (`int`, *optional*, defaults to 640):

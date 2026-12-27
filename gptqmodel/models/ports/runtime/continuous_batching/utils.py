@@ -23,7 +23,7 @@ from typing import Any, TypeVar
 
 import torch
 
-from ..configuration import PreTrainedConfig
+from ..configuration import ConfigBase
 from ..import_utils import is_torch_xpu_available
 from ..logging import get_logger
 from ..paged_attention_cache import (
@@ -98,7 +98,7 @@ class ThreadLocalCounter(threading.local):
         self.value = 0
 
 
-def attn_mask_is_needed(config: PreTrainedConfig) -> bool:
+def attn_mask_is_needed(config: ConfigBase) -> bool:
     """Checks if attention mask is needed for the given (config)."""
     return config._attn_implementation in ["paged|eager", "sdpa"]
 

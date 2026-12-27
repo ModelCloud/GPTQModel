@@ -7,7 +7,7 @@
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
  from ...rope_parameters import RopeParameters
@@ -19,7 +19,7 @@
  
  @auto_docstring(checkpoint="google/gemma-7b")
  @strict
--class GemmaConfig(PreTrainedConfig):
+-class GemmaConfig(ConfigBase):
 +class GemmaConfig(TokenClassificationConfig):
      r"""
      use_bidirectional_attention (`bool`, *optional*):

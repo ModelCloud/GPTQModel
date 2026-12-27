@@ -121,9 +121,9 @@ def checkpoint(path, model_type="unported_fixture"):
     path.mkdir()
     marker = path / "EXECUTED"
     (path / "remote_config.py").write_text(
-        "from pathlib import Path\nfrom transformers import PreTrainedConfig\n"
+        "from pathlib import Path\nfrom gptqmodel import ConfigBase\n"
         f"Path({str(marker)!r}).write_text('config')\n"
-        "class RemoteConfig(PreTrainedConfig):\n    model_type = 'unported_fixture'\n"
+        "class RemoteConfig(ConfigBase):\n    model_type = 'unported_fixture'\n"
     )
     (path / "remote_model.py").write_text(
         "from pathlib import Path\n"

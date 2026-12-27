@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel_torch.mla_config import LatentProjectionConfig
 +
 +from ...configuration import ModelingConfig
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="zai-org/GLM-4.5")
  @strict
--class Glm4MoeLiteConfig(PreTrainedConfig):
+-class Glm4MoeLiteConfig(ConfigBase):
 +class Glm4MoeLiteConfig(GroupedConfigMixin, ModelingConfig):
      r"""
      n_group (`int`, *optional*, defaults to 1):

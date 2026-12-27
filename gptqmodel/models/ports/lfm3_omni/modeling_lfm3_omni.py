@@ -34,12 +34,12 @@ from ..runtime import (
     BaseStreamer,
     Cache,
     CausalLMOutputWithPast,
+    ConfigBase,
     DynamicCache,
     GenerationConfig,
     GenerationMixin,
     MinPLogitsWarper,
     ModelOutput,
-    PreTrainedConfig,
     RepetitionPenaltyLogitsProcessor,
     TemperatureLogitsWarper,
     TensorType,
@@ -294,7 +294,7 @@ class Lfm3OmniModelBase(TypedModelBase):
 
     @staticmethod
     def create_masks_for_generate(
-        config: PreTrainedConfig,
+        config: ConfigBase,
         inputs_embeds: torch.Tensor,
         attention_mask: torch.Tensor | None,
         past_key_values: Cache | None,

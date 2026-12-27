@@ -4,11 +4,11 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring, logging
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
 +from ..auto import NativeConfig
  
  
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
--class Idefics2VisionConfig(PreTrainedConfig):
+-class Idefics2VisionConfig(ConfigBase):
 +class Idefics2VisionConfig(ModelingConfig):
      r"""
      Example:
@@ -26,7 +26,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
--class Idefics2PerceiverConfig(PreTrainedConfig):
+-class Idefics2PerceiverConfig(ConfigBase):
 +class Idefics2PerceiverConfig(ModelingConfig):
      r"""
      resampler_n_latents (`int`, *optional*, defaults to 64):
@@ -35,7 +35,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
--class Idefics2Config(PreTrainedConfig):
+-class Idefics2Config(ConfigBase):
 +class Idefics2Config(ModelingConfig):
      r"""
      perceiver_config (`IdeficsPerceiverConfig` or `dict`, *optional*):

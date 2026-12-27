@@ -136,8 +136,8 @@ class XverseConfig(ModelingConfig):
         )
 
     @classmethod
-    def _read_pretrained_config_dict(cls, model_id_or_path, **kwargs):
-        data, remaining = super()._read_pretrained_config_dict(model_id_or_path, **kwargs)
+    def _read_config_dict(cls, model_id_or_path, **kwargs):
+        data, remaining = super()._read_config_dict(model_id_or_path, **kwargs)
         # Checkpoint metadata must not choose an execution backend.
         data.pop("_attn_implementation", None)
         if "xverse_rope_persistent" not in data:

@@ -54,10 +54,10 @@ def test_defaults_and_serialization_match_framework(tmp_path):
 
 
 def test_from_model_config_and_update_match_framework():
-    from gptqmodel.models.ports.runtime import PreTrainedConfig
+    from gptqmodel.models.ports.runtime import ConfigBase
 
     # Use a package config so this exercises the package path directly.
-    class _Config(PreTrainedConfig):
+    class _Config(ConfigBase):
         model_type = "runtime-generation-config-test"
 
         def __init__(self, **kwargs):

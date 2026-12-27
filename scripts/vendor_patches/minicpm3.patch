@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel_torch.mla_config import LatentProjectionConfig
 +
 +from ...configuration import ModelingConfig
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="openbmb/MiniCPM3-4B")
  @strict
--class MiniCPM3Config(PreTrainedConfig):
+-class MiniCPM3Config(ConfigBase):
 +class MiniCPM3Config(GroupedConfigMixin, ModelingConfig):
      r"""
      kv_lora_rank (`int`, *optional*, defaults to 256):

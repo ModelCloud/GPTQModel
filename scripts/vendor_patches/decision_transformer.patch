@@ -4,7 +4,7 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
  from ...runtime import auto_docstring
 +
 +from ...configuration import ModelingConfig
@@ -12,7 +12,7 @@
  
  @auto_docstring(checkpoint="")
  @strict
--class DecisionTransformerConfig(PreTrainedConfig):
+-class DecisionTransformerConfig(ConfigBase):
 +class DecisionTransformerConfig(ModelingConfig):
      r"""
      state_dim (`int`, *optional*, defaults to 17):

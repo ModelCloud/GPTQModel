@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
  @strict
--class InternVLVisionConfig(PreTrainedConfig):
+-class InternVLVisionConfig(ConfigBase):
 +class InternVLVisionConfig(ModelingConfig):
      r"""
      projection_dropout (`float`, *optional*, defaults to 0.0):
@@ -23,7 +23,7 @@
  
  @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
  @strict
--class InternVLConfig(PreTrainedConfig):
+-class InternVLConfig(ConfigBase):
 +class InternVLConfig(ModelingConfig):
      r"""
      downsample_ratio (`float`, *optional*, defaults to 0.5):

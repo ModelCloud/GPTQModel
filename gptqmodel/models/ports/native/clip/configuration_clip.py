@@ -17,7 +17,7 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 from ...runtime import logging
 
@@ -178,7 +178,7 @@ class CLIPConfig(ModelingConfig):
             # This is the complete result when using `text_config_dict`.
             _text_config_dict = CLIPTextConfig(**text_config_dict).to_dict()
             text_config = (
-                self.text_config.to_dict() if isinstance(self.text_config, PreTrainedConfig) else self.text_config
+                self.text_config.to_dict() if isinstance(self.text_config, ConfigBase) else self.text_config
             )
             text_config = text_config or {}
 
@@ -208,7 +208,7 @@ class CLIPConfig(ModelingConfig):
             _vision_config_dict = CLIPVisionConfig(**vision_config_dict).to_dict()
             vision_config = (
                 self.vision_config.to_dict()
-                if isinstance(self.vision_config, PreTrainedConfig)
+                if isinstance(self.vision_config, ConfigBase)
                 else self.vision_config
             )
             vision_config = vision_config or {}
