@@ -182,7 +182,7 @@ def test_legacy_tokenizer_class_resolution_prefers_package(name):
 
     expected = legacy.legacy_tokenizer_class(name)
     assert expected is not None
-    assert expected.__module__.startswith("gptqmodel_torch.tokenization.legacy_")
+    assert expected.__module__.startswith("tokenicer.compat.tokenization.legacy_")
     assert package_tokenizer_class_from_name(name) is expected
     assert tokenizer_class_from_name(name) is expected
     assert _tokenizer_by_name(name) is expected
@@ -231,7 +231,7 @@ def test_dpr_question_encoder_matches_framework_and_round_trips(tmp_path):
     framework = transformers.DPRQuestionEncoderTokenizer.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_dpr"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_dpr"
     _assert_parity(
         package,
         framework,
@@ -276,7 +276,7 @@ def test_led_matches_framework_and_round_trips(tmp_path):
     framework = transformers.LEDTokenizer.from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_led"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_led"
     assert type(package).__name__ == "LEDTokenizer"
     assert issubclass(type(package), RobertaTokenizer)
     _assert_parity(

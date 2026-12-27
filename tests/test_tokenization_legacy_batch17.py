@@ -73,7 +73,7 @@ def test_legacy_batch17_class_resolution():
         tokenizer_class = legacy_tokenizer_class(name)
         assert tokenizer_class is not None
         assert tokenizer_class.__module__ == (
-            f"gptqmodel_torch.tokenization.{module}"
+            f"tokenicer.compat.tokenization.{module}"
         )
         assert package_tokenizer_class_from_name(name) is tokenizer_class
         assert _tokenizer_by_name(name) is tokenizer_class

@@ -43,7 +43,7 @@ def test_resolved_mapped_tokenizers_are_package_owned_and_unported_resolve_to_no
             assert lookup is None, name
             continue
         resolved += 1
-        assert package_class.__module__.startswith(("gptqmodel.", "gptqmodel_torch.")), (
+        assert package_class.__module__.startswith(("gptqmodel.", "gptqmodel_torch.", "tokenicer.compat.")), (
             name,
             package_class.__module__,
         )
@@ -75,7 +75,7 @@ def test_mapped_package_tokenizers_resolve_without_transformers():
         for name in json.loads(sys.argv[1]):
             tokenizer_class = package_tokenizer_class_from_name(name)
             assert tokenizer_class is not None, name
-            assert tokenizer_class.__module__.startswith(("gptqmodel.", "gptqmodel_torch.")), (
+            assert tokenizer_class.__module__.startswith(("gptqmodel.", "gptqmodel_torch.", "tokenicer.compat.")), (
                 name,
                 tokenizer_class.__module__,
             )

@@ -105,7 +105,7 @@ def test_legacy_tokenizer_class_resolution_prefers_package(name):
 
     expected = legacy_tokenizer_class(name)
     assert expected is not None
-    assert expected.__module__.startswith("gptqmodel_torch.tokenization.legacy_")
+    assert expected.__module__.startswith("tokenicer.compat.tokenization.legacy_")
     assert package_tokenizer_class_from_name(name) is expected
     assert _tokenizer_by_name(name) is expected
     assert tokenizer_class_from_name(name) is expected
@@ -247,7 +247,7 @@ def test_legacy_tokenizer_matches_framework(tmp_path, model_type, class_name, te
     package = legacy.load_legacy_tokenizer(str(path))
 
     assert type(package).__module__.startswith(
-        "gptqmodel_torch.tokenization.legacy_"
+        "tokenicer.compat.tokenization.legacy_"
     )
     _assert_tokenizers_match(package, framework, text)
 
@@ -325,7 +325,7 @@ def test_serialized_legacy_tokenizer_keeps_package_class(
     framework = framework_class.from_pretrained(str(path))
 
     assert type(package).__module__.startswith(
-        "gptqmodel_torch.tokenization.legacy_"
+        "tokenicer.compat.tokenization.legacy_"
     )
     if class_name == "MarkupLMTokenizer":
         assert package.encode(text) == framework.encode(text)

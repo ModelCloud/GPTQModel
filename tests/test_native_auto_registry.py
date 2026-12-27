@@ -36,7 +36,7 @@ def test_lazy_mapping_enumerates_the_registry_table():
 @pytest.mark.parametrize("declared", ["Qwen2Tokenizer", "Qwen2TokenizerFast"])
 def test_declared_tokenizer_class_resolves_to_vendored_class(tmp_path, declared):
     cls = auto.NativeTokenizer.tokenizer_class(str(_checkpoint(tmp_path, "qwen3", tokenizer_class=declared)))
-    assert cls.__name__ == "Qwen2Tokenizer" and _is_vendored(cls)
+    assert cls.__name__ == "Qwen2Tokenizer" and cls.__module__ == "tokenicer.compat.native.tokenization_qwen2"
 
 
 @pytest.mark.parametrize("model_type, provider", [
@@ -53,7 +53,7 @@ def test_native_and_standalone_tokenizers_share_provider(tmp_path, model_type, p
     selected = auto.NativeTokenizer.tokenizer_class(str(path))
     assert selected.__name__ == provider
     assert selected is tokenizer_class_from_name(provider)
-    assert selected.__module__.startswith("gptqmodel_torch.tokenization.")
+    assert selected.__module__.startswith("tokenicer.compat.tokenization.")
 
 
 def test_llama_tokenizer_selection_uses_checkpoint_declaration(tmp_path):

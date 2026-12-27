@@ -210,7 +210,7 @@ def test_legacy_tokenizer_class_resolution(
 
     expected = legacy.legacy_tokenizer_class(class_name)
     assert expected is not None
-    assert expected.__module__ == f"gptqmodel_torch.tokenization.{module_name}"
+    assert expected.__module__ == f"tokenicer.compat.tokenization.{module_name}"
     assert package_tokenizer_class_from_name(class_name) is expected
     assert _tokenizer_by_name(class_name) is expected
     assert tokenizer_class_from_name(class_name) is expected
@@ -230,7 +230,7 @@ def test_legacy_tokenizer_matches_framework(
     framework = getattr(transformers, class_name).from_pretrained(str(path))
     package = legacy.load_legacy_tokenizer(str(path))
 
-    assert type(package).__module__ == f"gptqmodel_torch.tokenization.{module_name}"
+    assert type(package).__module__ == f"tokenicer.compat.tokenization.{module_name}"
     assert package.tokenize(text) == framework.tokenize(text)
     assert package(text) == framework(text)
     assert package(text, text_pair="world") == framework(text, text_pair="world")
@@ -309,7 +309,7 @@ def test_bert_japanese_modes_match_framework(tmp_path, mode):
     path = _write_bert_japanese(tmp_path / mode, mode)
     package = legacy.load_legacy_tokenizer(str(path))
     framework = FrameworkBertJapaneseTokenizer.from_pretrained(str(path), subword_tokenizer_type=mode)
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_bert_japanese"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_bert_japanese"
     for text in ("hello world", "日本語", "hello 日本語 world!"):
         assert package.tokenize(text) == framework.tokenize(text)
         assert package(text) == framework(text)

@@ -226,7 +226,7 @@ def test_batch15_class_resolution_prefers_package(class_name, module_name):
 
     expected = legacy.legacy_tokenizer_class(class_name)
     assert expected is not None
-    assert expected.__module__ == f"gptqmodel_torch.tokenization.{module_name}"
+    assert expected.__module__ == f"tokenicer.compat.tokenization.{module_name}"
     assert package_tokenizer_class_from_name(class_name) is expected
     assert _tokenizer_by_name(class_name) is expected
     assert tokenizer_class_from_name(class_name) is expected
@@ -270,7 +270,7 @@ def test_perceiver_matches_framework(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.PerceiverTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_perceiver"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_perceiver"
     assert package.get_vocab() == framework.get_vocab()
     assert package.vocab_size == framework.vocab_size == 256
     for text in ("Hello", "Hi", "日本語", "é"):
@@ -308,12 +308,12 @@ def test_perceiver_loads_through_package_loaders(tmp_path):
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
     assert type(tokenizer).__module__ == (
-        "gptqmodel_torch.tokenization.legacy_perceiver"
+        "tokenicer.compat.tokenization.legacy_perceiver"
     )
     assert tokenizer("Hi")["input_ids"] == [4, 78, 111, 5]
 
     auto = _framework.load_tokenizer(str(path))
-    assert type(auto).__module__ == "gptqmodel_torch.tokenization.legacy_perceiver"
+    assert type(auto).__module__ == "tokenicer.compat.tokenization.legacy_perceiver"
     assert auto("Hi") == tokenizer("Hi")
 
 
@@ -325,7 +325,7 @@ def test_seamless_matches_framework(tmp_path, model_type):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.SeamlessM4TTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_seamless"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_seamless"
     assert package.get_vocab() == framework.get_vocab()
     assert package.src_lang == framework.src_lang == "__eng__"
     assert package.tgt_lang == framework.tgt_lang == "__fra__"
@@ -365,7 +365,7 @@ def test_seamless_matches_framework(tmp_path, model_type):
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     framework_reloaded = transformers.SeamlessM4TTokenizer.from_pretrained(str(saved))
     assert type(reloaded).__module__ == (
-        "gptqmodel_torch.tokenization.legacy_seamless"
+        "tokenicer.compat.tokenization.legacy_seamless"
     )
     assert reloaded("hello world") == framework_reloaded("hello world")
     assert reloaded.prefix_tokens == framework_reloaded.prefix_tokens
@@ -374,7 +374,7 @@ def test_seamless_matches_framework(tmp_path, model_type):
         "gptqmodel_torch.tokenization._framework", fromlist=["load_tokenizer"]
     ).load_tokenizer(str(path))
     assert type(auto).__module__ == (
-        "gptqmodel_torch.tokenization.legacy_seamless"
+        "tokenicer.compat.tokenization.legacy_seamless"
     )
 
 
@@ -385,7 +385,7 @@ def test_rag_matches_framework(tmp_path):
     package = legacy.load_legacy_tokenizer(str(path))
     framework = transformers.RagTokenizer.from_pretrained(str(path))
 
-    assert type(package).__module__ == "gptqmodel_torch.tokenization.legacy_rag"
+    assert type(package).__module__ == "tokenicer.compat.tokenization.legacy_rag"
     assert package("hello world") == framework("hello world")
     package._switch_to_target_mode()
     framework._switch_to_target_mode()
@@ -403,7 +403,7 @@ def test_rag_matches_framework(tmp_path):
     shutil.copy2(path / "config.json", saved / "config.json")
     reloaded = legacy.load_legacy_tokenizer(str(saved))
     framework_reloaded = transformers.RagTokenizer.from_pretrained(str(saved))
-    assert type(reloaded).__module__ == "gptqmodel_torch.tokenization.legacy_rag"
+    assert type(reloaded).__module__ == "tokenicer.compat.tokenization.legacy_rag"
     assert reloaded("hello world") == framework_reloaded("hello world")
 
 
@@ -418,11 +418,11 @@ def test_rag_loads_through_package_loaders(tmp_path):
     tokenizer = load_hf_tokenizer(
         str(path), local_files_only=True, return_tokenicer=True
     ).tokenizer
-    assert type(tokenizer).__module__ == "gptqmodel_torch.tokenization.legacy_rag"
+    assert type(tokenizer).__module__ == "tokenicer.compat.tokenization.legacy_rag"
     assert tokenizer("hello world") == framework("hello world")
 
     auto = _framework.load_tokenizer(str(path))
-    assert type(auto).__module__ == "gptqmodel_torch.tokenization.legacy_rag"
+    assert type(auto).__module__ == "tokenicer.compat.tokenization.legacy_rag"
     assert auto("hello world") == framework("hello world")
 
     config = _namespace_config_from_dict(
@@ -461,7 +461,7 @@ expected = {
 for name, module in expected.items():
     resolved = _tokenizer_classes.tokenizer_class_from_name(name)
     assert resolved is not None
-    assert resolved.__module__ == f"gptqmodel_torch.tokenization.{module}"
+    assert resolved.__module__ == f"tokenicer.compat.tokenization.{module}"
     assert _tokenizer_classes.tokenizer_class_from_name(name + "Fast") is resolved
     assert _tokenizer_by_name(name) is resolved
 

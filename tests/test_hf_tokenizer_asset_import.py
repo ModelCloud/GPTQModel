@@ -64,7 +64,7 @@ def test_tokenicer_and_equivalence_load_without_transformers(tmp_path):
         "assert _tokenizer_classes.tokenizer_class_from_name('Qwen2Tokenizer') is not None\n"
         "assert legacy.legacy_tokenizer_class('BertTokenizer') is not None\n"
         "tokenizer = Tokenicer.load(sys.argv[1])\n"
-        "assert type(tokenizer.tokenizer).__module__.startswith('gptqmodel.models.ports.')\n"
+        "assert type(tokenizer.tokenizer).__module__.startswith('tokenicer.compat.models.')\n"
         "assert tokenizer.tokenizer('a b')['input_ids'] == [4, 5]\n"
         "assert 'transformers' not in sys.modules\n",
         str(tmp_path),

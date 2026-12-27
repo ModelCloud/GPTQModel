@@ -1,27 +1,9 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Transformers adapter for Tokenicer's delimiter decode state."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from tokenicer.runtime import _build_decode_table as _build_released_decode_table
-from tokenicer.runtime import (
-    _OwnedDelimiterDecode,
-    _supports_compact_decode,
-)
-from tokenicer.runtime import owned_delimiter_decode as _tokenicer_owned_delimiter_decode
+import sys
+from importlib import import_module
 
 
-def owned_delimiter_decode(backend, model_type):
-    return _tokenicer_owned_delimiter_decode(
-        backend,
-        model_type,
-        supports_compact=_supports_compact_decode,
-        build_table=_build_released_decode_table,
-    )
-
-
-__all__ = [
-    "_OwnedDelimiterDecode",
-    "_build_released_decode_table",
-    "_supports_compact_decode",
-    "owned_delimiter_decode",
-]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.owned_delimiter_decode")

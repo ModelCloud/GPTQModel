@@ -1,39 +1,11 @@
-# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai, Qubitium, and contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Tokenizer input aliases, package backends and shared types."""
+"""Import the Tokenicer implementation under the existing package path."""
 
-from __future__ import annotations
+import sys
+from importlib import import_module
 
-from tokenizers import AddedToken
-
-from .tokenization_base import (
-    TOKENIZER_CONFIG_FILE,
-    BatchEncoding,
-    EncodedInput,
-    EncodedInputPair,
-    PreTokenizedInput,
-    PreTokenizedInputPair,
-    TextInput,
-    TextInputPair,
-    TokenizerBase,
-    _get_prepend_scheme,
-)
-from .tokenization_python import PythonBackend
-from .tokenization_tokenizers import TokenizersBackend
+from ..tokenization import _tokenicer_host as _tokenicer_host
 
 
-__all__ = [
-    "AddedToken",
-    "BatchEncoding",
-    "EncodedInput",
-    "EncodedInputPair",
-    "PreTokenizedInput",
-    "PreTokenizedInputPair",
-    "TokenizerBase",
-    "PythonBackend",
-    "TOKENIZER_CONFIG_FILE",
-    "TextInput",
-    "TextInputPair",
-    "TokenizersBackend",
-    "_get_prepend_scheme",
-]
+sys.modules[__name__] = import_module("tokenicer.compat.runtime.tokenization")

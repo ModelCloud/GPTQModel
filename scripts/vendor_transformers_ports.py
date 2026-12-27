@@ -247,10 +247,45 @@ _LEAF_TOKENIZER_FAMILIES = {"gemma", "gpt2", "llama", "roberta"}
 _EXCLUDED_TOKENIZERS = {f"{family}/tokenization_{family}.py" for family in _LEAF_TOKENIZER_FAMILIES | {"bart"}}
 
 
+# Keep historical import locations and index public classes without importing Tokenicer.
+_TOKENICER_PROVIDERS = {
+    "clip": {"tokenization_clip.py": ("tokenization_clip", ("CLIPTokenizer",))},
+    "codegen": {"tokenization_codegen.py": ("tokenization_codegen", ("CodeGenTokenizer",))},
+    "cohere": {"tokenization_cohere.py": ("tokenization_cohere", ("CohereTokenizer",))},
+    "gpt_neox": {"tokenization_gpt_neox.py": ("tokenization_gpt_neox", ("GPTNeoXTokenizer",))},
+    "parakeet": {"tokenization_parakeet.py": ("tokenization_parakeet", ("ParakeetTokenizer",))},
+    "qwen2": {"tokenization_qwen2.py": ("tokenization_qwen2", ("Qwen2Tokenizer",))},
+    "qwen3_5": {"tokenization_qwen3_5.py": ("tokenization_qwen3_5", ("Qwen3_5Tokenizer",))},
+    "siglip": {"tokenization_siglip.py": ("tokenization_siglip", ("SiglipTokenizer",))},
+    "siglip2": {"tokenization_siglip2.py": ("tokenization_siglip2", ("Siglip2Tokenizer",))},
+    "whisper": {
+        "english_normalizer.py": ("whisper_english_normalizer", ()),
+        "tokenization_whisper.py": ("tokenization_whisper", ("WhisperTokenizer",)),
+    },
+}
+
+
+def _tokenicer_shims(family):
+    return {
+        filename: (
+            HEADER
+            + '# Compatibility import for the tokenizer provider in Tokenicer.\n\n'
+            + "import sys\nfrom importlib import import_module\n\n\n"
+            + f'sys.modules[__name__] = import_module("tokenicer.compat.native.{module}")\n'
+        )
+        for filename, (module, _) in _TOKENICER_PROVIDERS.get(family, {}).items()
+    }
+
+
 def family_files(family):
     folder = MODELS / family
     excluded = HAND_WRITTEN | _EXCLUDED_TOKENIZERS
-    return sorted(p for p in folder.glob("*.py") if KEEP.match(p.name) and f"{family}/{p.name}" not in excluded)
+    return sorted(
+        path for path in folder.glob("*.py")
+        if KEEP.match(path.name)
+        and f"{family}/{path.name}" not in excluded
+        and path.name not in _TOKENICER_PROVIDERS.get(family, {})
+    )
 
 
 def family_of(model_type):
@@ -759,7 +794,12 @@ def vendor(family):
     out.mkdir(parents=True, exist_ok=True)
     for name, text in files.items():
         (out / name).write_text(text)
-    return {name: "patched" if name in patched else "verbatim" for name in files}
+    shims = _tokenicer_shims(family)
+    for name, text in shims.items():
+        (out / name).write_text(text)
+    statuses = {name: "patched" if name in patched else "verbatim" for name in files}
+    statuses.update(dict.fromkeys(shims, "generated"))
+    return statuses
 
 
 def record_patches(families):
@@ -771,7 +811,7 @@ def record_patches(families):
         after = {name: (DEST / family / name).read_text() for name in before if (DEST / family / name).exists()}
         extra = {
             p.name for p in (DEST / family).glob("*.py") if f"{family}/{p.name}" not in HAND_WRITTEN
-        } - set(before)
+        } - set(before) - _TOKENICER_PROVIDERS.get(family, {}).keys()
         if extra or set(after) != set(before):
             raise SystemExit(f"{family}: files differ from the generator's set: {sorted(extra or set(before) - set(after))}")
         patch = make_patch(family, before, after)
@@ -948,7 +988,9 @@ def tokenizer_selection(families):
     classes = {}
     for family in families:
         for path in sorted((DEST / family).glob("tokenization_*.py")):
-            for name in _exports(path):
+            provider = _TOKENICER_PROVIDERS.get(family, {}).get(path.name)
+            exports = provider[1] if provider is not None else _exports(path)
+            for name in exports:
                 classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.{path.stem}")
     return {"TOKENIZER_CLASSES": dict(sorted(classes.items()))}
 
@@ -962,7 +1004,9 @@ def statuses_of(family):
     patched = set()
     if patch_file.exists():
         patched = {line[len("+++ "):].strip().split("/", 2)[2] for line in patch_file.read_text().splitlines() if line.startswith("+++ ")}
-    return {name: "patched" if name in patched else "verbatim" for name in verbatim(family)}
+    statuses = {name: "patched" if name in patched else "verbatim" for name in verbatim(family)}
+    statuses.update(dict.fromkeys(_TOKENICER_PROVIDERS.get(family, {}), "generated"))
+    return statuses
 
 
 def generate(src, repo, requested, refresh):

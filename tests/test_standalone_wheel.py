@@ -24,7 +24,7 @@ def test_standalone_wheel_contains_shared_runtime_and_minimal_dependencies(tmp_p
         assert metadata["Version"] == runpy.run_path(str(repo / "gptqmodel_torch/version.py"))["__version__"]
         expected_base_names = {
             "torch", "datashoal", "packaging", "pypcre", "logbar", "tqdm",
-            "tokenicer", "tokenizers",
+            "tokenicer",
         }
         lines = (repo / "requirements.txt").read_text(encoding="utf-8").splitlines()
         main_requirements = {}

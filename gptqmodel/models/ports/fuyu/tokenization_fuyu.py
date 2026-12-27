@@ -2,24 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native ByteFallback decoding for the package-owned Fuyu tokenizer."""
 
+from tokenicer.compat.models.fuyu_tokenization_fuyu import TokenizersBackend
 from tokenicer.runtime import _supports_compact_decode
 
 from gptqmodel_torch.tokenization import owned_byte_fallback
 from gptqmodel_torch.tokenization.owned_bytelevel import (
     _EXPLICIT_PIPELINE,
-    OwnedByteLevelDecode,
 )
 from gptqmodel_torch.tokenization.saved_graph_encode import (
-    SavedGraphEncodeMixin,
     saved_graph_supported,
 )
 
 from ..native.auto import NativeTokenizer, _select_owned_tokenizer_provider
 from ..runtime import TokenizersBackend as _RustTokenizersBackend
-
-
-class TokenizersBackend(SavedGraphEncodeMixin, OwnedByteLevelDecode, _RustTokenizersBackend):
-    """Owned decode plus a native ID-only encode for plain strings."""
 
 
 class FuyuTokenizer(NativeTokenizer):

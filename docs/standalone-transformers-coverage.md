@@ -292,6 +292,27 @@ input_ids = tokenizer.encode("Hello", add_special_tokens=True)
 
 The explicit serialized loader prefers TokeNicer for Qwen2, Qwen3, and Qwen4 graphs that match the released byte-level split, normalization, and plain added-token settings. The installed TokeNicer version must initialize both native BPE encoding and ByteLevel decoding. Eligible BART/RoBERTa and SmolLM2 graphs additionally require native ByteLevel pre-tokenization. Other explicit graphs use Hugging Face Tokenizers. Both providers return token IDs from `encode` and text from `decode`.
 
+#### Tokenicer integration
+
+GPT-QModel resolves checkpoint assets under its checkpoint access policy and gives
+Tokenicer the tokenizer assets and load options. Tokenicer owns tokenizer selection,
+initialization, normalization, conversion, encoding, decoding, and chat templates.
+GPT-QModel processors consume the resulting provider to assemble model inputs.
+
+```mermaid
+flowchart LR
+    A["GPTQModel.load or gptqmodel_torch.load_tokenizer"] --> B["GPT-QModel checkpoint access"]
+    B --> C["Tokenicer checkpoint provider or local asset loader"]
+    C --> D["Encode, decode, and chat templates"]
+    C --> E["Model processor"]
+```
+
+| Operation | Before migration | With Tokenicer |
+| --- | --- | --- |
+| Checkpoint provider initialization | GPT-QModel tokenizer runtime | Tokenicer compatibility layer |
+| Standalone tokenizer assets | GPT-QModel selected and loaded the graph | GPT-QModel adapts the public arguments and calls Tokenicer |
+| Vocabulary, templates, and text conversion | GPT-QModel provider implementations | Tokenicer provider implementations |
+
 
 Standalone conversion now copies `spiece.model`, `sentencepiece.bpe.model`, `source.spm`, `target.spm` and `target_vocab.json` into the packed directory alongside the previously supported tokenizer assets. Pass the local file and its format explicitly. For raw engines, apply the checkpoint's vocabulary mapping and prompt formatting when the model requires them.
 

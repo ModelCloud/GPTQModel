@@ -1,9 +1,9 @@
-# Copyright (c) The InternLM team and The HuggingFace Inc. team. All rights reserved.
+# Copyright 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""InternLM2/2.5 tokenizer; its inspected upstream algorithm matches InternLM1."""
+"""Compatibility import for the tokenizer provider in Tokenicer."""
 
-from ..internlm.tokenization_internlm import InternLMTokenizer
+import sys
+from importlib import import_module
 
 
-class InternLM2Tokenizer(InternLMTokenizer):
-    """Use the checkpoint's distinct InternLM2 SentencePiece vocabulary and specials."""
+sys.modules[__name__] = import_module("tokenicer.compat.models.internlm2_tokenization_internlm2")

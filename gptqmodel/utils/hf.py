@@ -855,7 +855,7 @@ def _warn_remote_only_tokenizer(model_type: str, tokenizer_path) -> None:
         log.warning(_remote_only_tokenizer_message(model_type))
 
 
-_VENDORED_TOKENIZER_PREFIX = "gptqmodel.models.ports.native."
+_VENDORED_TOKENIZER_PREFIXES = ("gptqmodel.models.ports.native.", "tokenicer.compat.native.")
 
 
 def _register_vendored_tokenizer(tokenizer) -> None:
@@ -863,15 +863,14 @@ def _register_vendored_tokenizer(tokenizer) -> None:
 
     Tokenicer gates normalization (SentencePiece handling for
     ``LlamaTokenizer``, serialized ``tokenizer.json`` preference) on the
-    Transformers class. A class in ``gptqmodel.models.ports.native`` is an exact
-    copy of ``transformers.<same name>``, so declare that equivalence explicitly
-    instead of handing Tokenicer a ``transformers.models`` class.
+    Transformers class. Native providers in Tokenicer implement the same tokenizer ABI, so
+    register their equivalence explicitly.
     """
 
     from gptqmodel_torch.tokenization import register_transformers_equivalent
 
     tokenizer_class = type(tokenizer)
-    if (getattr(tokenizer_class, "__module__", "") or "").startswith(_VENDORED_TOKENIZER_PREFIX):
+    if (getattr(tokenizer_class, "__module__", "") or "").startswith(_VENDORED_TOKENIZER_PREFIXES):
         register_transformers_equivalent(tokenizer_class)
 
 

@@ -1,21 +1,9 @@
 # Copyright 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
+"""Compatibility import for Tokenicer's chat_asset provider."""
 
-"""Render explicit local chat templates with Tokenicer's engine."""
-
-from tokenicer.chat_asset import (
-    TemplateError,
-    Unsupported,
-    _ChatTemplate,
-    compile_chat_template,
-    load_chat_template,
-)
+import sys
+from importlib import import_module
 
 
-__all__ = [
-    "TemplateError",
-    "Unsupported",
-    "_ChatTemplate",
-    "compile_chat_template",
-    "load_chat_template",
-]
+sys.modules[__name__] = import_module("tokenicer.compat.tokenization.chat_asset")

@@ -45,7 +45,7 @@ def test_legacy_tokenizer_class_resolution_prefers_package(name):
 
     expected = legacy_tokenizer_class(name)
     assert expected is not None
-    assert expected.__module__.startswith("gptqmodel_torch.tokenization.legacy_")
+    assert expected.__module__.startswith("tokenicer.compat.tokenization.legacy_")
     assert package_tokenizer_class_from_name(name) is expected
     assert _tokenizer_by_name(name) is expected
     assert tokenizer_class_from_name(name) is expected
