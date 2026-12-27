@@ -53,21 +53,21 @@ def _accept_dense_projection(model, owner, expected, seen):
 
 
 @torch.no_grad()
-def load_checkpoint(directory, *, device, dtype, required_family=None):
-    directory = Path(directory)
+def load_checkpoint(src, *, device, dtype, required_family=None):
+    src = Path(src)
     device = torch.device(device)
     if device.type not in {"cpu", "cuda"}:
         raise ValueError("Standalone decoding requires a CPU or CUDA device")
     if dtype is not None and dtype not in _FLOAT_TYPES:
         raise ValueError("dtype must be float16, bfloat16, or float32")
 
-    config = model_dimensions(read_config(directory).config)
+    config = model_dimensions(read_config(src).config)
     cls = decoder_class(config, required_family=required_family)
-    index = _checkpoint_index(directory, model_type=config["model_type"])
+    index = _checkpoint_index(src, model_type=config["model_type"])
     if config["model_type"] == "deepseek_v41":
         from .deepseek_v41.checkpoint import load
 
-        return load(config, directory, index, device, dtype)
+        return load(config, src, index, device, dtype)
     construct = getattr(cls, "from_packed_index", None)
     with torch.device("meta"):
         model = cls(config) if construct is None else construct(config, index)
@@ -165,5 +165,5 @@ def load_checkpoint(directory, *, device, dtype, required_family=None):
         initialize(device)
     load_generation_settings = getattr(model, "load_generation_settings", None)
     if load_generation_settings is not None:
-        load_generation_settings(directory)
+        load_generation_settings(src)
     return model.eval()

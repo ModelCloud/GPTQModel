@@ -849,8 +849,8 @@ The standalone PyTorch API converts and runs local safetensors checkpoints on on
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import quantize_checkpoint
 
-quantize_checkpoint("dense-model", "model-int4", group_size=128)
-model = load_checkpoint("model-int4", device="cpu")
+quantize_checkpoint(src="dense-model", dst="model-int4", group_size=128)
+model = load_checkpoint(src="model-int4", device="cpu")
 with model.continuous_batcher(page_size=16) as batcher:
     first = batcher.submit([1, 42, 17], max_new_tokens=12)
     second = batcher.submit([1, 42, 31], max_new_tokens=8)
@@ -863,8 +863,8 @@ For calibrated 4-bit GPTQ on a supported dense checkpoint, pass representative u
 
 ```python
 quantize_checkpoint(
-    "dense-llama",
-    "llama-gptq",
+    src="dense-llama",
+    dst="llama-gptq",
     checkpoint_format="gptq_v2",
     calibration_data=representative_token_sequences,
     group_size=128,

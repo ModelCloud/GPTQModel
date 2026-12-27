@@ -77,7 +77,7 @@ def test_unmigrated_family_packed_layout_preflight_without_reading_weights(tmp_p
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen2_vl_text"}))
     metadata = {"bits": 4, "quant_method": method, "group_size": 16, "desc_act": False}
     (tmp_path / "quantize_config.json").write_text(json.dumps(metadata))
-    assert read_config(tmp_path).config["quantization_config"] == metadata
+    assert read_config(src=tmp_path).config["quantization_config"] == metadata
     parts = {
         "proj.qweight": torch.zeros((32, 8) if method == "awq" else (4, 64), dtype=torch.int32),
         "proj.qzeros": torch.zeros(2, 8, dtype=torch.int32),
@@ -91,7 +91,7 @@ def test_unmigrated_family_packed_layout_preflight_without_reading_weights(tmp_p
     monkeypatch.setattr(CheckpointIndex, "load", deny)
     path = tmp_path / "model.safetensors"
     save_file(parts, path)
-    report = inspect_checkpoint(tmp_path)
+    report = inspect_checkpoint(src=tmp_path)
     assert report.model_type == "qwen2_vl_text"
     assert (report.packed_projections, report.packed_parameters, report.tensors) == (1, 2048, 4)
     assert report.stored_bytes == sum(t.numel() * t.element_size() for t in parts.values())
@@ -103,21 +103,21 @@ def test_unmigrated_family_packed_layout_preflight_without_reading_weights(tmp_p
     ):
         save_file(parts | changes, path)
         with pytest.raises(ValueError):
-            inspect_checkpoint(tmp_path)
+            inspect_checkpoint(src=tmp_path)
     del parts["proj.qzeros"]
     save_file(parts, path)
     with pytest.raises(ValueError, match="missing packed"):
-        inspect_checkpoint(tmp_path)
+        inspect_checkpoint(src=tmp_path)
 
 
 def test_config_only_precedence_and_duplicate_json(tmp_path):
     config = tmp_path / "config.json"
     config.write_text('{"model_type":"mamba","quantization_config":{"bits":4}}')
     (tmp_path / "quantize_config.json").write_text('{"bits":8}')
-    assert read_config(tmp_path).config["quantization_config"] == {"bits": 4}
+    assert read_config(src=tmp_path).config["quantization_config"] == {"bits": 4}
     config.write_text('{"model_type":"mamba","model_type":"llama"}')
     with pytest.raises(ValueError, match="Duplicate"):
-        read_config(tmp_path)
+        read_config(src=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -156,11 +156,11 @@ def test_sensenova_row_major_awq_embedding_inspection_accepts_canonical_and_rele
     }
     save_file(parts, tmp_path / "model.safetensors")
 
-    report = inspect_checkpoint(tmp_path)
+    report = inspect_checkpoint(src=tmp_path)
     assert report.model_type == "sensenova_loop"
     assert (report.packed_projections, report.packed_parameters) == (1, width * vocab)
 
     parts[f"{name}.qzeros"] = torch.zeros((vocab, 2), dtype=torch.int32)
     save_file(parts, tmp_path / "model.safetensors")
     with pytest.raises(ValueError, match="incompatible row-major AWQ embedding header"):
-        inspect_checkpoint(tmp_path)
+        inspect_checkpoint(src=tmp_path)

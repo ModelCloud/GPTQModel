@@ -152,7 +152,7 @@ def test_sequential_musicgen_calibration(tmp_path, melody):
     fit = _inverse_factor(features.T @ features / features.size(0), 0.01, True)
     expected = _quantize_projection(original.weight, *fit, 16, "gptq_v2")
     packed = quantize_musicgen_decoder_checkpoint(
-        source, tmp_path / "packed", group_size=16, checkpoint_format="gptq_v2", calibration_data=samples, desc_act=True,
+        src=source, dst=tmp_path / "packed", group_size=16, checkpoint_format="gptq_v2", calibration_data=samples, desc_act=True,
     )
     tensors = dict(checkpoint_tensors(packed))
     for suffix, values in expected.items():

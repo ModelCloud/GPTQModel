@@ -27,7 +27,7 @@ def test_explicit_tokenizer_asset_uses_matching_factory(tmp_path, monkeypatch, f
 
     monkeypatch.setattr(tokenization, factory, load)
     keywords = {} if asset_format is None else {"asset_format": asset_format}
-    assert load_tokenizer(asset, **keywords, **options) is loaded
+    assert load_tokenizer(src=asset, **keywords, **options) is loaded
 
 
 def test_unknown_tokenizer_asset_format_is_rejected():
