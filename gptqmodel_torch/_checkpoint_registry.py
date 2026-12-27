@@ -325,6 +325,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.lfm3_vl.native.Lfm3VlConfig": [
         "lfm3_vl"
     ],
+    "gptqmodel.models.ports.lighton_ocr.configuration.LightOnOcrConfig": [
+        "lighton_ocr"
+    ],
     "gptqmodel.models.ports.llada2.configuration_llada2_moe.LLaDA2MoeConfig": [
         "llada2_moe"
     ],

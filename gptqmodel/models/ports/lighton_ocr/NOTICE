@@ -1,0 +1,10 @@
+LightOnOCR
+Independent assembly of package-owned Pixtral and Qwen3 components using
+the published checkpoint layout and observed reference behavior.
+
+Published checkpoints and processors
+https://huggingface.co/lightonai/LightOnOCR-1B-1025/tree/7e3e7b0cb83e237e7d237af5a583a002ea632547
+https://huggingface.co/lightonai/LightOnOCR-2-1B/tree/be7c41313c30e940fe5571de59e5fabc779e00c8
+
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/lighton_ocr

@@ -234,6 +234,7 @@ from .definitions.minicpmv_4_6 import MiniCPMV4_6QModel  # noqa: E402
 from .definitions.minimax_m2 import MiniMaxM2GPTQ, MiniMaxQModel  # noqa: E402
 from .definitions.minimax_m3_vl import MiniMaxM3VLGPTQ  # noqa: E402
 from .definitions.ministral3 import Ministral3GPTQ  # noqa: E402
+from .definitions.lighton_ocr import LightOnOcrQModel
 from .definitions.mistral3 import Mistral3GPTQ
 from .definitions.mistral_large4 import MistralLarge4QModel  # noqa: E402
 from .definitions.mixtral import MixtralQModel  # noqa: E402
@@ -780,6 +781,7 @@ MODEL_MAP = {
     "lfm3_vl": LFM3VLQModel,
     "llada2_moe": LLaDA2MoeQModel,
     "mistral3": Mistral3GPTQ,
+    "lighton_ocr": LightOnOcrQModel,
     "mistral_large4": MistralLarge4QModel,
     "afmoe": AfMoeQModel,
     # The published baidu/Unlimited-OCR config uses `unlimited_ocr`; keep the

@@ -2603,6 +2603,10 @@
       "definition": "LlavaNextVideoQModel",
       "reason": "Projection fusion has not been qualified for the LLaVA-NeXT-Video decoder."
     },
+    "lighton_ocr": {
+      "definition": "LightOnOcrQModel",
+      "reason": "Qwen3 decoder with Pixtral OCR conditioning. Projection fusion has not been qualified for this wrapper."
+    },
     "llava_next": {
       "definition": "LlavaNextQModel",
       "reason": "Projection fusion has not been qualified for LLaVA-NeXT."
