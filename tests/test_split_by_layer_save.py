@@ -346,7 +346,7 @@ def test_flat_save_retires_previous_layer_payloads(tmp_path, shard_size):
     model.save(str(destination), shard=ShardConfig(layout="flat", max_shard_size=shard_size))
     assert independent.read_text() == "independent metadata"
     reshaped = tmp_path / "reshard"
-    reshard(destination, reshaped, ShardLayout.SINGLE)
+    reshard(destination, reshaped, shard=ShardConfig(layout=ShardLayout.SINGLE))
     current_files = set(destination.rglob("*.safetensors"))
     assert current_files.isdisjoint(old_weights)
     if shard_size is None:

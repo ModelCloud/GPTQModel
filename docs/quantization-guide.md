@@ -174,9 +174,9 @@ non-layer modules such as `mlp1.0` stay in the global shard.
 from gptqmodel import ShardConfig, ShardLayout, reshard
 
 reshard(
-    "Qwen3-0.6B-GPTQ-W4A16",
-    "Qwen3-0.6B-GPTQ-W4A16-per-layer",
-    ShardConfig(layout=ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL),
+    src="Qwen3-0.6B-GPTQ-W4A16",
+    dst="Qwen3-0.6B-GPTQ-W4A16-per-layer",
+    shard=ShardConfig(layout=ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL),
 )
 ```
 

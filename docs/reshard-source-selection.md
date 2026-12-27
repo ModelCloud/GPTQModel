@@ -1,6 +1,6 @@
 # Reshard source selection
 
-`reshard(from_model, ...)` accepts a checkpoint directory, a specific
+`reshard(src, ...)` accepts a checkpoint directory, a specific
 `.safetensors` file, a `.safetensors.index.json` file, or a loaded GPTQModel
 whose `model_local_path` is a directory. An explicit index selects its shards.
 A standalone file selects only itself; a file listed by a standard index selects
@@ -12,7 +12,7 @@ payloads. Auxiliary config and tokenizer files come from the source directory.
 
 ```mermaid
 flowchart TD
-    A["reshard from_model"] --> B["_resolve_source_input"]
+    A["reshard src"] --> B["_resolve_source_input"]
     B --> M["_referenced_local_adapters and _adapter_weight_files"]
     M --> C{"Source kind?"}
     C -- Invalid --> X["FileNotFoundError or TypeError"]
@@ -47,7 +47,7 @@ a selected shard attached to its full checkpoint at
 `gptqmodel/reshard.py:488-468`; `_scan_checkpoint` branches at
 `gptqmodel/reshard.py:471-492`, called from `gptqmodel/reshard.py:827`.
 
-| `from_model` | Previous selection | Current selection |
+| `src` | Previous selection | Current selection |
 | --- | --- | --- |
 | Directory | Standard index if present, otherwise all discovered safetensors files | Standard index if present, otherwise discovered base safetensors files |
 | Standalone `.safetensors` file | Standard index or all files in its directory | Only that file |

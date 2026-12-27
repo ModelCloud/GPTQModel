@@ -63,7 +63,7 @@ def test_reshard_copies_the_referenced_adapter_payload(tmp_path):
     _write_config(source, {"rank": 8, "path": "adapter"})
 
     out = tmp_path / "out"
-    reshard(source, out, config=ShardConfig(layout=ShardLayout.SINGLE))
+    reshard(source, out, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     copied_dir = out / "adapter"
     assert (copied_dir / "adapter_config.json").is_file()
@@ -92,7 +92,7 @@ def test_reshard_copies_a_single_file_adapter_reference(tmp_path):
     _write_config(source, {"rank": 8, "path": "adapter_model.safetensors"})
 
     out = tmp_path / "out"
-    reshard(source, out, config=ShardConfig(layout=ShardLayout.SINGLE))
+    reshard(source, out, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     copied = out / "adapter_model.safetensors"
     assert copied.is_file()
@@ -111,7 +111,7 @@ def test_reshard_still_skips_unreferenced_weight_files(tmp_path):
     save_file({"other.weight": torch.ones(2, 2)}, str(extras / "other.safetensors"))
 
     out = tmp_path / "out"
-    reshard(source, out, config=ShardConfig(layout=ShardLayout.SINGLE))
+    reshard(source, out, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     assert (out / "adapter" / "adapter_model.safetensors").is_file()
     assert not (out / "extras" / "other.safetensors").exists()
@@ -126,7 +126,7 @@ def test_reshard_ignores_an_adapter_reference_outside_the_checkpoint(tmp_path):
     _write_config(source, {"rank": 8, "path": "../outside"})
 
     out = tmp_path / "out"
-    reshard(source, out, config=ShardConfig(layout=ShardLayout.SINGLE))
+    reshard(source, out, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     # The escaping reference is not copied, and the outside file is untouched.
     assert not (out / "adapter_model.safetensors").exists()
@@ -150,7 +150,7 @@ def test_reshard_keeps_unindexed_base_and_referenced_adapter_separate(tmp_path, 
     _write_config(source, {"rank": 8, "path": "adapter"})
     target = tmp_path / "target"
 
-    reshard(source, target, ShardLayout.SINGLE)
+    reshard(source, target, shard=ShardConfig(layout=ShardLayout.SINGLE))
 
     base = load_file(str(target / "model.safetensors"))
     adapter = load_file(str(target / "adapter" / "adapter_model.safetensors"))
