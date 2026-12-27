@@ -25,6 +25,7 @@ from ..utils.logger import setup_logger
 from ..utils.mlx_runtime import to_mx_many
 from ..utils.p2p import safe_move_to
 from ..utils.torch import torch_sync
+from .device_order import ordered_partial_devices as _ordered_partial_devices
 from .gar import (
     compose_final_perm,
     compute_global_perm,
@@ -34,7 +35,6 @@ from .gar import (
 )
 from .gptq import (
     GPTQ,
-    _device_reduction_key,
     _dynamic_group_processing_blocks,
     _move_static_groups,
     _rank_one_outer,
@@ -312,10 +312,11 @@ class FOEM(GPTQ):
         if not self._foem_device_hessian:
             return
 
+        ordered_devices = _ordered_partial_devices(self._foem_device_hessian)
         if target_device is None:
             target_device = getattr(self.module, "target_device", None)
         if target_device is None:
-            target_device = min(self._foem_device_hessian, key=_device_reduction_key)
+            target_device = ordered_devices[0]
         target_device = torch.device(target_device)
 
         total = sum(self._foem_device_counts.values())
@@ -326,7 +327,7 @@ class FOEM(GPTQ):
             (self.columns, self.columns), dtype=torch.float32, device=target_device
         )
         dxxT = torch.zeros_like(hessian) if self.gptaq else None
-        for device in sorted(self._foem_device_hessian, key=_device_reduction_key):
+        for device in ordered_devices:
             weight = self._foem_device_counts[device] / total
             hessian.add_(
                 safe_move_to(

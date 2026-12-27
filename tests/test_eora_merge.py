@@ -1,4 +1,5 @@
 import threading
+from itertools import permutations
 
 import pytest
 import torch
@@ -128,7 +129,8 @@ def test_eora_finalize_reduces_segments_in_device_order(arrival):
     assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
 
 
-def test_eora_finalize_device_order_with_mixed_token_counts():
+@pytest.mark.parametrize("arrival", list(permutations(range(3))))
+def test_eora_finalize_device_order_with_mixed_token_counts(arrival):
     # Token counts only scale the final average divisor, so the segment
     # reduction must still follow device identity rather than arrival order.
     payloads = [
@@ -137,7 +139,11 @@ def test_eora_finalize_device_order_with_mixed_token_counts():
         torch.tensor([[1.0, 2.0], [2.0, 3.0]], dtype=torch.float32),
     ]
     counts = [2, 3, 5]
-    arrival = (2, 0, 1)
+    naive = torch.zeros(2, 2, dtype=torch.float32)
+    for index in (2, 0, 1):
+        naive.add_(payloads[index])
+    assert naive[0, 1].item() == 0.0
+
     segments = {
         torch.device(f"cuda:{index}"): {"total": payloads[index], "token_count": counts[index]}
         for index in arrival
@@ -151,3 +157,33 @@ def test_eora_finalize_device_order_with_mixed_token_counts():
         expected.add_(payloads[index])
     expected.div_(sum(counts))
     assert torch.equal(actual.view(torch.uint8), expected.view(torch.uint8))
+    assert "layer.proj" not in processor._segment_accumulators
+    with pytest.raises(RuntimeError, match="were not collected"):
+        processor._finalize_eigen_scaling_matrix("layer.proj")
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize(
+    "explicit_target,expected_device",
+    [
+        (None, torch.device("cpu")),
+        (torch.device("cuda:0"), torch.device("cuda:0")),
+    ],
+)
+def test_eora_finalize_implicit_vs_explicit_target_device(explicit_target, expected_device):
+    segments = {
+        torch.device("cuda:0"): {
+            "total": torch.full((2, 2), 2.0, dtype=torch.float32, device="cuda:0"),
+            "token_count": 2,
+        },
+        torch.device("cpu"): {
+            "total": torch.full((2, 2), 4.0, dtype=torch.float32),
+            "token_count": 4,
+        },
+    }
+    processor = _segment_processor(segments, target_device=explicit_target)
+
+    actual = processor._finalize_eigen_scaling_matrix("layer.proj")
+
+    assert actual.device == expected_device
+    assert torch.equal(actual.cpu(), torch.ones(2, 2, dtype=torch.float32))
