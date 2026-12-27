@@ -113,6 +113,7 @@ CONFIG = vendored.CONFIG | _entries({
     "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
     "t5": "t5.configuration.T5Config",
     "mt5": "t5.configuration.MT5Config",
+    "umt5": "t5.configuration.UMT5Config",
     "longt5": "longt5.configuration.LongT5Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",

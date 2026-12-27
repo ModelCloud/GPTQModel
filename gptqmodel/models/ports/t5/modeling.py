@@ -33,7 +33,7 @@ from ..runtime import (
 )
 from ..runtime import initialization as init
 from ..runtime.attention import create_position_bias_mask
-from .configuration import MT5Config, T5Config, T5StackConfig
+from .configuration import MT5Config, T5Config, T5StackConfig, UMT5Config
 
 
 class T5RelativeAttentionBias(nn.Embedding):
@@ -47,6 +47,12 @@ class T5RelativeAttentionBias(nn.Embedding):
         return self.embed_distances(distances).permute(2, 0, 1).unsqueeze(0)
 
     def embed_distances(self, distance):
+        return self.embed_buckets(self.bucket_indices(distance))
+
+    def embed_buckets(self, indices):
+        return super().forward(indices)
+
+    def bucket_indices(self, distance):
         bins = self.num_embeddings
         if self.bidirectional:
             bins //= 2
@@ -59,8 +65,7 @@ class T5RelativeAttentionBias(nn.Embedding):
         logarithmic = torch.log(distance.clamp_min(exact).float() / exact)
         scaled = (logarithmic / math.log(self.max_distance / exact) * (bins - exact)).long()
         large = (exact + scaled).clamp_max(bins - 1)
-        bucket = sign_offset + torch.where(distance < exact, distance, large)
-        return super().forward(bucket)
+        return sign_offset + torch.where(distance < exact, distance, large)
 
 
 class T5Attention(nn.Module):
@@ -80,7 +85,8 @@ class T5Attention(nn.Module):
         self.out = nn.Linear(inner, config.hidden_size, bias=False)
         self.relative_attention_bias = T5RelativeAttentionBias(config) if relative else None
 
-    def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, cache=None, **kwargs):
+    def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, cache=None, *,
+                relative_buckets=None, **kwargs):
         def split(projected):
             return projected.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
 
@@ -100,6 +106,9 @@ class T5Attention(nn.Module):
                 if self.cross:
                     cache.is_updated[self.layer_idx] = True
 
+        if relative_buckets is not None:
+            table = self.relative_attention_bias
+            relative_bias = table.embed_buckets(relative_buckets.to(table.weight.device)).permute(0, 3, 1, 2)
         if relative_bias is not None:
             attention_mask = create_position_bias_mask(relative_bias.to(query), attention_mask, False, query, key)
         elif attention_mask is not None and attention_mask.dtype == torch.bool:
@@ -136,7 +145,7 @@ class T5Layer(GradientCheckpointingLayer):
 
     def __init__(self, config, index):
         super().__init__()
-        self.self_attn = self._self_attention_class(config, index, relative=index == 0)
+        self.self_attn = self._self_attention_class(config, index, relative=index == 0 or config.relative_attention_per_layer)
         self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
         self.cross_attn = None
         if config.is_causal:
@@ -156,9 +165,9 @@ class T5Layer(GradientCheckpointingLayer):
         return hidden
 
     def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, memory_mask=None,
-                cache=None, **kwargs):
+                cache=None, *, relative_buckets=None, **kwargs):
         update, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask,
-                                   relative_bias=relative_bias, cache=cache, **kwargs)
+                                   relative_bias=relative_bias, relative_buckets=relative_buckets, cache=cache, **kwargs)
         hidden = self._add_residual(hidden_states, update)
         if self.cross_attn is not None and memory is not None:
             update, _ = self.cross_attn(self.cross_attn_layer_norm(hidden), attention_mask=memory_mask,
@@ -208,14 +217,20 @@ class T5Stack(T5ModelBase):
         length = hidden.shape[1]
         seen = 0 if self_cache is None else self_cache.get_seq_length()
         key_length, key_start = (length, 0) if self_cache is None else self_cache.get_mask_sizes(length, 0)
-        # The first self-attention layer owns the table shared by the whole stack.
         table = self.layers[0].self_attn.relative_attention_bias
-        query_indices = torch.arange(length, device=table.weight.device) + seen
-        key_indices = torch.arange(key_length, device=table.weight.device) + key_start
-        bias = table(query_indices, key_indices).to(hidden)
+        per_layer = self.config.relative_attention_per_layer
+        device = hidden.device if per_layer else table.weight.device
+        query_indices = torch.arange(length, device=device) + seen
+        key_indices = torch.arange(key_length, device=device) + key_start
+        if per_layer:
+            # Replay carries the geometry. Each layer must look up its own learned bias.
+            distances = query_indices[:, None] - key_indices[None, :]
+            position = {"relative_buckets": table.bucket_indices(distances).unsqueeze(0)}
+        else:
+            position = {"relative_bias": table(query_indices, key_indices).to(hidden)}
         hidden = self.dropout(hidden)
         for layer in self.layers:
-            hidden = layer(hidden, attention_mask=attention_mask, relative_bias=bias, **kwargs)
+            hidden = layer(hidden, attention_mask=attention_mask, **position, **kwargs)
         return self.dropout(self.norm(hidden))
 
 
@@ -327,3 +342,10 @@ class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
 class MT5ForConditionalGeneration(T5ForConditionalGeneration):
     config_class = MT5Config
     _rescale_tied_head = False
+
+
+class UMT5ForConditionalGeneration(T5ForConditionalGeneration):
+    config_class = UMT5Config
+
+    def _use_scaled_head(self):
+        return self.config.scale_decoder_outputs
