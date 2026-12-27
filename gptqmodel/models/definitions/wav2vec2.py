@@ -31,15 +31,15 @@ class Wav2Vec2CTCQModel(BaseQModel):
 
     def pre_quantize_generate_hook_start(self):
         source = self.checkpoint_source
-        embedding = self.model.wav2vec2.mask_embedding
+        embedding = self.model.base_model.mask_embedding
         if source is not None and embedding is not None and embedding.weight.is_meta:
-            if source.resolve_tensor_source("wav2vec2.mask_embedding", "weight")[0] is None:
+            if source.resolve_tensor_source(f"{self.model.base_model_prefix}.mask_embedding", "weight")[0] is None:
                 values = torch.empty_like(embedding.weight, device="cpu").uniform_()
                 embedding.weight = nn.Parameter(values)
         super().pre_quantize_generate_hook_start()
 
     def run_input_capture(self, example, use_cache, data_device):
-        return self.model.wav2vec2(example["input_values"], attention_mask=example.get("attention_mask"))
+        return self.model.base_model(example["input_values"], attention_mask=example.get("attention_mask"))
 
     def awq_fold_declarations(self, layer):
         return []

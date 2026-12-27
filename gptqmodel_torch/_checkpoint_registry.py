@@ -234,6 +234,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.grinmoe.configuration_grinmoe.GRINMoEConfig": [
         "grinmoe"
     ],
+    "gptqmodel.models.ports.hubert.configuration.HubertConfig": [
+        "hubert"
+    ],
     "gptqmodel.models.ports.hy_v4.HYV4Config": [
         "hy_v4"
     ],

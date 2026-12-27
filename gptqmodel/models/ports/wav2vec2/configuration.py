@@ -25,6 +25,7 @@ class Wav2Vec2Config(ModelingConfig):
     conv_bias: bool = False
     feat_extract_norm: str = "group"
     feat_extract_activation: str = "gelu"
+    feat_proj_layer_norm: bool = True
     feat_proj_dropout: float = 0.0
     activation_dropout: float = 0.1
     attention_dropout: float = 0.1

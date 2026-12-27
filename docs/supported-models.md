@@ -138,7 +138,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Tiny and Base | `moonshine` |
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
-| Wav2Vec2 CTC | `wav2vec2` |
+| Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -773,13 +773,21 @@ The original Large LibriSpeech and MuST-C releases ship pickle weights.
 Use a safetensors copy with the same tensor names and processor assets
 for loading those checkpoints.
 
-### Wav2Vec2 CTC
+<a id="wav2vec2-ctc"></a>
+
+### Wav2Vec2 and HuBERT CTC
 
 Load `facebook/wav2vec2-base-960h` or
 `facebook/wav2vec2-large-robust-ft-libri-960h` with `GPTQModel.load`.
 The processor reads 16 kHz mono waveforms and applies the checkpoint's
 normalization and attention-mask settings. Tokenicer collapses repeated
 frame predictions and removes CTC blanks.
+
+HuBERT uses the same processor interface. The HuBERT Large and X-Large
+fine-tuned checkpoints have 24 and 48 encoder blocks. The X-Large release
+includes safetensors at its default revision. For Large, select
+revision `ba42e7f7a888fd65f7af7849c452e3e7d5216aad` for safetensors.
+[HuBERT Large safetensors](https://huggingface.co/facebook/hubert-large-ls960-ft/tree/ba42e7f7a888fd65f7af7849c452e3e7d5216aad) · [HuBERT X-Large](https://huggingface.co/facebook/hubert-xlarge-ls960-ft)
 
 ```python
 from gptqmodel import GPTQModel
