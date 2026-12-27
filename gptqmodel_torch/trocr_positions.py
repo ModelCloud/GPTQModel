@@ -16,9 +16,17 @@ class TokenPositions(nn.Module):
 
     def forward(self, ids, cache_length):
         mask = ids.ne(self.padding_idx)
-        indices = (mask.cumsum(dim=1) + cache_length) * mask
+        indices = (mask.cumsum(dim=1) + cache_length) * mask + self.padding_idx
+        return self._encode(indices) * mask.unsqueeze(-1)
+
+    def from_embeddings(self, embeddings, cache_length):
+        length = embeddings.size(1)
+        indices = torch.arange(1, length + 1, device=embeddings.device) + self.padding_idx + cache_length
+        return self._encode(indices.unsqueeze(0))
+
+    def _encode(self, indices):
         half = self.width // 2
-        freqs = torch.arange(half, device=ids.device, dtype=torch.float32)
-        phases = (indices + self.padding_idx).unsqueeze(-1) * (-math.log(10000) * freqs / (half - 1)).exp()
-        result = torch.cat([phases.sin(), phases.cos()], -1) * mask.unsqueeze(-1)
+        freqs = torch.arange(half, device=indices.device, dtype=torch.float32)
+        phases = indices.unsqueeze(-1) * (-math.log(10000) * freqs / (half - 1)).exp()
+        result = torch.cat([phases.sin(), phases.cos()], -1)
         return nn.functional.pad(result, (0, self.width % 2))

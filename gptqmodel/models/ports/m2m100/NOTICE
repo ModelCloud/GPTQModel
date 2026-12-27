@@ -1,0 +1,14 @@
+M2M100 and dense NLLB
+Independent implementation using the published checkpoint inventories,
+configuration, and observed behavior. Reuses GPT-QModel's Fairseq encoder
+and decoder components.
+
+Published checkpoints
+https://huggingface.co/facebook/m2m100_418M/tree/55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636
+https://huggingface.co/facebook/m2m100_1.2B/tree/7b36184180524c1a1bbfa37f120a608046250b98
+https://huggingface.co/facebook/nllb-200-distilled-600M/tree/f8d333a098d19b4fd9a8b18f94170487ad3f821d
+https://huggingface.co/facebook/nllb-200-distilled-1.3B/tree/7be3e24664b38ce1cac29b8aeed6911aa0cf0576
+https://huggingface.co/facebook/nllb-200-3.3B/tree/1a07f7d195896b2114afcb79b7b57ab512e7b43e
+
+Tests use Transformers v5.26.0 as a behavioral reference.
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/m2m_100

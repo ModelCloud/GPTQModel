@@ -5,8 +5,8 @@
 from ..configuration import ModelingConfig
 
 
-class Speech2TextStackConfig(ModelingConfig):
-    model_type = "speech_to_text_stack"
+class FairseqStackConfig(ModelingConfig):
+    model_type = "fairseq_stack"
     hidden_size: int = 256
     intermediate_size: int = 2048
     num_hidden_layers: int = 6
@@ -23,6 +23,10 @@ class Speech2TextStackConfig(ModelingConfig):
     use_cache: bool = True
     max_position_embeddings: int = 1024
     pad_token_id: int = 1
+
+
+class Speech2TextStackConfig(FairseqStackConfig):
+    model_type = "speech_to_text_stack"
     input_features: int = 80
     conv_channels: int = 1024
     conv_kernel_sizes: tuple[int, ...] = (5, 5)

@@ -156,27 +156,32 @@ class Speech2TextEncoder(Speech2TextStack):
 
 
 class Speech2TextDecoder(Speech2TextStack):
-    def __init__(self, config):
+    def __init__(self, config, token_embedding=None):
         super().__init__(config)
-        self.token_embedding = BartScaledWordEmbedding(config.vocab, config.hidden_size, config.pad_token_id,
-                                                      self.embedding_scale)
+        if token_embedding is None:
+            token_embedding = BartScaledWordEmbedding(config.vocab, config.hidden_size, config.pad_token_id,
+                                                       self.embedding_scale)
+        self.token_embedding = token_embedding
         self.post_init()
+
+    def input_states(self, input_ids, inputs_embeds, attention_mask, seen):
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        if input_ids is None:
+            input_ids = torch.full(hidden.shape[:2], self.config.pad_token_id + 1, device=hidden.device, dtype=torch.long)
+            if attention_mask is not None and attention_mask.ndim == 2:
+                input_ids = input_ids.masked_fill(~attention_mask[:, -hidden.shape[1]:].bool(), self.config.pad_token_id)
+        return hidden + self.position_embedding(input_ids, seen).to(hidden)
 
     @merge_with_config_defaults
     @capture_outputs
     def forward(self, input_ids=None, attention_mask=None, memory=None, memory_attention_mask=None,
                 cache=None, inputs_embeds=None, use_cache=None, **kwargs):
         if (input_ids is None) == (inputs_embeds is None):
-            raise ValueError("Supply exactly one Speech2Text decoder input representation")
+            raise ValueError("Supply exactly one decoder input representation")
         if use_cache and cache is None:
             cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache())
-        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
         seen = cache.get_seq_length() if cache is not None else 0
-        if input_ids is None:
-            input_ids = torch.full(hidden.shape[:2], self.config.pad_token_id + 1, device=hidden.device, dtype=torch.long)
-            if attention_mask is not None and attention_mask.ndim == 2:
-                input_ids = input_ids.masked_fill(~attention_mask[:, -hidden.shape[1]:].bool(), self.config.pad_token_id)
-        hidden = hidden + self.position_embedding(input_ids, seen).to(hidden)
+        hidden = self.input_states(input_ids, inputs_embeds, attention_mask, seen)
         self_cache = None if cache is None else cache.self_attention_cache
         mask = create_causal_mask(self.config, hidden, attention_mask, self_cache)
         memory_mask = create_bidirectional_mask(self.config, hidden, memory_attention_mask, encoder_hidden_states=memory)

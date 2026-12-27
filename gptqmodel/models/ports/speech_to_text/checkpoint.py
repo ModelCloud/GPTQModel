@@ -4,12 +4,14 @@
 
 
 def checkpoint_key(name):
-    if name == "lm_head.weight":
-        return name
     if name == "proj_out.weight":
         return "lm_head.weight"
     if name.startswith("model.encoder.conv.conv_layers."):
         return "model.encoder.subsampler.layers." + name.removeprefix("model.encoder.conv.conv_layers.")
+    return fairseq_text_checkpoint_key(name)
+
+
+def fairseq_text_checkpoint_key(name):
     name = name.replace(".fc1.", ".mlp.up.").replace(".fc2.", ".mlp.down.")
     aliases = {
         "q_proj": "q", "k_proj": "k", "v_proj": "v", "out_proj": "out",

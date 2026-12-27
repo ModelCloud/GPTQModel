@@ -196,6 +196,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | mT5 | `mt5` |
 | UMT5 | `umt5` |
 | LongT5 Local and Transient-Global | `longt5` |
+| M2M100 and dense NLLB | `m2m_100` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -891,3 +892,29 @@ Load `google/long-t5-local-base` and `google/long-t5-tglobal-large` directly fro
 their safetensors. For `google/long-t5-tglobal-base`, set
 `auto_bin_to_safetensor=True` on the first load to convert and cache its legacy
 ZIP weights.
+
+### M2M100 and dense NLLB
+
+Load `facebook/m2m100_418M` or `facebook/nllb-200-distilled-600M` with
+`auto_bin_to_safetensor=True` on the first load to convert and cache their
+original ZIP weights. Set the source language on the tokenizer and pass
+the target language token as `forced_bos_token_id`.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/nllb-200-distilled-600M", auto_bin_to_safetensor=True)
+tokenizer = model.tokenizer
+tokenizer.tokenizer.src_lang = "eng_Latn"
+target = tokenizer.tokenizer.convert_tokens_to_ids("fra_Latn")
+inputs = tokenizer("The train arrives at noon.", return_tensors="pt").to(model.model.device)
+tokens = model.generate(**inputs, forced_bos_token_id=target, max_new_tokens=48)
+print(tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+For M2M100, use language codes such as `"en"` and get the target token
+with `tokenizer.tokenizer.get_lang_id("fr")`.
+
+GPTQ and plain AWQ pack ten linears per decoder block. The encoder and
+shared embeddings stay in floating point. Use paired source and target
+calibration rows as for T5.
