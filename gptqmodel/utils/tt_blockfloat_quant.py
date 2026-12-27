@@ -57,6 +57,7 @@ that report.
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from typing import List, Optional, Sequence, Tuple, Union
 
@@ -64,6 +65,7 @@ import torch
 
 from ..nn_modules.qlinear._numerics import fp32_epilogue_context
 from ..quantization.quantizer import _neutralize_dead_columns
+from ..reshard import ShardConfig
 from .calibration import iter_calibration_windows
 from .metal_linalg import inv as _metal_inv
 from .metal_linalg import pinv as _metal_pinv
@@ -1986,24 +1988,22 @@ def _modeling_base(model) -> "tuple[str, str]":
 
 def save_blockfloat_model(
     model,
-    output_dir: str,
+    dst: str | os.PathLike[str],
     *,
     bits=4,
     embed_bits: int = 8,
     tokenizer=None,
-    metadata: "Optional[dict]" = None,
-    safetensors_metadata: "Optional[dict]" = None,
-    max_shard_bytes: int = DEFAULT_MAX_SHARD_BYTES,
+    config_meta: Optional[dict] = None,
+    meta: Optional[dict] = None,
+    shard: ShardConfig | None = None,
     block_axis: "Optional[str]" = None,
-    layer_prefixes: "Optional[list[str]]" = None,
-    single_global: bool = False,
 ) -> dict:
     """Write a self-contained checkpoint in the standard HF layout.
 
     The directory is an ordinary HF model: ``model.safetensors`` shards plus
     ``model.safetensors.index.json``. There is no per-role payload file and no
-    sidecar manifest. The optional `layer_prefixes` groups the decoder
-    payload into layer directories while keeping one authoritative index.
+    sidecar manifest. Use ``shard`` to select the layout and file size limit.
+    ``meta`` sets safetensors headers and ``config_meta`` extends quantization_config.meta.
 
     Quantized tensors are named after the buffers their module owns
     (``<prefix>.codes`` / ``.exponents`` / ``.code_shape``). The embedding is
@@ -2018,9 +2018,15 @@ def save_blockfloat_model(
     """
 
     import json
-    import os
 
-    os.makedirs(output_dir, exist_ok=True)
+    from ..models.writer import _normalize_metadata, _write_checkpoint_shards
+
+    policy = ShardConfig.for_save(shard, DEFAULT_MAX_SHARD_BYTES)
+    header_metadata = _normalize_metadata(meta)
+    if config_meta is not None and not isinstance(config_meta, dict):
+        raise TypeError("config_meta must be a dictionary.")
+    json.dumps(config_meta)  # Validate before publishing any weights.
+    dst = os.fspath(dst)
     tensors: dict = {}
     bits_per_layer: dict = {}
     default_bits = _default_bits(bits)
@@ -2125,9 +2131,6 @@ def save_blockfloat_model(
 
     # Caller metadata must not claim a different encoding. The payload's own
     # format fields are authoritative, as they are in the native payload above.
-    header_metadata = {
-        str(key): str(value) for key, value in (safetensors_metadata or {}).items()
-    }
     header_metadata.update(
         {
             "format": "pt",
@@ -2136,11 +2139,9 @@ def save_blockfloat_model(
             "version": str(BLOCKFLOAT_SAVE_FORMAT_VERSION),
         }
     )
-    from ..models.writer import _write_checkpoint_shards
 
     written = _write_checkpoint_shards(
-        tensors, output_dir, max_shard_bytes, header_metadata,
-        model=model, layer_prefixes=layer_prefixes, single_global=single_global,
+        tensors, dst, shard=policy, meta=header_metadata, model=model,
     )
 
     config = model.config.to_dict()
@@ -2177,7 +2178,7 @@ def save_blockfloat_model(
         "lm_head_tied_to_embedding": tied,
         "embed_bits": stored_embed_bits,
         "bits_per_layer": bits_per_layer,
-        "meta": {**inherited_meta, **dict(metadata or {})},
+        "meta": {**inherited_meta, **dict(config_meta or {})},
     }
     if len(widths) > 1:
         quantization_config["mixed_bits"] = True
@@ -2200,13 +2201,13 @@ def save_blockfloat_model(
     # loader named by ``auto_map``, so the documented transformers entry point
     # is not refused along with bare packed checkpoints that have no loader.
     quantization_config["shipped_modeling_file"] = MODELING_FILE
-    with open(os.path.join(output_dir, "config.json"), "w") as handle:
+    with open(os.path.join(dst, "config.json"), "w") as handle:
         json.dump(config, handle, indent=2)
-    with open(os.path.join(output_dir, MODELING_FILE), "w") as handle:
+    with open(os.path.join(dst, MODELING_FILE), "w") as handle:
         handle.write(modeling_source)
 
     if tokenizer is not None:
-        tokenizer.save(output_dir)
+        tokenizer.save(dst)
 
     return {
         "layers": len(bits_per_layer),

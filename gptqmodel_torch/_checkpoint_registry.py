@@ -580,6 +580,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.native.bart.configuration_bart.BartConfig": [
         "bart"
     ],
+    "gptqmodel.models.ports.native.idefics2.configuration_idefics2.Idefics2Config": [
+        "idefics2"
+    ],
     "gptqmodel.models.ports.native.mllama.configuration_mllama.MllamaTextConfig": [
         "mllama_text_model"
     ],

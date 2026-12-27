@@ -138,7 +138,12 @@ packed linear, so output-axis checkpoints saved with widths such as K=49
 can reload without padding their input.
 
 
-`save_blockfloat_model()` writes a self-contained HF directory: packed
+`save_blockfloat_model(model, dst=path, shard=ShardConfig(layout="flat", max_shard_size="4GB"))`
+uses the same shard layouts as `model.save()`. Omitting `shard` on the direct
+exporter keeps its 500 MiB flat default. Use `meta` for safetensors headers
+and `config_meta` for values stored in `quantization_config.meta`.
+
+The exporter writes a self-contained HF directory with packed
 `codes`/`exponents`/`code_shape` tensors, the dense remainder, and a
 `modeling_tt_blockfloat.py` that `config.json`'s `auto_map` points at. The
 modeling file subclasses the checkpoint's own causal-LM class; a fixed Llama

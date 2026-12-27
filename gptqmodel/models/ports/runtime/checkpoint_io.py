@@ -1393,7 +1393,7 @@ def save(
 ):
     """Save the model's config, generation config and safetensors weights."""
 
-    from ....reshard import ShardConfig, _detect_layer_prefixes
+    from ....reshard import ShardConfig
     from ...writer import (
         _normalize_metadata,
         _read_safetensors_weight_map,
@@ -1434,11 +1434,7 @@ def save(
         state_dict = revert_weight_conversion(model, state_dict)
 
     if policy.per_layer:
-        _write_checkpoint_shards(
-            state_dict, dst, policy.max_shard_size, metadata, model=model,
-            layer_prefixes=policy.layer_prefixes or _detect_layer_prefixes(list(state_dict)),
-            single_global=policy.single_global,
-        )
+        _write_checkpoint_shards(state_dict, dst, shard=policy, meta=metadata, model=model)
         return
 
     weights_name = _add_variant("model.safetensors", variant)

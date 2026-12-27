@@ -55,6 +55,7 @@ from ..quantization.config import (
     MIN_VERSION_WITH_V2,
     resolve_quant_format,
 )
+from ..reshard import ShardConfig, _detect_layer_prefixes
 from ..utils.backend import BACKEND
 from ..utils.checkpoint_paths import (
     CheckpointPathError,
@@ -104,7 +105,6 @@ from ..utils.model_dequant import (
 )
 from ..utils.remote_code import custom_object_save
 from ..utils.safe import safetensors_save_file as save_file
-from ..utils.sharding import parse_max_shard_size as _parse_max_shard_size
 from ..utils.tied_weights import (
     lm_head_is_tied,
     retie_tied_weights,
@@ -114,7 +114,7 @@ from ..utils.torch import torch_empty_cache
 from ..version import __version__
 from ..weight_loader import Placement, safe_open  # targeted mmaps, never a whole shard
 from ..weight_loader.source import materialize_all_meta_from_source, materialize_submodule_from_source
-from ._const import DEFAULT_MAX_SHARD_SIZE, DEVICE
+from ._const import DEVICE
 from .ports.native.auto import get_tokenizer_config
 from .ports.runtime import DecisionConfig, TokenizersBackend, is_processor
 
@@ -223,26 +223,6 @@ def _convert_checkpoint_state_dict_keys(state_dict: Dict[str, Any], key_converte
             tensor.name = converted_name
         converted_state_dict[converted_name] = tensor
     return converted_state_dict
-
-# split_by="layer" is supported, but SGLang currently cannot load the layout
-# (one sub-directory per decoder layer). GPT-QModel loads it; re-save with
-# shard=None for SGLang deployments.
-SUPPORTED_SPLIT_BY = {None, "layer"}
-
-
-def _parse_split_by(value: Optional[str]) -> Optional[str]:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise TypeError("split_by must be a string or None.")
-
-    normalized = value.strip().lower()
-    if normalized in ("", "none"):
-        return None
-    if normalized not in SUPPORTED_SPLIT_BY:
-        raise ValueError(f"Unsupported split_by value: {value}. Supported values: None, 'layer'.")
-    return normalized
-
 
 def _normalize_metadata(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:
     """Stringify caller-supplied safetensors header metadata."""
@@ -908,14 +888,14 @@ def _write_config_json(save_dir: str, config: Dict[str, Any], *, sort_keys: bool
         handle.write(json.dumps(config, indent=2, sort_keys=sort_keys) + "\n")
 
 
-def _stamp_quantizer_meta(quantize_config, meta_quantizer: Optional[str]) -> None:
+def _stamp_quantizer_meta(quantize_config, quantizer: Optional[str]) -> None:
     """Write the GPT-QModel tooling fingerprint and URI into the config meta."""
     quantizers = [f"{META_QUANTIZER_GPTQMODEL}:{__version__}"]
-    if meta_quantizer:
-        if len(meta_quantizer.split(":")) == 2:
-            quantizers.append(meta_quantizer.replace(" ", ""))
+    if quantizer:
+        if len(quantizer.split(":")) == 2:
+            quantizers.append(quantizer.replace(" ", ""))
         else:
-            log.warn(f"quantizer: '{meta_quantizer}' format is invalid, expected: 'quantizer_name:version'")
+            log.warn(f"quantizer: '{quantizer}' format is invalid, expected: 'quantizer_name:version'")
     quantize_config.meta_set_versionable(key=META_FIELD_QUANTIZER, value=quantizers)
     quantize_config.meta_set(key=META_FIELD_URI, value=META_VALUE_URI)
 
@@ -2232,20 +2212,16 @@ def _publish_staged_checkpoint(staging_dir: str, save_dir: str, index_name: str,
 
 def _write_checkpoint_shards(
     tensors: dict,
-    output_dir: str,
-    max_shard_bytes: Optional[int],
-    safetensors_metadata: "Optional[dict]" = None,
+    dst: str,
     *,
+    shard: ShardConfig,
+    meta: Dict[str, str],
     model=None,
-    layer_prefixes: Optional[list[str]] = None,
-    single_global: bool = False,
 ) -> dict:
     """Write one authoritative safetensors layout and retire superseded weights."""
 
-    header_metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
-    header_metadata["format"] = "pt"
-    os.makedirs(output_dir, exist_ok=True)
-    previous = _read_safetensors_weight_map(output_dir) or {}
+    os.makedirs(dst, exist_ok=True)
+    previous = _read_safetensors_weight_map(dst) or {}
     state_dict = {
         name: _tensor_source_from_tensor(name, tensors[name])
         for name in sorted(tensors)
@@ -2253,28 +2229,28 @@ def _write_checkpoint_shards(
     # Stage every shard and the index before publishing any of them. A write
     # failure (or a full disk) must leave the previous checkpoint loadable
     # instead of replacing one shard of an older generation.
-    with tempfile.TemporaryDirectory(prefix=".gptqmodel-shard-stage-", dir=output_dir) as stage:
-        if layer_prefixes is not None:
+    with tempfile.TemporaryDirectory(prefix=".gptqmodel-shard-stage-", dir=dst) as stage:
+        if shard.per_layer:
             files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
                 state_dict,
-                save_dir=output_dir,
+                save_dir=dst,
                 model_base_name="layer",
-                metadata=header_metadata,
-                max_shard_size=max_shard_bytes,
-                layer_prefixes=layer_prefixes,
+                metadata=meta,
+                max_shard_size=shard.max_shard_size,
+                layer_prefixes=shard.layer_prefixes or _detect_layer_prefixes(list(state_dict)),
                 model=model,
-                single_global=single_global,
+                single_global=shard.single_global,
                 retire_old_shards=False,
                 staging_dir=stage,
             )
         else:
             files, weight_map, total_bytes = streaming_state_dict_to_shards(
                 state_dict,
-                save_dir=output_dir,
+                save_dir=dst,
                 model_base_name="model",
                 single_file_name="model.safetensors",
-                metadata=header_metadata,
-                max_shard_size=max_shard_bytes,
+                metadata=meta,
+                max_shard_size=shard.limit,
                 staging_dir=stage,
             )
 
@@ -2286,10 +2262,10 @@ def _write_checkpoint_shards(
                 handle,
                 indent=2,
             )
-        _publish_staged_checkpoint(stage, output_dir, "model.safetensors.index.json", remove_index=False)
+        _publish_staged_checkpoint(stage, dst, "model.safetensors.index.json", remove_index=False)
 
-    _remove_weight_files(output_dir, "model", keep=[*files, "model.safetensors.index.json"])
-    _retire_superseded_weight_shards(output_dir, previous.values(), files)
+    _remove_weight_files(dst, "model", keep=[*files, "model.safetensors.index.json"])
+    _retire_superseded_weight_shards(dst, previous.values(), files)
     return {"weight_map": weight_map, "shards": len(files), "total_bytes": total_bytes}
 
 
@@ -2479,7 +2455,7 @@ def ModelWriter(cls):
 
         assert hasattr(self, 'lora_results')
 
-        # `save()` accepts a `pathlib.Path` for the model and `eora_path`
+        # `save()` accepts a `pathlib.Path` for the model and `eora_dst`
         # directories; the PEFT config stores the base path as JSON text.
         save_dir = os.fspath(save_dir)
         if model_save_dir is not None:
@@ -2692,14 +2668,12 @@ def ModelWriter(cls):
 
     def _save_quantized(
             self,
-            save_dir: str,
-            safetensors_metadata: Optional[Dict[str, str]] = None,
-            max_shard_size: Optional[Union[int, str]] = DEFAULT_MAX_SHARD_SIZE,
-            meta_quantizer: Optional[str] = None,
-            eora_path: Optional[str] = None,
-            split_by: Optional[str] = None,
-            layer_prefixes=None,
-            single_global: bool = False,
+            dst: Union[str, os.PathLike[str]],
+            *,
+            shard: ShardConfig,
+            meta: Optional[Dict[str, str]] = None,
+            quantizer: Optional[str] = None,
+            eora_dst: Optional[str] = None,
     ):
         """save quantized model and configs to local disk"""
         if not self.quantized:
@@ -2707,7 +2681,7 @@ def ModelWriter(cls):
         if getattr(self, "_quantized_no_module", False):
             raise ValueError("Save aborted: `quantize()` ran but quantized no module. Check the `dynamic` exclusions.")
 
-        split_by_mode = _parse_split_by(split_by)
+        save_dir = os.fspath(dst)
 
         if getattr(self.quantize_config, "method", None) == METHOD.TT_BLOCKFLOAT:
             # Block float is a pre-quantized storage format: the modules already
@@ -2725,18 +2699,18 @@ def ModelWriter(cls):
             # Honour the same shard limit and header metadata the generic path
             # uses. Ignoring them silently changed the published layout and
             # dropped caller metadata.
-            shard_bytes = _parse_max_shard_size(max_shard_size)
-            header_metadata = _normalize_metadata(safetensors_metadata)
+            if shard.per_layer and not shard.layer_prefixes:
+                from dataclasses import replace
+
+                shard = replace(shard, layer_prefixes=self.extract_layers_node())
             info = save_blockfloat_model(
                 self.model,
                 save_dir,
                 bits=self.quantize_config.bits,
                 embed_bits=int(getattr(self.quantize_config, "embed_bits", 8) or 8),
                 tokenizer=tokenizer,
-                safetensors_metadata=header_metadata,
-                layer_prefixes=(layer_prefixes or self.extract_layers_node()) if split_by_mode == "layer" else None,
-                single_global=single_global,
-                max_shard_bytes=shard_bytes,
+                meta=meta,
+                shard=shard,
             )
             # Generation settings are part of the save contract. This early
             # return would otherwise drop ``generation_config.json`` and change
@@ -2749,11 +2723,11 @@ def ModelWriter(cls):
             )
             return info
 
-        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size is not None:
+        metadata_dict = _normalize_metadata(meta)
+        max_shard_size_bytes = shard.max_shard_size if shard.per_layer else shard.limit
+        if not self.qlinear_kernel.SUPPORTS_SHARDS and max_shard_size_bytes is not None:
             log.warn("Sharding is not supported for this quant. Disabling sharding.")
-            max_shard_size = None
-        max_shard_size_bytes = _parse_max_shard_size(max_shard_size)
-        metadata_dict = _normalize_metadata(safetensors_metadata)
+            max_shard_size_bytes = None
 
         (
             copy_tensor_files,
@@ -2774,7 +2748,7 @@ def ModelWriter(cls):
         pre_quantized_size_gb = pre_quantized_size_mb / 1024
 
         # write gptqmodel tooling fingerprint to config
-        _stamp_quantizer_meta(self.quantize_config, meta_quantizer)
+        _stamp_quantizer_meta(self.quantize_config, quantizer)
 
         _stamp_save_meta(self.quantize_config)
 
@@ -2963,7 +2937,7 @@ def ModelWriter(cls):
             )
             if quantize_config.yaqa:
                 metadata_dict["cptc_layout"] = "yaqa"
-        if split_by_mode == "layer":
+        if shard.per_layer:
             log.warn(
                 "Model: per-layer output writes one sub-directory per decoder layer. "
                 "SGLang currently has a loading bug with this layout and cannot load it "
@@ -2986,15 +2960,15 @@ def ModelWriter(cls):
         os.makedirs(save_dir, exist_ok=True)
         index_save_name = model_save_name + ".index.json"
         with tempfile.TemporaryDirectory(prefix=".gptqmodel-stage-", dir=save_dir) as stage:
-            if split_by_mode == "layer":
+            if shard.per_layer:
                 expected_files, tensor_to_filename, total_size_bytes = _stream_state_dict_to_layer_dirs(
                     state_dict,
                     save_dir=save_dir,
                     model_base_name="layer",
                     metadata=metadata_dict,
                     max_shard_size=max_shard_size_bytes,
-                    layer_prefixes=layer_prefixes or self.extract_layers_node(),
-                    single_global=single_global,
+                    layer_prefixes=shard.layer_prefixes or self.extract_layers_node(),
+                    single_global=shard.single_global,
                     model=model_for_save,
                     retire_old_shards=False,
                     staging_dir=stage,
@@ -3162,7 +3136,7 @@ def ModelWriter(cls):
                     with open(temporary, "w", encoding="utf-8") as handle:
                         handle.write(json.dumps(shapes, indent=2, sort_keys=True) + "\n")
 
-            needs_index = split_by_mode == "layer" or len(expected_files) > 1
+            needs_index = shard.per_layer or len(expected_files) > 1
             if needs_index:
                 index = {
                     "metadata": {"total_size": total_size_bytes},
@@ -3190,7 +3164,7 @@ def ModelWriter(cls):
 
         # save lora
         if self.quantize_config.adapter:
-            _eora_save(self, save_dir=eora_path if eora_path else self.quantize_config.adapter.path, model_save_dir=save_dir)
+            _eora_save(self, save_dir=eora_dst if eora_dst else self.quantize_config.adapter.path, model_save_dir=save_dir)
 
         # Copy any requested safetensors files without modifying the index
         for tensor_file_name in copy_tensor_files:

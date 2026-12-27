@@ -298,6 +298,7 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
@@ -327,7 +328,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
 # processor inferred from the release's image metadata or JEV's nested backbone.
 PROCESSOR_LOADERS = {key: PROCESSOR[key] for key in (
     "apertus1p5", "granite_docling", "hy_v4_vl", "inkling2", "inkling2_loop", "jev",
-    "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "speech_to_text", "video_llava",
+    "idefics2", "idefics3", "lighton_ocr", "llava_onevision1_5", "omniasr", "omniasr_ctc", "pi05", "speech_to_text", "video_llava",
 )}
 VIDEO_PROCESSOR = vendored.VIDEO_PROCESSOR | _entries({
     "video_llava": "video_llava.processing.VideoLlavaVideoProcessor",

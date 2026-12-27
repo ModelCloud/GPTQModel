@@ -183,7 +183,7 @@ that could otherwise shadow newly sharded weights.
 
 ```mermaid
 flowchart TD
-    S["_save_quantized validates split_by"] --> T["save_blockfloat_model collects packed tensors"]
+    S["save validates ShardConfig"] --> T["save_blockfloat_model collects packed tensors"]
     T --> P["_write_shards selects flat or layer streaming writer"]
     P --> I["Publish model index atomically"]
     I --> R["Retire superseded checkpoint shards"]

@@ -72,11 +72,10 @@ def test_quantized_save_accepts_its_own_parameters(tmp_path):
         eora_dst="adapters",
     )
 
-    assert seen["safetensors_metadata"] == {"a": "b"}
-    assert seen["max_shard_size"] == 20_000_000
-    assert seen["meta_quantizer"] == "m"
-    assert seen["eora_path"] == "adapters"
-    assert seen["split_by"] is None
+    assert seen["meta"] == {"a": "b"}
+    assert seen["shard"] == ShardConfig(layout="flat", max_shard_size="20MB")
+    assert seen["quantizer"] == "m"
+    assert seen["eora_dst"] == "adapters"
 
 
 def test_weight_only_replacement_save_rejects_eora_dst_and_shard(tmp_path):
