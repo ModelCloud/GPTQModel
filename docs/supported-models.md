@@ -139,6 +139,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| Data2Vec Audio CTC | `data2vec-audio` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -802,6 +803,26 @@ GPTQ and plain AWQ pack six linears per acoustic encoder block. The
 waveform frontend, position convolution, and CTC head stay in floating
 point by default. Calibrate with one processed waveform per row.
 Processor calls also accept `text` to prepare labels for CTC loss.
+
+### Data2Vec Audio CTC
+
+The released Base and Large LibriSpeech checkpoints use PyTorch ZIP weights.
+Pass `auto_bin_to_safetensor=True` on the first load to convert them through
+DataShoal. GPT-QModel reuses the converted files on subsequent loads.
+[Base checkpoint](https://huggingface.co/facebook/data2vec-audio-base-960h) · [Large checkpoint](https://huggingface.co/facebook/data2vec-audio-large-960h)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/data2vec-audio-base-960h", auto_bin_to_safetensor=True)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+The composite processor follows the released attention-mask setting. Pass
+`return_attention_mask=True` to request a waveform mask for padded batches.
+GPTQ and plain AWQ pack six linears per encoder block. The waveform frontend,
+five positional convolutions, and CTC head stay dense.
 
 ### Whisper
 

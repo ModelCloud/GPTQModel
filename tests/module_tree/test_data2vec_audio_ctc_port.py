@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+
+import hashlib
+import json
+
+import pytest
+import torch
+
+from gptqmodel import BACKEND, AWQConfig, CalibrationConfig, GPTQConfig, GPTQModel
+from gptqmodel.models.definitions.data2vec_audio import Data2VecAudioCTCQModel
+from gptqmodel.models.module_plan import ModulePlan
+from gptqmodel.models.ports.data2vec_audio.configuration import Data2VecAudioConfig
+from gptqmodel.models.ports.data2vec_audio.modeling import Data2VecAudioForCTC
+from gptqmodel.models.ports.wav2vec2.checkpoint import checkpoint_key
+from gptqmodel.models.ports.wav2vec2.processing import Wav2Vec2FeatureExtractor
+
+
+@pytest.mark.parametrize(("width", "layers", "count", "digest"), [
+    (768, 12, 232, "e3bbc7476baa745318fb62a91c7ee14711e98aecf238d6a4f49887a5a737d2e6"),
+    (1024, 24, 424, "1ee8a69e32a507e974c8ad44ca5f754b5f15e6be78fadf67c0e7f2165ddc2bf1"),
+])
+def test_released_checkpoint_inventory(width, layers, count, digest):
+    config = Data2VecAudioConfig(
+        hidden_size=width, intermediate_size=4 * width, num_attention_heads=width // 64,
+        num_hidden_layers=layers, do_stable_layer_norm=width == 1024,
+    )
+    with torch.device("meta"):
+        model = Data2VecAudioForCTC(config)
+    shapes = {name: list(weight.shape) for name, weight in model.state_dict().items()}
+    assert len(shapes) == count
+    assert hashlib.sha256(json.dumps(shapes, sort_keys=True).encode()).hexdigest() == digest
+
+    plan = ModulePlan.from_tree(Data2VecAudioCTCQModel.module_tree)
+    layer = model.data2vec_audio.encoder.layers[0]
+    owners = {name.rsplit(".", 1)[0] for name in layer.state_dict()}
+    specs = [plan.find(name) for name in owners]
+    assert all(spec is not None and (spec.quantize or "!" in spec.flags) for spec in specs)
+    assert sum(spec.quantize for spec in specs) == 6
+    assert Data2VecAudioCTCQModel.awq_fold_declarations(None, layer) == []
+
+
+def settings(**options):
+    return {
+        "architectures": ["Data2VecAudioForCTC"], "vocab_size": 8, "hidden_size": 32, "intermediate_size": 48,
+        "num_hidden_layers": 2, "num_attention_heads": 4, "conv_dim": (8, 8), "conv_kernel": (5, 3),
+        "conv_stride": (2, 2), "num_conv_pos_embeddings": 3, "num_conv_pos_embedding_groups": 4,
+        "conv_pos_kernel_size": 7, "layerdrop": 0.0, "attn_implementation": "eager", **options,
+    }
+
+
+def waveforms():
+    return [torch.linspace(0, 12, 161).sin(), torch.linspace(0, 7, 101).cos()]
+
+
+@pytest.mark.parametrize("kernel", (6, 7))
+@torch.no_grad()
+def test_position_stack_and_ctc_match_reference(kernel):
+    transformers = pytest.importorskip("transformers")
+    options = settings(conv_pos_kernel_size=kernel, do_stable_layer_norm=True, layer_norm_eps=0.0003)
+    reference = transformers.Data2VecAudioForCTC(transformers.Data2VecAudioConfig(**options)).eval()
+    model = Data2VecAudioForCTC(Data2VecAudioConfig(**options)).eval()
+    model.load_state_dict({checkpoint_key(name): value for name, value in reference.state_dict().items()}, strict=True)
+
+    rows = [signal.numpy() for signal in waveforms()]
+    inputs = Wav2Vec2FeatureExtractor(return_attention_mask=True)(rows, sampling_rate=16000)
+    oracle_inputs = transformers.Wav2Vec2FeatureExtractor(return_attention_mask=True)(
+        rows, sampling_rate=16000, padding=True, return_tensors="pt",
+    )
+    torch.testing.assert_close(dict(inputs), dict(oracle_inputs), check_dtype=False)
+    data = torch.linspace(-2, 3, 320).reshape(1, 10, 32)
+    positions = model.data2vec_audio.encoder.position_embedding(data)
+    oracle_positions = reference.data2vec_audio.encoder.pos_conv_embed(data)
+    assert positions.shape == data.shape
+    torch.testing.assert_close(positions, oracle_positions)
+
+    labels = torch.tensor([[4, 5, 6], [4, -100, -100]])
+    actual = model(**inputs, labels=labels, output_attentions=True, output_hidden_states=True)
+    expected = reference(**oracle_inputs, labels=labels, output_attentions=True, output_hidden_states=True)
+    torch.testing.assert_close(actual.logits, expected.logits)
+    torch.testing.assert_close(actual.attentions, expected.attentions)
+    torch.testing.assert_close(actual.hidden_states, expected.hidden_states)
+    torch.testing.assert_close(actual.loss, expected.loss)
+    lengths = reference._get_feat_extract_output_lengths(oracle_inputs.attention_mask.sum(-1))
+    tokens = expected.logits.argmax(-1)
+    tokens = tokens.masked_fill(torch.arange(tokens.size(1)) >= lengths[:, None], 0)
+    assert torch.equal(model.generate(**inputs), tokens)
+
+
+@pytest.fixture
+def checkpoint(tmp_path):
+    vocabulary = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, "A": 4, "B": 5, "|": 6, "C": 7}
+    (tmp_path / "vocab.json").write_text(json.dumps(vocabulary))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "Wav2Vec2CTCTokenizer", "return_attention_mask": False}))
+    Wav2Vec2FeatureExtractor(return_attention_mask=True).save(tmp_path)
+    with torch.random.fork_rng():
+        torch.manual_seed(181)
+        model = Data2VecAudioForCTC(Data2VecAudioConfig(**settings())).eval()
+    weights = {
+        name.replace(".encoder.position_embedding.", ".encoder.pos_conv_embed."): value
+        for name, value in model.state_dict().items()
+    }
+    model.save(tmp_path, state_dict=weights)
+    return model
+
+
+@pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])
+def test_ctc_round_trip(tmp_path, checkpoint, method):
+    quant = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
+    if method is AWQConfig:
+        quant.fallback = None
+    model = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    assert type(model) is Data2VecAudioCTCQModel
+    assert model.processor.tokenizer.encode("A B") == [4, 6, 5]
+    batch = model.processor(waveforms(), sampling_rate=16000)
+    masked_batch = model.processor(waveforms(), sampling_rate=16000, return_attention_mask=True)
+    assert "attention_mask" not in batch
+    assert masked_batch.attention_mask.sum(-1).tolist() == [161, 101]
+    assert masked_batch.input_values[1, -1] == 0
+    assert batch.input_values[1, -1] != 0
+    rows = [model.processor(signal, sampling_rate=16000) for signal in waveforms()]
+    model.quantize(CalibrationConfig(dataset=rows, batch_size=1, min_length=1), backend=BACKEND.TORCH)
+    output_path = tmp_path / "packed"
+    model.save(output_path)
+    packed = GPTQModel.load(output_path, dtype=torch.bfloat16, device="cpu", backend=BACKEND.TORCH)
+    encoder = packed.model.data2vec_audio.encoder
+    assert all(sum(hasattr(module, "qweight") for module in block.modules()) == 6 for block in encoder.layers)
+    dense = checkpoint.data2vec_audio.encoder.position_embedding.state_dict()
+    for name, parameter in encoder.position_embedding.state_dict().items():
+        torch.testing.assert_close(parameter, dense[name].to(parameter))
+    batch = packed.processor(waveforms(), sampling_rate=16000)
+    output = packed.generate(**batch, return_dict_in_generate=True)
+    assert output.sequences.shape == (2, 39)
+    assert torch.isfinite(output.logits).all()
+    assert len(packed.processor.batch_decode(output.sequences)) == 2

@@ -3385,6 +3385,10 @@
       "definition": "MoonshineQModel",
       "reason": "Projection fusion has not been qualified for the Moonshine cross-attention decoder."
     },
+    "data2vec-audio": {
+      "definition": "Data2VecAudioCTCQModel",
+      "reason": "Data2Vec Audio CTC keeps split projections in its acoustic encoder."
+    },
     "hubert": {
       "definition": "HubertCTCQModel",
       "reason": "HuBERT CTC keeps split projections in its acoustic encoder."

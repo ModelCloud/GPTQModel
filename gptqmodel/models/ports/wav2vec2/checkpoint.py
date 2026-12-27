@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Translate released Wav2Vec2 and HuBERT acoustic checkpoint keys."""
+"""Translate released acoustic CTC checkpoint keys."""
 
 
 _OWNERS = {
