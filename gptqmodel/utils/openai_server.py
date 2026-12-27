@@ -378,7 +378,7 @@ class _EndpointState:
     __slots__ = (
         "model",
         "tokenizer",
-        "model_id_or_path",
+        "src",
         "generation_lock",
         "batcher",
         "api_keys",
@@ -389,7 +389,7 @@ class _EndpointState:
     def __init__(self, server, model):
         self.model = model
         self.tokenizer = model.tokenizer
-        self.model_id_or_path = server.model_id_or_path
+        self.src = server.src
         # One generation at a time: the endpoint runs in the threadpool, and a
         # single device cannot serve two concurrent generations.
         self.generation_lock = threading.Lock()
@@ -417,11 +417,8 @@ class OpenAiServer:
         self.app = FastAPI()
         self.model = model
         self.tokenizer = model.tokenizer
-        # A quantized load from an older checkpoint may carry an empty or stale
-        # ``_name_or_path``; the wrapper still knows the checkpoint it loaded.
-        self.model_id_or_path = str(
-            model.config.name_or_path or getattr(model, "model_local_path", "") or ""
-        )
+        # Some native configs omit the model name. Use the resolved checkpoint in that case.
+        self.src = str(getattr(model.config, "name_or_path", None) or getattr(model, "model_local_path", None) or "")
         self.api_keys = _resolve_api_keys(api_key)
         self.api_tokens = _token_digests(self.api_keys)
         self.allowed_hosts_override = list(allowed_hosts) if allowed_hosts is not None else None
@@ -584,8 +581,7 @@ class OpenAiServer:
                     generate_kwargs["top_p"] = request.top_p
                 if request.n != 1:
                     if not do_sample:
-                        # Transformers refuses multiple greedy sequences; reject the
-                        # request up front instead of surfacing it as a server error.
+                        # Greedy decoding produces a single sequence.
                         raise HTTPException(
                             status_code=400,
                             detail="`n` must be 1 when `temperature` is 0 (greedy decoding). "
@@ -595,14 +591,14 @@ class OpenAiServer:
 
                 if stop_strings:
                     if getattr(model, "_runtime_generate", None) is None:
-                        # Transformers 5.x raises unless the tokenizer is passed alongside `stop_strings`.
+                        # Native generation uses the tokenizer to match stop strings.
                         generate_kwargs["stop_strings"] = stop_strings
                         generate_kwargs["tokenizer"] = tokenizer
                     else:
                         # External runtime adapters accept the OpenAI-style `stop` argument.
                         generate_kwargs["stop"] = stop_strings
 
-                # Transformers `generate` has no seed argument, so the global RNG
+                # Native generation uses the global RNG, which
                 # is seeded for this one call. Seeding outside the lock would let
                 # a concurrent request overwrite the seed before the model reads
                 # it, and leaving it applied would move every later caller onto
@@ -707,7 +703,7 @@ class OpenAiServer:
                 return OpenAiResponse(
                     id=f"{uuid.uuid4()}",
                     created=int(time.time()),
-                    model=state.model_id_or_path,
+                    model=state.src,
                     choices=choices,
                     usage=usage,
                 )
