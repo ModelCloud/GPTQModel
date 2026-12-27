@@ -222,6 +222,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.granite_docling.GraniteDoclingConfig": [
         "granite_docling"
     ],
+    "gptqmodel.models.ports.granite_speech.configuration.GraniteSpeechConfig": [
+        "granite_speech"
+    ],
     "gptqmodel.models.ports.granitemoeshared.GraniteMoeSharedConfig": [
         "granitemoeshared"
     ],
