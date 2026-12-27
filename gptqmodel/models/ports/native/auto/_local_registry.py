@@ -115,6 +115,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mt5": "t5.configuration.MT5Config",
     "umt5": "t5.configuration.UMT5Config",
     "longt5": "longt5.configuration.LongT5Config",
+    "m2m_100": "m2m100.configuration.M2M100Config",
     "video_llava": "video_llava.configuration.VideoLlavaConfig",
     "vipllava": "vipllava.configuration.VipLlavaConfig",
     "lighton_ocr": "lighton_ocr.configuration.LightOnOcrConfig",

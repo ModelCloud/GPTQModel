@@ -10,7 +10,6 @@ import textwrap
 from pathlib import Path
 
 import pytest
-import transformers
 
 from gptqmodel.models.ports.native.auto import _tokenizer_by_name
 from gptqmodel_torch.tokenization import legacy
@@ -154,6 +153,7 @@ def test_multilingual_tokenizer_class_resolution(name, model_type, module):
 
 
 def test_m2m100_matches_framework_and_round_trips(tmp_path):
+    transformers = pytest.importorskip("transformers")
     path = _write_checkpoint(
         tmp_path / "m2m_100",
         model_type="m2m_100",
@@ -197,6 +197,7 @@ def test_m2m100_matches_framework_and_round_trips(tmp_path):
 
 
 def test_mbart50_matches_framework_and_serialized_round_trip(tmp_path):
+    transformers = pytest.importorskip("transformers")
     path = _write_checkpoint(
         tmp_path / "mbart50",
         model_type="mbart50",
@@ -238,6 +239,7 @@ def test_mbart50_matches_framework_and_serialized_round_trip(tmp_path):
 
 
 def test_nllb_matches_framework_and_serialized_round_trip(tmp_path):
+    transformers = pytest.importorskip("transformers")
     path = _write_checkpoint(
         tmp_path / "nllb",
         model_type="nllb",

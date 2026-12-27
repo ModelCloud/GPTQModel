@@ -2189,6 +2189,15 @@
       }
     }
   },
+  "m2m_100": {
+    "default": {
+      "layers": {
+        "model.decoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "mage_vl": {
     "default": {
       "layers": {

@@ -5790,6 +5790,10 @@
       "definition": "LongT5QModel",
       "reason": "LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory."
     },
+    "m2m_100": {
+      "definition": "M2M100QModel",
+      "reason": "M2M100 uses split decoder projections for self-attention and encoder cross-attention."
+    },
     "trocr": {
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."
