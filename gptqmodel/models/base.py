@@ -2151,6 +2151,11 @@ class BaseQModel(nn.Module):
     # shell's; CheckpointSource zero-fills the missing rows.
     lazy_zero_pad_row_suffixes: Tuple[str, ...] = ()
 
+    @classmethod
+    def get_lazy_checkpoint_aliases(cls, config):
+        """Resolve lazy tensor aliases for the selected checkpoint layout."""
+        return cls.lazy_checkpoint_aliases
+
     def __init__(
         self,
         model: ModelBase,
