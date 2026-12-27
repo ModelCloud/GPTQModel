@@ -1,0 +1,9 @@
+ViP-LLaVA
+Independent assembly of package-owned LLaVA, CLIP, and Llama components
+using the published projector layout and observed reference behavior.
+
+Published checkpoint and processor
+https://huggingface.co/llava-hf/vip-llava-7b-hf/tree/d060fe36b7e550f6884342432561ea6afaea8482
+
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/vipllava
