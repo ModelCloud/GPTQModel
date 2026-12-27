@@ -212,6 +212,7 @@ from .definitions.minicpm5_moe import MiniCPM5MoeQModel  # noqa: E402
 from .definitions.omniasr import OmniASRQModel  # noqa: E402
 from .definitions.llama import LlamaQModel  # noqa: E402
 from .definitions.llava import LlavaQModel  # noqa: E402
+from .definitions.llava_next import LlavaNextQModel  # noqa: E402
 from .definitions.llama4 import Llama4QModel, Llama4TextQModel  # noqa: E402
 from .definitions.llava_qwen2 import LlavaQwen2QModel  # noqa: E402
 from .definitions.longcat_flash import LongCatFlashQModel  # noqa: E402
@@ -747,6 +748,7 @@ MODEL_MAP = {
     "longcat_flash": LongCatFlashQModel,
     "locateanything": LocateAnythingQModel,
     "llava": LlavaQModel,
+    "llava_next": LlavaNextQModel,
     "llava_qwen2": LlavaQwen2QModel,
     "nemotron_h": NemotronHQModel,
     "nemotron_h_puzzle": NemotronHPuzzleQModel,

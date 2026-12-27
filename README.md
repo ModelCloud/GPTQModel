@@ -35,7 +35,7 @@
 **8.0.0 (Unreleased)**
 
 - **Standalone PyTorch** now owns generation, continuous batching, paged KV caches, tokenizer and processor loading, and GGUF conversion for supported architectures. Transformers 5.26 moves to the test and parity requirements and is no longer required to install or run GPT-QModel. [Inbound GPTQ and AWQ integrations](docs/transformers5-model-ports.md#inbound-gptq-and-awq-integrations) · [Runtime coverage](docs/standalone-transformers-coverage.md) · [Test requirements](requirements/test.txt)
-- **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, and Step-5 Preview. New multimodal ports include dots.ocr, Kimi-VL A3B-Instruct, PaddleOCR-VL, and Step3-VL-10B. The release also adds PaliGemma and PaliGemma 2, Qwen3 ASR, Cohere Transcribe 2 and Nano, both Gemma 4 assistants, and the MusicGen and MusicGen Melody composite checkpoints. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
+- **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, and Step-5 Preview. New multimodal ports include dots.ocr, Kimi-VL A3B-Instruct, LLaVA-NeXT, PaddleOCR-VL, and Step3-VL-10B. The release also adds PaliGemma and PaliGemma 2, Qwen3 ASR, Cohere Transcribe 2 and Nano, both Gemma 4 assistants, and the MusicGen and MusicGen Melody composite checkpoints. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
 - **Model and checkpoint compatibility** standardizes runtime module paths, including split attention projections under `self_attn.q`, `self_attn.k`, and `self_attn.v`. Loaders translate supported legacy checkpoint names at the boundary. Dense export restores published names and layouts for older decoder families, including GPT-2 Conv1D orientation and fused Phi-3 and Mixtral projections. [Modeling vocabulary](MODELING_VOCABULARY.md) · [Checkpoint export](docs/native-checkpoint-export.md)
 - **Checkpoint loading** preserves saved values on partial loads, restores constructor-owned buffers and shared views on eager and lazy loads, and keeps distinct saved output heads separate even when the config declares a tie. FTQ reloads refresh variable-rate row layouts and reject non-finite or negative row scales. [Weight loader](docs/weight-loader.md) · [FTQ](docs/ftq.md)
 - **KV caches** gain a calibration script that compares retained dense, TurboQuant, and SealKV storage across context lengths. It reports dense logical payload separately from backing storage. Sliding-window caches handle zero retained tokens, and DeepSeek V2 and EXAONE can roll back supported caller caches after a failed forward. [Calibration script](scripts/calibrate_kv_cache.py) · [Cache rollback](docs/runtime-cache-rollback.md)
@@ -415,6 +415,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Llama 1-4 / TinyLlama / Nemotron Ultra | `llama`, `llama4`, `llama4_text` |
 | Llama 3.2 VL | `mllama`, `mllama_text_model` |
 | LLaVA-1.5 | `llava` |
+| LLaVA-NeXT | `llava_next` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
 | LongCat Flash | `longcat_flash` |
@@ -442,7 +443,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | MVP | `mvp` |
 | Nanbeige 4.2 | `nanbeige` |
 | NanoChat | `nanochat` |
-| Nemotron / NAS / H / H Puzzle / Omni / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
+| Nemotron / NAS / H / H Puzzle / Omni / Parse / Labs Diffusion | `nemotron-nas`, `nemotron_h`, `nemotron_parse`, `nemotron_h_puzzle`, `nemotronh_nano_omni_reasoning_v3`, `nemotron_labs_diffusion`, `nemotron` |
 | OLMo / OLMo 2 / 3 / Hybrid / OLMoE / FlexOlmo | `olmo`, `olmo2`, `olmo3`, `olmo_hybrid`, `olmoe`, `flex_olmo` |
 | OmniASR encoder-decoder | `omniasr` |
 | OpenAI GPT / GPT-2 / GPT-SW3 | `gpt2`, `openai-gpt`, `gpt-sw3` |
@@ -457,7 +458,7 @@ GPT-QModel covers all 204 model types in the Transformers 5.27.1 causal-LM regis
 | Param-2 MoE | `param2moe` |
 | Pegasus | `pegasus` |
 | Persimmon | `persimmon` |
-| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
+| Phi 1-4 / Phi MoE | `phi`, `phi3`, `phi3_v`, `phi3small`, `phi4mm`, `phimoe`, `phi4_multimodal` |
 | ProphetNet | `prophetnet` |
 | Qwen 1-4 / 3.5 / 3.6 / 3.8 / MoE / Next | `qwen`, `qwen2`, `qwen2_moe`, `qwen3`, `qwen3_moe`, `qwen3_next`, `qwen3_5`, `qwen3_5_text`, `qwen3_5_moe`, `qwen3_5_moe_text`, `qwen4`, `qwen4_text`, `qwen4_moe`, `qwen4_moe_text`, `qwen4_dense`, `qwen4_dense_text`, `qwen4moe`, `qwen4dense`, `qwen4_exp`, `qwen4_exp_text` |
 | Qwen 2 / 2.5 / 3 VL / 3 VL MoE | `qwen2_vl`, `qwen2_vl_text`, `qwen2_5_vl`, `qwen2_5_vl_text`, `qwen3_vl`, `qwen3_vl_moe` |

@@ -103,6 +103,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Llama 1-4 / TinyLlama / Nemotron Ultra | `llama`, `llama4`, `llama4_text` |
 | Llama 3.2 VL | `mllama`, `mllama_text_model` |
 | LLaVA-1.5 | `llava` |
+| LLaVA-NeXT | `llava_next` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
 | LongCat Flash | `longcat_flash` |
@@ -523,3 +524,14 @@ For GPTQ or AWQ, calibrate with processor batches containing images, prompts
 and representative suffixes. GPT-QModel quantizes the Gemma or Gemma 2
 language decoder and keeps the SigLIP vision tower and projector in
 floating point.
+
+### LLaVA-NeXT
+
+Load the checkpoint with `GPTQModel.load`. Pass PIL images and text to
+`model.processor` with one `<image>` placeholder per image, or format messages
+with the checkpoint's chat template. The processor selects a tile grid from
+the original resolution and prepares the batch for `model.generate`.
+
+For GPTQ or AWQ, use processor-prepared calibration rows with representative
+images and text. Quantization targets the language decoder projections and
+keeps the CLIP vision tower, projector, and image newline in floating point.
