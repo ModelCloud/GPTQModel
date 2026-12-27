@@ -32,7 +32,7 @@ def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeyp
     monkeypatch.setattr(auto, "native_floatx_source_format", lambda *args, **kwargs: None)
     monkeypatch.setattr(auto, "_is_supported_quantization_config", lambda cfg: packed)
     monkeypatch.setattr(auto, "select_model_definition", lambda name, cfg: definition)
-    assert GPTQModel.load(src=str(tmp_path), device="cpu", dtype=torch.float32) is result
+    assert GPTQModel.load(src=tmp_path, device="cpu", dtype=torch.float32) is result
     assert calls == [str(tmp_path)]
 
 
@@ -47,6 +47,15 @@ def test_wrapper_exposes_only_its_own_checkpoint_interface():
     for name in names:
         assert not hasattr(GPTQModel, name)
         assert not hasattr(wrapper, name)
+
+
+def test_quantization_config_round_trip(tmp_path):
+    from gptqmodel import GPTQConfig, QuantizeConfig
+
+    config = GPTQConfig(bits=4, group_size=64)
+    config.save(dst=tmp_path)
+    restored = QuantizeConfig.load(src=tmp_path)
+    assert (restored.bits, restored.group_size) == (4, 64)
 
 
 def test_native_assets_round_trip(tmp_path):

@@ -1298,7 +1298,7 @@ class GPTQModel:
     @classmethod
     def load(
             cls,
-            src: Optional[str],
+            src: Optional[Union[str, os.PathLike[str]]],
             quantize_config: Optional[QuantizeConfig | Dict] = None,
             placement=None,
             device: Optional[Union[str, torch.device]] = None,
@@ -1347,6 +1347,8 @@ class GPTQModel:
             _kick_quantize_prewarms(device, placement, kwargs, quantize_config=quantize_config)
             _prebuild_device_thread_pool(device, quantize_config=quantize_config)
 
+        if isinstance(src, os.PathLike):
+            src = os.fspath(src)
         src = normalize_gguf_src(
             src,
             kwargs,

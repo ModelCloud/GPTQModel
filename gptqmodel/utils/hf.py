@@ -845,14 +845,14 @@ def is_transformers_native_config_type(model_type: Optional[str]) -> bool:
     return is_package_native_config_type(model_type)
 
 
-def load_tokenizer(tokenizer_or_path, *, model_config: Any = None, **kwargs):
+def load_tokenizer(src, *, model_config: Any = None, **kwargs):
     warnings.warn(
         "gptqmodel.utils.hf.load_tokenizer() is deprecated. "
         "Use gptqmodel_torch.tokenization.Tokenicer.load(..., model_config=...).",
         DeprecationWarning,
         stacklevel=2,
     )
-    return load_hf_tokenizer(tokenizer_or_path, model_config=model_config, return_tokenicer=True, **kwargs)
+    return load_hf_tokenizer(src, model_config=model_config, return_tokenicer=True, **kwargs)
 
 
 _REMOTE_ONLY_TOKENIZER_WARNED: set[tuple[str, str]] = set()
@@ -1159,15 +1159,15 @@ def _align_config_pad_token(model_config: Any, pad_token_id: Optional[int]) -> N
 
 
 def _missing_tokenizer_message(
-        tokenizer_or_path,
+        src,
         model_config: Any = None,
         *,
         tokenizer: Any = None,
 ) -> str:
     """Actionable error for an unusable (usually missing) tokenizer."""
 
-    is_path = isinstance(tokenizer_or_path, (str, os.PathLike))
-    source = os.fspath(tokenizer_or_path) if is_path else type(tokenizer_or_path).__name__
+    is_path = isinstance(src, (str, os.PathLike))
+    source = os.fspath(src) if is_path else type(src).__name__
     tokenizer_files_present = False
     if is_path and os.path.isdir(source):
         location = os.path.abspath(source)
@@ -1188,7 +1188,7 @@ def _missing_tokenizer_message(
         )
     else:
         problem = (
-            f"The tokenizer supplied via `tokenizer=` (a `{type(tokenizer_or_path).__name__}`) "
+            f"The tokenizer supplied via `tokenizer=` (a `{type(src).__name__}`) "
             "is unusable"
         )
     details = []
@@ -1292,7 +1292,7 @@ def load_explicit_tokenizer(
 
 
 def load_hf_tokenizer(
-        tokenizer_or_path,
+        src,
         *,
         model_config: Any = None,
         trust_remote_code: bool = False,
@@ -1303,10 +1303,10 @@ def load_hf_tokenizer(
 
     from ..models.local import local_model_loader
 
-    source = tokenizer_or_path
+    source = src
     model_type = str(getattr(model_config, "model_type", None) or "").lower()
     loader = local_model_loader(model_type)
-    checkpoint_path = isinstance(tokenizer_or_path, (str, os.PathLike))
+    checkpoint_path = isinstance(src, (str, os.PathLike))
     # Some package-owned models were released with a tokenizer that exists only
     # as checkpoint Python. The model stays package-owned; the tokenizer alone
     # may use checkpoint code under the same two-flag consent as any other.
@@ -1314,7 +1314,7 @@ def load_hf_tokenizer(
         loader is not None and checkpoint_path and model_type in loader.remote_tokenizer_model_types
     )
     if remote_tokenizer:
-        _warn_remote_only_tokenizer(model_type, tokenizer_or_path)
+        _warn_remote_only_tokenizer(model_type, src)
     # Native tokenizers can load even if a caller supplied the trust flag.
     # Keep the request separate from permission so a remote-only tokenizer
     # can report the missing consent without enabling Python to detect it.
@@ -1326,10 +1326,10 @@ def load_hf_tokenizer(
             kwargs.setdefault(key, value)
             tokenicer_option_names.add(key)
     if checkpoint_path:
-        tokenizer_or_path = os.fspath(tokenizer_or_path)
-        _validate_selected_gguf(tokenizer_or_path, kwargs)
-        if os.path.isdir(tokenizer_or_path):
-            validate_template_files(resolve_checkpoint_subfolder(tokenizer_or_path, kwargs.get("subfolder")))
+        src = os.fspath(src)
+        _validate_selected_gguf(src, kwargs)
+        if os.path.isdir(src):
+            validate_template_files(resolve_checkpoint_subfolder(src, kwargs.get("subfolder")))
         # Class selection belongs to the package for every definition, including
         # when two checkpoints declare the same tokenizer class name. Tokenicer
         # receives the owned instance and remains the normalization owner.
@@ -1339,19 +1339,19 @@ def load_hf_tokenizer(
             and key not in tokenicer_option_names
         }
         if loader is not None and loader.tokenizer_class is not None:
-            tokenizer_or_path = loader.load_tokenizer(tokenizer_or_path, **tokenizer_kwargs)
+            src = loader.load_tokenizer(src, **tokenizer_kwargs)
             if getattr(model_config, "model_type", None) == "xverse":
                 from ..models.ports.xverse.tokenization_xverse import enable_xverse_decode
 
-                tokenizer_or_path = enable_xverse_decode(tokenizer_or_path, tokenizer_kwargs)
+                src = enable_xverse_decode(src, tokenizer_kwargs)
         elif loader is not None and not remote_tokenizer:
-            tokenizer_or_path = _load_package_tokenizer(
-                tokenizer_or_path,
+            src = _load_package_tokenizer(
+                src,
                 model_config,
                 prefer_serialized_tokenizer=kwargs.get("prefer_serialized_tokenizer", True),
                 **tokenizer_kwargs,
             )
-    _register_vendored_tokenizer(tokenizer_or_path)
+    _register_vendored_tokenizer(src)
     if isinstance(model_config, ConfigBase):
         # Tokenicer's model_config controls normalization; AutoTokenizer uses
         # the separate `config` argument for class selection. Reuse the config
@@ -1360,19 +1360,19 @@ def load_hf_tokenizer(
         kwargs["config"] = model_config
     config_snapshot = _snapshot_config_special_tokens(model_config)
     try:
-        if not checkpoint_path and isinstance(tokenizer_or_path, TokenizerBase):
+        if not checkpoint_path and isinstance(src, TokenizerBase):
             # An explicit tokenizer must repair the model's pad token from its
             # own metadata: the config may still carry the stale id an earlier
             # unusable tokenizer wrote (#6361).
             tokenicer = load_explicit_tokenizer(
-                tokenizer_or_path,
+                src,
                 model_config=model_config,
                 trust_remote_code=trust_remote_code,
                 **kwargs,
             )
         else:
             tokenicer = Tokenicer.load(
-                tokenizer_or_path,
+                src,
                 model_config=model_config,
                 trust_remote_code=trust_remote_code,
                 **kwargs,
@@ -1724,7 +1724,8 @@ def build_shell_model(
     Preserves the full module topology (Linear/MLP/Attention/etc.).
 
     Args:
-        src: Hugging Face model ID or local path.
+        loader: Model factory for the selected architecture.
+        config: Model configuration used to construct the shell.
         trust_remote_code: Allow loading custom model classes.
     """
     init_kwargs = model_init_kwargs.copy()

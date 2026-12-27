@@ -5874,7 +5874,7 @@ class BaseQModel(nn.Module):
 
     def save(
             self,
-            dst: str,
+            dst: Union[str, os.PathLike[str]],
             safetensors_metadata: Optional[Dict[str, str]] = None,
             max_shard_size: Optional[Union[int, str]] = DEFAULT_MAX_SHARD_SIZE,
             meta_quantizer: Optional[str] = None,

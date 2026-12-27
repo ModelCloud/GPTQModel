@@ -189,7 +189,7 @@ tokenizer.save(dst="./export")
 ```
 
 The standalone and integrated runtimes share the same classes. Import
-`PythonBackend` or `TokenizersBackend` from `gptqmodel_torch.runtime` when
+`PythonBackend` or `TokenizersBackend` from `gptqmodel_torch.runtime.tokenization` when
 implementing a tokenizer. External class names in checkpoint metadata
 remain data for the registry. The Python aliases have been removed.
 

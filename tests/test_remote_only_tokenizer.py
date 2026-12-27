@@ -19,10 +19,10 @@ from gptqmodel.utils.security import RemoteCodeSecurityError
 
 
 _TOKENIZER_SOURCE = '''
-from transformers import PreTrainedTokenizer
+from gptqmodel_torch.runtime.tokenization import PythonBackend
 
 
-class RemoteOnlyTokenizer(PreTrainedTokenizer):
+class RemoteOnlyTokenizer(PythonBackend):
     model_input_names = ["input_ids", "attention_mask"]
 
     def __init__(self, **kwargs):
@@ -51,7 +51,7 @@ class RemoteOnlyTokenizer(PreTrainedTokenizer):
 
 
 def _checkpoint(tmp_path, config, module="tokenization_remote"):
-    config.save_pretrained(tmp_path)
+    config.save(dst=tmp_path)
     (tmp_path / f"{module}.py").write_text(_TOKENIZER_SOURCE)
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({
         "tokenizer_class": "RemoteOnlyTokenizer",
@@ -82,7 +82,7 @@ def test_remote_only_tokenizer_needs_trust_and_bypass(tmp_path, monkeypatch, con
     path = _checkpoint(tmp_path, config)
 
     with pytest.raises(RemoteCodeSecurityError, match="GPTQ_BYPASS_SAFETY_CHECKS=1"):
-        hf.load_hf_tokenizer(str(path), model_config=config, trust_remote_code=trust)
+        hf.load_hf_tokenizer(src=str(path), model_config=config, trust_remote_code=trust)
 
     assert len(warnings) == 1
     assert config.model_type in warnings[0] and "trust_remote_code=True" in warnings[0]
@@ -93,14 +93,14 @@ def test_remote_only_tokenizer_loads_with_both_consents(tmp_path, monkeypatch, c
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     path = _checkpoint(tmp_path, config)
 
-    tokenizer = hf.load_hf_tokenizer(str(path), model_config=config, trust_remote_code=True)
+    tokenizer = hf.load_hf_tokenizer(src=str(path), model_config=config, trust_remote_code=True)
 
     assert type(tokenizer).__name__ == "RemoteOnlyTokenizer"
     assert tokenizer("ab")["input_ids"][-2:] == [3, 4]
 
 
 def test_other_package_owned_models_never_use_checkpoint_tokenizer_code(tmp_path, monkeypatch):
-    from transformers import LlamaConfig
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 
     monkeypatch.setenv("GPTQ_BYPASS_SAFETY_CHECKS", "1")
     config = LlamaConfig(vocab_size=8, hidden_size=8, intermediate_size=16, num_hidden_layers=1,
@@ -108,6 +108,6 @@ def test_other_package_owned_models_never_use_checkpoint_tokenizer_code(tmp_path
     path = _checkpoint(tmp_path, config, module="tokenization_never_imported")
 
     with pytest.raises(Exception) as error:
-        hf.load_hf_tokenizer(str(path), model_config=config, trust_remote_code=True)
+        hf.load_hf_tokenizer(src=str(path), model_config=config, trust_remote_code=True)
     assert not isinstance(error.value, RemoteCodeSecurityError)
     assert not any(name.endswith("tokenization_never_imported") for name in sys.modules)
