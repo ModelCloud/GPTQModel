@@ -3,11 +3,14 @@
 """Adapt standalone checkpoint arguments to the published Tokenicer loaders."""
 
 from tokenicer.compat.tokenization import local_asset
+from tokenicer.compat.tokenization.local_asset import _QWEN_PRETOKENIZE as _QWEN_PRETOKENIZE
 from tokenicer.compat.tokenization.local_asset import (
     _NativeSerializedTokenizer as _NativeSerializedTokenizer,
 )
-from tokenicer.compat.tokenization.local_asset import _QWEN_PRETOKENIZE as _QWEN_PRETOKENIZE
-from tokenicer.compat.tokenization.local_asset import load_chat_template as load_chat_template
+
+
+def load_chat_template(src):
+    return local_asset.load_chat_template(src)
 
 
 def load_serialized(src):
