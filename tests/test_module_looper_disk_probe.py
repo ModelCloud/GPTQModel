@@ -79,7 +79,7 @@ def test_module_looper_unset_policy_resets_previous_run(monkeypatch):
     monkeypatch.setattr(module_looper, "select_forward_devices", lambda _base: [torch.device("cpu")])
     previous = get_kernel_config()
     try:
-        configure_kernel(KernelConfig(marlin_fp32=False, max_packers=2))
+        configure_kernel(KernelConfig(marlin_fp32=False, cpu_pack_workers=2))
         module_looper.ModuleLooper(model=_dummy_model(), processors=[])
         assert get_kernel_config().to_dict() == KernelConfig().to_dict()
     finally:

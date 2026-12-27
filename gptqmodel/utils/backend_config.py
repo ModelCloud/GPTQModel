@@ -207,7 +207,7 @@ class RuntimeConfig(_KernelSettings):
 
     cpu_workers: Optional[int] = None
     cuda_workers: Optional[int] = None
-    max_packers: Optional[int] = None
+    cpu_pack_workers: Optional[int] = None
     pool_intraop_threads: Optional[int] = None
     gptq_fused_block_update: bool = True
     npu_cholesky_block_size: int = 64

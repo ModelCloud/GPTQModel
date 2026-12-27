@@ -92,15 +92,13 @@ def _pack_module(*, pack_impl, config_device, device):
     module = _module()
     scales, zeros, g_idx = _inputs()
     label = pack_module(
-        "proj",
-        {"proj": module},
-        scales,
-        zeros,
-        g_idx,
-        {"proj": _linear()},
-        TorchLinear,
-        lock=None,
-        quantize_config=_quantize_config(pack_impl, config_device),
+        module=module,
+        layer=_linear(),
+        name="proj",
+        scales=scales,
+        zeros=zeros,
+        g_idx=g_idx,
+        quant=_quantize_config(pack_impl, config_device),
         device=device,
     )
     return label, module

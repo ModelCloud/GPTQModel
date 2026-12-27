@@ -109,11 +109,11 @@ def test_finalize_looks_up_only_the_module_being_packed(
         processor._quant_linear_kernel = lambda dtype=None: (kernel, BACKEND.QQQ_TORCH)
 
     def check_pack_inputs(**kwargs: object) -> None:
-        packed = kwargs["qModules"][name]
+        packed = kwargs["module"]
         expected_type = TorchQuantEmbeddings if embedding else kernel
         assert isinstance(packed, expected_type)
         assert packed is not original
-        assert kwargs["layers"] == {name: original}
+        assert kwargs["layer"] is original
         # Atomic publication (#5089): until packing returns, the model tree
         # still holds the original float projection, so an interrupted pack
         # cannot leave a kernel without its packed buffers installed.

@@ -417,13 +417,12 @@ class WeightOnlyProcessor(LoopProcessor):
             if sinq_scale is not None:
                 assert sinq_scale.device == CPU
 
-        layers = {module.full_name: model.model.get_submodule(module.full_name)}
+        original_layer = model.model.get_submodule(module.full_name)
         # Exact FP32 reconstruction kept by the quantizer when the replay copy
         # cannot round-trip the packing codes (#5721).
         pack_wq = module.state.pop("pack_wq", None)
         module_label = getattr(module, "full_name", getattr(module, "name", ""))
         parent_key = getattr(module, "full_name", getattr(module, "name", None))
-        original_layer = layers.get(module.full_name)
         timer = getattr(model, "quant_region_timer", None)
 
         # Build and pack the kernel off-model and publish it only once packing
@@ -447,19 +446,15 @@ class WeightOnlyProcessor(LoopProcessor):
             # The resolved config excluded this module from quantization.
             return
 
-        qmodules = (
-            {module.full_name: qmodule}
-            if isinstance(qmodule, (linear_cls, TorchQuantEmbeddings))
-            else {}
-        )
+        if not isinstance(qmodule, (linear_cls, TorchQuantEmbeddings)):
+            raise TypeError(f"Unexpected packing kernel for `{module.full_name}`: {type(qmodule).__name__}")
 
         if self._uses_direct_pack(active_qcfg):
             if self.measure_weight_error:
-                target_qmodule = qmodules[module.full_name]
-                supports_adapter = getattr(target_qmodule, "supports_model_frame_weight", None)
+                supports_adapter = getattr(qmodule, "supports_model_frame_weight", None)
                 if not callable(supports_adapter) or not supports_adapter():
                     raise NotImplementedError(
-                        f"{type(target_qmodule).__name__} does not declare a model_frame_weight() contract."
+                        f"{type(qmodule).__name__} does not declare a model_frame_weight() contract."
                     )
             if pack_result is not None:
                 # The encode already ran in a worker process; only the buffer
@@ -467,7 +462,6 @@ class WeightOnlyProcessor(LoopProcessor):
                 pack_start = time.perf_counter()
                 with log_time_block("module.install_pack_tensors", logger=log, module_name=module_label):
                     with parent_module_lock(parent_key):
-                        qmodule = qmodules[module.full_name]
                         qmodule.install_pack_tensors(pack_result, original_layer)
                 pack_elapsed = float(pack_elapsed or 0.0) + (time.perf_counter() - pack_start)
             else:
@@ -479,7 +473,6 @@ class WeightOnlyProcessor(LoopProcessor):
                     pack_kwargs["sketch"] = self.cptc_hessian_sketches[module.full_name]
                 with log_time_block("module.pack_original", logger=log, module_name=module_label):
                     with parent_module_lock(parent_key):
-                        qmodule = qmodules[module.full_name]
                         qmodule.pack_original(
                             linear=original_layer,
                             scales=None,
@@ -530,20 +523,18 @@ class WeightOnlyProcessor(LoopProcessor):
                 if pack_wq is not None:
                     # Pack from the exact reconstruction, not the narrowed
                     # replay copy, so the stored codes match the quantizer's.
-                    layers[module.full_name].weight.data = pack_wq
+                    original_layer.weight.data = pack_wq
                 packer_label = pack_module(
+                    module=qmodule,
+                    layer=original_layer,
                     name=module.full_name,
-                    qModules=qmodules,
-                    q_scales=q_scales,
-                    q_zeros=q_zeros,
-                    q_g_idx=q_g_idx,
-                    layers=layers,
-                    quant_linear_cls=linear_cls,
-                    lock=self.lock,
-                    quantize_config=active_qcfg,
+                    scales=q_scales,
+                    zeros=q_zeros,
+                    g_idx=q_g_idx,
+                    quant=active_qcfg,
                     device=module.state.get("quant_device"),
-                    q_scales_extra=sinq_scale,
-                    q_codes=sinq_codes,
+                    extra_scales=sinq_scale,
+                    codes=sinq_codes,
                 )
         if timer is not None and pack_start is not None:
             timer.record(
