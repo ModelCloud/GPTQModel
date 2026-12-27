@@ -44,6 +44,7 @@
     "arcee": "ArceeQModel",
     "xlm-roberta": "XLMRobertaDecoderQModel",
     "whisper": "WhisperDecoderQModel",
+    "t5": "T5QModel",
     "trocr": "TrOCRQModel",
     "roformer": "RoFormerDecoderQModel",
     "roberta": "RobertaDecoderQModel",
@@ -1359,6 +1360,21 @@
         ["mlp:!"],
         ["mlp.key", "mlp.receptance"],
         ["mlp.value"]
+      ]
+    },
+    "T5QModel/gptq": {
+      "layers": ["decoder.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v", "self_attn.relative_attention_bias:!"],
+        ["self_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["pre_mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"]
       ]
     },
     "TrOCRQModel/gptq": {

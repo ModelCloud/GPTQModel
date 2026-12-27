@@ -3767,6 +3767,23 @@
       }
     }
   },
+  "t5": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    },
+    "gated": {
+      "spec": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": false}},
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "telechat": {
     "default": {
       "layers": {

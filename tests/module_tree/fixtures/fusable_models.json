@@ -5774,6 +5774,10 @@
       "definition": "SDARQModel",
       "reason": "Package-owned SDAR block-diffusion decoder; projection fusion has not been qualified."
     },
+    "t5": {
+      "definition": "T5QModel",
+      "reason": "T5 keeps split projections for its unscaled attention, learned relative bias, and encoder memory."
+    },
     "trocr": {
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."

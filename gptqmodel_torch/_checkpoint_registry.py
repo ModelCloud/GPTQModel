@@ -764,6 +764,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.step_robotics.configuration_step_robotics.StepRoboticsConfig": [
         "step_robotics"
     ],
+    "gptqmodel.models.ports.t5.configuration.T5Config": [
+        "t5"
+    ],
     "gptqmodel.models.ports.telechat2.configuration_telechat2.Telechat2Config": [
         "telechat"
     ],
