@@ -14,6 +14,8 @@ class Idefics2QModel(SmolVLMQModel):
         model_class="gptqmodel.models.ports.native.idefics2.modeling_idefics2.Idefics2ForConditionalGeneration",
         processor_class="gptqmodel.models.ports.idefics2.processing.Idefics2Processor",
         tokenizer_class="gptqmodel.models.ports.idefics2.processing.LlamaTokenizer",
+        # Use the released LlamaTokenizer's Metaspace behavior around image tokens.
+        tokenicer_options=(("prefer_serialized_tokenizer", False),),
         checkpoint_key_for_load=canonicalize_checkpoint_key,
     )
     checkpoint_key_for_load = staticmethod(canonicalize_checkpoint_key)

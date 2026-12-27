@@ -79,6 +79,19 @@ def checkpoint(tmp_path):
         ),
         tokenizer, config.perceiver_config.resampler_n_latents, template,
     ).save(tmp_path)
+    # The published tokenizer JSON uses Prepend and Replace normalization.
+    # Reproduce those settings to exercise the wrapper's tokenizer selection.
+    tokenizer_file = tmp_path / "tokenizer.json"
+    serialized = json.loads(tokenizer_file.read_text())
+    serialized["pre_tokenizer"] = None
+    serialized["normalizer"] = {
+        "type": "Sequence",
+        "normalizers": [
+            {"type": "Prepend", "prepend": "▁"},
+            {"type": "Replace", "pattern": {"String": " "}, "content": "▁"},
+        ],
+    }
+    tokenizer_file.write_text(json.dumps(serialized))
     with torch.random.fork_rng():
         torch.manual_seed(782)
         model = Idefics2ForConditionalGeneration(config).eval()
@@ -110,6 +123,9 @@ def test_split_override_and_aligned_image_features(checkpoint, tmp_path):
     model, processor = wrapped.model, wrapped.processor
     args = {"images": image(), "text": "<image>describe the image", "return_tensors": "pt"}
     one_view = processor(**args)
+    standalone = Idefics2Processor.load(tmp_path)
+    assert processor.tokenizer.backend_tokenizer.normalizer is None
+    assert torch.equal(one_view.input_ids, standalone(**args).input_ids)
     five_views = processor(**args, do_image_splitting=True)
     for batch, count in ((one_view, 1), (five_views, 5)):
         assert batch.pixel_values.shape[1] == count
