@@ -334,7 +334,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/weight-loader.md", 1): (
         "e6128ef91ece", "placement map for a two-accelerator host (`accel:0`, `accel:1`); no model is loaded"),
     ("docs/weight-loader.md", 2): (
-        "752a7d1e6630", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
+        "8d450e0d398a", "continuation snippet: `model` is defined in the prose; placeholder `/path/to/checkpoint`"),
 }
 
 PYTHON_BLOCK = pcre.compile(r"```python\n(.*?)```", pcre.S)

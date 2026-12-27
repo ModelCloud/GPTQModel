@@ -278,11 +278,14 @@ loader = WeightLoader(
     key_converter=None,             # source name -> runtime name, or None to skip a tensor
     strict=False,                   # True raises on missing or unexpected keys
 )
-report = loader.load(model, "/path/to/checkpoint")  # model built on meta
+report = loader.load(model, src="/path/to/checkpoint")  # model built on meta
 loader.dispatch(model)
 ```
 
-- `load(model, checkpoint)` validates every shard (below) before the model is
+- `checkpoint_files(src)` lists the selected shards. `read_checkpoint(src)` and
+  `loader.read(src)` honor the tensor names in an explicit index. To read every
+  tensor in one physical shard, use `load_state_dict(src=shard_path)`.
+- `load(model, src)` validates every shard (below) before the model is
   touched. It opens each safetensors shard once per storage device, so
   accelerator tensors are read straight onto their device. It then casts
   floating tensors to `dtype` (except `keep_in_fp32` matches), writes `disk>`
@@ -297,7 +300,7 @@ loader.dispatch(model)
   single hook, and offloaded subtrees get per-module offload hooks. The root
   hook returns outputs on the input device. `model.hf_device_map` publishes
   storage tiers (`"cpu"`, `"disk"` or the device), the form transformers reads.
-- `load_into_existing(model, checkpoint)` copies each tensor onto the device
+- `load_into_existing(model, src)` copies each tensor onto the device
   and dtype its model slot already has (no placement to apply).
 
 
