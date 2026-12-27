@@ -804,10 +804,10 @@ class ProcessorMixin(PushToHubMixin):
 
     @classmethod
     def get_processor_dict(
-        cls, pretrained_model_name_or_path: str | os.PathLike, **kwargs
+        cls, model_id_or_path: str | os.PathLike, **kwargs
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """
-        From a `pretrained_model_name_or_path`, resolve to a dictionary of parameters, to be used for instantiating
+        From a `model_id_or_path`, resolve to a dictionary of parameters, to be used for instantiating
         a processor of type [`~processing_utils.ProcessingMixin`] using `from_dict`.
         """
         # The audio tokenizer (if any) lives in another repository: it gets the Hub access and placement kwargs only, not
@@ -824,7 +824,7 @@ class ProcessorMixin(PushToHubMixin):
 
         # Resolve the revision once, so that the template listing and all the files below come from the same repo state
         revision = resolve_revision(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -837,23 +837,23 @@ class ProcessorMixin(PushToHubMixin):
             logger.info("Offline mode: forcing local_files_only=True")
             local_files_only = True
 
-        pretrained_model_name_or_path = str(pretrained_model_name_or_path)
-        is_local = os.path.isdir(pretrained_model_name_or_path)
-        if os.path.isdir(pretrained_model_name_or_path):
-            processor_file = os.path.join(pretrained_model_name_or_path, PROCESSOR_NAME)
+        model_id_or_path = str(model_id_or_path)
+        is_local = os.path.isdir(model_id_or_path)
+        if os.path.isdir(model_id_or_path):
+            processor_file = os.path.join(model_id_or_path, PROCESSOR_NAME)
 
         additional_chat_template_files = {}
         resolved_additional_chat_template_files = {}
-        if os.path.isfile(pretrained_model_name_or_path):
-            resolved_processor_file = pretrained_model_name_or_path
-            # can't load chat-template and audio tokenizer when given a file as pretrained_model_name_or_path
+        if os.path.isfile(model_id_or_path):
+            resolved_processor_file = model_id_or_path
+            # can't load chat-template and audio tokenizer when given a file as model_id_or_path
             resolved_chat_template_file = None
             resolved_raw_chat_template_file = None
             resolved_audio_tokenizer_file = None
             is_local = True
         else:
             if is_local:
-                template_dir = Path(pretrained_model_name_or_path, CHAT_TEMPLATE_DIR)
+                template_dir = Path(model_id_or_path, CHAT_TEMPLATE_DIR)
                 if template_dir.is_dir():
                     for template_file in template_dir.glob("*.jinja"):
                         template_name = template_file.stem
@@ -861,7 +861,7 @@ class ProcessorMixin(PushToHubMixin):
             else:
                 try:
                     for template in list_repo_templates(
-                        pretrained_model_name_or_path,
+                        model_id_or_path,
                         local_files_only=local_files_only,
                         revision=revision,
                         cache_dir=cache_dir,
@@ -876,7 +876,7 @@ class ProcessorMixin(PushToHubMixin):
             try:
                 # Load from local folder or from cache or download from model Hub and cache
                 resolved_processor_file = cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     processor_file,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -892,7 +892,7 @@ class ProcessorMixin(PushToHubMixin):
                 # chat_template.json is a legacy file used by the processor class
                 # a raw chat_template.jinja is preferred in future
                 resolved_chat_template_file = cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     _LEGACY_PROCESSOR_CHAT_TEMPLATE_FILE,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -906,7 +906,7 @@ class ProcessorMixin(PushToHubMixin):
                 )
 
                 resolved_raw_chat_template_file = cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     CHAT_TEMPLATE_FILE,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -921,7 +921,7 @@ class ProcessorMixin(PushToHubMixin):
 
                 resolved_additional_chat_template_files = {
                     template_name: cached_file(
-                        pretrained_model_name_or_path,
+                        model_id_or_path,
                         template_file,
                         cache_dir=cache_dir,
                         force_download=force_download,
@@ -937,7 +937,7 @@ class ProcessorMixin(PushToHubMixin):
                 }
 
                 resolved_audio_tokenizer_file = cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     _AUDIO_TOKENIZER_NAME,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -956,9 +956,9 @@ class ProcessorMixin(PushToHubMixin):
             except Exception:
                 # For any other exception, we throw a generic error.
                 raise OSError(
-                    f"Can't load processor for '{pretrained_model_name_or_path}'. If you were trying to load"
+                    f"Can't load processor for '{model_id_or_path}'. If you were trying to load"
                     " it from 'https://huggingface.co/models', make sure you don't have a local directory with the"
-                    f" same name. Otherwise, make sure '{pretrained_model_name_or_path}' is the correct path to a"
+                    f" same name. Otherwise, make sure '{model_id_or_path}' is the correct path to a"
                     f" directory containing a {PROCESSOR_NAME} file"
                 )
 
@@ -1264,7 +1264,7 @@ class ProcessorMixin(PushToHubMixin):
     @classmethod
     def load(
         cls: type[SpecificProcessorType],
-        pretrained_model_name_or_path: str | os.PathLike,
+        model_id_or_path: str | os.PathLike,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
         local_files_only: bool = False,
@@ -1280,7 +1280,7 @@ class ProcessorMixin(PushToHubMixin):
         kwargs["local_files_only"] = local_files_only
         # Resolve the revision once, so that the processor config and all its sub-processors come from the same repo state.
         kwargs["revision"] = resolve_revision(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             revision,
             token=token,
             local_files_only=local_files_only,
@@ -1293,9 +1293,9 @@ class ProcessorMixin(PushToHubMixin):
         original_kwargs = kwargs.copy()
 
         # Get processor_dict first so we can use it to instantiate non-tokenizer sub-processors
-        processor_dict, kwargs = cls.get_processor_dict(pretrained_model_name_or_path, **kwargs)
+        processor_dict, kwargs = cls.get_processor_dict(model_id_or_path, **kwargs)
         processor_dict, kwargs = cls._resolve_subprocessors(
-            pretrained_model_name_or_path, processor_dict, **original_kwargs
+            model_id_or_path, processor_dict, **original_kwargs
         )
         return cls.from_dict(processor_dict, **kwargs)
 
@@ -1328,7 +1328,7 @@ class ProcessorMixin(PushToHubMixin):
 
     @classmethod
     def _load_tokenizer_from_pretrained(
-        cls, sub_processor_type, pretrained_model_name_or_path, subfolder="", **kwargs
+        cls, sub_processor_type, model_id_or_path, subfolder="", **kwargs
     ):
         """
         Load a tokenizer attribute from given `model_id`. If processor has custom tokenizer,
@@ -1339,14 +1339,14 @@ class ProcessorMixin(PushToHubMixin):
         if sub_processor_type == "tokenizer":
             # Primary tokenizer: load from root
             tokenizer = auto_processor_class.load(
-                pretrained_model_name_or_path, subfolder=subfolder, **kwargs
+                model_id_or_path, subfolder=subfolder, **kwargs
             )
         else:
             # Additional tokenizer: load from subfolder (e.g., "decoder_tokenizer")
             tokenizer_subfolder = os.path.join(subfolder, sub_processor_type) if subfolder else sub_processor_type
             try:
                 tokenizer = auto_processor_class.load(
-                    pretrained_model_name_or_path, subfolder=tokenizer_subfolder, **kwargs
+                    model_id_or_path, subfolder=tokenizer_subfolder, **kwargs
                 )
             except (OSError, ValueError):
                 fallback_folder = "the root directory" if not subfolder else f"subfolder `{subfolder}`"
@@ -1356,12 +1356,12 @@ class ProcessorMixin(PushToHubMixin):
                     f"This behavior is deprecated and will be removed in a future version."
                 )
                 tokenizer = auto_processor_class.load(
-                    pretrained_model_name_or_path, subfolder=subfolder, **kwargs
+                    model_id_or_path, subfolder=subfolder, **kwargs
                 )
         return tokenizer
 
     @classmethod
-    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
         """
         Identify and instantiate the subcomponents of Processor classes, such as image processors, tokenizers,
         and feature extractors.
@@ -1378,7 +1378,7 @@ class ProcessorMixin(PushToHubMixin):
 
             if "tokenizer" in sub_processor_type:
                 tokenizer = cls._load_tokenizer_from_pretrained(
-                    sub_processor_type, pretrained_model_name_or_path, **kwargs
+                    sub_processor_type, model_id_or_path, **kwargs
                 )
                 processor_dict[sub_processor_type] = tokenizer
             elif (
@@ -1396,7 +1396,7 @@ class ProcessorMixin(PushToHubMixin):
                 sub_processor_class = NativeProcessor.sub_processor_class(
                     cls,
                     sub_processor_type,
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     model_type=model_type,
                     config=config,
                     backend=backend,
@@ -1412,7 +1412,7 @@ class ProcessorMixin(PushToHubMixin):
                         sub_processor_class = cls.get_possibly_dynamic_module(declared)
 
                 sub_processor = sub_processor_class.load(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     **{**kwargs, "return_unused_kwargs": True},
                 )
                 # Sub-processors may not support `return_unused_kwargs` and return the bare object:

@@ -40,7 +40,7 @@ class Kimi_K25Processor(NativeKimiProcessor):
         super().__init__(image_processor, tokenizer, video_processor, chat_template=chat_template, **kwargs)
 
     @classmethod
-    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         config = kwargs.pop("config", None)
@@ -54,14 +54,14 @@ class Kimi_K25Processor(NativeKimiProcessor):
             from .tokenization_kimi import TikTokenTokenizer
 
             if config is None:
-                config = Kimi_K25Config.load(pretrained_model_name_or_path, **kwargs)
-            tokenizer = TikTokenTokenizer.load(pretrained_model_name_or_path, **kwargs)
+                config = Kimi_K25Config.load(model_id_or_path, **kwargs)
+            tokenizer = TikTokenTokenizer.load(model_id_or_path, **kwargs)
             tokenizer = Tokenicer.load(
                 tokenizer, model_config=config, trust_remote_code=False
             ).tokenizer
 
         if image_processor is None or video_processor is None:
-            image_data, _ = Kimi_K25ImageProcessor.get_image_processor_dict(pretrained_model_name_or_path, **kwargs)
+            image_data, _ = Kimi_K25ImageProcessor.get_image_processor_dict(model_id_or_path, **kwargs)
             legacy = image_data.get("media_proc_cfg")
             if legacy is not None:
                 image_options, video_options = _legacy_media_options(legacy)
@@ -71,8 +71,8 @@ class Kimi_K25Processor(NativeKimiProcessor):
                     video_processor = Kimi_K25VideoProcessor(**video_options)
             else:
                 if image_processor is None:
-                    image_processor = Kimi_K25ImageProcessor.load(pretrained_model_name_or_path, **kwargs)
+                    image_processor = Kimi_K25ImageProcessor.load(model_id_or_path, **kwargs)
                 if video_processor is None:
-                    video_processor = Kimi_K25VideoProcessor.load(pretrained_model_name_or_path, **kwargs)
+                    video_processor = Kimi_K25VideoProcessor.load(model_id_or_path, **kwargs)
         processor_dict.update(image_processor=image_processor, tokenizer=tokenizer, video_processor=video_processor)
         return processor_dict, kwargs

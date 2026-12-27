@@ -75,10 +75,10 @@ class KimiVLImageProcessor:
         )
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         from .configuration_kimi_vl import KimiVLConfig
 
-        root = Path(pretrained_model_name_or_path)
+        root = Path(model_id_or_path)
         data = {}
         if root.is_dir():
             for filename in ("preprocessor_config.json", "processor_config.json"):
@@ -92,7 +92,7 @@ class KimiVLImageProcessor:
                     )
         if "patch_size" not in data:
             config = KimiVLConfig.load(
-                pretrained_model_name_or_path, **kwargs
+                model_id_or_path, **kwargs
             )
             return cls.build(config)
         return cls(

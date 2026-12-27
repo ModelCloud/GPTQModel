@@ -47,7 +47,7 @@ class KimiVLProcessor:
     @classmethod
     def load(
         cls,
-        pretrained_model_name_or_path,
+        model_id_or_path,
         *,
         config=None,
         tokenizer=None,
@@ -60,17 +60,17 @@ class KimiVLProcessor:
             from .configuration_kimi_vl import KimiVLConfig
 
             config = KimiVLConfig.load(
-                pretrained_model_name_or_path, **kwargs
+                model_id_or_path, **kwargs
             )
         if image_processor is None:
             image_processor = KimiVLImageProcessor.load(
-                pretrained_model_name_or_path, **kwargs
+                model_id_or_path, **kwargs
             )
         if tokenizer is None:
             from .tokenization_kimi_vl import KimiVLTokenizer
 
             tokenizer = KimiVLTokenizer.load(
-                pretrained_model_name_or_path, **kwargs
+                model_id_or_path, **kwargs
             )
         elif not hasattr(tokenizer, "encode") and hasattr(tokenizer, "tokenizer"):
             tokenizer = tokenizer.tokenizer

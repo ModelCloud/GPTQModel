@@ -128,7 +128,7 @@ def test_feature_extraction_mixin_save_load_roundtrip(tmp_path):
     files = extractor.save(tmp_path)
     assert files == [str(tmp_path / "preprocessor_config.json")]
 
-    loaded = OwnedFeatureExtractor.load(tmp_path)
+    loaded = OwnedFeatureExtractor.load(model_id_or_path=tmp_path)
     assert isinstance(loaded, OwnedFeatureExtractor)
     assert loaded.feature_size == 16
     assert loaded.sampling_rate == 16000

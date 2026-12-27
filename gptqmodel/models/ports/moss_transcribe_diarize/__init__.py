@@ -93,13 +93,13 @@ _RELEASE_PREFIXES = (
 
 class _MossModelBase(NativeModelBase):
     @classmethod
-    def load(cls, pretrained_model_name_or_path, *args, **kwargs):
+    def load(cls, model_id_or_path, *args, **kwargs):
         mapping = {
             "^" + (prefix + source + ".").replace(".", r"\."): prefix + target + "."
             for prefix in ("", "model.") for source, target in _RELEASE_PREFIXES
         }
         mapping.update(kwargs.pop("key_mapping", None) or {})
-        return super().load(pretrained_model_name_or_path, *args, key_mapping=mapping, **kwargs)
+        return super().load(model_id_or_path, *args, key_mapping=mapping, **kwargs)
 
 
 class MossTranscribeDiarizeModel(_MossModelBase):

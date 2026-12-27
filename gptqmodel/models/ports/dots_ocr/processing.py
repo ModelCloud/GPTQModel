@@ -65,20 +65,20 @@ class DotsVLProcessor(ProcessorMixin):
         )
 
     @classmethod
-    def _resolve_subprocessors(cls, pretrained_model_name_or_path, processor_dict, **kwargs):
+    def _resolve_subprocessors(cls, model_id_or_path, processor_dict, **kwargs):
         kwargs.pop("config", None)
         supplied_image = kwargs.pop("image_processor", None)
         supplied_tokenizer = kwargs.pop("tokenizer", None)
         if supplied_image is None:
             try:
                 supplied_image = DotsImageProcessor.load(
-                    pretrained_model_name_or_path, **kwargs
+                    model_id_or_path, **kwargs
                 )
             except OSError:
                 supplied_image = DotsImageProcessor()
         if supplied_tokenizer is None:
             supplied_tokenizer = DotsOCRTokenizer.load(
-                pretrained_model_name_or_path, **kwargs
+                model_id_or_path, **kwargs
             )
         processor_dict["image_processor"] = supplied_image
         processor_dict["tokenizer"] = supplied_tokenizer

@@ -77,7 +77,7 @@ def _validate_module_file(module_file: str) -> str:
 
 def parse_class_reference(
     class_reference: str,
-    pretrained_model_name_or_path: str | os.PathLike,
+    model_id_or_path: str | os.PathLike,
     *,
     revision: str | None = None,
     code_revision: str | None = None,
@@ -91,7 +91,7 @@ def parse_class_reference(
     if not isinstance(class_reference, str) or not class_reference.strip():
         raise ValueError("class_reference must be a non-empty string")
     class_reference = class_reference.strip()
-    model_repo = str(pretrained_model_name_or_path)
+    model_repo = str(model_id_or_path)
 
     if "--" in class_reference:
         parts = class_reference.split("--")
@@ -305,7 +305,7 @@ def _get_class_in_module(
 
 def get_class_from_dynamic_module(
     class_reference: str,
-    pretrained_model_name_or_path: str | os.PathLike,
+    model_id_or_path: str | os.PathLike,
     *,
     cache_dir: str | os.PathLike | None = None,
     force_download: bool = False,
@@ -331,7 +331,7 @@ def get_class_from_dynamic_module(
     resolve_revision_fn = _resolve_revision or resolve_revision
     reference = parse_class_reference(
         class_reference,
-        pretrained_model_name_or_path,
+        model_id_or_path,
         revision=revision,
         code_revision=code_revision,
     )

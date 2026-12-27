@@ -626,7 +626,7 @@ def _pypcre_only(text):
 
 
 def _port_names(text):
-    """Translate upstream class names during port generation."""
+    """Translate upstream API names during port generation."""
     return (
         text.replace("PreTrainedAudioTokenizerBase", "AudioTokenizerBase")
         .replace("PreTrainedConfig", "ConfigBase")
@@ -636,6 +636,7 @@ def _port_names(text):
         .replace("PreTrainedTokenizerFast", "TokenizersBackend")
         .replace("PreTrainedTokenizer", "PythonBackend")
         .replace("PretrainedModel", "Model")
+        .replace("pretrained_model_name_or_path", "model_id_or_path")
     )
 
 

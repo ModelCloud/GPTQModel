@@ -375,7 +375,7 @@ def test_processor_from_pretrained_forwards_config_and_backend(tmp_path, monkeyp
         return TinyImageProcessor
 
     monkeypatch.setattr(NativeProcessor, "sub_processor_class", classmethod(fake_sub_processor_class))
-    processor = TinyProcessor.load(tmp_path, config=config, backend="pil", model_type="tiny")
+    processor = TinyProcessor.load(model_id_or_path=tmp_path, config=config, backend="pil", model_type="tiny")
 
     assert isinstance(processor.image_processor, TinyImageProcessor)
     assert captured["processor_cls"] is TinyProcessor

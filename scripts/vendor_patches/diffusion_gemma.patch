@@ -242,7 +242,7 @@
          generation_config,
 -        from_auto_class,
 -        from_pipeline,
--        pretrained_model_name_or_path,
+-        model_id_or_path,
 -        cache_dir,
 -        force_download,
 -        proxies,
@@ -269,7 +269,7 @@
  
          if self.can_generate() and generation_config is not None:
              self.generation_config = self.generation_config.from_dict(generation_config.to_dict())
--        elif self.can_generate() and pretrained_model_name_or_path is not None:
+-        elif self.can_generate() and model_id_or_path is not None:
 -            repo_loading_kwargs = {
 -                "cache_dir": cache_dir,
 -                "force_download": force_download,
@@ -284,7 +284,7 @@
              # Load generation config
              try:
 -                self.generation_config = self.generation_config_class.from_pretrained(
--                    pretrained_model_name_or_path,
+-                    model_id_or_path,
 -                    _from_auto=from_auto_class,
 -                    _from_pipeline=from_pipeline,
 -                    **repo_loading_kwargs,

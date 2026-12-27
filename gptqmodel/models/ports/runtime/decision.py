@@ -70,15 +70,15 @@ class DecisionConfig:
 
     @classmethod
     def load(
-        cls, pretrained_model_name_or_path: str | Path, config_name: str = DECISION_CONFIG_NAME, **kwargs
+        cls, model_id_or_path: str | Path, config_name: str = DECISION_CONFIG_NAME, **kwargs
     ) -> DecisionConfig:
-        if not pretrained_model_name_or_path:
+        if not model_id_or_path:
             return cls()
         from gptqmodel.utils.hub import cached_file
 
         kwargs["_raise_exceptions_for_missing_entries"] = False
-        config = cls.from_file(cached_file(pretrained_model_name_or_path, config_name, **kwargs))
-        if (template := cached_file(pretrained_model_name_or_path, DECISION_TEMPLATE_NAME, **kwargs)) is not None:
+        config = cls.from_file(cached_file(model_id_or_path, config_name, **kwargs))
+        if (template := cached_file(model_id_or_path, DECISION_TEMPLATE_NAME, **kwargs)) is not None:
             config.chat_template = Path(template).read_text(encoding="utf-8")
         return config
 
@@ -337,21 +337,21 @@ class DecisionMixin:
     """The ``decide`` of the ``XxxForDecision`` models, with their ``decision_config``."""
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, *args, config=None, decision_config=None, **kwargs):
+    def load(cls, model_id_or_path, *args, config=None, decision_config=None, **kwargs):
         if not isinstance(config, cls.config_class):
-            head_config, decision_config = cls.checkpoint_config(pretrained_model_name_or_path, **kwargs)
+            head_config, decision_config = cls.checkpoint_config(model_id_or_path, **kwargs)
             if head_config is None and config is not None:
-                raise ValueError(f"{pretrained_model_name_or_path} has no {cls.__name__} head next to its weights.")
+                raise ValueError(f"{model_id_or_path} has no {cls.__name__} head next to its weights.")
             config = head_config or config
-        model = super().load(pretrained_model_name_or_path, *args, config=config, **kwargs)
+        model = super().load(model_id_or_path, *args, config=config, **kwargs)
         if decision_config is None:
-            decision_config = DecisionConfig.load(pretrained_model_name_or_path, **_hub_kwargs(kwargs))
+            decision_config = DecisionConfig.load(model_id_or_path, **_hub_kwargs(kwargs))
         model.decision_config = decision_config
         return model
 
     @classmethod
     def checkpoint_config(
-        cls, pretrained_model_name_or_path, **kwargs
+        cls, model_id_or_path, **kwargs
     ) -> tuple[ConfigBase, DecisionConfig] | tuple[None, None]:
         from gptqmodel.utils.hub import cached_file
 
@@ -359,13 +359,13 @@ class DecisionMixin:
         head_configs = {}
         for filename in cls.config_class.extra_config_files:
             path = cached_file(
-                pretrained_model_name_or_path, filename, _raise_exceptions_for_missing_entries=False, **hub_kwargs
+                model_id_or_path, filename, _raise_exceptions_for_missing_entries=False, **hub_kwargs
             )
             if path is not None:
                 head_configs[Path(filename).stem] = json.loads(Path(path).read_text(encoding="utf-8"))
         if not head_configs:
             return None, None
-        text_config, _ = ConfigBase.get_config_dict(pretrained_model_name_or_path, **hub_kwargs)
+        text_config, _ = ConfigBase.get_config_dict(model_id_or_path, **hub_kwargs)
         decision_config = cls.config_class.decision_config(head_configs, text_config)
         if decision_config is None or text_config.get("model_type") == cls.config_class.model_type:
             return None, None
