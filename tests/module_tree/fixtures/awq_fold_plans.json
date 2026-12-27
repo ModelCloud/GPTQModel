@@ -2164,6 +2164,31 @@
       }
     }
   },
+  "longt5": {
+    "default": {
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    },
+    "local_gated": {
+      "spec": {"overrides": {"feed_forward_proj": "gated-gelu", "tie_word_embeddings": false}},
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    },
+    "transient_global_gated": {
+      "spec": {"overrides": {"encoder_attention_type": "transient-global", "feed_forward_proj": "gated-gelu", "tie_word_embeddings": false}},
+      "layers": {
+        "decoder.layers": [
+        {"layers": "0-5", "groups": []}
+        ]
+      }
+    }
+  },
   "mage_vl": {
     "default": {
       "layers": {

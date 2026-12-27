@@ -68,6 +68,7 @@ _PROVIDERS = {
     "bartpho": ("legacy_bartpho", "BartphoTokenizer", "sentencepiece.bpe.model"),
     "t5": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "mt5": ("legacy_t5", "T5Tokenizer", "spiece.model"),
+    "longt5": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "musicgen": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "musicgen_melody": ("legacy_t5", "T5Tokenizer", "spiece.model"),
     "switch_transformers": ("legacy_t5", "T5Tokenizer", "spiece.model"),

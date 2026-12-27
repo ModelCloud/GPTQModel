@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
-"""Quantize T5 and FLAN-T5 text decoders from paired source and target batches."""
+"""Quantize T5-family text decoders from paired source and target batches."""
 
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader

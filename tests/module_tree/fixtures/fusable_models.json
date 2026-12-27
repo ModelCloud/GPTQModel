@@ -5782,6 +5782,10 @@
       "definition": "MT5QModel",
       "reason": "mT5 uses the split T5 attention projections with learned relative bias and encoder memory."
     },
+    "longt5": {
+      "definition": "LongT5QModel",
+      "reason": "LongT5 uses the split T5 decoder attention projections with learned relative bias and encoder memory."
+    },
     "trocr": {
       "definition": "TrOCRQModel",
       "reason": "Definition does not opt this model type into projection fusion."

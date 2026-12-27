@@ -273,6 +273,7 @@ TOKENIZER_MAPPING_NAMES = {
     "mpt": "GPTNeoXTokenizer",
     "mra": "RobertaTokenizer",
     "mt5": "T5Tokenizer",
+    "longt5": "T5Tokenizer",
     "musicgen": "T5Tokenizer",
     "musicgen_melody": "T5Tokenizer",
     "mvp": "MvpTokenizer",
