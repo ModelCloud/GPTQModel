@@ -1,0 +1,236 @@
+<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0 -->
+
+# Released keys, config, forward lookup, dense exports and native port fixtures
+
+#### Released checkpoint names and config fields
+
+**Renamed tensor slots.** Hand-write the affected released safetensors keys
+from the family's inventory. Give same-shaped neighbors distinct values and
+name their expected runtime slots explicitly. For example, a released
+`mlp.gate.weight` can belong to the MoE router while
+`mlp.experts.0.gate_proj.weight` belongs to the expert's FFN gate. A
+checkpoint saved by the port already has its export spellings and can bypass
+the failing rename. Keep that checkpoint as the identity control when the
+export uses canonical names.
+
+Load the same released tensors into fresh targets through the affected
+readers. On the direct pretrained path, compare each live slot to its source
+value. On the lazy path, start the slot on meta, materialize it on CPU through
+`CheckpointSource`, then make the same comparison. A successful load can
+leave an initialized weight in place, and checking the translator's candidate
+names alone stops before the copy. The [lazy mapping fixtures](../../../../tests/test_lazy_turtle_conversion_mapping.py)
+provide small shells and local shard helpers.
+
+**Published module names.** Name the source, runtime and export paths
+independently. A local reload can accept aliases that an external reader
+rejects. For an [LFM3 GPTQ export](../../../../tests/test_lfm3_local_port.py),
+expect the packed runtime `mlp.gate` at `feed_forward.w1.qweight` and keep
+`self_attn.g_proj.weight` dense in the same decoder layer.
+
+- Check the saved shard keys and any index against hand-written full paths.
+  When Optimum needs `modules_in_block_to_quantize`, check the list of lists
+  and compare its flattened entries with the exact published packed owners.
+  Reject duplicates and any entry matching the end of an excluded gate path.
+  Deriving expectations from the writer's converter can hide the same wrong
+  name in both places.
+- For a supported plain Transformers export, use a separate
+  `AutoModelForCausalLM.from_pretrained` test. Check that the projection
+  has `qweight` and the excluded gate is still a dense linear. Keep the
+  artifact checks runnable without Optimum.
+- For [header inspection](../../../../tests/test_standalone_checkpoint_inspection.py),
+  vary only the accepted path spelling. For each name, check the logical
+  parameter count, then corrupt the `qzeros` width and require the same
+  row-major AWQ embedding error under both spellings.
+
+**Parity across a rename.** Name each side of the comparison. A local
+equation or AWQ group reads the port's `self_attn.q`. A pinned Qwen3
+reference expects `self_attn.q_proj`. Translate the weights once in the
+direction of the receiving model and load strictly. For a pure rename,
+check that distinct source keys have distinct destinations before building
+the dictionary. Swapping same-shaped K and V can pass a strict load.
+Give them distinct values and check each destination against its named
+source before comparing outputs. See the [Ovis2.5 reference export](../../../../tests/test_ovis2_5_local_port.py)
+and [Kimi vision import](../../../../tests/test_kimi_k25_local_port.py).
+
+**Fused expert banks.** Vary the source layout and target names independently.
+A shell with only `gate_proj`, `up_proj` and `down_proj` children can pass
+while canonical children stay on meta. For a dense, gate-first bank, write
+`experts.gate_up_proj` shaped `[2, 6, 4]` and `experts.down_proj` shaped
+`[2, 4, 3]` with distinct values at every coordinate. For each expert `e`,
+expect `gate.weight` from `gate_up[e, :3]`, `up.weight` from `gate_up[e, 3:]`
+and `down.weight` from `down[e]`. Check all six tensors by name and value.
+
+On the lazy path, materialize a canonical meta shell on CPU. On standalone,
+pass the model to `checkpoint_tensors` so the family splits the bank and
+the loader resolves the final names. Repeat with equivalent per-expert
+weights as a control. For shared experts, mirror the real owner in the
+fixture. A direct parameter can disappear from a lookup that walks only
+child modules. See the [Mixtral split control](../../../../tests/test_standalone_mixtral.py)
+and [lazy checkpoint helpers](../../../../tests/test_lazy_turtle_conversion_mapping.py).
+
+**Released root prefix with split experts.** Write defused per-expert tensors
+under the released root prefix (for example `backbone.` when the runtime uses
+`model.`) and load through the normal loader. The split-expert matcher must run
+on the same post-renaming keys as the conversion pass; matching raw checkpoint
+keys silently leaves the fused bank missing while every split tensor is
+reported unexpected. Assert the fused bank equals the stacked source tensors
+and that the load report has no missing or unexpected keys. Keep an incomplete
+split checkpoint as the control that still reports the fused bank missing.
+Mix prefixes across expert indices in one bank to check the row order.
+Derive expected rows by normalized expert index and check that same order
+before assigning shard slices. The order of raw checkpoint keys can differ
+between projections of the same expert.
+
+**Flat fields at the consumer.** When checkpoint fields move into a typed
+group, pass a literal flat dictionary to the entry point that accepts it.
+Build the equivalent grouped input separately. Starting both cases with
+`model_dimensions` or the group's serializer can hide a missing conversion.
+Pick a non-default value with an observable consequence. For example,
+Gemma 4 vision with `patch_size=8` must build an RGB patch projection with
+192 input features in both cases. A default group would build 768. For a
+group that accepts both forms together, give one member conflicting values
+and assert that ingestion rejects the conflict. See the [vision tower](../../../../gptqmodel_torch/gemma4_composite.py)
+and [patch projection](../../../../gptqmodel_torch/gemma4_media.py).
+
+#### Registered modules and forward lookup
+
+**Embedding replacement.** A wrapper setter can register a second table
+that its getter finds first while the decoder still reads the original.
+Start with the [tiny MiniCPM-O 2.6 model](../../../../tests/test_minicpm_o_local_port.py).
+Record its state keys and `llm.model.token_embedding`. Pass a new table
+of the same shape and dtype to the wrapper's `set_input_embeddings`. Assert that
+`get_input_embeddings()` and the original slot both hold the replacement
+by identity and that the key set is unchanged. Hook both tables, run
+`input_ids=torch.tensor([[2, 5]])` through the wrapper and check that only
+the replacement served those IDs. Remove the hooks in `finally`.
+Supplying `inputs_embeds` can bypass the lookup entirely.
+
+**Output head identity.** A definition's `lm_head` is a canonical full module
+path. When a processor or config resolver decides whether a module is the
+output head, compare that full path; matching the leaf name misclassifies
+unrelated projections that share a custom short head name (`proj`, `head`,
+`output`, `decoder`). Test the real head and a same-leaf projection through
+both the per-module config resolver and the processor's head-bit selector,
+and include a nested head path as a control.
+
+**Follow the head across consumers.** A default head hides a hard-coded
+path because its role and name coincide. Pin the registered path from the
+fixture. For [BioGPT's execution plan](../../../../tests/test_execution_plan_lm_head_name_10206.py),
+expect exactly one head step with `(kind, name) == ("lm_head", "output_projection")`
+when enabled. Keep the default Llama control. For [A-SINQ](../../../../tests/test_sinq.py),
+toggle head quantization on fresh untied models and check that only the
+head enters or leaves the target set. Check the resulting module types too.
+
+For a property alias, assigning to `lm_head` can register a second module
+while forward still reads the old one. After [replacement](../../../../tests/test_tt_blockfloat_tied_head_10194.py),
+check the getter and registered slot by identity, reject a shadow registration,
+and verify a token forward calls the replacement. For tied TT block-float
+export, check that the duplicate head weight key is absent, the embedding
+codes are present and fixed-token logits match after reload.
+An untied dense control must retain its own weight.
+
+**Inherited properties and defaults.** A class attribute can hide a
+registered child, and a property can call itself when its owner is `self`.
+For a shared decoder change, construct both a [headless Qwen2-VL](../../../../tests/test_standalone_model_config.py)
+and a nested Qwen2 on CPU. Compare `embed(ids)` with the indexed rows of
+`state_dict()["token_embedding.weight"]` on the headless model and
+`state_dict()["model.token_embedding.weight"]` on the nested model.
+For an optional child, compare the live attribute by
+identity with its entry in `dict(model.named_modules())` when enabled.
+Check the disabled branch separately as in the [Granite hybrid fixture](../../../../tests/test_standalone_granitemoehybrid.py).
+
+#### Dense export to a stock model
+
+A stock loader can initialize a missing weight and still return finite
+logits. Export a tiny packed checkpoint through `dequantize_model`. Load the
+**same export** twice through Transformers `from_pretrained` with different
+initialization seeds. For a complete fixture, request `output_loading_info=True`
+and assert empty `missing_keys` and `unexpected_keys`. Compare fixed-token
+logits in evaluation mode. Seed agreement alone misses a deterministic
+layout error. Compare the saved and reloaded tensors with independently
+arranged decoded values, as in the [VPTQ fixtures](../../../../tests/test_vptq_dense_export.py).
+
+- For Conv1D, use a non-symmetric square weight so a missed or repeated
+  transpose preserves shape. Check the published matrix for both a linear
+  decoder and a sidecar that already specifies its orientation.
+- For a fused target, give gate, up and each expert distinct values. Verify
+  in the source index that fragments span shards. Check the receiving key,
+  gate/up order and expert order, and reject leftover split keys. Repeat with
+  `resume=True`. Drop a required fragment and require an error before the
+  exporter publishes a complete index. See the [sharded export tests](../../../../tests/test_model_dequant_dense.py).
+
+#### Native port checkpoint fixtures
+
+**Offloaded child modules.** When a block reads a descendant's weight directly,
+give that descendant its own disk placement. Compare prefill and cached decode
+with resident weights. Offloading a parent can materialize the whole subtree
+and hide a forward that skips the descendant's load hook.
+
+**Strict FP32 slots.** A backbone rewrite can preserve keys, shapes and FP32
+logits while losing the policy that protects a router bias or SSM transition
+on a half-precision load. Name the expected slot from the pinned reference
+and store an FP32 value such as `1 + 2**-12` there. It rounds to 1 in both
+FP16 and BF16. Load a fresh instance through `GPTQModel.load` for each
+supported half dtype. Assert the live slot is FP32 and equals the checkpoint
+exactly, and that an ordinary projection has the requested dtype. This catches
+both a narrow-then-widen copy and an overbroad FP32 exemption. For an affected
+offload path, check the value after first materialization and after save/reload.
+See the [Falcon-H1 load](../../../../tests/test_awq_falcon_h1_parallel_branch_4741.py)
+and [router buffer round trip](../../../../tests/test_offload_fp32_router_bias_5203.py).
+
+**Checkpoint-aware initialization.** Give each affected parameter and
+persistent buffer a distinct non-default value. Clone the expected tensors
+before loading through the port's pretrained loader. Start with a complete
+checkpoint, then omit one key at a time. Check every supplied value exactly
+and the missing slot against its reference initializer. For Nemotron-H,
+check `A_log` against the log of the one-based head indices and check the
+configured range after `softplus(dt_bias)`.
+
+When a parent initializes a child, omit **only the child** with every
+direct parent slot loaded. Then omit a parent slot too. The second omission
+can force a skipped callback to run. For the [FalconMamba mixer](../../../../tests/test_falcon_mamba_support.py),
+drop `dt_proj.weight` and `dt_proj.bias` separately, each with and without
+`A_log`. For a missing weight, check the constant scheme first. Generic
+linear defaults can fall inside the random scheme's bounds. For a missing
+bias, check the effective time-step range after `softplus`. Reverse the
+omission to check a supplied child with a missing parent slot. A parent
+with no direct tensors can rewrite children even on a complete load.
+
+For a derived buffer, load a non-default dependency and omit one dependent
+key. Compute the expected value from the saved dependency independently.
+For example, compare MiniMax decay and fixed-token logits with a complete
+checkpoint built from the same slope. See the [runtime fixtures](../../../../tests/test_runtime_initialization.py).
+
+A round trip using only constructor defaults can pass even if the initializer
+overwrites every saved value. See the [Whisper position table](../../../../tests/test_minicpm_o_local_port.py)
+and [Nemotron-H mixer parameters](../../../../tests/test_nemotron_h_local_port.py).
+
+**Non-persistent buffers built on meta.** Use a nonconstant position buffer,
+such as `position_ids = arange(n)[None]`, and assert its key is absent from
+the checkpoint and from the loaded model's `state_dict()`. Give a persistent
+sibling that initially shares storage a distinct saved value. Load fresh
+meta shells through [eager](../../../../tests/test_runtime_checkpoint_io.py),
+[recursive lazy and direct lazy paths](../../../../tests/test_offload_files.py)
+where supported. Check exact values, dtype and device, and compare the first
+lookup or forward with an independent CPU reference using the same saved
+weights. Check that the persistent sibling loads independently and that
+non-persistent views retain shared storage, strides and offsets.
+
+Force a rebuild shape mismatch. Require the error to name the slot and
+leave pending aliases on meta. For a missing constructor argument or an
+unusable template, enable `torch.use_deterministic_algorithms(True)` and
+`torch.utils.deterministic.fill_uninitialized_memory = True` in a fresh
+process to expose unwritten storage. Verify the designated initializer
+writes the expected values or the load fails before use. Preserve an
+already-materialized sentinel. See the [loader fixtures](../../../../tests/test_non_persistent_buffer_contract_10407.py).
+
+**Optional rotary embeddings.** Vary the configured RoPE parameters and the
+layers that consume them independently. For OLMo Hybrid, preserve the released
+null `rope_theta`, assert the rotary module is absent and compare an attention
+forward with the pinned reference at nonzero positions. For Dots3 Note, leave
+a sliding-attention entry in `rope_parameters` while only indexed layers run.
+Check that frequency buffers exist only for indexed attention. Activate both types
+with unequal rotary widths as the control and check each buffer has half its
+type's rotary width. See the [OLMo Hybrid parity test](../../../../tests/test_native_port_parity.py)
+and [Dots3 Note layer-type fixtures](../../../../tests/module_tree/test_dots3_note_fork_plan.py).

@@ -43,10 +43,10 @@ and placement policy in GPT-QModel. Follow the
    the intended safetensors payloads. Do not add a `torch.save` checkpoint
    write.
 5. For renamed owners, check which namespace each reader matches. Compare
-   [published module names](../gptqmodel-regression-test-design/SKILL.md#released-checkpoint-names-and-config-fields)
+   [published module names](../gptqmodel-regression-test-design/references/model-ports.md#released-checkpoint-names-and-config-fields)
    in the packed keys and Optimum inclusion list against the receiving model.
    Test definition and dynamic exclusions separately.
-6. For [dense export](../gptqmodel-regression-test-design/SKILL.md#dense-export-to-a-stock-model),
+6. For [dense export](../gptqmodel-regression-test-design/references/model-ports.md#dense-export-to-a-stock-model),
    trace a decoded projection through orientation, cross-shard assembly and
    stock reload. Check that resume rebuilds shards written with an obsolete
    key or layout version.
@@ -59,9 +59,9 @@ For a loaded GPTQ checkpoint, trace the source format through
 `checkpoint_qzeros_layout` into the export shell. Check that
 `resolve_resave_format_conversion` validates the load-time layout snapshot
 even when the requested format matches the source. Exercise the
-[same-format and conversion cases](../gptqmodel-regression-test-design/SKILL.md#re-saving-a-loaded-packed-checkpoint).
+[same-format and conversion cases](../gptqmodel-regression-test-design/references/checkpoint-layout.md#re-saving-a-loaded-packed-checkpoint).
 
-After a transform [splits a tied head](../gptqmodel-regression-test-design/SKILL.md#tied-embeddings-and-independent-heads),
+After a transform [splits a tied head](../gptqmodel-regression-test-design/references/checkpoint-layout.md#tied-embeddings-and-independent-heads),
 verify the writer publishes `tie_word_embeddings=False` and preserves the
 independent head payload. [Reload both variants](../../../tests/test_ostquant_e2e.py)
 and compare the dense `weight` or packed `qweight` exactly with its pre-save

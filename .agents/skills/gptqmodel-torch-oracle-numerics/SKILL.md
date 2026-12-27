@@ -16,7 +16,7 @@ intermediates as expected values. Test boundaries, storage after repeated
 forwards, and the [acceptance limits](#acceptance-limits) on target hardware.
 Select packers, threads and paths via config/API arguments, not environment
 variables. Start in `gptqmodel/{quantization,nn_modules/qlinear}/` and
-`gptqmodel_ext/`; fusion and MLX test inventories are listed below.
+`gptqmodel_ext/`; see [fusion](references/weights.md#fusion-backends) and [MLX](references/mlx.md) inventories.
 
 ## Persistent inference weight storage
 
@@ -68,122 +68,10 @@ For changed inference/storage paths:
   any remaining audited violations with file references; do not claim that
   documentation alone establishes compliance for every existing kernel.
 
-## Effective weight
+Read every applicable procedure before working on these paths.
 
-Compute the linear map on the original model input. If forward multiplies
-`x @ R.T` by `W_stored.T`, the reference in `[out, in]` order is
-`W_stored @ R`. Exclude bias, adapters and input-dependent quantization.
-For the [TWLA fixture](../../../tests/test_twla.py), reconstruct each entry
-as `trit * stored_group_scale + stored_group_shift`. Multiply the matrix
-in FP64 by `torch.kron(left.contiguous(), right.T.contiguous())`. Choose
-nonsymmetric factors to expose a reversed transpose. Check raw decode
-separately where it promises the rotated matrix. Use a tiny fixture for
-the explicit Kronecker product.
-
-## Fusion backends
-
-Fusion backend changes must preserve AUTO's native kernel selection. Each newly
-admitted kernel needs an explicit native-layout contract and actual-device
-numerical tests; a portable substitution or mocked dispatch does not qualify
-it. Cover supported activation dtypes, unequal QKV widths, gate/up, native
-shape boundaries, workspace and descriptor lifecycle, mutation, direct source
-calls, exact packed-weight restoration, and persistent storage. Keep the
-kernel inventory and measured device report in
-`tests/module_tree/test_fusion_kernel_backends.py` current; unavailable
-architectures, dependencies, and formats need explicit coverage reasons.
-Model-level fusion eligibility is covered by `gptqmodel-model-plan-tests`.
-
-## Linear bias
-
-Trace the bias from pack or load to the final epilogue for each affected path,
-including dispatch and fallbacks. Select regressions from the
-[kernel bias examples](references/kernel-bias.md).
-
-- Preserve the registered bias's checkpoint values, dtype, logical shape, and
-  column order through loading, `post_init`, forward, and re-save. At pack
-  time follow the format's bias storage contract independently of scales and
-  activations. Prove exact representability before a required narrowing or
-  reject the pack before writing the checkpoint. Derive padded, permuted, or
-  converted launch operands without rewriting the registered tensor.
-- For FP16/BF16 outputs, keep the floating reduction, scaled product, and
-  bias add at FP32 or higher. Scale integer accumulators in that wide
-  epilogue. Add the bias once to the complete reduction before the single
-  cast to the public output dtype. Reuse `_numerics.py` helpers whose selected
-  device and dtype branch preserves this ordering, including under autocast.
-- Keep eligible native paths for bias-free and representable cases. A narrow
-  launch operand requires an exact value round trip and a native epilogue that
-  adds it before rounding. For wider bias, use a supported wide native epilogue
-  or add the bias to a wide native result. Exercise the supported fallback or
-  explicit rejection when the native path cannot honor the contract.
-
-## Deferred scaling
-
-When a kernel applies a weight scale in an epilogue instead of to the weight,
-bound the reduction on the **unscaled** operands. A decoded weight inside the
-activation dtype's finite range does not make the unscaled product safe: a
-large inverse scale (or a small multiplier) multiplies the stored codes, so an
-otherwise finite result can exceed the accumulator's range before the epilogue
-divides it back (for example an FP32 reduction feeding a BF16 output). Test an
-activation at the top of its dtype range with a scale that decodes the stored
-code to an ordinary weight, and require a finite output equal to the
-decoded-weight oracle. When the unscaled bound can overflow, move an exact
-power-of-two part of the scale before the multiply-add, or take the
-scale-before-multiply path, and keep the residual in the wide epilogue.
-
-Test a row containing both large and small activations with an output that
-selects the small term. A power-of-two shift can push that term into the
-subnormal range or to zero. Also test a finite bias that cancels a product
-outside the accumulator's range. Keep enough range through magnitude
-restoration, weight scaling, and bias addition to round only the final result.
-
-## Kernel scale operands
-
-Check that every scale handed to a native kernel is representable in the dtype
-the kernel reads, not only that the source scale is finite. Converting a stored
-inverse scale to a multiplier can overflow the kernel's FP32 operand: a finite
-`2**-128` inverse scale has no finite FP32 reciprocal, so the kernel returns
-`inf`/`NaN` even when the decoded weight and the final output are representable.
-When the transformed multiplier overflows, preserve the activation
-quantization contract and bound the decoded weight as well as the final dot
-product. For tensor and row scales, reduce the unscaled codes in FP32 and
-apply scales and bias in FP64 when a decoded weight can exceed FP32. Cover the
-native boundary, a decoded weight outside FP32 with a finite final result,
-and a zero row. Check any cached verdict against the live scale payload before
-using it during capture or tracing.
-
-For [MXFP8 W8A16](../../../tests/kernels/test_nvfp4_w4a16.py), separate
-decode overflow from reduction overflow. Decode E4M3 code `0x7e` as
-`448 * 2**(scale_byte - 127)` in FP64. With BF16 inputs, use E8M0 bytes
-`246` and `247` with activation `2**-100`. Only the second weight exceeds
-FP32. Then keep byte `246` and put `2`, `-2` and `0.25` at indices
-`0`, `128` and `255` of an otherwise zero row with `block_k=64`.
-The weight fits, but the first product overflows FP32 before cancellation.
-Include a unit-scale channel in the same output tile. Compare both channels
-exactly after rounding the FP64 result once to BF16.
-
-## Loaded weight range
-
-For a format requiring finite FP32 decode, evaluate selected codes in the
-decoder's operation order. Track the range at each FP32 step alongside
-the wide reference. In [FITQ](../../../tests/test_qlinear_decode_finite_validation_10630.py),
-choose a finite unit that overflows the centered code product before a
-zero or tiny row scale is applied. Multiplying the scales together first
-can hide that overflow. Conversely, a large unused CPTC table entry can
-exceed the bound without affecting any selected value. Check that the
-loaded layer still returns the expected finite output in that case.
-
-## Mixed scale and activation precision
-
-A decoder must not narrow stored scales into the activation dtype unless every
-stored scale value round-trips through that dtype exactly. A range check alone
-accepts a lossy cast, for example BF16 scales with FP16 activations or FP32
-scales with half activations. When the activation is wider than the stored
-scales, decode at the activation precision rather than the scale dtype.
-
-Test every supported scale/activation dtype pair with an exactly representable
-scale and its nearest inexact neighbor, and require the standalone and
-integrated entry points to select the same decode dtype and match an independent
-wide oracle. Keep the range-safe FP32/FP64 fallback as a separate case.
+- [Effective weights and fusion](references/weights.md)
+- [Bias, deferred scaling, scale operands, loaded range and mixed precision](references/epilogues.md)
 
 ## Acceptance limits
 
@@ -209,12 +97,12 @@ when the format has them. Exercise casts used by supported input dtypes. Random
 inputs are supplemental; they cannot replace boundary cases.
 
 For AWQ, pair an odd zero point with an exact half-step and a separate
-[FP32 false tie](../gptqmodel-regression-test-design/SKILL.md#awq-affine-rounding).
+[FP32 false tie](../gptqmodel-regression-test-design/references/arithmetic.md#awq-affine-rounding).
 Check the centered quotient before adding the zero point.
 
 For asymmetric GPTQ packing, check code recovery against the supplied grid
 and decoded values against the stored scale. Use the [paired FP16 scale
-fixtures](../gptqmodel-regression-test-design/SKILL.md#asymmetric-gptq-scale-storage)
+fixtures](../gptqmodel-regression-test-design/references/arithmetic.md#asymmetric-gptq-scale-storage)
 to catch both a missed overflow and a scale lowered for an unreachable code.
 
 For a power-of-two block scale, test adjacent peaks across an exponent
@@ -281,28 +169,9 @@ backends before reading results or timing them. Run the tests on the target
 hardware. Report the tested shapes, dtypes, tolerances, observed errors, and
 benchmark method in the pull request.
 
-## MLX kernels
+Read every applicable procedure before working on these paths.
 
-For MLX weight quantizers, packers, and inference kernels, include every
-projection in `tests/qwen38_27b_shapes.py`: full-attention Q/K/V/O, fused
-linear-attention QKV/O, and MLP gate/up/down. Use the checkpoint's bfloat16
-dtype where the kernel supports it. Compare quantization against the independent
-Torch oracle over the complete output, including every packed byte or an
-individually adjudicated quantizer tie. Compare
-inference outputs using the limits above. Benchmark every applicable projection
-shape against the corresponding main-branch path with inputs already resident;
-report per-shape timings and the aggregation method. Keep small boundary tests
-in addition to this model-scale matrix. If a projection or dtype cannot run,
-name the specific limitation and cover the closest supported configuration.
-
-For every MLX inference kernel, test FP16 and BF16 activations separately.
-Assert `output.dtype == input.dtype` for each supported activation dtype and
-compare both outputs against an independent Torch oracle. Keep the FP32
-arithmetic comparison separate from the visible-output comparison. Also compare
-the visible output with the Torch oracle rounded to the same dtype, so kernel
-error can be distinguished from mandatory output rounding. Report both error
-measurements; keep `rtol=atol=2e-3` or tighter and do not hide raw-oracle drift
-caused by low-precision output rounding.
+- [MLX kernel verification](references/mlx.md)
 
 ## Execution paths and failures
 
@@ -313,7 +182,7 @@ explicit rejection and document the limitation instead of omitting that dtype.
 For shape-dependent dispatch, trace the operand that each kernel rounds.
 GEMV can consume a scaled operand in FP32 while GEMM stages the folded weight
 in FP16. Derive each path's range checks from that operand and compare both
-for the [same packed weights and repeated input row](../gptqmodel-regression-test-design/SKILL.md#when-batch-size-changes-where-a-weight-rounds).
+for the [same packed weights and repeated input row](../gptqmodel-regression-test-design/references/arithmetic.md#when-batch-size-changes-where-a-weight-rounds).
 
 Every fused or specialized fast path must also gate on autograd. When
 `torch.is_grad_enabled()` and any differentiable operand (activation, scale,

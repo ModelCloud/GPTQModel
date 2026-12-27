@@ -27,27 +27,13 @@ tests. Mechanism references and diagrams live in `docs/`.
 
 ## Modeling vocabulary
 
-All model ports and standalone implementations must follow
-[MODELING_VOCABULARY.md](MODELING_VOCABULARY.md). Use its canonical module,
-field, tensor, and operation names in new code and in existing modeling code
-you change. Split query, key, and value projections use `q`, `k`, and `v`
-as their registered module names. Every self-attention block registers its
-attention container as `self_attn`, including vision and audio towers;
-cross-attention, including encoder-decoder attention, uses `cross_attn`
-(`encoder_attn` is its boundary spelling). `self_attention`, `attention`,
-`attn`, and `encoder_attn` are boundary spellings only, except for the
-BERT/Roberta-style `attention.self` / `attention.output` decomposition. A
-family-specific inner wrapper may keep its name under the canonical
-container, for example `self_attn.attention`. Write canonical tensor paths in new
-exports. Attach canonical names and root-relative node paths during model
-assembly and retain them during replacement. Config and checkpoint boundaries
-own legacy key, tensor-path, and layout translation. Modeling consumes the
-normalized config and canonical module tree with direct field access. Do not
-add `getattr`, `hasattr`, alternate-key, or checkpoint-alias branches to a
-modeling path. Preserve required framework signatures at the wrapper boundary.
-If the vocabulary lacks a concept, amend it in the same PR.
-Apply the [model-porting skill](.agents/skills/gptqmodel-model-porting/SKILL.md)
-when changing modeling in either runtime.
+For ports and standalone models in either runtime, read
+[MODELING_VOCABULARY.md](MODELING_VOCABULARY.md) and apply the
+[modeling rules and scans](.agents/skills/gptqmodel-model-porting/SKILL.md#modeling-vocabulary).
+Use canonical names in new and touched code and exports. Preserve root-relative
+node paths and names through replacement. Translate legacy keys and layouts at
+config/checkpoint boundaries only. Access normalized fields directly and amend
+missing vocabulary in the same PR.
 
 ## Contracts
 
@@ -82,11 +68,9 @@ when you close them.
 
 ## Working on a change
 
-Use the skill map below to select the procedures for the task. Start from
-current contracts, source, and executable tests. Read a linked procedure when
-its trigger applies. Consult historical discussions when the task calls for
-provenance. Keep skill guidance self-contained. Give the invariant, the
-observable failure, and a current local source or test where useful.
+Start with current contracts, source and executable tests. Consult history for
+provenance. Keep skills self-contained with invariants, observable failures
+and useful local source or test references.
 
 Reproduce the failing entry point on the affected platform. For generation or
 score changes, establish a dense baseline. Run `format/check.sh` and affected
@@ -115,31 +99,21 @@ changed instructions or examples.
   Python requires both the bypass and explicit `trust_remote_code=True`.
   A definition-owned `LocalModelLoader` takes precedence over both.
   Remove behaviour switches in code you touch; report others in the PR.
-- **Transformers 5.26 ABI only; every model is ported.** GPT-QModel targets the
-  Transformers 5.26 ABI, but Transformers is an optional test/parity dependency
-  (`requirements/test.txt`), not a runtime dependency. When installed it must be
-  `transformers>=5.26.0`; moving to another minor means re-vendoring the
-  native ports and passing parity (docs/transformers5-model-ports.md), never
-  just changing the requirement. Every
-  `MODEL_MAP` definition loads through a `LocalModelLoader` whose config and
-  modeling code live in `gptqmodel/models/ports/`, including models that
-  Transformers implements natively. Ports use package-owned infrastructure, never
-  import Transformers, and contain no
-  backward-compatibility code (no `cache_position`, tuple/legacy caches,
-  `rope_scaling`, `return_dict` tuple plumbing or version checks). GPT-QModel
-  never patches, monkeypatches or registers into Transformers, the HF
-  ecosystem (optimum, OpenVINO, safetensors, huggingface_hub) or any other
-  library (Accelerate, torch, Triton), and never assigns onto a model
-  class at load time, not even temporarily or scoped. Keep Transformers,
-  Optimum and PEFT as downstream callers of the public `hf_` ABI. GPT-QModel's
-  own entry points use `gptqmodel.weight_loader`. Plain Transformers, Optimum,
-  PEFT and Trainer in the same interpreter retain upstream Accelerate behavior,
-  including when Optimum imports GPT-QModel during a load. See the
-  [scope contract](docs/weight-loader.md#accelerate-scope). Behavior GPT-QModel needs
-  lives in package-owned code (`gptqmodel.weight_loader`,
-  `gptqmodel.utils.triton_jit.jit`, `gptqmodel_torch.tokenization`,
-  `gptqmodel_torch.defusing`) or on its own model instances; GPT-QModel
-  checkpoints load through `GPTQModel.load`.
+- **Transformers 5.26 ABI only.** Transformers is optional for tests/parity
+  (`requirements/test.txt`, `transformers>=5.26.0`). Minor upgrades require
+  re-vendoring and [parity](docs/transformers5-model-ports.md). Every `MODEL_MAP`
+  entry uses a `LocalModelLoader` and package-owned config and modeling in
+  `gptqmodel/models/ports/`, including upstream-supported models. No runtime
+  Transformers imports or legacy compatibility (see [port rules](.agents/skills/gptqmodel-model-porting/SKILL.md#the-contract)).
+- **No global changes.** Never patch or register into any library, even temporarily
+  (Transformers, Optimum, OpenVINO, safetensors, huggingface_hub, Accelerate,
+  torch, Triton). Never assign onto model classes at load time. Use owned
+  instances and code (`gptqmodel.weight_loader`, `gptqmodel.utils.triton_jit.jit`,
+  `gptqmodel_torch.tokenization`, `gptqmodel_torch.defusing`). Load GPT-QModel
+  checkpoints through `GPTQModel.load`. Transformers, Optimum and PEFT call the
+  public `hf_` ABI downstream. Preserve their and Trainer's [Accelerate behavior](docs/weight-loader.md#accelerate-scope)
+  in the same interpreter, including Optimum importing GPT-QModel mid-load.
+
 - **Upstream confirmed ModelCloud dependency bugs immediately.** Use the
   [dependency ownership and submission guide](.agents/skills/gptqmodel-agent-workflow/SKILL.md#contribute-fixes-and-features-upstream)
   whenever implementation or review exposes a defect in a dependency.
@@ -175,15 +149,15 @@ for the procedure.
 | Reviewing a change or auditing the repository; trace root causes and consumer impact, and file audit findings as they are verified | [gptqmodel-audit-and-review](.agents/skills/gptqmodel-audit-and-review/SKILL.md) |
 | Choosing, screening, claiming, handing off or releasing issue work | [gptqmodel-issue-claims](.agents/skills/gptqmodel-issue-claims/SKILL.md) |
 | Any bug fix or behaviour-changing refactor: test the transition, not just construction | [gptqmodel-regression-test-design](.agents/skills/gptqmodel-regression-test-design/SKILL.md) |
-| Fixing or reviewing native kernel input validation or tiled memory accesses | [Derive bounds from kernel loads and pipeline startup](.agents/skills/gptqmodel-regression-test-design/SKILL.md#native-kernel-input-bounds) |
-| Changing a native entry point: audit every launch's stream, empty inputs, and `SUPPORTS_*` declarations against the validator | [Audit the whole entry point](.agents/skills/gptqmodel-regression-test-design/SKILL.md#audit-the-whole-entry-point-not-only-the-validator) |
-| Guarding non-finite values before packing or persisting: guard the transformed value, not only the source | [Non-finite and overflow guards](.agents/skills/gptqmodel-regression-test-design/SKILL.md#non-finite-and-overflow-guards) |
+| Fixing or reviewing native kernel input validation or tiled memory accesses | [Derive bounds from kernel loads and pipeline startup](.agents/skills/gptqmodel-regression-test-design/references/native.md#native-kernel-input-bounds) |
+| Changing a native entry point: audit every launch's stream, empty inputs, and `SUPPORTS_*` declarations against the validator | [Audit the whole entry point](.agents/skills/gptqmodel-regression-test-design/references/native.md#audit-the-whole-entry-point-not-only-the-validator) |
+| Guarding non-finite values before packing or persisting: guard the transformed value, not only the source | [Non-finite and overflow guards](.agents/skills/gptqmodel-regression-test-design/references/native.md#non-finite-and-overflow-guards) |
 | An audit or review confirms a high-priority bug: update the owning skill so the bug class cannot recur, when applicable | [Prevent the bug class from recurring](.agents/skills/gptqmodel-audit-and-review/SKILL.md#prevent-the-bug-class-from-recurring) |
 | Any kernel, backend-dispatch, `SUPPORTS_*`, tile/launch geometry or packing-layout change, or a change to AUTO selection or a default fast path: write the kernel contract, validate against an independent oracle over the whole dispatch domain, and verify small-M decode **and** large-M prefill performance against a same-commit baseline | [gptqmodel-kernel-contract-verification](.agents/skills/gptqmodel-kernel-contract-verification/SKILL.md) |
 | Quantization math, packers, kernels, dispatch, fusion or MLX: no dense, dequantized or expanded weight copy (including INT4 → INT8) may outlive its operation, even on fallback or compiled paths | [gptqmodel-torch-oracle-numerics](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md) |
 | Sorting, ranking, permutations or top-k selection in quantization code: ties resolve by position on every device (`stable=True`, `deterministic_topk`) | [Deterministic ordering in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#deterministic-ordering) |
 | Paper-backed quantizer implementation or review, calibration, transforms, scale selection, shared Hessians, or quality and storage metrics | [gptqmodel-quantization-quality](.agents/skills/gptqmodel-quantization-quality/SKILL.md) |
-| Kernel, dispatch, or pack/load/fusion changes that can affect linear bias. Preserve the canonical checkpoint bias and add it once to the wide reduction before output rounding. | [Linear bias in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/SKILL.md#linear-bias) |
+| Kernel, dispatch, or pack/load/fusion changes that can affect linear bias. Preserve the canonical checkpoint bias and add it once to the wide reduction before output rounding. | [Linear bias in the Torch oracle skill](.agents/skills/gptqmodel-torch-oracle-numerics/references/epilogues.md#linear-bias) |
 | Device selection, placement and kernel support: declare actual families (`DEVICE.CUDA` = NVIDIA, `DEVICE.ROCM` = AMD); preserve ordinals, never infer capability from a fixed index | [gptqmodel-device-families](.agents/skills/gptqmodel-device-families/SKILL.md) |
 | Threaded PyTorch, streams or P2P: multi-GPU runs with `PYTHON_GIL=0`; APIs absent from `pytorch_gil_0_compat.md` are unverified. Never call `torch.cuda.comm.*` on worker threads | [gptqmodel-pytorch-gil0](.agents/skills/gptqmodel-pytorch-gil0/SKILL.md) |
 | Any model, alias, definition or port: independently implement config and modeling in `gptqmodel/models/ports/` on the Transformers 5.26 ABI | [gptqmodel-model-porting](.agents/skills/gptqmodel-model-porting/SKILL.md) |

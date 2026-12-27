@@ -1,0 +1,37 @@
+<!-- SPDX-FileCopyrightText: 2026 ModelCloud.ai
+SPDX-License-Identifier: Apache-2.0 -->
+
+# Scale searches, routers, kernels, adapters, rounding and ordering
+
+- For [scale searches](../../gptqmodel-quantization-quality/references/storage.md#scale-candidates-and-checkpoint-storage),
+  check whether every scoring branch excludes a winning fit whose scale
+  fails the packer's storage requirements.
+- For [router precision](../../gptqmodel-regression-test-design/references/arithmetic.md#router-precision),
+  check that rounding would erase a gap across the selection boundary and
+  that the test observes probabilities even if the selected ID survives.
+- When sibling kernels apply a scale at different stages, check that each
+  dispatch predicate bounds the operand its kernel reads. Look for a
+  [same-row batch comparison](../../gptqmodel-regression-test-design/references/arithmetic.md#when-batch-size-changes-where-a-weight-rounds)
+  that distinguishes an unsafe narrow path from a valid fast path.
+- For [wide arithmetic](../../gptqmodel-regression-test-design/references/arithmetic.md#arithmetic-and-tensor-geometry),
+  check which intermediate first overflows or loses a bit. Verify that
+  rounding that intermediate early actually fails the assertion.
+- For [effective weights](../../gptqmodel-regression-test-design/references/arithmetic.md#effective-weight-in-model-coordinates),
+  trace the axes and each fixed transform from packed storage through the
+  dense consumer. Would returning the raw rotated matrix fail the test?
+- For [linear adapters](../../gptqmodel-regression-test-design/references/linear.md#adapter-application-across-linear-paths),
+  trace which helper owns the update on each return. Check that the test
+  catches both a repeated empty call and a dropped nonempty result.
+- For [embedding dispatch](../../gptqmodel-regression-test-design/references/linear.md#quantized-embedding-lookups),
+  ask which operation sees the original token IDs when the output has zero
+  columns. Verify that a memory comparison actually reached distinct decoders.
+- For [AWQ rounding](../../gptqmodel-regression-test-design/references/arithmetic.md#awq-affine-rounding),
+  check that the oracle widens before division and distinguishes a true
+  half-step from one created by FP32 division.
+- When a packer repairs an affine scale, compare the codes the fitter admits
+  with those used to justify the repair. Check a [reachable and an excluded
+  endpoint](../../gptqmodel-regression-test-design/references/arithmetic.md#asymmetric-gptq-scale-storage).
+- Treat an unstable `sort`/`argsort` or a raw `topk` on a quantization path as a
+  bug, not a style issue: ties then pick different columns or survivors on CPU
+  and CUDA. See the
+  [deterministic ordering contract](../../../../contracts/quantization/deterministic-ordering.md).
