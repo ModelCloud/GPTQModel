@@ -517,6 +517,7 @@ _TOKENIZER_HUB_CLASS_OVERRIDES = {
     "qwen3_5_moe_text",
     "qwen4_exp",
     "siglip2",
+    "idefics3",
     "smolvlm",
     "step3_vl",
     "vipllava"

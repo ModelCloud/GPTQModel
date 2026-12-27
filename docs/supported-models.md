@@ -111,6 +111,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Video-LLaVA | `video_llava` |
 | ViP-LLaVA | `vipllava` |
 | LLaVA-OneVision | `llava_onevision` |
+| Idefics3 | `idefics3` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
 | LongCat Flash | `longcat_flash` |
@@ -667,6 +668,31 @@ The original checkpoints identify their architecture as LightOnOCR under the
 `mistral3` model type. GPT-QModel reads that combination as `lighton_ocr` and
 uses the canonical type when saving. GPTQ and AWQ pack the Qwen3 linears while
 the image tower, patch merger, and projector stay in floating point.
+
+### Idefics3
+
+Load `HuggingFaceM4/Idefics3-8B-Llama3` with `GPTQModel.load`. The
+native processor expands each image into local tiles and an overview according
+to the checkpoint settings. Supply one `<image>` placeholder per image.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("HuggingFaceM4/Idefics3-8B-Llama3")
+batch = model.processor(
+    images=Image.open("page.png"),
+    text="<image> Transcribe the heading on this page.",
+    return_tensors="pt",
+).to(model.model.device)
+answer = model.generate(**batch, max_new_tokens=32)
+print(model.processor.batch_decode(answer[:, batch.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+GPTQ and AWQ pack the Llama decoder. The vision tower and projection run in
+the configured model dtype. For image calibration, pass either conversations
+through the processor or processor output dictionaries in the calibration
+dataset. AWQ uses plain quantization for this port.
 
 ### ViP-LLaVA
 

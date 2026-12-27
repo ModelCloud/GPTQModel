@@ -47,7 +47,8 @@ class Idefics2VisionEmbeddings(nn.Module):
 
     def forward(self, pixel_values, patch_attention_mask):
         patches = self.patch_embedding(pixel_values).flatten(2).transpose(1, 2)
-        return patches + self.position_embedding(patch_position_ids(patch_attention_mask, self.side))
+        positions = patch_position_ids(patch_attention_mask, self.side, reciprocal_step=True)
+        return patches + self.position_embedding(positions)
 
 
 class Idefics2EncoderLayer(CLIPEncoderLayer):
