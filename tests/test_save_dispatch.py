@@ -109,8 +109,8 @@ def test_save_replacement_uses_module_replacement_writer(tmp_path):
         dst=str(tmp_path / "replacement"), quantizer="test-quantizer:1.0"
     )
 
-    assert captured["save_dir"] == str(tmp_path / "replacement")
-    assert captured["meta_quantizer"] == "test-quantizer:1.0"
+    assert captured["dst"] == str(tmp_path / "replacement")
+    assert captured["quantizer"] == "test-quantizer:1.0"
 
 
 def test_save_ordinary_quantized_redirects_to_save_quantized(tmp_path):

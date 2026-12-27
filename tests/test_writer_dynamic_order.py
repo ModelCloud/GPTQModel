@@ -87,9 +87,8 @@ def test_dynamic_rule_order_survives_save(
         save_file({"proj.weight": torch.ones(32, 32)}, source / "model.safetensors")
         writer._module_replacement_prefixes = {"proj"}
         writer._module_replacement_source = CheckpointSession(str(source))
-        writer._save_module_replacements(str(output))
-    else:
-        writer._save_quantized(str(output))
+    writer._model_free_weight_only_replacements_only = embedding_only
+    writer.save(dst=output)
     saved = json.loads((output / "config.json").read_text())
     quant = json.loads((output / "quantize_config.json").read_text())
     expected = writer.quantize_config.dynamic
@@ -122,6 +121,7 @@ def test_repeated_module_replacement_save_drops_prior_layout(
             json.dumps({"weight_map": {"proj.weight": shard_name, "norm.weight": shard_name}})
         )
     writer._module_replacement_prefixes = {"proj"}
+    writer._model_free_weight_only_replacements_only = True
     # requantize() records the loaded checkpoint as a CheckpointSession (#6473).
     writer._module_replacement_source = CheckpointSession(str(source))
     assert writer._module_replacement_source.index_filename == index_name
@@ -131,7 +131,7 @@ def test_repeated_module_replacement_save_drops_prior_layout(
     first.register_buffer("old_scale", torch.tensor([1.0]))
     writer.model.proj = first
     output = tmp_path / "saved"
-    writer._save_module_replacements(str(output))
+    writer.save(dst=output)
 
     # Prove the first save actually wrote the stale layout that the second
     # save must drop from both the shard and the index.
@@ -148,7 +148,7 @@ def test_repeated_module_replacement_save_drops_prior_layout(
     second = torch.nn.Module()
     second.register_buffer("qweight", torch.tensor([3, 4], dtype=torch.int32))
     writer.model.proj = second
-    writer._save_module_replacements(str(output))
+    writer.save(dst=output)
 
     with safe_open(output / shard_name, framework="pt", device="cpu") as handler:
         assert set(handler.keys()) == {"proj.qweight", "norm.weight"}
