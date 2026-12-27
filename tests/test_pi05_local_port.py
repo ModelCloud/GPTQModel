@@ -14,6 +14,7 @@ from transformers import PI05Processor as ReferenceProcessor
 
 from gptqmodel.models.ports.pi05 import PI05Config, PI05ForConditionalGeneration, PI05Processor
 from gptqmodel.models.ports.pi05.processing_pi05 import PI05ImageProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 
@@ -185,7 +186,8 @@ def test_processor_camera_padding_state_bins_action_scaling_and_reload(tmp_path)
         "chunk_size": 3,
     }
     reference = ReferenceProcessor(PI0ImageProcessor(**image_options), tokenizer, **stats)
-    local = PI05Processor(PI05ImageProcessor(**image_options), tokenizer, **stats)
+    tokenizer.save_pretrained(tmp_path)
+    local = PI05Processor(PI05ImageProcessor(**image_options), TokenizersBackend.load(src=tmp_path), **stats)
     image = torch.arange(3 * 6 * 4, dtype=torch.uint8).reshape(3, 6, 4)
     inputs = {
         "images": [[image], [image.transpose(1, 2), 255 - image]],
@@ -294,15 +296,17 @@ def test_lerobot_processor_external_tokenizer_and_explicit_override(tmp_path):
     write_recipe("google/paligemma-3b-pt-224")
     repo_revision = "35e4f46485b4d07967e7e9935bc3786aad50687c"
     cache = tmp_path / "cache"
-    selector = {"subfolder": "robot", "cache_dir": cache, "local_files_only": True}
+    selector = {"auth": "fixture-credential", "subfolder": "robot", "cache_dir": cache, "local_files_only": True}
     with pytest.raises(OSError, match="google/paligemma-3b-pt-224.*tokenizer="):
         PI05Processor.load(policy, **selector)
     source = Tokenizer(models.WordLevel({"<bos>": 0, "<unk>": 1}, unk_token="<unk>"))
-    tokenizer = PreTrainedTokenizerFast(tokenizer_object=source, bos_token="<bos>", unk_token="<unk>")
+    tokenizer = TokenizersBackend(tokenizer_object=source, bos_token="<bos>", unk_token="<unk>")
     # Simulate an authorized snapshot available in an isolated Hub cache. No network or auth needed.
     snapshot = cache / "models--google--paligemma-3b-pt-224" / "snapshots" / repo_revision
-    tokenizer.save_pretrained(snapshot)
-    loaded = PI05Processor.load(policy, **selector)
+    tokenizer.save(dst=snapshot)
+    from gptqmodel import Processor
+
+    loaded = Processor.load(src=policy, **selector)
     assert (loaded.max_state_dim, loaded.chunk_size, loaded.image_seq_length) == (12, 20, 256)
     for processor in (loaded, PI05Processor.load(policy, tokenizer=tokenizer, **selector)):
         assert processor.image_token_id != processor.tokenizer.unk_token_id
@@ -311,7 +315,7 @@ def test_lerobot_processor_external_tokenizer_and_explicit_override(tmp_path):
     with pytest.raises(ValueError, match="Pass tokenizer="):
         PI05Processor.load(policy, **selector)
     assert PI05Processor.load(policy, tokenizer=tokenizer, **selector).tokenizer is tokenizer
-    tokenizer.save_pretrained(folder)
+    tokenizer.save(dst=folder)
     assert PI05Processor.load(policy, **selector).image_token_id == tokenizer.convert_tokens_to_ids(
         "<image>"
     )

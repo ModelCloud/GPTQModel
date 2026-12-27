@@ -15,7 +15,7 @@ class GitProcessor(ProcessorMixin):
         tokenizer = kwargs.pop("tokenizer", None)
         config = kwargs.get("config")
         if tokenizer is None:
-            tokenizer = NativeTokenizer.load(src, **kwargs)
+            tokenizer = NativeTokenizer._load_for_processor(src, **kwargs)
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer
         processor_dict.update(
             image_processor=CLIPImageProcessor.load(src, **kwargs),

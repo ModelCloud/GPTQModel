@@ -224,7 +224,10 @@ class JevForDecision(DecisionMixin, NativeModelBase):
 
 class JevProcessor:
     @classmethod
-    def load(cls, src, *, config=None, **kwargs):
+    def load(cls, src, *, config=None, auth: str | None = None, **kwargs):
+        from ..native.auto import _hub_options
+
+        hub_options = _hub_options(auth, kwargs)
         if config is None:
-            config = JevConfig.load(src, **kwargs)
-        return NativeProcessor.load(src, config=config.text_config, **kwargs)
+            config = JevConfig.load(src, **hub_options)
+        return NativeProcessor.load(src, auth=auth, config=config.text_config, **kwargs)

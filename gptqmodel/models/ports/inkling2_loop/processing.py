@@ -27,7 +27,7 @@ class Inkling2Processor(ProcessorMixin):
         kwargs.pop("code_revision", None)
         tokenizer = kwargs.pop("tokenizer", None)
         if tokenizer is None:
-            tokenizer = NativeTokenizer.load(
+            tokenizer = NativeTokenizer._load_for_processor(
                 src, config=config, **kwargs
             )
             tokenizer = Tokenicer.load(tokenizer, model_config=config, trust_remote_code=False).tokenizer

@@ -106,10 +106,10 @@ class AriaProcessor(ProcessorMixin):
     @classmethod
     def _resolve_subprocessors(cls, src, processor_dict, **kwargs):
         kwargs.pop("config", None)
-        for key, loader in (("image_processor", AriaImageProcessor), ("tokenizer", NativeTokenizer)):
+        for key, loader in (("image_processor", AriaImageProcessor.load), ("tokenizer", NativeTokenizer._load_for_processor)):
             value = kwargs.pop(key, None)
             processor_dict[key] = (
-                value if value is not None else loader.load(src, **kwargs)
+                value if value is not None else loader(src, **kwargs)
             )
         return processor_dict, kwargs
 

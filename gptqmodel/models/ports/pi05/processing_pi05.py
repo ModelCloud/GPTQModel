@@ -124,7 +124,7 @@ class PI05Processor(ProcessorMixin):
                     key: selection[key] for key in ("cache_dir", "local_files_only", "token") if key in selection
                 }
                 try:
-                    tokenizer = NativeTokenizer.load(
+                    tokenizer = NativeTokenizer._load_for_processor(
                         _PALIGEMMA_TOKENIZER, model_type="paligemma", revision=_PALIGEMMA_REVISION, **access
                     )
                 except (OSError, ValueError) as error:
@@ -133,7 +133,7 @@ class PI05Processor(ProcessorMixin):
                         "tokenizer, or grant access to the PaliGemma repository and cache its tokenizer files."
                     ) from error
         if tokenizer is None:
-            tokenizer = NativeTokenizer.load(src, **selection)
+            tokenizer = NativeTokenizer._load_for_processor(src, **selection)
         if image_processor is None:
             image_processor = PI05ImageProcessor.load(src, **selection)
         processor_dict.update(tokenizer=tokenizer, image_processor=image_processor)
