@@ -2060,6 +2060,15 @@
       }
     }
   },
+  "video_llava": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "llava": {
     "default": {
       "layers": {

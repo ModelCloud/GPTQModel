@@ -108,6 +108,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LLaVA-NeXT | `llava_next` |
 | LightOnOCR 1 and 2 | `lighton_ocr` |
 | LLaVA-NeXT-Video | `llava_next_video` |
+| Video-LLaVA | `video_llava` |
 | ViP-LLaVA | `vipllava` |
 | LLaVA-OneVision | `llava_onevision` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
@@ -653,3 +654,18 @@ selected CLIP patch features before projecting them into the text decoder.
 GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
 projector, and language head stay in floating point by default. Use images
 and prompts for calibration through the checkpoint processor.
+
+### Video-LLaVA
+
+Load `LanguageBind/Video-LLaVA-7B-hf` with `GPTQModel.load`. Pass the
+processor a prompt with `<image>` or `<video>` placeholders and the
+corresponding images or clips. For the released checkpoint, supply eight
+sampled video frames per clip. Pass the resulting tensors to `model.generate`.
+
+Images and video frames use separate CLIP towers and one shared projector.
+The default image path removes the image class token. A video retains one
+class token per frame, so an eight-frame clip contributes 2,056 video slots.
+
+GPTQ and plain AWQ pack the decoder linears and retain both visual encoders
+and their shared projector in floating point. Processor batches can be used
+directly for calibration.

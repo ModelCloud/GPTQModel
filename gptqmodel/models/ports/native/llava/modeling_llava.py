@@ -60,11 +60,12 @@ class LlavaModel(ImageTokenDecoder, LlavaModelBase):
         self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
-    def _select_vision_features(self, pixel_values, vision_feature_layer, vision_feature_select_strategy, **kwargs):
+    def _select_vision_features(self, pixel_values, vision_feature_layer, vision_feature_select_strategy, *, tower=None, **kwargs):
         layers = self.config.vision_feature_layer if vision_feature_layer is None else vision_feature_layer
         strategy = vision_feature_select_strategy or self.config.vision_feature_select_strategy
         kwargs["output_hidden_states"] = kwargs.get("output_hidden_states") or layers
-        output = self.vision_tower(pixel_values, return_dict=True, **kwargs)
+        tower = self.vision_tower if tower is None else tower
+        output = tower(pixel_values, return_dict=True, **kwargs)
         selected = [output.hidden_states[i] for i in (layers if isinstance(layers, list) else [layers])]
         features = torch.cat(selected, dim=-1) if len(selected) > 1 else selected[0]
         if strategy == "default":
