@@ -3,6 +3,7 @@
 import hashlib
 import json
 
+import numpy as np
 import pytest
 import torch
 
@@ -101,7 +102,15 @@ def test_moonshine_waveform_masks_and_cache(tmp_path, checkpoint):
         **audio, max_new_tokens=3, suppress_tokens=[2], cache_implementation="static", disable_compile=True,
     ))
     with pytest.raises(ValueError, match="at least"):
-        processor(wave(894))
+        model.get_encoder()(**processor(wave(894)))
+    ragged = processor([wave(800), wave(3700)], text=["this", "transcribe this clip"], padding=False, return_tensors=None)
+    assert [len(row) for row in ragged.input_values] == [800, 3700]
+    assert len(ragged.labels[0]) < len(ragged.labels[1])
+    padded = processor([wave(800), wave(3700)], text=["this", "transcribe this clip"], return_tensors="np")
+    assert isinstance(padded.labels, np.ndarray)
+    assert (padded.labels[0] == -100).any()
+    mask = model.get_encoder()(**processor([wave(800), wave(3700)])).attention_mask
+    assert mask.sum(1).tolist() == [3, 8]
 
 
 @pytest.mark.parametrize("method", [GPTQConfig, AWQConfig])

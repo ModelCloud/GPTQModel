@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ..runtime import ProcessorMixin, SequenceFeatureExtractor
+from ..runtime import BatchFeature, ProcessorMixin, SequenceFeatureExtractor
 from ..runtime.audio_utils import load_audio, make_list_of_audio_chat_template
-from .configuration import MIN_WAVEFORM_SAMPLES, MoonshineConfig
+from .configuration import MoonshineConfig
 
 
 class MoonshineFeatureExtractor(SequenceFeatureExtractor):
@@ -29,6 +29,8 @@ class MoonshineFeatureExtractor(SequenceFeatureExtractor):
             waveforms = list(audio)
         else:
             waveforms = make_list_of_audio_chat_template(audio)
+        if not waveforms:
+            raise ValueError("Supply at least one Moonshine waveform")
         signals = []
         for waveform in waveforms:
             if isinstance(waveform, str):
@@ -38,8 +40,8 @@ class MoonshineFeatureExtractor(SequenceFeatureExtractor):
             values = np.asarray(waveform, dtype=np.float32)
             if truncation and max_length is not None:
                 values = values[:max_length]
-            if values.ndim != 1 or values.size < MIN_WAVEFORM_SAMPLES:
-                raise ValueError(f"Moonshine expects a mono waveform with at least {MIN_WAVEFORM_SAMPLES} samples")
+            if values.ndim != 1 or not values.size:
+                raise ValueError("Moonshine expects a nonempty mono waveform")
             if self.do_normalize:
                 values = (values - values.mean()) / np.sqrt(values.var() + 1e-7)
             signals.append(values)
@@ -78,11 +80,15 @@ class MoonshineProcessor(ProcessorMixin):
             return self.tokenizer(text, padding=padding, return_tensors=return_tensors, **kwargs)
         batch = self.feature_extractor(audio, padding=padding, return_tensors=return_tensors, **kwargs)
         if text is not None:
-            transcript = self.tokenizer(text, padding=padding, return_tensors="pt")
-            labels = transcript.input_ids.masked_fill(transcript.attention_mask == 0, -100)
-            if labels.shape[0] != len(batch.input_values):
+            prompts = [text] if isinstance(text, str) else text
+            transcript = self.tokenizer(prompts, padding=padding, return_tensors=None)
+            if len(transcript.input_ids) != len(batch.input_values):
                 raise ValueError("Supply one transcript per Moonshine waveform")
-            batch["labels"] = labels if return_tensors == "pt" else labels.tolist()
+            labels = [
+                [token if keep else -100 for token, keep in zip(ids, mask, strict=True)]
+                for ids, mask in zip(transcript.input_ids, transcript.attention_mask, strict=True)
+            ]
+            batch["labels"] = BatchFeature({"labels": labels}, tensor_type=return_tensors).labels
         return batch
 
     def decode(self, *args, **kwargs):
