@@ -29,7 +29,6 @@ from huggingface_hub import (
 from huggingface_hub.utils import EntryNotFoundError, HfHubHTTPError
 
 from ....utils.hub import cached_file, resolve_revision
-from ....utils.remote_code import custom_object_save
 from ....version import __version__
 from . import logging
 from .audio_utils import is_valid_audio, load_audio
@@ -347,8 +346,6 @@ class BatchFeature(UserDict):
 class FeatureExtractionMixin(PushToHubMixin):
     """Saving, loading and serialization helpers for feature extractors."""
 
-    _auto_class = None
-
     def __init__(self, **kwargs):
         kwargs.pop("processor_class", None)
         for key, value in kwargs.items():
@@ -398,9 +395,6 @@ class FeatureExtractionMixin(PushToHubMixin):
             repo_id = kwargs.pop("repo_id", save_directory.split(os.path.sep)[-1])
             repo_id = _hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
             files_timestamps = self._get_files_timestamps(save_directory)
-
-        if self._auto_class is not None:
-            custom_object_save(self, save_directory, config=self)
 
         output_feature_extractor_file = os.path.join(save_directory, FEATURE_EXTRACTOR_NAME)
 
@@ -574,18 +568,6 @@ class FeatureExtractionMixin(PushToHubMixin):
 
     def __repr__(self):
         return f"{self.__class__.__name__} {self.to_json_string()}"
-
-    @classmethod
-    def register_for_auto_class(cls, auto_class="AutoFeatureExtractor"):
-        if not isinstance(auto_class, str):
-            auto_class = auto_class.__name__
-
-        from ..native import auto as auto_module
-
-        if auto_class != "AutoFeatureExtractor" and not hasattr(auto_module, auto_class):
-            raise ValueError(f"{auto_class} is not a valid auto class.")
-
-        cls._auto_class = auto_class
 
 
 class SequenceFeatureExtractor(FeatureExtractionMixin):

@@ -216,11 +216,3 @@ def test_runtime_feature_extraction_does_not_import_framework_feature_modules():
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
                 assert not node.module.startswith("transformers.feature_extraction")
-
-
-def test_feature_extractor_register_for_auto_class():
-    class Registered(FeatureExtractionMixin):
-        pass
-
-    Registered.register_for_auto_class()
-    assert Registered._auto_class == "AutoFeatureExtractor"

@@ -3,7 +3,7 @@
 """Lazy seam for the package-owned tokenizer primitives this package uses.
 
 ``load_config`` and ``load_tokenizer`` route through package-owned code. The
-integrated package registers its native auto classes when it is imported; the
+integrated package registers its native asset loaders on import. The
 standalone leaf keeps working with its own package tokenizer registry.
 ``load_tokenizer`` never imports Transformers: checkpoints whose tokenizer class
 is not package-owned, framework-only options such as ``tokenizer_type`` or
@@ -65,32 +65,21 @@ _SELECTION_KEYS = (
     "proxies",
 )
 
-_AUTO_CONFIG = None
+_NATIVE_CONFIG = None
 _NATIVE_TOKENIZER = None
-_AUTO_CLASS_NAMES = {"AutoConfig", "AutoTokenizer"}
 
 
-def register_auto_classes(*, auto_config=None, native_tokenizer=None, auto_classes=()):
-    """Register the integrated package's auto classes with this leaf seam."""
-
-    global _AUTO_CONFIG, _NATIVE_TOKENIZER
-    if auto_config is not None:
-        _AUTO_CONFIG = auto_config
-    if native_tokenizer is not None:
-        _NATIVE_TOKENIZER = native_tokenizer
-    _AUTO_CLASS_NAMES.update(auto_classes)
-
-
-def auto_class_is_registered(name: str) -> bool:
-    """Whether ``name`` is an auto class the package exposes."""
-
-    return name in _AUTO_CLASS_NAMES
+def register_asset_loaders(*, config, tokenizer):
+    """Bind native loaders when the integrated package imports this module."""
+    global _NATIVE_CONFIG, _NATIVE_TOKENIZER
+    _NATIVE_CONFIG = config
+    _NATIVE_TOKENIZER = tokenizer
 
 
 def load_config(model_id_or_path, **kwargs):
     """Read metadata in standalone mode or resolve a registered model config."""
-    if _AUTO_CONFIG is not None:
-        return _AUTO_CONFIG.load(model_id_or_path, **kwargs)
+    if _NATIVE_CONFIG is not None:
+        return _NATIVE_CONFIG.load(model_id_or_path, **kwargs)
     from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
     selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}

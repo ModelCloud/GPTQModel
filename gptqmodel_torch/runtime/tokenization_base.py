@@ -34,7 +34,6 @@ from ..hub import (
     list_repo_templates,
     resolve_revision,
 )
-from ..remote_code import custom_object_save
 from ..version import __version__
 from . import logging
 from .chat_parsing import ResponseParser
@@ -71,12 +70,6 @@ if TYPE_CHECKING:
 
 
 logger = logging.get_logger(__name__)
-
-
-def _auto_class_is_registered(name: str) -> bool:
-    from ..tokenization._framework import auto_class_is_registered
-
-    return auto_class_is_registered(name)
 
 
 VERY_LARGE_INTEGER = int(1e30)
@@ -929,7 +922,6 @@ class PreTrainedTokenizerBase(PushToHubMixin):
 
     vocab_files_names: dict[str, str] = {}
     pretrained_vocab_files_map: dict[str, dict[str, str]] = {}
-    _auto_class: str | None = None
 
     # first name has to correspond to main model input name
     # to make sure `tokenizer.pad(...)` works correctly
@@ -2085,11 +2077,6 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         if getattr(self, "_processor_class", None) is not None:
             tokenizer_config["processor_class"] = self._processor_class
         tokenizer_config.pop("files_loaded", None)
-        # If we have a custom model, we copy the file defining it in the folder and set the attributes so it can be
-        # loaded from the Hub.
-        if self._auto_class is not None:
-            custom_object_save(self, save_directory, config=tokenizer_config)
-
         # remove private information
         if "name_or_path" in tokenizer_config:
             tokenizer_config.pop("name_or_path")
@@ -2968,24 +2955,6 @@ class PreTrainedTokenizerBase(PushToHubMixin):
                     "will result in indexing errors"
                 )
             self.deprecation_warnings["sequence-length-is-longer-than-the-specified-maximum"] = True
-
-    @classmethod
-    def register_for_auto_class(cls, auto_class="AutoTokenizer"):
-        """
-        Register this class with a given auto class. This should only be used for custom tokenizers as the ones in the
-        library are already mapped with `AutoTokenizer`.
-
-        Args:
-            auto_class (`str` or `type`, *optional*, defaults to `"AutoTokenizer"`):
-                The auto class to register this new tokenizer with.
-        """
-        if not isinstance(auto_class, str):
-            auto_class = auto_class.__name__
-
-        if not _auto_class_is_registered(auto_class):
-            raise ValueError(f"{auto_class} is not a valid auto class.")
-
-        cls._auto_class = auto_class
 
     def apply_chat_template(
         self,

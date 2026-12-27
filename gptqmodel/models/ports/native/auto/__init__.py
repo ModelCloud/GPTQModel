@@ -16,7 +16,7 @@ from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import TOKEN_EMBEDDING_ALIASES
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
-from gptqmodel_torch.tokenization._framework import register_auto_classes as _register_auto_classes
+from gptqmodel_torch.tokenization._framework import register_asset_loaders as _register_asset_loaders
 from gptqmodel_torch.tokenization._hf_assets import (
     register_owned_providers as _register_owned_providers,
 )
@@ -940,8 +940,4 @@ __all__ = [
     "get_tokenizer_config",
 ]
 
-_register_auto_classes(
-    auto_config=NativeConfig,
-    native_tokenizer=NativeTokenizer,
-    auto_classes=tuple(__all__),
-)
+_register_asset_loaders(config=NativeConfig, tokenizer=NativeTokenizer)

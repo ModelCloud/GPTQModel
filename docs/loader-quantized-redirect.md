@@ -78,3 +78,19 @@ flowchart LR
 The native loader owns tokenizer selection for checkpoints with incorrect
 metadata. Regenerating a port updates the available classes while leaving
 these selection rules under package control.
+
+## Saving native assets
+
+Call `asset.save(directory)` on a native config, tokenizer, feature extractor,
+or processor. These saves write data files without copying Python modules.
+An existing config’s `auto_map` remains checkpoint metadata. It does not
+instruct the asset writer to export code. To distribute a custom class,
+ship its implementation separately.
+
+```mermaid
+flowchart LR
+    A[Native asset save] --> B[Config and asset files]
+    C[Model writer] --> D{Trusted remote model?}
+    D -->|Yes| E[Export model source]
+    D -->|No| F[Skip source export]
+```

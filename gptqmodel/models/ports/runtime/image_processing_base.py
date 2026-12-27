@@ -18,7 +18,6 @@ import numpy as np
 from huggingface_hub import is_offline_mode
 
 from ....utils.hub import cached_file, resolve_revision
-from ....utils.remote_code import custom_object_save
 from . import logging
 from .constants import IMAGE_PROCESSOR_NAME, PROCESSOR_NAME
 from .feature_extraction import BatchFeature
@@ -35,8 +34,6 @@ logger = logging.get_logger(__name__)
 
 class ImageProcessingMixin(PushToHubMixin):
     """Saving, loading and serialization helpers for image processors."""
-
-    _auto_class = None
 
     def __init__(self, **kwargs):
         kwargs.pop("feature_extractor_type", None)
@@ -88,9 +85,6 @@ class ImageProcessingMixin(PushToHubMixin):
             repo_id = kwargs.pop("repo_id", save_directory.split(os.path.sep)[-1])
             repo_id = hf_api().create_repo(repo_id, exist_ok=True, **kwargs).repo_id
             files_timestamps = self._get_files_timestamps(save_directory)
-
-        if self._auto_class is not None:
-            custom_object_save(self, save_directory, config=self)
 
         output_image_processor_file = os.path.join(save_directory, IMAGE_PROCESSOR_NAME)
 
@@ -264,20 +258,6 @@ class ImageProcessingMixin(PushToHubMixin):
 
     def __repr__(self):
         return f"{self.__class__.__name__} {self.to_json_string()}"
-
-    @classmethod
-    def register_for_auto_class(cls, auto_class="AutoImageProcessor"):
-        if not isinstance(auto_class, str):
-            auto_class = auto_class.__name__
-
-        from ..native import auto as auto_module
-
-        if auto_class not in ("AutoImageProcessor", "AutoFeatureExtractor") and not hasattr(
-            auto_module, auto_class
-        ):
-            raise ValueError(f"{auto_class} is not a valid auto class.")
-
-        cls._auto_class = auto_class
 
     def fetch_images(self, image_url_or_urls: str | list[str] | list[list[str]]):
         if isinstance(image_url_or_urls, (list, tuple)):
