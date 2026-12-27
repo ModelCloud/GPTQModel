@@ -1066,15 +1066,16 @@ def load(
     if dtype is None:
         dtype = "auto"
 
-    download_kwargs = {
+    download_options = {
         "cache_dir": cache_dir,
         "force_download": force_download,
         "proxies": proxies,
         "local_files_only": local_files_only,
-        "token": auth,
         "revision": revision,
         "subfolder": subfolder,
     }
+
+    download_kwargs = {**download_options, "token": auth}
 
     from .configuration import ConfigBase
 
@@ -1162,7 +1163,7 @@ def load(
         model.configure_generation(
             generation_config,
             src,
-            download_kwargs=download_kwargs,
+            download_kwargs={**download_options, "auth": auth},
         )
 
     if hf_quantizer is not None:
