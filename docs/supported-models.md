@@ -191,7 +191,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
-| Whisper decoder | `whisper` |
+| Whisper audio-to-text and standalone decoder | `whisper` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
 | [Xing4.0 (29B-A4B)](https://huggingface.co/XingChen-AGI/Xing4.0-29B-A4B) | `xing4_0` |
@@ -225,7 +225,8 @@ The same model type can describe several tasks. Check the checkpoint's `config.j
 | --- | --- |
 | BERT-family decoders, RoFormer and Reformer | The trained checkpoint must declare `is_decoder: true`. BigBird also requires `attention_type: "original_full"`. X-MOD needs a language ID or its configured default language. |
 | XLM and XLNet | XLM requires `causal: true`. XLNet requires `attn_type: "uni"`. |
-| BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, TrOCR and Whisper | Load a standalone causal decoder checkpoint such as `BartForCausalLM` or `WhisperForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
+| BART, BigBird-Pegasus, BlenderBot, BlenderBot Small, Marian, mBART, MVP, Pegasus, PLBART, ProphetNet, and TrOCR | Load a standalone causal decoder checkpoint such as `BartForCausalLM`. The quantization plan targets the autoregressive decoder. Encoder cross-attention retains its checkpoint precision for callers that provide encoder states. |
+| Whisper | Load the full audio-to-text checkpoint for waveform calibration and generation, or load a standalone `WhisperForCausalLM` checkpoint for text calibration and caller-provided encoder states. |
 | MusicGen and MusicGen Melody | Load the composite model with its text encoder and codec, or extract a standalone audio decoder. Composite calibration uses text tokens and audio decoder codes. Melody can also take chroma features. |
 | Moshi | Extract the temporal decoder and calibrate with text IDs or the temporal decoder's fused embeddings. |
 | Aria, Fuyu, GIT and MOSS Transcribe Diarize | Use representative image or audio examples for the composite checkpoint. The processor prepares the conditioning inputs and the quantizer targets the decoder projections. See [multimodal calibration](multimodal-calibration.md). |
@@ -763,3 +764,29 @@ waveform and target transcript or translation per calibration row.
 The original Large LibriSpeech and MuST-C releases ship pickle weights.
 Use a safetensors copy with the same tensor names and processor assets
 for loading those checkpoints.
+
+### Whisper
+
+Load an audio-to-text release such as `openai/whisper-tiny` or
+`openai/whisper-large-v3-turbo` with `GPTQModel.load`. Pass 16 kHz mono
+waveforms to the checkpoint processor and use its output for generation.
+Multilingual checkpoints accept a language and a transcription or translation
+task. To transcribe audio longer than 30 seconds, set `truncation=False` and
+`padding="longest"` on the processor and request timestamps during generation.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("openai/whisper-tiny")
+inputs = model.processor(
+    audio=waveform, sampling_rate=16_000, return_attention_mask=True, return_tensors="pt",
+).to(model.model.device)
+tokens = model.generate(**inputs, language="en", task="transcribe")
+print(model.processor.batch_decode(tokens, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack six self-attention and feed-forward linears per
+decoder block. The acoustic encoder and decoder cross-attention stay in
+floating point. Use one processor batch per calibration row with
+`batch_size=1`. Pass the transcript as `text` when preparing the row or
+provide `decoder_input_ids` alongside the acoustic features.

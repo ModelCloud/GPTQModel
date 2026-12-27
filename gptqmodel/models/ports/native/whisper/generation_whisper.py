@@ -649,6 +649,12 @@ class WhisperGenerationMixin(GenerationMixin):
         ```
 
         """
+        inputs = kwargs.pop("inputs", None)
+        if inputs is not None:
+            if input_features is not None:
+                raise ValueError("Pass Whisper audio features once, using inputs or input_features")
+            input_features = inputs
+
         # 1. prepare generation config
         generation_config, kwargs = self._prepare_generation_config(generation_config, **kwargs)
 
