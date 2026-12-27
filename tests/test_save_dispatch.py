@@ -147,7 +147,7 @@ def test_dense_save_matches_native_writer(
         expected = wrapper.model(input_ids=ids).logits
 
     output = tmp_path / "saved"
-    wrapper.save(dst=output, shard_size="8KB", metadata={"run": "dense"})
+    wrapper.save(dst=output, shard_size="8KB", meta={"run": "dense"})
     shards = list(output.glob("*.safetensors"))
     assert len(shards) > 1
     for shard in shards:

@@ -65,13 +65,14 @@ def test_quantized_save_accepts_its_own_parameters(tmp_path):
     BaseQModel.save(
         stub,
         str(tmp_path),
-        metadata={"a": "b"},
+        meta={"a": "b"},
         shard_size="20MB",
         quantizer="m",
         eora_dst="adapters",
         split_by="size",
     )
 
+    assert seen["safetensors_metadata"] == {"a": "b"}
     assert seen["max_shard_size"] == "20MB"
     assert seen["meta_quantizer"] == "m"
     assert seen["eora_path"] == "adapters"

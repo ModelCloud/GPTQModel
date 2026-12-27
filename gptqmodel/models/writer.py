@@ -250,7 +250,7 @@ def _normalize_metadata(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:
     if meta is None:
         return {}
     if not isinstance(meta, dict):
-        raise TypeError("metadata must be a dictionary.")
+        raise TypeError("meta must be a dictionary.")
     normalized: Dict[str, str] = {}
     for key, value in meta.items():
         try:
@@ -258,7 +258,7 @@ def _normalize_metadata(meta: Optional[Dict[str, Any]]) -> Dict[str, str]:
             new_value = str(value)
         except Exception as exc:
             raise TypeError(
-                f"metadata: both keys and values must be strings and conversion failed for ({key}, {value}): {exc}"
+                f"meta: both keys and values must be strings and conversion failed for ({key}, {value}): {exc}"
             )
         if new_key in normalized:
             log.warn(

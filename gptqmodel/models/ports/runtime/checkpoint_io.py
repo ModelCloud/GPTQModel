@@ -1380,7 +1380,7 @@ def save(
     state_dict=None,
     push_to_hub=False,
     shard_size="50GB",
-    metadata=None,
+    meta: dict[str, str] | None = None,
     variant=None,
     save_peft_format=True,
     save_original_format=True,
@@ -1390,7 +1390,7 @@ def save(
 
     from ...writer import _normalize_metadata
 
-    metadata = {**_normalize_metadata(metadata), "format": "pt"}
+    metadata = {**_normalize_metadata(meta), "format": "pt"}
     if push_to_hub:
         raise NotImplementedError("GPT-QModel does not upload checkpoints from `save`.")
     if distributed_checkpoint:

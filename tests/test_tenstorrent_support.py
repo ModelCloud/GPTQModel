@@ -2710,7 +2710,7 @@ def test_public_export_keeps_the_save_contract(tmp_path):
     loaded.save(
         second,
         shard_size="1KB",
-        metadata={"review": "preserve-me"},
+        meta={"review": "preserve-me"},
     )
 
     # Generation settings survive the round trip.

@@ -278,7 +278,9 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
 
     destination = tmp_path / "published"
     model.model.generation_config.eos_token_id = 2
-    model.save(str(destination), shard_size=None)
+    model.save(str(destination), shard_size=None, meta={"author": "ModelCloud"})
+    with safe_open(destination / "model.safetensors", framework="pt") as handle:
+        assert handle.metadata()["author"] == "ModelCloud"
     names = ("generation_config.json", "config.json", "quantize_config.json", "model.safetensors")
     before = {name: (destination / name).read_bytes() for name in names}
     assert json.loads(before["generation_config.json"])["eos_token_id"] == 2
@@ -287,7 +289,7 @@ def test_rejected_save_options_preserve_existing_checkpoint(tmp_path):
     for invalid, error in (
         ({"split_by": "layre"}, "split_by"),
         ({"shard_size": "invalid"}, "shard"),
-        ({"metadata": 42}, "metadata"),
+        ({"meta": 42}, "meta"),
     ):
         with pytest.raises((TypeError, ValueError), match=error):
             model.save(str(destination), **invalid)

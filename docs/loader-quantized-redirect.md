@@ -10,6 +10,7 @@ Options after `src` and `dst` are keyword-only. For a gated repository, pass
 `auth=os.environ["HF_TOKEN"]` to supply a credential string. Omit `auth`
 to use the Hub client’s default credential handling.
 Use `dtype=` for the load precision and `shard_size=` to limit output shard size.
+Pass `meta={"author": "ModelCloud"}` to add custom safetensors header fields.
 
 
 For a dense text model, save the tokenizer alongside the weights so the

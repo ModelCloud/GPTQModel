@@ -5863,7 +5863,7 @@ class BaseQModel(nn.Module):
             self,
             dst: Union[str, os.PathLike[str]],
             *,
-            metadata: Optional[Dict[str, str]] = None,
+            meta: Optional[Dict[str, str]] = None,
             shard_size: Optional[Union[int, str]] = DEFAULT_MAX_SHARD_SIZE,
             quantizer: Optional[str] = None,
             eora_dst: Optional[str] = None,
@@ -5883,7 +5883,7 @@ class BaseQModel(nn.Module):
                 if kwargs:
                     accepted = (
                         "dst",
-                        "metadata",
+                        "meta",
                         "shard_size",
                         "quantizer",
                         "eora_dst",
@@ -5927,25 +5927,25 @@ class BaseQModel(nn.Module):
                             + ", ".join(f"`{name}`" for name in unsupported)
                             + " is not supported when saving a weight-only replacement "
                             "(module-replacement) checkpoint; only `dst`, "
-                            "`metadata` and `quantizer` apply."
+                            "`meta` and `quantizer` apply."
                         )
                     self._save_module_replacements(
                         save_dir=dst,
-                        safetensors_metadata=metadata,
+                        safetensors_metadata=meta,
                         max_shard_size=shard_size,
                         meta_quantizer=quantizer,
                     )
                 else:
                     self._save_quantized(
                         save_dir=dst,
-                        safetensors_metadata=metadata,
+                        safetensors_metadata=meta,
                         max_shard_size=shard_size,
                         meta_quantizer=quantizer,
                         eora_path=eora_dst,
                         split_by=split_by)
             else:
-                if metadata is not None:
-                    kwargs["metadata"] = metadata
+                if meta is not None:
+                    kwargs["meta"] = meta
                 return self.model.save(dst, shard_size=shard_size, **kwargs)
         finally:
             # The per-run offload bundles are *not* released here: the quantized
