@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Device placement inside lifecycle actions
 
-**Status:** revision 0.14 design proposal, 2026-11-13. These APIs and execution
+**Status:** revision 0.15 design proposal, 2026-12-27. These APIs and execution
 guarantees are proposed, not implemented. See the [public API](quantization-plan-api.md),
 [parallel contract](quantization-parallel-execution.md), and
 [DeepSeek example](quantization-example-deepseek-v4.1-flash.md).

@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Data contract for quantization lifecycles
 
-**Status:** revision 0.14 design proposal, 2026-11-13. No data API is
+**Status:** revision 0.15 design proposal, 2026-12-27. No data API is
 implemented by this PR. See the
 [main design](component-quantization-design.md),
 [method audit](quantization-method-lifecycles.md),
@@ -280,6 +280,15 @@ descriptors and model handles, without requiring full weight/data materializatio
 It reports missing/incompatible declarations and distinguishes pending runtime
 checks from proven guarantees. Composed recipes declare their effective roles;
 they do not automatically inherit every role of each standalone extension.
+
+Draft models use the ordinary `calibration` role. The adapter turns each sample
+into draft starts: which accepted positions begin a draft, the hidden states taken
+from main, and the block of positions the drafter fills. Those choices and their
+weights belong to preparation identity.
+
+Some routers treat modalities differently. V4.1 has a separate router bias for
+vision, so text samples alone do not show which experts image tokens use. Report
+expert coverage per modality.
 
 Aliases permit intentional reuse of raw samples, not implicit reuse of fitted
 statistics or captured activations. GPTAQ/native and candidate streams must align
@@ -586,6 +595,8 @@ explicitly materialized artifacts.
 | QD17 | Custom modality schemas and encoder-free adapters resolve through registered input contracts; ambiguous routes, missing aligned fields, and explicit incompatible route restrictions fail with concrete choices. |
 | QD18 | Source groups preserve declared limits, ordering, weights, and actual coverage across GPU layouts; no implicit pairing, equal-corpus weighting, duplicated contributions, or reuse across distinct lifecycle roles occurs. Resolved routes and producer revisions survive save/resume. |
 | QD19 | Component `Use` preserves typed roles while compatible calibration routes reach downstream consumers. Image-conditioned language observations are retained; train/validate/select data cannot leak into another role, independent sources cannot be paired implicitly, and data/extension dispatch is unambiguous. |
+| QD20 | Draft starts, main-model taps, block positions and their weights are recorded, reproducible and stable under sharding. A run without valid draft starts fails instead of calibrating the drafter on ordinary decoder inputs. |
+| QD21 | Expert coverage is reported per modality where routing depends on modality; text-only coverage is not presented as image coverage. |
 
 ## 10. Proposed decisions
 

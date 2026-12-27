@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # DeepSeek V4.1 Flash: mock config and design target
 
-**Status:** revision 0.14 design example, 2026-11-13. This is a proposed API and
+**Status:** revision 0.15 design example, 2026-12-27. This is a proposed API and
 an acceptance target for the redesign, not an executable current-package example
 or a validated quantization recipe. No model loading or quantization was performed.
 See the [main design](component-quantization-design.md),
@@ -30,7 +30,7 @@ Checkpoint: `deepseek-ai/DeepSeek-V4.1-Flash-1017` at
 | Vision encoder | 32 dense ViT blocks. | Fit its admitted dense linear projections with illustrative 8-bit GPTQ. |
 | Main language backbone | 40 layers, 384 routed experts per layer, top-6 routing. | Refit expert IDs **374–383 in each layer**, including gate/up/down projections, with illustrative 4-bit GPTQ. |
 | Shared experts | One per main MoE layer. | Preserve. |
-| DSpark draft | Three prediction layers, 128 routed experts per layer. | Preserve; outside the main `language` owner. |
+| DSpark draft | Three prediction layers, 128 routed experts per layer, top-3 routing. | Preserve; outside the main `language` owner. The [three-model variant](#three-model-variant) quantizes it. |
 | Engram tables | Declared at main layers 1 and 14. | Preserve; explicitly request CPU backing and lookup with separate NUMA policies. This needs an admitted lookup/transfer backend. |
 | Other owners | Projector, language attention, routers, norms, embeddings/head, Engram projections, and other weights outside the selected vision projections and experts. | Preserve their payloads while executing the required forward paths. |
 
@@ -124,6 +124,8 @@ report = artifact.evaluate(suite=held_out_suite, data=held_out_data)
 ```
 
 The bits and group sizes are mock design choices, not measured recommendations.
+Refitting FP4 experts as 4-bit integers changes their format but saves little or no
+space; this example tests exact selection, not compression.
 Device/NUMA IDs are illustrative physical requests and require matching local
 hardware. Component `.Default(devices=...)` values configure this action;
 `Quantize(Vision(...), Language(...))` runs them serially in that exact order.
@@ -143,6 +145,9 @@ The mapping's semantic owners and default groups are proposed adapter contracts.
 The adapter must verify selected tensor representations:
 `QuantizeComponent` requires dense stored vision weights and rejects a packed input.
 A dense ViT topology alone does not prove that its checkpoint weights are dense.
+In this release's index, packed projections have a companion `.scale` tensor and
+the vision blocks have none, which is consistent with dense storage. Vision
+attention stores query, key and value in one `wqkv` projection.
 
 The language declaration supplies an explicit source because the released routed
 experts are already FP4; compilation records a `RequantizeComponent` operation.
@@ -154,11 +159,76 @@ expanded inference-weight cache. The source codec, scales, decoded numerical
 profile, and new output representation must appear in provenance.
 
 The selector is grouped **before GPU sharding**. It resolves to 400 logical
-expert groups and 1,200 logical gate/up/down projection weights. Fused or sharded
-storage must map those logical weights to their actual owners; partial writes
-require an admitted representation, never changes to neighboring experts.
+expert groups and 1,200 logical gate/up/down projection weights. This checkpoint
+stores each expert's `w1`, `w2` and `w3` separately, so a partial selection needs
+no change to neighboring experts. Models with fused expert tensors follow the
+[fused-container rule](quantization-composition-targeting.md#fused-containers).
 It does not mean the last ten layers, the most active ten experts, or ten experts
 per GPU. Shared experts and draft experts are excluded by ownership and expert type.
+
+## Three-model variant
+
+The first example preserves the draft model. This variant quantizes main, draft
+and vision in one run, each with its own recipe:
+
+```python
+T = DynamicModuleTargeting
+int8 = GPTQConfig(weights=GroupWeights(format=IntFormat(bits=8), size=128))
+int4 = GPTQConfig(weights=GroupWeights(format=IntFormat(bits=4), size=128))
+trellis3 = EXL3Config(weights=TrellisWeights(format=TrellisFormat(depth=3, codebook="mcg")))
+
+three_models = Quantize(
+    Vision(int8).Use(ImageDataSet(image_text_samples)),
+    Language(
+        int4,
+        source=source.dequantized(),
+        rules=(
+            Rules()
+            .preserve(T(role=("router", "conditional_memory", "hyper_connection")))
+            .preserve(T(produces="attention_index"))
+            .override(T(produces="compressed_kv"), Recipe(int8))
+            .override(T().experts(type="routed"), Recipe(trellis3))
+        ),
+    ).Use(TextDataSet(text_samples)),
+    Draft(
+        int4,
+        source=source.dequantized(),
+        rules=Rules()
+        .preserve(T(role=("router", "hyper_connection", "markov_head", "confidence_head")))
+        .preserve(T().experts(type="routed")),
+    ).Use(TextDataSet(text_samples)),
+    model=model,
+)
+```
+
+What each part demonstrates:
+
+- **Main uses three recipes in one pass.** FP8 attention projections and shared
+  experts become 4-bit, the dense compressors that write shared KV become 8-bit,
+  and FP4 routed experts become 3-bit trellis codes. Indexers, routers and
+  Engram stay as released.
+- **One `source=` covers mixed storage.** FP4, FP8 and dense owners in the same
+  component are decoded or read individually.
+- **Draft runs last** and is calibrated on hidden states entering main layers
+  37-39 after layers 0-38 are installed. Those states can be recorded during the
+  main pass. Its FP4 experts are preserved because 4-bit integers would not make
+  them smaller.
+- **Main keeps `embed` and `head`.** The drafter uses both but cannot write them.
+
+Expected selections, derived from the released index:
+
+| Component | Written projections |
+| --- | --- |
+| Vision | 128: `wqkv`, `wo`, `w1`, `w2` in 32 blocks |
+| Main, 4-bit | 320: five attention projections and three shared-expert projections in 40 layers |
+| Main, 8-bit | 7: `compressor.wkv` in layers 2, 8, 14, 20 and `compressor.wgate` in 2, 8, 14 |
+| Main, trellis | 46,080: three projections for 384 experts in 40 layers |
+| Draft | 25: eight projections in each of 3 blocks, plus `main_proj` |
+
+The method pair, the grouped `wo_a` solve, a drafter calibration route and a
+mixed-method checkpoint loader all need implementation and measurement before
+this could run. Today's V4.1 path supports none of the draft part and one
+configuration per run.
 
 ## Data flow and quantization order
 
@@ -287,13 +357,16 @@ These are future conformance requirements, not tests passed by this PR:
 | ID | Required demonstration |
 | --- | --- |
 | DS1 | Omitted target equals explicit `Target.AUTO` in vision scope and resolves only mapped encoder projections. The language `DynamicModuleTargeting` query resolves the expected main-layer expert IDs before sharding. Renaming jobs cannot change selection; reject missing/ambiguous defaults, insufficient expert counts, and ambiguous ordering. |
-| DS2 | Preserve all unselected packed/dense payloads and aliases, including the projector, shared experts, and draft owners; require a valid partial-write codec for fused expert storage. |
+| DS2 | Preserve all unselected packed/dense payloads and aliases, including the projector, shared experts, and draft owners; write selected experts only through their own tensors. |
 | DS3 | Infer image/text routes without manual bindings; collect language observations from both, and invalidate image features when their vision producer changes. |
 | DS4 | Decode only the declared low-bit weight source during fitting, preserve native source identity, and distinguish the new representation from the native FP4 baseline. |
 | DS5 | Preserve global expert selection, sample weights, method dependencies, and producer revisions across admitted serial and multi-GPU layouts; handle low expert coverage explicitly. |
 | DS6 | Reject incompatible kernels/layouts or infeasible memory before dependent writes. Quantization requires no evaluation suite/data; after successful save, an independent evaluator reads the committed artifact. Its failure/retry cannot alter saved weights or quantization success. |
 | DS7 | Preserve action-local placements: dense layer groups, full routed forward bank, five selected expert fits per GPU 2/3 per layer, and table-specific CPU/NUMA allocation. Verify native lookup/mask behavior and bounded transfers; unsupported CPU lookup, topology, or conflicting data/tensor layouts fail without moving other active actions' owners. |
 | DS8 | Composer lowering retains vision-first serial order, per-component settings, image-derived language observations, explicit packed-weight source, and exact last-ten selection. Parallel and bypass variants require separate admission/provenance; neither silently changes order, routing, or selected writes. |
+| DS9 | The three-model variant resolves the selection counts in its table, with exactly one recipe per written owner, and one `source=` handles FP4, FP8 and dense owners. |
+| DS10 | Draft calibration reads the hidden states entering main layers 37, 38 and 39 from the installed main revision. Captures shared with the main pass equal separately captured ones. `embed` and `head` have one owner. |
+| DS11 | Expert coverage is reported separately for text and image tokens, because the released router has a separate `bias_vl` for vision. An image-free corpus cannot claim image-token coverage. |
 
 [config]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/config.json
 [vision]: https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/blob/1bae0e1088993b9b82de08f59de5be5a34e42170/inference/vision.py

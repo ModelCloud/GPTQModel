@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Component composer: Quantize, Default, MoE, and Run
 
-**Status:** revision 0.14 design proposal, 2026-11-13. This is the preferred
+**Status:** revision 0.15 design proposal, 2026-12-27. This is the preferred
 authoring API, not an implemented interface. The
 [API contract](quantization-plan-api.md), [data contract](quantization-data-contract.md),
 and [placement contract](quantization-device-placement.md) specify its lowering
@@ -98,12 +98,34 @@ first. Automatic refitting requires a separately declared refinement policy.
 
 ## 2. Components, recipes, data, and model binding
 
-`Language`, `Vision`, `Audio`, and registered component declarations establish
-scope. Their first argument is a method or composed recipe. `target` defaults to
+`Language`, `Vision`, `Audio`, `Draft`, and registered component declarations
+establish scope. `Draft` covers MTP and other speculative decoders stored with the
+main model. Their first argument is a method or composed recipe. `target` defaults to
 `Target.AUTO`; a `DynamicModuleTargeting` query can narrow it. Mapping version and
 canonical owner IDs are resolved before worker placement, including grouped
 expert selection. Scope names do not fabricate independent weights for models
 with a shared multimodal backbone.
+
+`rules=` assigns different recipes to modules of one component within a single
+calibration pass. Listing the same scope twice, with distinct names and disjoint
+targets, runs separate passes instead. The
+[composition contract](quantization-composition-targeting.md#2-four-ways-to-compose)
+defines the difference:
+
+```python
+one_pass = Quantize(
+    Language(
+        int4,
+        rules=Rules().override(DynamicModuleTargeting(role="attention_projection"), Recipe(int8)),
+    ).Use(textData),
+    model=model,
+)
+two_passes = Quantize(
+    Language(int8, target=attention, name="attention").Use(textData),
+    Language(int4, target=experts, name="experts").Use(textData),
+    model=model,
+)
+```
 
 The config owns `weights`, optional `activations` and method-specific `solver`.
 `weights.format` owns representation semantics; `weights.scale_solver` owns fitting;
@@ -119,6 +141,7 @@ composer or config base.
   validation, adapter, and final evaluation roles.
 - A recipe extension, such as `EoRA` or `StagedGSQ`, contributes its declared
   method-owned program through the existing typed recipe registry.
+  `InvocationPolicy` states how looped layers are observed.
 - Unknown or ambiguous types fail. Calls are immutable, and chained/variadic
   forms preserve the same declared ordering and compatibility rules.
 
@@ -160,7 +183,9 @@ weights. A packed selection requires an identified `source=` on its component;
 omission fails. `source.dequantized()` is the existing bounded, provenance-bearing
 descriptor for fitting decoded released values. It never recovers original
 precision. Compilation records dense quantization versus requantization for each
-owner and rejects mixed/unsupported codecs. The direct `model.requantize(...)`
+owner. One component may mix source formats, as V4.1 does with FP4 experts, FP8
+projections and dense compressors; only a codec without a supported decoder is
+rejected. The direct `model.requantize(...)`
 operation remains available; the composer does not require another wrapper around
 every `Language(...)` declaration.
 

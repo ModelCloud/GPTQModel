@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Parallel execution contract for quantization lifecycles
 
-**Status:** revision 0.13 design proposal, 2026-10-29. No executor implementation
+**Status:** revision 0.15 design proposal, 2026-12-27. No executor implementation
 or performance measurements accompany this document.
 See the [main design](component-quantization-design.md),
 [method audit](quantization-method-lifecycles.md),
@@ -239,6 +239,13 @@ masks, preprocessing, algorithm signature, and grouping match. A global reducer
 must not merge native and candidate captures or unrelated denoising/recurrence
 steps simply because tensor shapes agree.
 
+Looped layers add a pass to every observation's identity. All passes of one sample
+depend on each other, so they stay on one replica unless the adapter supports an
+exact handoff. Reducers apply the recipe's pass weights once, after counting valid
+observations per pass. Stored inputs grow with the number of visits, not layers:
+Inkling 2 Mini has 48 visits for 24 layers. Budget them, and stream or recompute
+them instead of assuming they all fit in host memory.
+
 Sequence/context parallelism requires an adapter-specific state and communication
 contract. Arbitrary token shards are not independent sequences. Preserve causal
 prefixes or bidirectional context as appropriate, recurrent state, convolution
@@ -341,6 +348,8 @@ Proposed acceptance gates:
 | P16 | Simple mode requests resolve the composed method's versioned profile without stage names or repeated counts. Validate inferred world size, axis products/order, and modifier compatibility. Explicit modes cannot become partial best-effort application, silent fallback, or a no-op; advanced stage overrides retain numerical and placement checks. |
 | P17 | Composer position implies serial order; explicit `Parallel` groups retain fork/join boundaries. Dependency, write, capability, or capacity conflicts fail without silently reordering, serializing the whole group, or changing observation policies. Text-first context changes are reported. |
 | P18 | Defaults and MoE overrides resolve scoped field precedence and atomic execution-pool replacement. Validate cross-pool replica redistribution, bypass data weighting, bounded expert batches, and restoration before normal replay. Neither data parallelism nor bypass expands expert write selection. |
+| P19 | Looped-layer statistics keep pass identity, weights and coverage across replicas and resume. Memory estimates scale with visits, and a tight budget streams or recomputes captures without changing the result. |
+| P20 | Captures recorded for a later component during an earlier pass are budgeted, survive until their last consumer, and are discarded if their producer changes. |
 
 The first usable executor milestone must demonstrate independent task work,
 multi-device capture/statistic merging, and a cooperative optimizer path using

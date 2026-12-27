@@ -3,8 +3,9 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # 2026 architecture audit for the quantization redesign
 
-**Status:** design evidence introduced in revision 0.3 and retained in revision
-0.13, with the broad source survey inspected through 2026-10-27.
+**Status:** design evidence introduced in revision 0.3 and updated in revision
+0.15. The broad source survey was inspected through 2026-10-27; Qwen4 and
+Inkling 2 were added on 2026-12-27.
 See the [main proposal](component-quantization-design.md),
 [method inventory](quantization-method-lifecycles.md),
 [parallel execution proposal](quantization-parallel-execution.md), and
@@ -52,8 +53,10 @@ inference and proposed compatibility condition.
 | --- | --- | --- |
 | Qwen3.5 / Qwen3.6, February family and subsequent compatible checkpoints | Vision-language backbone with alternating Gated DeltaNet and full attention; dense and MoE variants. [Official implementation docs][qwen35] | **Fits:** preserve recurrent/convolution state, positions, modality masks, and per-layer type. A text-looking decoder is not proof of text-only observations. |
 | Qwen3.8-Flash-Next, August report | Hybrid linear/sparse attention, multiple residual branches, and n-gram memory. [Report][qwen38] | **Extend:** residual structure and token-derived memory must be explicit input resources; changing embeddings can invalidate more than the next layer's hidden state. |
+| Qwen4-35B-A3B, December checkpoint | 30 Gated DeltaNet layers and 10 attention layers with an indexer, several residual streams, n-gram memory, 256 experts stored in fused tensors, vision tower, and one draft layer. [Pinned files][qwen4-files] | **Extend:** select layers by behaviour and state, keep partially selected fused experts per module, and give the drafter its own scope. |
+| Inkling 2 Mini, November checkpoint | 24 layers with layers 6-17 run three times per token, gates that start in the second pass, a residual bank, NVFP4 experts, vision tower, and a drafter in a file outside the index. [Pinned files][inkling-files] | **Extend:** separate layers from visits, make state identity pass-aware, state the observation policy, and discover weight files the index omits. |
 | Qwen3.8-Omni, September report | Multiple perceptual encoders and a shared multimodal Thinker. [Report][qwen-omni] | **Extend:** common ownership plus aligned modality/event traces; execution branches are not automatically independently writable. |
-| DeepSeek V4.1-Flash, September/October release | Encoder/decoder memory dependencies, reused sparse selections, native low-precision source, and draft-model bindings. [Report][ds41], [release][ds-release] | **Fits:** track nonadjacent state producers and aliases; qualify the actual native source and complete candidate path. Large-model execution also requires partition contracts. |
+| DeepSeek V4.1-Flash, September/October release | Encoder/decoder memory dependencies, reused sparse selections, native low-precision source, and draft-model bindings. [Report][ds41], [release][ds-release] | **Extend:** track nonadjacent state producers and aliases; qualify the actual native source and complete candidate path. Revision 0.15 adds selectors for its four attention behaviours, mixed FP4/FP8/dense sources in one component, and a draft scope. Large-model execution also requires partition contracts. |
 | Engram conditional memory, focused October 29 inspection of the 2026 work | Token-derived lookup into persistent embedding tables with host-memory offload as a design property. DeepSeek's pinned configuration declares tables at layers 1 and 14. [Official repository][engram], [pinned configuration][engram-config] | **Extend:** separate table ownership/storage, lookup execution, GPU fusion, and bounded row transfers. Action-local CPU/NUMA allocation and affinity are required; a placement option alone does not establish an executable CPU backend or a table quantizer. |
 | Kimi K2.5, 2026 release family | Native vision and sparse MoE language modeling. [Model card][kimi25] | **Fits:** vision-conditioned calibration, routed expert coverage, and complete mixed persistence. Do not infer reverse text-to-vision inference dependencies from joint training. |
 | Kimi K3, July release | KDA plus gated MLA, Attention Residuals, latent MoE, vision, and a release with MXFP4 weights/MXFP8 activations. [Pinned card][kimi3], [architecture description][kimi3-blog] | **Extend:** retain depth-history inputs for AttnRes, recurrent state, latent expert boundaries, and native numerical semantics. Do not collapse every block input to one residual tensor or silently assume a dense original. |
@@ -227,6 +230,9 @@ for this PR.
 | Latent MoE | Shared latent projections, router, experts, and reconstruction scope are explicit; parallel expert work does not duplicate shared ownership. |
 | Nested recurrence | Repeated invocations reuse one packed owner; statistics preserve iteration policy and state, including when examples move between workers. |
 | Bidirectional encoder/task head | Replay preserves noncausal attention/convolution context, pooling and head behavior; context partitions exchange all required neighbors and validation uses the selected task objective. |
+| Looped decoder | Layers and visits have separate identities; every pass contributes under the declared policy; pass-only operators have correct coverage; the loop is replayed after installation. |
+| Loop with shared KV, sparse selection, residual bank and draft taps | A synthetic model resolves each state read to a pass and invalidates exactly the dependent state. No inspected checkpoint combines all four yet. |
+| Several models in one checkpoint | Main, draft and vision are selected, calibrated, saved and reported separately, whether the drafter has a prefix, its own file, or a slot in the main layer list. |
 | Shared-memory encoder/decoder | KV/index/Mamba producers and nonadjacent consumers carry revisions; no final candidate replay borrows source-only state. |
 | Diffusion canvas | Noisy-step and committed-context states remain distinct; masks, sampled edits, schedule, and commit points survive replay/resume. |
 | Full-duplex streaming | Timeline-aligned audio/video/text and output history survive sharding, continuation, and restoration. |
@@ -252,11 +258,15 @@ The revision 0.5 consistency review rechecked the Qwen3.8-Next, Qwen3.8-Omni,
 and DeepSeek-V4.1 anchor reports on 2026-10-29. It retains the broad survey's
 original evidence date; it is not a new census of releases since that audit.
 Revision 0.11 adds a focused Engram/placement inspection on October 29 without
-changing the broad survey date. The matrix now contains 34 family/pattern groups.
+changing the broad survey date. Revision 0.15 adds the Qwen4 and Inkling 2 rows
+from released files, without repeating the broad survey. The matrix now contains
+36 family/pattern groups.
 
 [qwen35]: https://huggingface.co/docs/transformers/v5.15.0/model_doc/qwen3_5
 [qwen38]: https://arxiv.org/html/2608.30320v1
 [qwen-omni]: https://arxiv.org/html/2609.25611v1
+[qwen4-files]: https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/c93e56b88723044caa5fb44d752795e41f7a0cc8
+[inkling-files]: https://huggingface.co/thinkingmachines/Inkling-2-Mini/tree/5703cc202c340ac1bfcaa761345d5fd4cfc1d21c
 [ds41]: https://arxiv.org/html/2609.19969v1
 [ds-release]: https://www.deepseek.com/en/news/deepseek-v4-1-flash/
 [kimi25]: https://huggingface.co/moonshotai/Kimi-K2.5

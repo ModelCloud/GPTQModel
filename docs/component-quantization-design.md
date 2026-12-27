@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Draft design for component and phased quantization
 
-**Status:** design discussion, revision 0.14, 2026-11-13.
+**Status:** design discussion, revision 0.15, 2026-12-27.
 
 **Related issue:** [#2928](https://github.com/ModelCloud/GPTQModel/issues/2928).
 
@@ -35,12 +35,13 @@ checkpoint-specific example provides a concrete review target:
 | --- | --- |
 | [Typed configuration and representation](quantization-config-design.md) | Small method configs, typed weights/formats/scale solvers, numerical versus execution ownership, and saved payload contracts. |
 | [Component composer](quantization-composer-api.md) | Preferred component recipes, serial argument order, explicit `Parallel`, typed `Use`, and scoped `Default`/`MoE` overrides. |
+| [Composition and targeting](quantization-composition-targeting.md) | Checkpoints that hold several models: one-pass and multi-pass recipes, selectors by attention kind and shared state, draft models, and looped layers. |
 | [2026 architecture audit](quantization-architecture-2026.md) | Source-backed family/pattern coverage, compatibility gaps, and adapter acceptance cases. |
 | [Parallel execution](quantization-parallel-execution.md) | Multi-GPU capture, fitting, model partitioning, resource scheduling, and failure/continuation contracts. |
 | [Device placement](quantization-device-placement.md) | Action-local dense/expert/module mappings, separate storage/execution/fitting, CPU/NUMA control, and data/tensor/hybrid layouts. |
 | [Public API](quantization-plan-api.md) | Direct operations, immutable chaining, recipe composition, explicit order, selectors, and serialized plans. |
 | [Data contract](quantization-data-contract.md) | `QDataSet`, modality schemas, lifecycle-role bindings, preparation, streaming, sharding, and provenance. |
-| [DeepSeek V4.1 Flash mock config](quantization-example-deepseek-v4.1-flash.md) | Concrete design target: vision plus the last ten routed experts per main layer, automatic data routing, source policy, expected preview, and acceptance cases. |
+| [DeepSeek V4.1 Flash mock config](quantization-example-deepseek-v4.1-flash.md) | Concrete design target: vision plus the last ten routed experts per main layer, a main + draft + vision variant, automatic data routing, source policy, expected preview, and acceptance cases. |
 
 Backward compatibility is **not a requirement and should not constrain this
 design**. Compatibility shims and preservation of the legacy lifecycle are
@@ -56,6 +57,13 @@ source lineage and save/evaluation contracts. `GPTQConfig(weights=..., solver=..
 replaces flat `GPTQ(bits=..., group_size=...)` examples. The additional source
 inventory is pinned to public commit `35987dfb`; the earlier method/architecture
 audits below keep their own dates and source baselines.
+
+Revision 0.15 checks the design against main at `582099d1` and against released
+DeepSeek V4.1 Flash, Qwen4 and Inkling 2 checkpoints. It adds
+[composition and targeting](quantization-composition-targeting.md) for
+checkpoints that hold several models, and corrects contradictions about format
+ownership, mixed source formats, fused experts and stale method inventories.
+Section 15 lists the changes.
 
 ## 1. Problem and current baseline
 
@@ -186,13 +194,14 @@ models. See the companion matrix for primary sources and acceptance cases.
 | Object | Owns or describes |
 | --- | --- |
 | `ModelComposition` | Component registry, parameter aliases, architecture adapter, and assembled revision. |
-| `Quantize` / component declarations | An immutable composer of `Language`, `Vision`, and registered scopes with recipes/data; positional items run serially. `Default` and `MoE` configure settings within this action. |
+| `Quantize` / component declarations | An immutable composer of `Language`, `Vision`, `Draft`, and registered scopes with recipes/data; positional items run serially. `rules=` assigns recipes inside one component pass. `Default` and `MoE` configure settings within this action. |
 | `Parallel` | Explicit concurrent component group with a join barrier, admitted only when numerical dependencies, ownership, and resources permit. Distinct from data/tensor parallel execution. |
 | `Component` | Stable public identity, owned parameter/buffer references, per-operator representations, recipes, and revision history. |
 | `Target.AUTO` / `DynamicModuleTargeting` | Mapped default selection or immutable module query, resolved within an operation scope to canonical owner IDs at compile time. Labels and dataset routing do not determine weight writes. |
 | `Route` | A supported input/output path and modality/task semantics; several routes may execute the same parameter owners. |
 | `Region` | A semantic computation boundary with complete inputs, outputs, state effects, and supported method capabilities. |
-| `StateResource` | KV, recurrence/convolution state, depth history, retrieval indices, per-layer inputs, sampler/stream state, or another resource with explicit producers and consumers. |
+| `StateResource` | KV, recurrence/convolution state, depth history, retrieval indices, per-layer inputs, sampler/stream state, or another resource with explicit producers and consumers. Its identity includes the loop pass where layers repeat, and its edges also drive the `produces=`/`consumes=` selectors. |
+| `InvocationPolicy` | Recipe extension that states which passes of a looped layer contribute observations, their weights, and when the loop is replayed. |
 | `InvocationTrace` | Region visits with sample/episode, logical time, recurrence/sampler/stream/branch axes, state lineage, and observation weighting. |
 | `QDataSet` / `DataBindings` | Typed sources with modality/schema identity, inferred input routes, and quantization roles for calibration, initialization, training, validation, selection, adapter, profiling, or plugin-defined needs. The independent evaluator also accepts `QDataSet`; its data is never bound to a quantization plan. |
 | `DataRequirement` / `DataPipeline` | Method-declared role/access/coverage needs and architecture-route preparation from samples to model-ready batches and invocation traces. |
@@ -290,7 +299,9 @@ Adapters declare possible paths. Observed traces validate coverage but do not
 prove that unobserved branches or experts are unreachable.
 
 One owner can be invoked repeatedly in recurrence or denoising. Discovery must
-not manufacture a separate parameter owner for every unrolled visit. The method
+not manufacture a separate parameter owner for every unrolled visit. Checkpoint
+configurations may number layers from zero, from one, or by unrolled visit, so an
+adapter declares the coordinates of every index it imports. The method
 declares how observations across visits are weighted or jointly optimized; the
 trace records their individual state and logical coordinates.
 
@@ -376,6 +387,12 @@ Dequantizing current low-bit weights and fitting them again must be an explicit
 source policy. It does not recover lost precision. Preflight reports mixed source
 representations and any additional lossy conversion.
 
+One component can mix representations: V4.1's main model stores experts as FP4,
+most attention projections as FP8, and compressors dense. With an explicit
+`source=`, one operation covers all of them, and each owner is resolved to dense
+fitting or requantization separately. Without it, any packed owner in the
+selection fails.
+
 The convenience APIs compile into the same planner as a coordinated operation:
 
 ```python
@@ -440,7 +457,7 @@ awq_recipe = Recipe(AWQConfig(weights=GroupWeights(format=IntFormat(bits=4, symm
 
 `Recipe.use(...)` includes typed behavior in a new immutable recipe. The supplied
 object's registered type determines its contribution: modifier, preparation
-transform, or staged refinement. Numerical format belongs to `weights.format`,
+transform, observation policy, or staged refinement. Numerical format belongs to `weights.format`,
 and checkpoint layout/container belongs to action-level `ExportConfig`.
 Chained and variadic forms produce the same
 immutable specification. Unknown, ambiguous,
@@ -769,8 +786,11 @@ derived memory and development measurements across its dependent consumers,
 including nonadjacent layers. Historical evaluation reports remain evidence for
 their exact saved artifact, not for a newly changed composition.
 
-The draft model should be evaluated after saving the finalized main composition,
-including acceptance and throughput measurements when supported. DSpark's
+A drafter can be quantized in the same run through the
+[`Draft` scope](quantization-composition-targeting.md#5-draft-models), calibrated
+on hidden states from the installed main revision. It should be evaluated after
+saving the finalized main composition, including acceptance and throughput
+measurements when supported. DSpark's
 reported staged training provides architectural context, not evidence that a
 particular quantization schedule will be optimal. [Report][deepseek-report]
 
@@ -949,7 +969,7 @@ and later refinement may change scales before final packing.
 | Planner | Resolve scopes and method programs; combine architecture and lifecycle dependencies, effects, parallel capabilities, budgets, and physical layout constraints. |
 | Executor | Schedule ready stages and collective groups, isolate state, reserve complete resources, manage transfers/artifact lifetime, and enforce durable/transaction boundaries. |
 | Method/operation plugin | Declare a versioned lifecycle program, observation/reference roles, transformations, objectives, outputs, fallback branches, and continuation capabilities. |
-| Recipe extension registry/plugin | Dispatch `use()` by a registered typed descriptor; compose modifier, preparation, and format contributions through typed artifacts and declared effects. |
+| Recipe extension registry/plugin | Dispatch `use()` by a registered typed descriptor; compose modifier, preparation, observation-policy, and refinement contributions through typed artifacts and declared effects. Extensions never choose the weight format or checkpoint layout; `weights.format` and `ExportConfig` own those. |
 | Representation codec | Encode/decode artifacts and convert layout where supported. Numerical quantization fused with encoding is explicitly a method stage. |
 | Runtime backend | Execute supported packed operators under the declared numerical profile. |
 | Artifact store | Immutable objects, manifests, checkpoints, integrity, and publication. |
@@ -1173,10 +1193,13 @@ The following are proposed acceptance criteria and experiments.
 | V38 | Serial composer and explicit concurrency | Positional `Quantize` items execute in order; `Parallel` retains branch boundaries and joins. Unsupported concurrency or conflicting producer requirements fail without silent serialization, reordering, or observation-policy changes. |
 | V39 | Scoped defaults and MoE | General/component defaults and MoE overrides resolve documented field precedence. Execution mode/pools replace atomically; unsupported coupled groups, replica redistribution, or routing bypass fail. Bypass changes provenance and never expands writes or leaks into saved inference. |
 | V40 | Typed component authoring | `Language`/`Vision`/registered scopes, `Use`, model binding, `Compile`, and `Run` lower to the canonical graph/data contracts. Packed selections require explicit source lineage; no overloaded legacy `Quantize` constructor or process-global model is needed. |
-| V41 | Typed method configs and nested format/scale-solver objects round-trip through Python, direct, composer and serialized authoring inputs with the same resolved per-owner intent. Unsupported cross-products fail before fitting. |
-| V42 | Recipe `Rules` obey priority/conflict/preservation semantics, separately from execution `Default`/`MoE` precedence; explicit null and atomic replacements survive serialization. |
-| V43 | Final encoded descriptors reconstruct scale assignments, auxiliary payloads and tied ownership without requiring producer dependencies. Save fails on incomplete or inconsistent payloads. |
-| V44 | Scale fitting, optional refinement and packing preserve stage/source coordinates and calibration requirements. Weight-MSE fitting remains distinct from proposed output-MSE fitting; numerical proofs require actual implementation. |
+| V41 | Typed configuration | Method configs and nested format/scale-solver objects round-trip through Python, direct, composer and serialized authoring inputs with the same resolved per-owner intent. Unsupported cross-products fail before fitting. |
+| V42 | Rule precedence | Recipe `Rules` obey priority/conflict/preservation semantics, separately from execution `Default`/`MoE` precedence; explicit null and atomic replacements survive serialization. |
+| V43 | Encoded artifacts | Final encoded descriptors reconstruct scale assignments, auxiliary payloads and tied ownership without requiring producer dependencies. Save fails on incomplete or inconsistent payloads. |
+| V44 | Scale fitting | Scale fitting, optional refinement and packing preserve stage/source coordinates and calibration requirements. Weight-MSE fitting remains distinct from proposed output-MSE fitting; numerical proofs require actual implementation. |
+| V45 | Composition and targeting | One-pass and multi-pass recipes, state and layer-kind selectors, draft scopes, shared traversals and pass-aware state satisfy CT1-CT14 in the [composition contract](quantization-composition-targeting.md#10-acceptance-criteria). |
+| V46 | Mixed-source component | A component holding FP4, FP8 and dense owners resolves each owner's source separately, preserves unselected payloads, and never re-fuses newly quantized modules into a source container. |
+| V47 | Shipped-name collisions | A redesigned class that reuses a shipped name rejects the shipped arguments with an error that names the replacement. It never accepts them with a new meaning. |
 
 The inventory is a maintained coverage checklist, not proof that the current
 repository already supports all those combinations. Migrating every kernel at
@@ -1233,6 +1256,12 @@ proposed defaults, not final design approval.
 | D24 | Small method configs compose typed weight formats, partitions and scale-solver configs; no universal bits/group-size fields or legacy factories. | Which exact native policies and method/format combinations should the first schema admit? |
 | D25 | Shared optional `ScaledWeight.scale_solver` with explicit null/default/auto semantics and method-owned invocation. | How should each native policy express multiple scale roles, required inputs, objectives and coordinates? |
 | D26 | `QuantizedModelSpec` is the representation portion of the composition manifest; `ModelArtifact` remains the saved handle. | Which per-format payload/decode schemas and import adapters can be qualified first? |
+| D27 | Extensions never own format or layout. | None; this resolves a contradiction left in revision 0.14. |
+| D28 | `rules=` gives one pass with several recipes; repeated same-scope declarations give several passes. | Which method pairs share an observation policy well enough to admit one pass first? |
+| D29 | `Draft` is a built-in scope that owns only drafter weights; shared embeddings and heads stay with main. | Which draft positions and weights represent real speculative decoding? |
+| D30 | Selectors use layer kind and state edges declared by adapters, not configuration strings. | Which kinds and resource names should be standard across adapters? |
+| D31 | Loops default to all passes, equal weight, and one observation of the loop. | Does `refresh="layer"` improve quality enough to justify its replay cost? |
+| D32 | The redesign replaces shipped names such as `GPTQConfig` in one breaking release; old arguments fail with their replacement. | Should the new API first ship under a separate namespace so both can be compared? |
 
 Unresolved research topics include whether interface reconstruction suffices for
 most multimodal error, how to detect a beneficial coupling region, how many replay
@@ -1281,6 +1310,8 @@ These are discussion gates, not an approved execution checklist or timeline.
 | 0.11, 2026-10-29 | Configure devices and mappings inside actions. Add storage/execution/fit and stage-buffer placement, dense/per-layer/expert/module maps, Engram CPU/NUMA controls, shared physical reservations, and explicit data/tensor/hybrid execution modes distinct from lifecycle concurrency. |
 | 0.12, 2026-10-29 | Simplify common configuration to `Local(gpus=..., parallel="data"/"tensor")`, with optional axis counts for combined layouts. Remove the public parallelism policy builder and enforcement flag; methods resolve execution profiles, while stage overrides remain advanced options. |
 | 0.13, 2026-10-29 | Adopt the component composer: positional `Quantize` items are serial; explicit `Parallel` requests concurrent lifecycles. Add typed `Use`, action-local `Default`/`MoE`, direct data/tensor-parallel device lists, bound `Run`, and bypass provenance. Rename advanced component graph actions to avoid overloading the composer. |
+| 0.14, 2026-11-13 | Incorporate typed method, weight-format, scale-solver and encoded-artifact descriptors; replace flat `bits`/`group_size` arguments; add a second method/configuration inventory at `35987dfb`. |
+| 0.15, 2026-12-27 | Check against main `582099d1` and released V4.1 Flash, Qwen4 and Inkling 2 checkpoints. Add composition and targeting: one-pass `rules=`, set-based and state-based selectors, `Draft`, looped-layer policy, and pass-aware state. Correct format ownership, mixed-source rejection, fused-expert partial writes, FP8 production, method inventories, and rule-precedence ownership. Add the three-model V4.1 variant, CT1-CT14, V45-V47, D27-D32, QD20-QD21, P19-P20 and DS9-DS11. |
 
 ## Sources
 

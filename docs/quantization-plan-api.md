@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Public API proposal: simple operations, composable plans
 
-**Status:** revision 0.14 design sketch, 2026-11-13. None of these new APIs is
+**Status:** revision 0.15 design sketch, 2026-12-27. None of these new APIs is
 implemented by this PR. Names and signatures remain open for discussion.
 The [main proposal](component-quantization-design.md) defines numerical semantics;
 the [parallel contract](quantization-parallel-execution.md) defines legal layouts;
@@ -457,7 +457,7 @@ scope. The advanced graph constructors `QuantizeComponent.vision(...)`,
 the same scope as ordinary operations, using the same `add`/`serial`/`parallel`
 composition and lifecycle contracts.
 These conveniences lower to an ordinary `scope="vision"`, `scope="language"`,
-or `scope="audio"` field. Additional scopes are registered mapping contracts,
+`scope="audio"`, or `scope="draft"` field. Additional scopes are registered mapping contracts,
 not new coordinator branches; callers can use `scope=` directly for them.
 
 These two values are equivalent:
@@ -537,6 +537,13 @@ targets can be marked optional explicitly and appear as skipped in the preview.
 An error such as “unsupported model” should instead identify the failed operator,
 method stage, numerical format, or missing replay/parallel capability.
 
+Selectors can also filter by layer kind, semantic projection, stored format, loop
+membership, and the state a module reads or writes, and they combine with `|`,
+`&` and `-`. The [selector contract](quantization-composition-targeting.md#3-selectors)
+defines these filters and how layers that lack an operator are treated. The
+composer accepts the same `Rules` value as `rules=` on `Language`, `Vision`,
+`Draft` and registered scopes.
+
 Grouped expert selection uses canonical logical IDs:
 
 ```python
@@ -559,7 +566,9 @@ draft experts. Unknown expert types fail with the mapping's supported choices.
 final ten experts before partitioning. It expands each group to its declared
 quantizable projections. Fewer than ten experts in any selected layer, missing
 IDs, or ambiguous ownership/order fail instead of silently shrinking the request.
-Fused storage needs an admitted partial-write path preserving unselected values.
+When one tensor stores several experts, a layer with any newly quantized expert is
+saved per module and never fused back, as the
+[re-fusion contract](../contracts/model/refusion.md) requires.
 "Dynamic" describes a reusable query resolved against model metadata at compile
 time; it does not permit changing write targets during capture or fitting.
 The [DeepSeek V4.1 Flash mock config](quantization-example-deepseek-v4.1-flash.md)
@@ -762,8 +771,8 @@ source groups use `datasets: [images, texts]` in place of a single `dataset`.
 The compiled artifact additionally records resolved routes and adapter defaults.
 Authoring files may omit those choices, just as Python callers do.
 Scope is explicit typed intent; `target` may be omitted and defaults to `auto`.
-Dynamic queries serialize their component/role filters and grouped expert
-selection, not Python callbacks. The compiled artifact records the mapping
+Dynamic queries serialize their filters, set operators and grouped expert
+selection as a typed tree, not Python callbacks. The compiled artifact records the mapping
 version and concrete owner IDs in addition to the authoring specification.
 
 Recipe composition serializes typed extensions, not Python method names. For

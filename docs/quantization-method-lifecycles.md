@@ -3,9 +3,9 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Quantization lifecycle inventory and design constraints
 
-**Status:** source audit introduced in revision 0.2 and retained in revision 0.13
-of the [component quantization proposal](component-quantization-design.md),
-2026-10-29.
+**Status:** source audit introduced in revision 0.2, with methods added to main
+since then listed in revision 0.15 of the
+[component quantization proposal](component-quantization-design.md), 2026-12-27.
 This is a source audit and design input, not an implementation or a claim that
 every combination below is supported today.
 
@@ -56,8 +56,10 @@ requiring the coordinator to flatten them into a common quantization loop.
 
 ## 1. Coverage and classification
 
-The inventory covers all nine entries in `METHOD` and all ten concrete method
-configuration classes in [config.py](../gptqmodel/quantization/config.py):
+At the audited commit, the inventory covers all nine entries in `METHOD` and all
+ten concrete method configuration classes in
+[config.py](../gptqmodel/quantization/config.py). Later additions are listed
+[separately](#methods-added-since-the-audit). The audited classes are:
 `GPTQConfig`, `AWQConfig`, `ParoConfig`, `QQQConfig`, `VPTQConfig`, `FP8Config`,
 `BitsAndBytesConfig`, `EXL3Config`, `RTNConfig`, and `GGUFConfig`. It also covers
 modifiers, staged training, activation calibration, norm tuning, adapters,
@@ -119,6 +121,32 @@ preserve the dense representation, while configured low-coverage handling can
 use Hessian-free vector quantization. Unusable statistics have another declared
 fallback. The result and report must identify the branch actually used.
 
+### Methods added since the audit
+
+Main `582099d1` has 22 `METHOD` values. The two FP8 rows above are historical:
+FP8 is now [load-only](fp8-load-only.md), and the calibrated FP8 processor was
+removed. `paroquant` is now `paro`. The additions test the contracts as follows:
+
+| Method | What is new | Constraint on the redesign |
+| --- | --- | --- |
+| [ADMMQ](admmq.md) | Replaces GPTQ's column sweep with ADMM; exports ordinary GPTQ tensors. | Producer identity must survive export under `quant_method: gptq`. |
+| [OSTQuant](ostquant.md) | Learns orthogonal and scaling transforms across a layer, fuses them, then quantizes. | Training stage with writes to neighbouring modules; same export as GPTQ. |
+| [TWLA](twla.md) | Ternary weights, a rotation applied to activations, optional per-layer activation widths. | Runtime transforms and activation settings are part of the saved representation; width allocation is model-wide. |
+| [MACaQ](macaq.md) | MXFP4 weights and activations with a block-Hadamard transform at inference. | Weight and activation settings are one admitted combination. |
+| [Tetra](tetra.md), [LLVQ](llvq.md), [FITQ](fitq.md) | Fixed lattice or trellis codes in a rotated basis, fitted with the Hessian. | Width restrictions, exact tail columns and rotation factors are format properties. FITQ allows fractional bits per module. |
+| [FTQ](ftq.md), [CPTC](cptc.md) | Trellis codes with a weight-only path; CPTC has optional two-sided calibration. | One method can be data-free or calibrated, depending on its options. |
+| [NVFP4](nvfp4.md) | Error feedback over fixed 16-column blocks. | Column reordering is illegal for the format, not merely unsupported. |
+| [NF12](nf12-upstream-abi.md) | Lossless coding of BF16 weights. | Quantization without a fit or scales. |
+| [SINQ](sinq.md) | Row and column normalization; extra `sinq_scale` tensor; optional AWQ search. | Extra payloads are first class; an option adds calibration needs. |
+| [TT block-float](tt-blockfloat-cpu.md) | Load and inference only. | Representation without a producer. |
+
+New modifiers add requirements of their own. [G2PTQ](g2ptq.md) needs gradients
+and refreshes statistics before each block. [JointQ](jointq.md) refines a GPTQ
+result while keeping its format. [MoEQuant](moequant.md) can generate its own
+calibration text, so data is produced inside the run and its provenance must say
+so. [LeapQuant](leapquant.md) quantizes recurrent state at runtime and changes no
+weights, so it is not a quantization recipe.
+
 ## 3. Modifiers and additional operations
 
 These are not all interchangeable decorators. Some change observations, some
@@ -127,8 +155,10 @@ model. Their compatibility must be declared per combination.
 
 The composer attaches typed objects with `Use`; its recipe layer composes
 registered extensions through `Recipe.use()`.
-The object's descriptor selects modifier, preparation, or format behavior;
-the combined lifecycle below still determines placement and effective data
+The object's descriptor selects modifier, preparation, observation-policy, or
+refinement behavior. It never selects the weight format, which belongs to
+`weights.format`, or the checkpoint layout, which belongs to `ExportConfig`. The
+combined lifecycle below still determines placement and effective data
 requirements. A short entry point cannot collapse these distinct programs into
 post-quantization callbacks. See the [API proposal](quantization-plan-api.md)
 for dispatch, duplicate handling, order constraints, and serialization.

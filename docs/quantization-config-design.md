@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Typed quantization configuration and representation contracts
 
-**Status:** revision 0.14 design proposal, 2026-11-13. No new API below is implemented by this PR.
+**Status:** revision 0.15 design proposal, 2026-12-27. No new API below is implemented by this PR.
 
 Recommendation: use a small, abstract `BaseQuantizeConfig`, typed weight specifications, shallow method-specific inheritance, and composed solver options. Separate the recipe used to produce weights from the specification required to load them and from the machine-specific execution settings.
 
@@ -29,7 +29,9 @@ No second calibration dataset hierarchy, device-selection API, or orchestration 
 
 ## 1. Current methods and representations
 
-There are 11 `METHOD` values and 12 concrete method configs when RTN is included. TT block-float is a loadable representation, but is explicitly excluded from the normal quantization API. A configured width or format does not imply that every backend can produce or execute it.
+> **Update for revision 0.15.** The table below describes commit `35987dfb`. At main `582099d1` there are 22 `METHOD` values. The [method inventory](quantization-method-lifecycles.md#methods-added-since-the-audit) covers the additions. Two rows below have changed: `FP8Config` is now [load-only](fp8-load-only.md), so GPT-QModel no longer produces FP8, and `NF12ADConfig` is now `NF12Config`. The proposal below uses the current names.
+
+At `35987dfb` there were 11 `METHOD` values and 12 concrete method configs when RTN is included. TT block-float is a loadable representation, but is explicitly excluded from the normal quantization API. A configured width or format does not imply that every backend can produce or execute it.
 
 | Current config | Weight representation and segmentation | Distinct controls and support limits |
 |---|---|---|
@@ -105,15 +107,19 @@ BaseQuantizeConfig[WeightSpec]                 abstract
 │   ├── QQQConfig
 │   ├── ParoConfig
 │   └── RTNConfig
-├── FP8Config
+├── NVFP4Config
 ├── BitsAndBytesConfig
 ├── GGUFConfig
 ├── EXL3Config
 ├── VPTQConfig
-└── NF12ADConfig
+└── NF12Config
 
-TT block-float: BlockWeights + TTBlockFloatFormat, checkpoint representation only
+Checkpoint representations only, with no producer:
+  FP8:            BlockWeights + FloatFormat
+  TT block-float: BlockWeights + TTBlockFloatFormat
 ```
+
+The tree shows one class per representation family, not every method. Methods added since the audit fit the same shape: ADMMQ, OSTQuant and SINQ's affine mode use grouped integers; Tetra, LLVQ, FITQ, FTQ and CPTC use fixed lattice or trellis formats; TWLA and MACaQ add activation transforms that must be saved with the weights.
 
 The base contains only typed `weights`, optional `activations`, and user annotations. Each concrete class declares its `method` as a class-level constant and owns its solver/native optimization settings. Target selection and module rules live on the containing action; preparation, recovery and staged refinement use the existing typed recipe-extension registry. `GroupedIntegerConfig` accepts `GroupWeights` and `ChannelWeights` with `IntFormat`, subject to concrete method constraints, so full-row scaling remains expressible. It does not acquire GPTQ damping or activation-order options. The new RTN recipe has the explicit `method="rtn"`; exporting a GPTQ layout does not change its producer identity.
 
@@ -138,10 +144,10 @@ GPTQConfig(
 
 GGUFConfig(weights=BlockWeights(format=GGMLFormat(qtype="q4_k")))
 
-FP8Config(
+NVFP4Config(
     weights=BlockWeights(
-        format=FloatFormat(dtype="float8_e4m3fn"),
-        shape=(128, 128),
+        format=FloatFormat(dtype="float4_e2m1"),
+        shape=(16,),
     )
 )
 
@@ -167,7 +173,7 @@ VPTQConfig(
     solver=VPTQSolverConfig(error_feedback_tile=128),
 )
 
-NF12ADConfig(weights=NF12Weights(format=NF12Format(), scale_solver=None))
+NF12Config(weights=NF12Weights(format=NF12Format(), scale_solver=None))
 ```
 
 For the common GPTQ case, grouped integer weights can retain useful defaults, so `GPTQConfig()` remains concise. Default values should be centralized in the relevant spec rather than repeated in every leaf class.
@@ -478,11 +484,43 @@ A recipe override atomically replaces the method configuration and attached exte
 
 Resolve names before packing or fusion and keep logical-to-physical mappings. Detect shared/tied tensor ownership before applying contradictory rules: preserving the tie requires compatible representation and execution contracts; conflicting requests fail until an explicit supported untie operation is selected. Record quantized, dense, excluded and alias-owned tensors in the artifact. Fusion may combine only compatible resolved modules; incompatible choices retain separate modules unless fusion was mandatory, in which case preflight rejects the request. An allocator may only fill unpinned choices and must report an infeasible budget rather than overwrite an explicit module rule.
 
-Calibration requirements come from the entire plan: the primary quantizer, scale solver, preparation, activation calibration, refinement and recovery may require different captured inputs. FP8 with calibrated GSQ and RTN with a calibration-dependent stage cannot be classified from their primary method alone. Replace the overloaded weight-only boolean with explicit operation/input requirements. Preparation declares its affected modules and coordinate transforms; a method's internal transform search is not also replayed as a preparation stage. Calibration captures must match the coordinate system in which each consumer operates.
+Calibration requirements come from the entire plan: the primary quantizer, scale solver, preparation, activation calibration, refinement and recovery may require different captured inputs. RTN with a calibration-dependent stage, or SINQ with its AWQ search enabled, cannot be classified from the primary method alone. Replace the overloaded weight-only boolean with explicit operation/input requirements. Preparation declares its affected modules and coordinate transforms; a method's internal transform search is not also replayed as a preparation stage. Calibration captures must match the coordinate system in which each consumer operates.
 
 Preflight covers every admitted fallback outcome, including its calibration needs and output representation. A fallback cannot silently change format, dtype, layout or export compatibility. Record the method actually used per module and the reason; a mixed-method receipt must not claim the original method ran everywhere. Data-dependent output invariants are checked again after quantization and before writing.
 
 Native source decoding, dtype conversion and requantization are explicit plan stages. Preserve an existing supported quantized payload when the requested operation is load or lossless repacking; do not silently dequantize and requantize. For NF12, the losslessness claim applies to the BF16 tensor entering the codec; an earlier FP16/FP32-to-BF16 cast is recorded separately and must not be described as lossless source preservation.
+
+### Rule precedence
+
+Three rule systems exist today, and they disagree:
+
+| System | When several rules match one module |
+|---|---|
+| Shipped `dynamic` dictionaries | The first match wins and is frozen. |
+| Shipped [protocol](quantization_protocol.md) version 2 | Rules apply from top to bottom, so later rules can patch earlier ones unless one stops. |
+| This design's `Rules` | The higher explicit priority wins; equal-priority conflicts fail. |
+
+`Rules` is the only precedence system in the redesign. The protocol file format and `dynamic` dictionaries become import formats. An importer evaluates the old rules with their own precedence, produces one final recipe per module, and groups identical results into `Rules`. It must not copy list positions into priorities, because the two shipped systems would need opposite conversions, and protocol patches merge fields while a `Rules` override replaces the whole recipe.
+
+### Replacing shipped names
+
+The redesign reuses shipped class names with different arguments: main accepts `GPTQConfig(bits=4, group_size=128)`, while the proposal takes `GPTQConfig(weights=..., solver=...)`. The proposed position (D32) is one breaking release. Old arguments fail with an error naming the replacement. Reading existing checkpoints is a separate decision; this design recommends keeping it, through a reader adapter that converts old metadata to the new artifact specification.
+
+| Shipped argument or object | New owner |
+|---|---|
+| `bits`, `group_size`, `sym` | `weights` and `weights.format` |
+| `desc_act`, `act_group_aware`, `static_groups`, `damp_percent`, `damp_auto_increment` | `solver` |
+| `mse` | `weights.scale_solver` |
+| `gptaq`, `foem`, `g2ptq`, `jointq` | Solver variants of `GPTQConfig`; each declares its own observations |
+| `gsq`, `gsq_training`, `adapter`, `rotation`, `smoother`, `preprocessors` | Recipe extensions through `use()` |
+| `moequant` | `agq` is a solver option. `ebss` generates calibration text, so it is a data source, not a recipe setting |
+| `activation` | `activations` |
+| `dynamic`, `lm_head`, `modules_to_not_convert`, EXL3 `module_include` | `Rules` and component targets |
+| `format`, `pack_dtype` | `ExportConfig` |
+| `device`, `compute_device_filter`, `offload_to_disk`, `p2p`, `pack_impl`, `telemetry` | `Local` and execution settings |
+| `CalibrationConfig` | `QDataSet` and `CalibrationDataSet`; `adapter_dataset` becomes the `adapter` role and `spill_path` a `Local` buffer setting |
+| `QuantizeEmbedConfig`, `NormConfig` | Endpoint targets and the `TuneNorms` action |
+| `GPTQModel.load(placement=, engram=, kv=, state=)` | Inference configuration. Quantized KV and recurrent state are runtime settings, not weight recipes |
 
 ### Complete artifact contract
 
@@ -535,7 +573,7 @@ Constructing a config performs pure validation only: no temporary directories, G
 
 Keep numerically meaningful precision, rounding and seeds in the recipe or resolved numerical policy. For example, Hessian staging dtype can change values and must not disappear into an unrecorded execution hint. Pure placement, scratch capacity and telemetry belong in execution settings. Record resolved devices, implementations and dependency versions for reproducibility; changing a workspace budget must not silently select a different mathematical objective. JSON/schema checks cannot establish cross-device numerical determinism.
 
-No backward Python API or native-schema compatibility layer is required. External checkpoint readers may translate their source formats into the new artifact spec at a single boundary. Whether to retain old GPT-QModel checkpoint readers is an explicit product choice; it should not force aliases back into the core model.
+No backward Python API or native-schema compatibility layer is required. External checkpoint readers may translate their source formats into the new artifact spec at a single boundary. Whether to retain old GPT-QModel checkpoint readers is an explicit product choice, with a recommendation [below](#replacing-shipped-names); it should not force aliases back into the core model.
 
 ### Registry boundaries
 
@@ -617,7 +655,8 @@ Representative acceptance cases for the implementation:
 | FP8 block geometry with unsupported remainder | Rejected before production; no silent pad/crop or change to scale convention |
 | Equal-sized BNB flat blocks and FP8 2D tiles | Remain distinct resolved geometries; identical element count does not imply compatibility |
 | TT or E8M0 existing artifact on an admitted reader | Load/decode succeeds without producer/calibration dependencies; unsupported dense quantization fails |
-| RTN or FP8 plus a calibration-dependent stage | Missing required inputs rejected during preflight |
+| RTN or SINQ plus a calibration-dependent stage | Missing required inputs rejected during preflight |
+| A shipped argument such as `GPTQConfig(bits=4)` passed to the redesigned class | Rejected with the replacement argument named; never accepted with a new meaning |
 | Refinement changes codes/scales | Packing and reload use final values, not the initial fit |
 | Conflicting tied aliases or forced incompatible fusion | Clear preflight error; no silent duplication, untie or coercion |
 | Recipe round trip with omitted/default/null/auto selections | Stable intent and field-specific semantics; artifact output has resolved values |
