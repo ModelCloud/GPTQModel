@@ -1,0 +1,11 @@
+Idefics2
+GPT-QModel's existing native Idefics2 Perceiver and Mistral decoder, with
+released processor and decoder quantization bindings.
+
+Published checkpoints
+https://huggingface.co/HuggingFaceM4/idefics2-8b-base/tree/e37a0b376ca55a497c68de86505c60a0f8d7d713
+https://huggingface.co/HuggingFaceM4/idefics2-8b/tree/2c42686c57fe21cf0348c9ce1077d094b72e7698
+https://huggingface.co/HuggingFaceM4/idefics2-8b-chatty/tree/8e65868b394317b973bd61db3b08e6478ebeedbf
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/29794f6f32e02c53c7ef47e0435fe51e5dd569cb/src/transformers/models/idefics2
