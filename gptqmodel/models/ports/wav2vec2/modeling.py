@@ -74,7 +74,7 @@ class Wav2Vec2FeatureProjection(nn.Module):
     def __init__(self, config):
         super().__init__()
         channels = config.conv_dim[-1]
-        self.layernorm = nn.LayerNorm(channels, eps=config.layer_norm_eps)
+        self.layernorm = nn.LayerNorm(channels, eps=config.layer_norm_eps) if config.feat_proj_layer_norm else nn.Identity()
         self.projection = nn.Linear(channels, config.hidden_size)
         self.dropout = nn.Dropout(config.feat_proj_dropout)
 
@@ -231,6 +231,7 @@ class Wav2Vec2CTCOutput(ModelOutput):
 class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
     config_class = Wav2Vec2Config
     base_model_prefix = "wav2vec2"
+    acoustic_model_class = Wav2Vec2Model
     main_input_name = "input_values"
     _supports_sdpa = True
     _no_split_modules = ["Wav2Vec2EncoderLayer"]
@@ -238,7 +239,7 @@ class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
 
     def __init__(self, config):
         super().__init__(config)
-        self.wav2vec2 = Wav2Vec2Model(config)
+        setattr(self, self.base_model_prefix, self.acoustic_model_class(config))
         self.dropout = nn.Dropout(config.final_dropout)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab)
         self.post_init()
@@ -252,13 +253,13 @@ class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
     @can_return_tuple
     @merge_with_config_defaults
     def forward(self, input_values, attention_mask=None, labels=None, mask_time_indices=None, **kwargs):
-        output = self.wav2vec2(input_values, attention_mask=attention_mask, mask_time_indices=mask_time_indices, **kwargs)
+        output = self.base_model(input_values, attention_mask=attention_mask, mask_time_indices=mask_time_indices, **kwargs)
         logits = self.lm_head(self.dropout(output.last_hidden_state))
         loss = None
         if labels is not None:
             lengths = (
                 logits.new_full((logits.size(0),), logits.size(1), dtype=torch.long)
-                if attention_mask is None else self.wav2vec2.feature_lengths(attention_mask.sum(-1)).to(logits.device)
+                if attention_mask is None else self.base_model.feature_lengths(attention_mask.sum(-1)).to(logits.device)
             )
             loss = ForCTCLoss(
                 logits, labels, lengths, self.config.pad_token_id,
@@ -271,14 +272,14 @@ class Wav2Vec2ForCTC(TypedModelBase, GenerationMixin):
                  compile_config=None, pad_token_id=None, *, inputs=None, **kwargs):
         if inputs is not None:
             if input_values is not None:
-                raise ValueError("Pass Wav2Vec2 audio once, using inputs or input_values")
+                raise ValueError("Pass the waveform once, using inputs or input_values")
             input_values = inputs
         if input_values is None:
-            raise ValueError("Wav2Vec2 CTC requires input_values")
+            raise ValueError("CTC inference requires input_values")
         output = self(input_values, attention_mask=attention_mask, return_dict=True, **kwargs)
         tokens = output.logits.argmax(-1)
         if attention_mask is not None:
-            keep = self.wav2vec2.feature_mask(attention_mask.to(tokens.device), tokens.size(1))
+            keep = self.base_model.feature_mask(attention_mask.to(tokens.device), tokens.size(1))
             tokens = tokens.masked_fill(~keep, self.config.pad_token_id)
         if return_dict_in_generate:
             return Wav2Vec2CTCOutput(tokens, output.logits, output.attentions, output.hidden_states)

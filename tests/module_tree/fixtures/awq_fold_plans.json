@@ -1356,6 +1356,15 @@
       }
     }
   },
+  "hubert": {
+    "default": {
+      "layers": {
+        "hubert.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "hunyuan_v1_dense": {
     "default": {
       "layers": {

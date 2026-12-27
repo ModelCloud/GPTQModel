@@ -111,6 +111,7 @@ CONFIG = vendored.CONFIG | _entries({
     "idefics3": "idefics3.configuration.Idefics3Config",
     "idefics3_vision": "idefics3.configuration.Idefics3VisionConfig",
     "speech_to_text": "speech_to_text.configuration.Speech2TextConfig",
+    "hubert": "hubert.configuration.HubertConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
     "t5": "t5.configuration.T5Config",
     "mt5": "t5.configuration.MT5Config",
@@ -301,6 +302,7 @@ PRETRAINING = vendored.PRETRAINING | {k: _CONDITIONAL[k] for k in ("inkling2", "
 AUDIO_TOKENIZATION = {"wavtokenizer": MODEL["wavtokenizer"]}
 CTC = _entries({
     "omniasr_ctc": "omniasr.OmniASRForCTC",
+    "hubert": "hubert.modeling.HubertForCTC",
     "wav2vec2": "wav2vec2.modeling.Wav2Vec2ForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
@@ -310,6 +312,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "idefics2": "idefics2.processing.Idefics2Processor",
     "idefics3": "idefics3.processing.Idefics3Processor",
     "speech_to_text": "speech_to_text.processing.Speech2TextProcessor",
+    "hubert": "hubert.processing.HubertProcessor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2Processor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
@@ -371,6 +374,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
 }) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "speech_to_text": "speech_to_text.processing.Speech2TextFeatureExtractor",
+    "hubert": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",
