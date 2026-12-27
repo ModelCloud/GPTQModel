@@ -78,14 +78,14 @@ class MoonshineProcessor(ProcessorMixin):
     def __call__(self, audio=None, text=None, padding=True, return_tensors="pt", **kwargs):
         if audio is None:
             if text is None:
-                raise ValueError("Supply Moonshine audio or transcript text")
+                raise ValueError("Supply audio or transcript text")
             return self.tokenizer(text, padding=padding, return_tensors=return_tensors, **kwargs)
         batch = self.feature_extractor(audio, padding=padding, return_tensors=return_tensors, **kwargs)
         if text is not None:
             prompts = [text] if isinstance(text, str) else text
             transcript = self.tokenizer(prompts, padding=padding, return_tensors=None)
-            if len(transcript.input_ids) != len(batch.input_values):
-                raise ValueError("Supply one transcript per Moonshine waveform")
+            if len(transcript.input_ids) != len(batch[self.model_input_names[0]]):
+                raise ValueError("Supply one transcript per waveform")
             labels = [
                 [token if keep else -100 for token, keep in zip(ids, mask, strict=True)]
                 for ids, mask in zip(transcript.input_ids, transcript.attention_mask, strict=True)

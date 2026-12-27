@@ -341,7 +341,7 @@ forward path use the canonical leaf.
 | Block norms | `input_layernorm`, `post_attention_layernorm`, `post_self_attn_layernorm`, `post_feedforward_layernorm`, `final_layernorm` | The name identifies the position in the block, independent of LayerNorm or RMSNorm implementation. `post_self_attn_layernorm` and `post_feedforward_layernorm` normalize sublayer outputs before residual addition. |
 | Norm gate projections | `gate_up_projection`, `gate_down_projection` | Low-rank projections owned by a gated norm. They remain inside the norm container and are never quantized as ordinary block projections. |
 | Token embedding | `token_embedding` | The operation name is `embed`. The framework hook remains `get_input_embeddings`. |
-| Position embedding | `position_embedding`, `rotary_embeddings` | Use the first for a learned position table and the second for rotary tables. |
+| Position embedding | `position_embedding`, `rotary_embeddings` | Use the first for additive position embeddings and the second for rotary tables. |
 | Output head | `lm_head` | A task-specific classifier uses a qualified head name. |
 | Routing | `router`, `experts`, `shared_experts` | A routed expert population and a shared population are separate concepts. |
 | Vision patch encoder | `patch_embedding` | Use `patch_grid` for grid geometry. |
@@ -708,6 +708,7 @@ buffer, scaling, or phase plumbing.
 | Moonshine Streaming `frame_length` | Samples in each input waveform frame before the two stride-two convolutions. |
 | Moonshine Streaming `sliding_windows` | Left and right encoder attention bounds in downsampled waveform frames. Zero right excludes future frames. |
 | `encoder_position_embedding`, `encoder_projection` | Learned audio-frame positions added to Moonshine Streaming encoder states, then the optional linear map from encoder width to decoder cross-attention width. |
+| `subsampler` | Speech2Text's stride-two temporal convolutions and gated linear units. The encoder mask counts retained filterbank frames after subsampling. |
 | `image_token_id`, `video_token_id`, `audio_token_id` | Modality placeholder IDs in the token sequence. Use `vision_start_token_id` and `vision_end_token_id` for delimiters. |
 
 Shared vision helpers live in one place: `VisionRotaryEmbedding` in
