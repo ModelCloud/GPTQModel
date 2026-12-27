@@ -46,6 +46,7 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 import torch.nn as nn
 
+from gptqmodel_torch.awq_search import wide_float64
 from gptqmodel_torch.conv1d import Conv1D
 
 from ..looper.named_module import NamedModule
@@ -1165,12 +1166,14 @@ class Macaq:
         # Compare in the original weight frame so the metric is the original
         # calibration Hessian. `dequantized` is stored in the (D1, Hadamard)
         # frame, so undo that transform first.
-        weight = weight_original.float()
+        # MPS has no float64, so wide_float64 evaluates the metric on the host
+        # there; CPU and CUDA keep the device float64 path.
+        weight = wide_float64(weight_original.float())
         restored = restore_weight_frame(dequantized, bh, pre_scale)
-        delta = restored.to(torch.float64) - weight.to(torch.float64)
-        metric = hessian.to(torch.float64)
+        delta = wide_float64(restored) - weight
+        metric = wide_float64(hessian)
         error = (delta @ metric * delta).sum()
-        denominator = (weight.to(torch.float64) @ metric * weight.to(torch.float64)).sum()
+        denominator = (weight @ metric * weight).sum()
         # Divide by the reference energy itself: an absolute floor turned
         # total signal loss on a small reference into a near-zero error (#5635).
         numerator, reference = float(error), float(denominator)
