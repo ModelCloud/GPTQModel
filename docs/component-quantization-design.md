@@ -3,11 +3,11 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Draft design for component and phased quantization
 
-**Status:** design discussion, revision 0.18, 2026-12-27.
+**Status:** design discussion, revision 0.19, 2026-12-27.
 
 **Related issue:** [#2928](https://github.com/ModelCloud/GPTQModel/issues/2928).
 
-**Scope:** architecture, proposed APIs, execution flows, alternatives, and validation criteria. No implementation or quantization experiments accompany this proposal.
+**Scope:** architecture, proposed APIs, execution flows, alternatives, and validation criteria. Two parts of [solver control](quantization-solver-control.md#7-what-exists-today) are implemented alongside it: the [input-weighted scale search](input-weighted-scale-search.md) and the [EXL3 solver settings](exl3-solver-settings.md). The rest is a proposal.
 
 GPT-QModel should support quantizing independently selected parts of a composite
 model, while coordinating the numerical dependencies between those parts.
@@ -77,6 +77,10 @@ follow the module tree and the [modeling vocabulary](../MODELING_VOCABULARY.md).
 
 Revision 0.18 adds [solver control](quantization-solver-control.md): tuning by
 target, selection on held-out data, and full reports.
+
+Revision 0.19 implements its first two parts on today's configs: an automatic
+[input-weighted scale search](input-weighted-scale-search.md) for GPTQ, GPTAQ and FOEM
+at up to 4 bits, and [EXL3 solver settings](exl3-solver-settings.md) with `BestOf`.
 
 ## 1. Problem and current baseline
 
@@ -1333,6 +1337,7 @@ These are discussion gates, not an approved execution checklist or timeline.
 | 0.16, 2026-12-27 | Correct the EXL3 format, which allowed only whole-number depths: add codebook-specific formats with half rates and typed tile solvers. Add recipe mixes with named parts, shorthand, presets, and exact lowering to `Rules`. Add RM1-RM10, V48, D33 and D34. |
 | 0.17, 2026-12-27 | Add `.layers()`, `.override()` and `defaults=` to recipe mixes, and make typed values the main form. Replace `role=`, `projection=` and `experts(type=...)` with steps in module-tree order: `T.layers([12]).experts([3]).proj("down")`. Take part and step names from the modeling vocabulary. Add RM11-RM14. |
 | 0.18, 2026-12-27 | Add solver control: `tune()` by target, `BestOf` with held-out selection, input-weighted scale search, one `damping` name, full settings previews and per-module reports. Add SC1-SC11, V49 and D35. |
+| 0.19, 2026-12-27 | Implement the input-weighted scale search as the automatic default for GPTQ, GPTAQ and FOEM at up to 4 bits. Expose EXL3 damping, seed and scale-search range, with `BestOf` over damping and seed. Record measurements and costs. |
 
 ## Sources
 

@@ -3,8 +3,9 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Solver control: tune, select and inspect
 
-**Status:** revision 0.18 design proposal, 2026-12-27. Nothing here is
-implemented.
+**Status:** revision 0.19, 2026-12-27. The weighted scale search and EXL3's solver
+settings are implemented; [section 7](#7-what-exists-today) lists what is and is not.
+Everything else here is a proposal, including `RecipeMix`, `tune()` and the reports.
 
 The format decides what is stored. The solver decides how good the stored values
 are. This document gives solver settings the same reach as formats in a
@@ -154,8 +155,13 @@ LpScaleSolverConfig(p=2, weighting=InputEnergy(), candidates=200, min_scale=0.2)
 
 `InputEnergy()` multiplies each weight's error by the mean square of its input. GPTQ
 already has these values on its Hessian diagonal, so they cost no extra model run.
-Methods without a Hessian must record them. The default stays `weighting=None`,
-which is today's behaviour. `BestOf` can compare the two.
+Methods without a Hessian must record them.
+
+The default is automatic: methods whose solver has the energy search with `p=2` and
+`InputEnergy()` at up to 4 bits. Wider codes and other methods do not search, because
+the search made 8-bit weights worse. This is implemented for GPTQ, GPTAQ and FOEM through today's `MSEConfig`; see
+[input-weighted scale search](input-weighted-scale-search.md) for the settings,
+measurements and cost. `BestOf` over scale solvers remains proposed.
 
 ## 5. Inspect everything
 
@@ -193,19 +199,19 @@ refer to registered names only and never load code.
 
 ## 7. What exists today
 
-Checked at main `44c31cf85`:
+This branch, on top of main `44c31cf85`:
 
-| Capability | On main | Missing |
+| Capability | Implemented | Missing |
 | --- | --- | --- |
 | GPTQ damping and retries | `damp_percent`, `damp_auto_increment`; per module through `dynamic` | Typed form |
-| EXL3 damping and seed | Fixed in code | Expose them |
-| EXL3 scale-search range and tolerance | Fixed in code | Expose them |
+| EXL3 damping and seed | [`LDLQSolverConfig`](exl3-solver-settings.md); per module through `dynamic` | `tune()` |
+| EXL3 scale-search range and tolerance | `GoldenSectionScaleSolverConfig`; per module through `dynamic` | `tune()` |
 | EXL3 beam widths | Compiled into the kernels | New kernels |
 | Error exponent for scales | `MSEConfig.norm` | Typed form |
-| Input-weighted scale search | Not in the GPTQ or AWQ search | Implement |
+| Input-weighted scale search | Automatic for GPTQ, GPTAQ and FOEM at up to 4 bits | G2PTQ, QQQ, ADMM-Q, OSTQuant |
 | Low-sample fallback | `Fallback`; GPTQ can also set it per module through `dynamic` | Same reach for every method |
 | Per-module results | EXL3 reports error, scale and damping | One report for all methods |
-| Selection between settings | None | Split Hessians, score, refit |
+| Selection between settings | `BestOf` for EXL3's damping and seed, split by batch | Split by sample ID; other methods; `scale_solver` candidates |
 
 ## 8. Acceptance criteria
 

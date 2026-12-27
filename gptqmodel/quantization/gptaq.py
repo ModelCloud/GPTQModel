@@ -21,6 +21,7 @@ from ..utils.fallback import resolve_fallback_strategy, should_use_fallback
 from ..utils.logger import setup_logger
 from ..utils.p2p import safe_move_to
 from ..utils.torch import torch_sync
+from .config import mse_search_exponent, mse_uses_input_energy
 from .gar import (
     compose_final_perm,
     compute_global_perm,
@@ -30,8 +31,10 @@ from .gar import (
 )
 from .gptq import (
     GPTQ,
+    _column_span,
     _device_reduction_key,
     _dynamic_group_processing_blocks,
+    _gather_columns,
     _move_static_groups,
     _rank_one_outer,
     _static_group_of_column,
@@ -393,10 +396,9 @@ class GPTAQ(GPTQ):
         parallelism padding, and a block size that differs from the group.
         """
 
-        mse = getattr(self.qcfg, "mse", None)
         if self.qcfg.static_groups or self._tp_pad_cols:
             return False
-        if mse is not None and getattr(mse, "norm", 0.0):
+        if mse_search_exponent(self.qcfg, mse_uses_input_energy(self.qcfg)) > 0.0:
             return False
         group_size = self.qcfg.group_size
         if group_size not in (16, 32, 64, 128) or self.columns % group_size:
@@ -468,11 +470,16 @@ class GPTAQ(GPTQ):
         # One owner neutralizes the weight, the Hessian and GPTAQ's native
         # correction matrix before any grid is fitted (#5766, #5960). A grouped
         # pass fits each group it reads in the block loop below.
+        # As in GPTQ: ``energy`` is in natural column order, ``ordered_energy`` in
+        # the order the block pass sees.
+        energy = self._search_energy(H)
+        ordered_energy = energy
         self.prepare_block_grid(
             W,
             hessian=H,
             correction=self.dXXT if self._use_native_delta else None,
             fit_whole_row=self.qcfg.group_size == -1,
+            energy=energy,
         )
 
         # g_idx = []
@@ -486,7 +493,11 @@ class GPTAQ(GPTQ):
             groups = []
             for i in range(0, self.columns, self.qcfg.group_size):
                 quantizer = copy.deepcopy(self.quantizer)
-                self._fit_weight_params(W[:, i: (i + self.qcfg.group_size)], quantizer)
+                self._fit_weight_params(
+                    W[:, i: (i + self.qcfg.group_size)],
+                    quantizer,
+                    energy=_column_span(energy, i, i + self.qcfg.group_size),
+                )
 
                 scale.append(quantizer.scale)
                 zero.append(quantizer.zero)
@@ -495,6 +506,7 @@ class GPTAQ(GPTQ):
         if self.qcfg.desc_act:
             perm = torch.argsort(torch.diag(H), descending=True, stable=True)
             W = W[:, perm]
+            ordered_energy = _gather_columns(energy, perm)
             H = gather_symmetric_permutation(H, perm)
             if self._use_native_delta:
                 self.dXXT = gather_symmetric_permutation(self.dXXT, perm)
@@ -513,6 +525,7 @@ class GPTAQ(GPTQ):
             final_perm = compose_final_perm(local_perms, global_perm, self.qcfg.group_size)
             final_perm = extend_perm_with_tail(final_perm, self.columns)
             W = W[:, final_perm]
+            ordered_energy = _gather_columns(energy, final_perm)
             H = gather_symmetric_permutation(H, final_perm)
             if self._use_native_delta:
                 self.dXXT = gather_symmetric_permutation(self.dXXT, final_perm)
@@ -595,9 +608,9 @@ class GPTAQ(GPTQ):
                 # the block loop, so rebuild the pre-reorder measurement from
                 # the natural column order to match a run that never left the
                 # host.
-                self._fit_weight_params(W[:, invperm])
+                self._fit_weight_params(W[:, invperm], energy=energy)
             else:
-                self._fit_weight_params(W)
+                self._fit_weight_params(W, energy=ordered_energy)
             if self.qcfg.static_groups:
                 scale, zero = _move_static_groups(groups, cdu_device)
 
@@ -664,7 +677,10 @@ class GPTAQ(GPTQ):
                 if self.qcfg.group_size != -1:
                     if not self.qcfg.static_groups:
                         if (i1 + i) % self.qcfg.group_size == 0:
-                            self._fit_weight_params(W[:, (i1 + i): (i1 + i + self.qcfg.group_size)])
+                            self._fit_weight_params(
+                                W[:, (i1 + i): (i1 + i + self.qcfg.group_size)],
+                                energy=_column_span(ordered_energy, i1 + i, i1 + i + self.qcfg.group_size),
+                            )
 
                         if ((i1 + i) // self.qcfg.group_size) - now_idx == -1:
                             scale.append(self.quantizer.scale)

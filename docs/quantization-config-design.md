@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Typed quantization configuration and representation contracts
 
-**Status:** revision 0.18 design proposal, 2026-12-27. No new API below is implemented by this PR.
+**Status:** revision 0.19 design proposal, 2026-12-27. No new API below is implemented by this PR, apart from the EXL3 [solver settings](exl3-solver-settings.md).
 
 Recommendation: use a small, abstract `BaseQuantizeConfig`, typed weight specifications, shallow method-specific inheritance, and composed solver options. Separate the recipe used to produce weights from the specification required to load them and from the machine-specific execution settings.
 

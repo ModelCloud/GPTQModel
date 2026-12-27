@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Recipe mixes: short to write, fully typed underneath
 
-**Status:** revision 0.18 design proposal, 2026-12-27. Nothing here is
+**Status:** revision 0.19 design proposal, 2026-12-27. Nothing here is
 implemented.
 
 A model may need five codebooks, three solvers and a different rate per kind of

@@ -85,6 +85,12 @@ from .config import (
 from .config import (
                      GSQConfig as GSQConfig,
 )
+from .exl3_solver import (
+                     BestOf,
+                     GoldenSectionScaleSolverConfig,
+                     HeldOut,
+                     LDLQSolverConfig,
+)
 from .admmq import ADMMQ
 from .foem import FOEM
 from .g2ptq import G2PTQ

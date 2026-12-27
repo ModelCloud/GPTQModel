@@ -289,8 +289,8 @@ External runtimes support only specific method/format combinations; check the
 
 For proposed API changes, see the **[component quantization design](docs/component-quantization-design.md)**,
 **[typed configuration proposal](docs/quantization-config-design.md)** and
-**[recipe mixes](docs/quantization-recipe-mixes.md)**. These are design documents;
-the proposed interfaces are not implemented.
+**[recipe mixes](docs/quantization-recipe-mixes.md)**. These are design documents.
+Only the [solver settings](docs/quantization-solver-control.md#7-what-exists-today) listed there are implemented.
 
 ## Platform and HW Support 🖥️
 
@@ -658,6 +658,9 @@ For Apple silicon, use the [native MLX workflow](https://github.com/ModelCloud/G
 - **Quality versus size:** Start from a supported recipe, then compare bit widths
   and group sizes. Use mixed precision or exclusions for sensitive layers rather
   than assuming one configuration suits the whole model.
+- **Scales:** GPTQ, GPTAQ and FOEM choose scales with an
+  [input-weighted search](docs/input-weighted-scale-search.md) by default at up to 4 bits.
+  Set `mse=0` for faster quantization. EXL3 has its own [solver settings](docs/exl3-solver-settings.md).
 - **Calibration:** Choose representative text and enough examples to cover your
   use case. MoE and multimodal models may need specialized data preparation.
 - **Memory and recovery:** Configure multi-GPU placement and offload before a
