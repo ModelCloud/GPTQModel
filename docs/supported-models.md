@@ -192,6 +192,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
+| T5 and FLAN-T5 | `t5` |
 | Parakeet CTC, RNN-T, and TDT | `parakeet_ctc`, `parakeet_rnnt`, `parakeet_tdt` |
 | X-MOD | `xmod` |
 | XGLM | `xglm` |
@@ -815,3 +816,30 @@ relative-position projection, convolutions, and prediction heads stay in
 floating point. Use representative processor batches containing
 `input_features` and `attention_mask` for calibration. Each row carries its
 own batch dimension, and transcripts are optional.
+
+### T5 and FLAN-T5
+
+Load conditional generation checkpoints such as `google-t5/t5-small` and
+`google/flan-t5-base` through `GPTQModel.load`. The local tokenizer handles
+inputs and paired targets. Pass tokenized inputs to `model.generate` for
+text-to-text inference.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("google/flan-t5-base")
+inputs = model.tokenizer("translate English to French: The library is near the station.", return_tensors="pt")
+tokens = model.generate(**inputs.to(model.model.device), max_new_tokens=32)
+print(model.tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack the decoder's self-attention, cross-attention, and
+feed-forward projections. T5 packs ten linears per block and FLAN-T5 packs
+eleven. The encoder, shared token embedding, learned relative attention bias,
+and output head stay in floating point by default.
+
+For calibration, use paired source and target tensors with `input_ids`,
+`attention_mask`, and `labels` in each batch. The tokenizer accepts
+`text_target` when preparing the pair. Use `-100` for padding positions in
+`labels`, and pass `decoder_attention_mask` when supplying a padded decoder
+sequence explicitly.

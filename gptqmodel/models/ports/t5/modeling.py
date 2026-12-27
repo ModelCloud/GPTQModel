@@ -1,0 +1,310 @@
+# SPDX-FileCopyrightText: 2026 ModelCloud.ai
+# SPDX-License-Identifier: Apache-2.0
+"""T5 text-to-text generation with shared token embeddings and learned relative bias."""
+
+import math
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from gptqmodel_torch.activations import ACT2FN
+from gptqmodel_torch.attention import softcapped_eager_attention
+from gptqmodel_torch.baichuan_layers import RMSNorm
+
+from ..model_entry import TypedModelBase
+from ..native.bart.modeling_bart import shift_tokens_right
+from ..runtime import (
+    ALL_ATTENTION_FUNCTIONS,
+    BaseModelOutput,
+    BaseModelOutputWithPastAndCrossAttentions,
+    DynamicCache,
+    EncoderDecoderCache,
+    GenerationMixin,
+    GradientCheckpointingLayer,
+    OutputRecorder,
+    Seq2SeqLMOutput,
+    can_return_tuple,
+    capture_outputs,
+    create_bidirectional_mask,
+    create_causal_mask,
+    merge_with_config_defaults,
+    slice_logits_to_keep,
+)
+from ..runtime import initialization as init
+from ..runtime.attention import create_position_bias_mask
+from .configuration import T5Config, T5StackConfig
+
+
+class T5RelativeAttentionBias(nn.Embedding):
+    def __init__(self, config):
+        super().__init__(config.relative_attention_num_buckets, config.attention_heads)
+        self.max_distance = config.relative_attention_max_distance
+        self.bidirectional = not config.is_causal
+
+    def forward(self, query_indices, key_indices):
+        distance = query_indices[:, None] - key_indices[None, :]
+        bins = self.num_embeddings
+        if self.bidirectional:
+            bins //= 2
+            sign_offset = (distance < 0).long() * bins
+            distance = distance.abs()
+        else:
+            sign_offset = 0
+            distance = distance.clamp_min(0)
+        exact = bins // 2
+        logarithmic = torch.log(distance.clamp_min(exact).float() / exact)
+        scaled = (logarithmic / math.log(self.max_distance / exact) * (bins - exact)).long()
+        large = (exact + scaled).clamp_max(bins - 1)
+        bucket = sign_offset + torch.where(distance < exact, distance, large)
+        return super().forward(bucket).permute(2, 0, 1).unsqueeze(0)
+
+
+class T5Attention(nn.Module):
+    def __init__(self, config, layer_idx, *, cross=False, relative=False):
+        super().__init__()
+        self.config = config
+        self.layer_idx = layer_idx
+        self.is_causal = config.is_causal and not cross
+        self.cross = cross
+        self.num_key_value_groups = 1
+        self.heads = config.attention_heads
+        self.head_dim = config.attention_head_dim
+        inner = self.heads * self.head_dim
+        self.q = nn.Linear(config.hidden_size, inner, bias=False)
+        self.k = nn.Linear(config.hidden_size, inner, bias=False)
+        self.v = nn.Linear(config.hidden_size, inner, bias=False)
+        self.out = nn.Linear(inner, config.hidden_size, bias=False)
+        self.relative_attention_bias = T5RelativeAttentionBias(config) if relative else None
+
+    def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, cache=None, **kwargs):
+        def split(projected):
+            return projected.unflatten(-1, (self.heads, self.head_dim)).transpose(1, 2)
+
+        query = split(self.q(hidden_states))
+        bank = None
+        if cache is not None:
+            bank = cache.cross_attention_cache if self.cross else cache.self_attention_cache
+
+        if self.cross and cache is not None and cache.is_updated.get(self.layer_idx, False):
+            entry = bank.layers[self.layer_idx]
+            key, value = entry.keys, entry.values
+        else:
+            source = memory if self.cross else hidden_states
+            key, value = split(self.k(source)), split(self.v(source))
+            if bank is not None:
+                key, value = bank.update(key, value, self.layer_idx)
+                if self.cross:
+                    cache.is_updated[self.layer_idx] = True
+
+        if relative_bias is not None:
+            attention_mask = create_position_bias_mask(relative_bias.to(query), attention_mask, False, query, key)
+        elif attention_mask is not None and attention_mask.dtype == torch.bool:
+            attention_mask = create_position_bias_mask(query.new_zeros(()), attention_mask, False, query, key)
+        attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, softcapped_eager_attention)
+        context, weights = attend(
+            self, query, key, value, attention_mask, scaling=1.0,
+            dropout=self.config.dropout if self.training else 0.0, **kwargs,
+        )
+        return self.out(context.flatten(-2)), weights
+
+
+class T5MLP(nn.Module):
+    def __init__(self, config):
+        super().__init__()
+        self.up = nn.Linear(config.hidden_size, config.intermediate_size, bias=False)
+        self.gate = (
+            nn.Linear(config.hidden_size, config.intermediate_size, bias=False) if config.gated_mlp else None
+        )
+        self.down = nn.Linear(config.intermediate_size, config.hidden_size, bias=False)
+        self.activation = ACT2FN[config.activation_function]
+        self.dropout = nn.Dropout(config.dropout)
+
+    def forward(self, hidden_states):
+        if self.gate is None:
+            inner = self.activation(self.up(hidden_states))
+        else:
+            inner = self.activation(self.gate(hidden_states)) * self.up(hidden_states)
+        return self.down(self.dropout(inner))
+
+
+class T5Layer(GradientCheckpointingLayer):
+    def __init__(self, config, index):
+        super().__init__()
+        self.self_attn = T5Attention(config, index, relative=index == 0)
+        self.input_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.cross_attn = None
+        if config.is_causal:
+            self.cross_attn = T5Attention(config, index, cross=True)
+            self.cross_attn_layer_norm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.pre_mlp_layernorm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.mlp = T5MLP(config)
+        self.dropout = nn.Dropout(config.dropout)
+
+    def _add_residual(self, hidden, update):
+        hidden = hidden + self.dropout(update)
+        if hidden.dtype == torch.float16:
+            # Leave headroom after saturation so the next residual starts below the FP16 limit.
+            maximum = torch.finfo(hidden.dtype).max
+            limit = maximum - hidden.isinf().any().to(hidden.dtype) * 1000
+            hidden = hidden.clamp(min=-limit, max=limit)
+        return hidden
+
+    def forward(self, hidden_states, attention_mask=None, relative_bias=None, memory=None, memory_mask=None,
+                cache=None, **kwargs):
+        update, _ = self.self_attn(self.input_layernorm(hidden_states), attention_mask=attention_mask,
+                                   relative_bias=relative_bias, cache=cache, **kwargs)
+        hidden = self._add_residual(hidden_states, update)
+        if self.cross_attn is not None and memory is not None:
+            update, _ = self.cross_attn(self.cross_attn_layer_norm(hidden), attention_mask=memory_mask,
+                                        memory=memory, cache=cache, **kwargs)
+            hidden = self._add_residual(hidden, update)
+        return self._add_residual(hidden, self.mlp(self.pre_mlp_layernorm(hidden)))
+
+
+class T5ModelBase(TypedModelBase):
+    _supports_sdpa = True
+    _no_split_modules = ["T5Layer"]
+
+    def _init_weights(self, module):
+        factor = self.config.initializer_factor
+        if isinstance(module, RMSNorm):
+            init.constant_(module.weight, factor)
+        elif isinstance(module, T5RelativeAttentionBias):
+            init.normal_(module.weight, std=factor * self.config.hidden_size ** -0.5)
+        elif isinstance(module, nn.Embedding):
+            init.normal_(module.weight, std=factor)
+        elif isinstance(module, nn.Linear):
+            std = factor if module is getattr(self, "lm_head", None) else factor * module.in_features ** -0.5
+            init.normal_(module.weight, std=std)
+        elif isinstance(module, T5Attention):
+            init.normal_(module.q.weight, std=factor * (module.q.in_features * module.head_dim) ** -0.5)
+        else:
+            super()._init_weights(module)
+
+
+class T5Stack(T5ModelBase):
+    config_class = T5StackConfig
+    supports_gradient_checkpointing = True
+    _can_record_outputs = {
+        "hidden_states": T5Layer,
+        "attentions": OutputRecorder(T5Attention, index=1, layer_name="self_attn"),
+        "cross_attentions": OutputRecorder(T5Attention, index=1, layer_name="cross_attn"),
+    }
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.layers = nn.ModuleList(T5Layer(config, index) for index in range(config.layers_hidden))
+        self.norm = RMSNorm(config.hidden_size, config.layer_norm_epsilon)
+        self.dropout = nn.Dropout(config.dropout)
+
+    def run_layers(self, hidden, attention_mask, self_cache=None, **kwargs):
+        length = hidden.shape[1]
+        seen = 0 if self_cache is None else self_cache.get_seq_length()
+        key_length, key_start = (length, 0) if self_cache is None else self_cache.get_mask_sizes(length, 0)
+        # The first self-attention layer owns the table shared by the whole stack.
+        table = self.layers[0].self_attn.relative_attention_bias
+        query_indices = torch.arange(length, device=table.weight.device) + seen
+        key_indices = torch.arange(key_length, device=table.weight.device) + key_start
+        bias = table(query_indices, key_indices).to(hidden)
+        hidden = self.dropout(hidden)
+        for layer in self.layers:
+            hidden = layer(hidden, attention_mask=attention_mask, relative_bias=bias, **kwargs)
+        return self.dropout(self.norm(hidden))
+
+
+class T5Encoder(T5Stack):
+    def __init__(self, config):
+        super().__init__(config)
+        self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
+        self.post_init()
+
+    @capture_outputs
+    def forward(self, input_ids=None, attention_mask=None, inputs_embeds=None, **kwargs):
+        if (input_ids is None) == (inputs_embeds is None):
+            raise ValueError("Supply one T5 encoder input representation")
+        hidden = self.token_embedding(input_ids) if inputs_embeds is None else inputs_embeds
+        mask = create_bidirectional_mask(self.config, hidden, attention_mask)
+        return BaseModelOutput(last_hidden_state=self.run_layers(hidden, mask, **kwargs))
+
+
+class T5Decoder(T5Stack):
+    def __init__(self, config):
+        super().__init__(config)
+        self.post_init()
+
+    @capture_outputs
+    def forward(self, inputs_embeds, attention_mask=None, memory=None, memory_attention_mask=None,
+                cache=None, use_cache=None, **kwargs):
+        if cache is None and use_cache:
+            cache = EncoderDecoderCache(DynamicCache(config=self.config), DynamicCache())
+        self_cache = None if cache is None else cache.self_attention_cache
+        mask = create_causal_mask(self.config, inputs_embeds, attention_mask, self_cache, allow_is_causal_skip=False)
+        memory_mask = create_bidirectional_mask(
+            self.config, inputs_embeds, memory_attention_mask, encoder_hidden_states=memory,
+        )
+        hidden = self.run_layers(
+            inputs_embeds, mask, self_cache, cache=cache, memory=memory, memory_mask=memory_mask, **kwargs,
+        )
+        return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=hidden, cache=cache)
+
+
+class T5ForConditionalGeneration(T5ModelBase, GenerationMixin):
+    config_class = T5Config
+    supports_gradient_checkpointing = True
+    _tied_weights_keys = {"lm_head.weight": "encoder.token_embedding.weight"}
+    # Original T5 archives include a cross-attention table the released text-to-text head never reads.
+    _keys_to_ignore_on_load_unexpected = [
+        r"^decoder\.(?:block\.0\.layer\.1\.EncDecAttention|layers\.0\.cross_attn)\.relative_attention_bias\.weight$",
+    ]
+
+    def __init__(self, config):
+        super().__init__(config)
+        config.encoder._attn_implementation = config._attn_implementation
+        config.decoder._attn_implementation = config._attn_implementation
+        self.encoder = T5Encoder(config.encoder)
+        self.decoder = T5Decoder(config.decoder)
+        self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
+        self.post_init()
+
+    def get_input_embeddings(self):
+        return self.encoder.token_embedding
+
+    def set_input_embeddings(self, embeddings):
+        self.encoder.token_embedding = embeddings
+
+    def prepare_decoder_input_ids_from_labels(self, labels):
+        return shift_tokens_right(labels, self.config.pad_token_id, self.config.decoder_start_token_id)
+
+    @can_return_tuple
+    @merge_with_config_defaults
+    def forward(self, input_ids=None, attention_mask=None, decoder_input_ids=None, decoder_attention_mask=None,
+                encoder_outputs=None, cache=None, inputs_embeds=None, decoder_inputs_embeds=None, labels=None,
+                use_cache=None, logits_to_keep=0, **kwargs):
+        if decoder_inputs_embeds is None:
+            if decoder_input_ids is None and labels is not None:
+                decoder_input_ids = self.prepare_decoder_input_ids_from_labels(labels)
+            if decoder_input_ids is None:
+                raise ValueError("T5 requires decoder tokens, embeddings or target labels")
+            decoder_inputs_embeds = self.encoder.token_embedding(decoder_input_ids)
+        elif decoder_input_ids is not None:
+            raise ValueError("Supply one T5 decoder input representation")
+        if encoder_outputs is None:
+            encoder_outputs = self.encoder(input_ids, attention_mask, inputs_embeds, **kwargs)
+        elif isinstance(encoder_outputs, (tuple, list)):
+            encoder_outputs = BaseModelOutput(*encoder_outputs)
+        decoded = self.decoder(
+            decoder_inputs_embeds, decoder_attention_mask, memory=encoder_outputs.last_hidden_state,
+            memory_attention_mask=attention_mask, cache=cache, use_cache=use_cache, **kwargs,
+        )
+        hidden = decoded.last_hidden_state
+        if self.config.tie_word_embeddings:
+            hidden = hidden * self.config.hidden_size ** -0.5
+        logits = self.lm_head(slice_logits_to_keep(hidden, logits_to_keep if labels is None else 0))
+        loss = None if labels is None else F.cross_entropy(logits.flatten(0, 1).float(), labels.flatten())
+        return Seq2SeqLMOutput(
+            loss=loss, logits=logits, cache=decoded.cache, decoder_hidden_states=decoded.hidden_states,
+            decoder_attentions=decoded.attentions, cross_attentions=decoded.cross_attentions,
+            encoder_last_hidden_state=encoder_outputs.last_hidden_state, encoder_hidden_states=encoder_outputs.hidden_states,
+            encoder_attentions=encoder_outputs.attentions,
+        )

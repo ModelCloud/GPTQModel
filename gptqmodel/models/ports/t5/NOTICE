@@ -1,0 +1,15 @@
+T5 and FLAN-T5
+Independent GPT-QModel implementation of the T5 encoder-decoder architecture.
+
+Architecture
+Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer
+https://jmlr.org/papers/v21/20-074.html
+
+Published checkpoint inventories
+https://huggingface.co/google-t5/t5-small/tree/df1b051c49625cf57a3d0d8d3863ed4d13564fe4
+https://huggingface.co/google-t5/t5-base/tree/a9723ea7f1b39c1eae772870f3b547bf6ef7e6c1
+https://huggingface.co/google/flan-t5-small/tree/0fc9ddf78a1e988dac52e2dac162b0ede4fd74ab
+https://huggingface.co/google/flan-t5-base/tree/7bcac572ce56db69c1ea7c8af255c5d7c9672fc2
+
+Tests use Transformers v5.26.0 as a behavioral reference.
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/t5

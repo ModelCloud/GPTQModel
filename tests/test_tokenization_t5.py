@@ -147,7 +147,7 @@ from gptqmodel_torch.tokenization._tokenizer_classes import tokenizer_class_from
 from gptqmodel_torch.tokenization.legacy_t5 import T5Tokenizer
 
 assert tokenizer_class_from_name("T5Tokenizer") is T5Tokenizer
-tokenizer = T5Tokenizer.from_pretrained(sys.argv[1])
+tokenizer = T5Tokenizer.load(sys.argv[1])
 assert tokenizer("hello world!")["input_ids"] == [4, 5, 2, 1]
 assert tokenizer.tokenize("hello world!") == ["▁hello", "▁world", "!"]
 assert "transformers" not in sys.modules
