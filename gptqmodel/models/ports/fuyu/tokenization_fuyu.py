@@ -13,15 +13,16 @@ from gptqmodel_torch.tokenization.saved_graph_encode import (
     saved_graph_supported,
 )
 
-from ..native.auto import NativeTokenizer, _select_owned_tokenizer_provider
+from ..native.auto import NativeTokenizer, _hub_options, _select_owned_tokenizer_provider
 from ..runtime import TokenizersBackend as _RustTokenizersBackend
 
 
 class FuyuTokenizer(NativeTokenizer):
     @classmethod
-    def load(cls, src, *, model_type=None, **kwargs):
+    def load(cls, src, *, model_type=None, auth: str | None = None, **kwargs):
         from gptqmodel_torch.tokenization import Tokenicer
 
+        kwargs = _hub_options(auth, kwargs)
         kwargs.pop("trust_remote_code", None)
         config = kwargs.pop("config", None)
         provider = cls.tokenizer_class(src, model_type=model_type, config=config, **kwargs)

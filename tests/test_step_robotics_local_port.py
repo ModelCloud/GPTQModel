@@ -840,7 +840,7 @@ def test_processor_load_preserves_tokenizer_and_template():
     tokenizer.save(dst=path)
     StepRoboticsConfig.load(str(FIXTURES)).save(path)
 
-    processor = Step3VLProcessor.load(path)
+    processor = Step3VLProcessor.load(path, auth="fixture-credential")
     assert processor.chat_template == "TOKENIZER_TEMPLATE"
     assert processor.tokenizer.chat_template == "TOKENIZER_TEMPLATE"
     image_token_id = processor.tokenizer.convert_tokens_to_ids("<im_patch>")

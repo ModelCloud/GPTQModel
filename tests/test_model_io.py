@@ -95,6 +95,19 @@ def test_native_assets_round_trip(tmp_path):
     assert restored.get_vocab() == tokenizer.get_vocab()
 
 
+def test_definition_tokenizer_auth(tmp_path):
+    from gptqmodel.models.ports.native.qwen2_audio.configuration_qwen2_audio import Qwen2AudioConfig
+    from gptqmodel.utils.hf import load_hf_tokenizer
+    from tests.tiny_remote_models import build_wordlevel_tokenizer
+
+    tokenizer = build_wordlevel_tokenizer()
+    tokenizer.save(dst=tmp_path)
+    config = Qwen2AudioConfig()
+    config.save(dst=tmp_path)
+    local = load_hf_tokenizer(tmp_path, model_config=config, token="fixture-credential")
+    assert local.get_vocab() == tokenizer.get_vocab()
+
+
 @pytest.mark.parametrize("filename", ["generation_config.json", "config.json"])
 def test_generation_settings_follow_checkpoint_subfolder(tmp_path, filename, monkeypatch):
     from gptqmodel.models.ports.clover_moe.modeling_clover_moe import CloverMoeModelLM

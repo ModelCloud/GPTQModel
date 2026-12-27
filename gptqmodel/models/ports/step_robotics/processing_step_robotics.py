@@ -118,8 +118,12 @@ class Step3VLProcessor(ProcessorMixin):
         tokenizer=None,
         image_processor=None,
         chat_template=None,
+        auth: str | None = None,
         **kwargs,
     ):
+        from ..native.auto import _hub_options
+
+        kwargs = _hub_options(auth, kwargs)
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
         return_unused = kwargs.pop("return_unused_kwargs", False)
@@ -189,7 +193,7 @@ class Step3VLProcessor(ProcessorMixin):
                 )
             else:
                 tokenizer = Step3VLTokenizer.load(
-                    str(src), **transport
+                    str(src), **cls._component_options(transport)
                 )
         if chat_template is None:
             chat_template = processor_data.get("chat_template")

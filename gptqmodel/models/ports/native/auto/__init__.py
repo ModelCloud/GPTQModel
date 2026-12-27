@@ -701,6 +701,13 @@ class NativeTokenizer:
         ):
             # LlamaTokenizer hardcodes Metaspace; a ByteLevel tokenizer.json needs the backend.
             return TokenizersBackend
+        if (
+            model_type == "fuyu"
+            and declared in {"GPT2Tokenizer", "GPT2TokenizerFast"}
+            and TokenizersBackend._tokenizer_json_has_byte_level(src, **selection)
+        ):
+            # Fuyu's ByteFallback default does not apply to a declared GPT-2 ByteLevel graph.
+            return _prefer_fast_tokenizer(_tokenizer_by_name(declared), kwargs.get("use_fast"))
         if hub_class is not None and registered_name is not None and registered_name.removesuffix("Fast") != hub_class.removesuffix("Fast"):
             if registered_name.removesuffix("Fast") not in _GENERIC_TOKENIZER_NAMES:
                 found = registered if overridden else _tokenizer_by_name(hub_class) or registered
