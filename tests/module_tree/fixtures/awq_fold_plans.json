@@ -3946,6 +3946,15 @@
       }
     }
   },
+  "wavlm": {
+    "default": {
+      "layers": {
+        "wavlm.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "whisper": {
     "default": {
       "spec": {"overrides": {"architectures": ["WhisperForCausalLM"]}},

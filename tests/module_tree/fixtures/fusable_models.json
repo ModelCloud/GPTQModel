@@ -3401,6 +3401,10 @@
       "definition": "UniSpeechCTCQModel",
       "reason": "UniSpeech CTC keeps split projections in its acoustic encoder."
     },
+    "wavlm": {
+      "definition": "WavLMCTCQModel",
+      "reason": "WavLM CTC keeps split projections alongside its content-dependent relative position gate."
+    },
     "wav2vec2": {
       "definition": "Wav2Vec2CTCQModel",
       "reason": "Wav2Vec2 CTC keeps split projections in its acoustic encoder."
