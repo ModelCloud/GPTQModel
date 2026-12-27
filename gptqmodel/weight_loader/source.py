@@ -218,7 +218,7 @@ class CheckpointSource:
             return None
         try:
             return cls(
-                session=CheckpointSession(os.fspath(src)),
+                session=CheckpointSession(src=src),
                 config=config,
                 dtype=dtype,
                 module_tree=module_tree,

@@ -1213,7 +1213,7 @@ def _restore_hf_bridge_canonical_weights(model: nn.Module, meta) -> None:
                 "Load this checkpoint with GPTQModel.load."
             )
         return
-    session = CheckpointSession(os.path.dirname(checkpoint), checkpoint_file=checkpoint)
+    session = CheckpointSession(src=checkpoint)
     if export_id is not None and any(
         (session.metadata(shard) or {}).get(META_FIELD_EXPORT_ID) != export_id
         for shard in set(session.weight_map.values())

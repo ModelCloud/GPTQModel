@@ -282,6 +282,10 @@ report = loader.load(model, src="/path/to/checkpoint")  # model built on meta
 loader.dispatch(model)
 ```
 
+- `CheckpointSession(src=path)` accepts a directory, a Safetensors file, or a
+  shard index. Directory discovery prefers a single file. An explicit index
+  selects its own shards even when a single file is present. Relative shard
+  paths resolve under the directory containing the selected index.
 - `checkpoint_files(src)` lists the selected shards. `read_checkpoint(src)` and
   `loader.read(src)` honor the tensor names in an explicit index. To read every
   tensor in one physical shard, use `load_state_dict(src=shard_path)`.

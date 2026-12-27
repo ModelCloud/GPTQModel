@@ -48,7 +48,7 @@ def _checkpoint_keys(src, subfolder=None) -> list[str]:
     candidates = sorted((*path.glob("*.safetensors"), *path.glob("*.safetensors.index.json")))
     for file in candidates:
         assert_source_read_allowed(str(path), str(file), kind="safetensors checkpoint")
-        session = CheckpointSession(str(path), checkpoint_file=str(file))
+        session = CheckpointSession(src=file)
         keys.update(session.weight_map)
     return list(keys)
 
