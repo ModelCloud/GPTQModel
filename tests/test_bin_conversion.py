@@ -89,6 +89,9 @@ def test_load_bin_locally_or_in_cached_subfolder(checkpoint, monkeypatch, sharde
         torch.testing.assert_close(loaded.model(tokens).logits, expected, rtol=0, atol=0)
     assert complete.is_file()
     before = complete.stat().st_mtime_ns
+    # A stale monolithic bin must not outrank a converted safetensors index.
+    if sharded:
+        (root / "pytorch_model.bin").write_bytes(b"stale monolithic copy")
     monkeypatch.setattr(SafeTensors, "convert_pytorch_zip", _forbid_unpickling)
     for enabled in (False, True):
         reopened = GPTQModel.load(
