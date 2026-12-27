@@ -53,6 +53,8 @@ class MoonshineFeatureExtractor(SequenceFeatureExtractor):
 
 class MoonshineProcessor(ProcessorMixin):
     model_input_names = MoonshineFeatureExtractor.model_input_names
+    config_class = MoonshineConfig
+    feature_extractor_class = MoonshineFeatureExtractor
 
     def __init__(self, feature_extractor, tokenizer):
         super().__init__(feature_extractor=feature_extractor, tokenizer=tokenizer)
@@ -64,9 +66,9 @@ class MoonshineProcessor(ProcessorMixin):
         root = Path(directory) / subfolder
         if tokenizer is None:
             if config is None:
-                config = MoonshineConfig.load(root, **kwargs)
+                config = cls.config_class.load(root, **kwargs)
             tokenizer = load_hf_tokenizer(root, model_config=config, **kwargs)
-        extractor = MoonshineFeatureExtractor.load(root, **kwargs)
+        extractor = cls.feature_extractor_class.load(root, **kwargs)
         return cls(extractor, tokenizer)
 
     def save(self, directory, **kwargs):

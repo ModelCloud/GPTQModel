@@ -56,13 +56,14 @@ class MoonshineAttention(nn.Module):
         self.num_key_value_groups = config.attention_heads // config.key_value_heads
         self.scaling = self.head_dim ** -0.5
         self.dropout = config.attention_dropout
+        q_width = config.attention_heads * self.head_dim
         kv_width = config.key_value_heads * self.head_dim
         width = config.hidden_size
         bias = config.attention_bias
-        self.q = nn.Linear(width, width, bias=bias)
+        self.q = nn.Linear(width, q_width, bias=bias)
         self.k = nn.Linear(width, kv_width, bias=bias)
         self.v = nn.Linear(width, kv_width, bias=bias)
-        self.out = nn.Linear(width, width, bias=bias)
+        self.out = nn.Linear(q_width, width, bias=config.attention_output_bias)
 
     def forward(self, hidden, mask, tables=None, cache=None, memory=None):
         def heads(values):
@@ -90,7 +91,7 @@ class MoonshineAttention(nn.Module):
         attend = ALL_ATTENTION_FUNCTIONS.get_interface(self.config._attn_implementation, eager_grouped_attention)
         output, weights = attend(self, q, k, v, mask, scaling=self.scaling,
                                  dropout=self.dropout if self.training else 0.0)
-        return self.out(output[..., :self.head_dim].reshape_as(hidden)), weights
+        return self.out(output[..., :self.head_dim].flatten(-2)), weights
 
 
 class EncoderMLP(nn.Module):
@@ -243,10 +244,12 @@ class MoonshineForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     _supports_sdpa = True
     _no_split_modules = ["MoonshineEncoderLayer", "MoonshineDecoderLayer"]
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
+    backbone_class = MoonshineModel
+    frame_attention_mask = staticmethod(frame_attention_mask)
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = MoonshineModel(config)
+        self.model = self.backbone_class(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.post_init()
 
@@ -281,7 +284,7 @@ class MoonshineForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
         memory = encoder_outputs.last_hidden_state
         keep = encoder_outputs.get("attention_mask")
         if keep is None:
-            keep = frame_attention_mask(attention_mask, memory.shape[1])
+            keep = self.frame_attention_mask(attention_mask, memory.shape[1])
         if decoder_position_ids is None:
             decoder_position_ids = position_ids
         decoder = self.model.decoder(

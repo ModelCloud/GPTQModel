@@ -17,10 +17,12 @@ class MoonshineTowerConfig(ModelingConfig):
     num_hidden_layers: int = 6
     num_attention_heads: int = 8
     num_key_value_heads: int | None = None
+    head_dim: int | None = None
     pad_head_dim_to_multiple_of: int | None = None
     hidden_act: str = "gelu"
     max_position_embeddings: int = 512
     attention_bias: bool = False
+    attention_output_bias: bool | None = None
     attention_dropout: float = 0.0
     initializer_range: float = 0.02
     is_causal: bool = False
@@ -29,12 +31,18 @@ class MoonshineTowerConfig(ModelingConfig):
 
     def __post_init__(self, **kwargs):
         super().__post_init__(**kwargs)
-        self.head_dim, remainder = divmod(self.hidden_size, self.attention_heads)
+        head_dim, remainder = divmod(self.hidden_size, self.attention_heads)
+        if self.head_dim is None:
+            if remainder:
+                raise ValueError("Invalid Moonshine attention head geometry")
+            self.head_dim = head_dim
         self.num_key_value_heads = self.key_value_heads or self.attention_heads
         multiple = self.pad_head_dim_to_multiple_of or 1
-        if remainder or self.attention_heads % self.key_value_heads or multiple < 1:
+        if self.head_dim < 1 or self.attention_heads % self.key_value_heads or multiple < 1:
             raise ValueError("Invalid Moonshine attention head geometry")
         self.head_dim_padding = (-self.head_dim) % multiple
+        if self.attention_output_bias is None:
+            self.attention_output_bias = self.attention_bias
 
 
 class MoonshineConfig(ModelingConfig):

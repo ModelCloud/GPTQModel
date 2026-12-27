@@ -413,6 +413,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.moonshine.configuration.MoonshineConfig": [
         "moonshine"
     ],
+    "gptqmodel.models.ports.moonshine_streaming.configuration.MoonshineStreamingConfig": [
+        "moonshine_streaming"
+    ],
     "gptqmodel.models.ports.moshi.MoshiConfig": [
         "moshi"
     ],
