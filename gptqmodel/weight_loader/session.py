@@ -37,12 +37,11 @@ SINGLE_NAME = "model.safetensors"
 class CheckpointSession:
     """Shard map and targeted reads for one safetensors checkpoint."""
 
-    def __init__(self, root: str, *, checkpoint_file: Optional[str] = None):
+    def __init__(self, src: str | os.PathLike[str]):
         from ..utils.checkpoint_paths import assert_source_read_allowed, validate_relative_checkpoint_path
 
-        if checkpoint_file is None:
-            checkpoint_file = self._discover(root)
-        checkpoint_file = os.path.abspath(checkpoint_file)
+        path = os.fspath(src)
+        checkpoint_file = os.path.abspath(self._discover(path) if os.path.isdir(path) else path)
         # The selected file's directory is the root every shard name is joined to.
         self.root: str = os.path.dirname(checkpoint_file)
         self.index_filename: Optional[str] = None
@@ -78,7 +77,7 @@ class CheckpointSession:
     def _discover(root: str):
         from .loader import _checkpoint_directory_candidate
 
-        resolved = _checkpoint_directory_candidate(root) if os.path.isdir(root) else None
+        resolved = _checkpoint_directory_candidate(root)
         if resolved is None:
             raise UnsafeCheckpointError(
                 f"{root}: no safetensors weights. GPT-QModel does not load pickle "

@@ -4265,8 +4265,9 @@ class BaseQModel(nn.Module):
         if self.load_quantized_model and self.checkpoint_source is None:
             # Resolve persistence before embedding packing or norm updates can
             # mutate the loaded model. Revalidate on each requantize() call.
+            selected = getattr(self, "checkpoint_file_name", None)
             self._module_replacement_source = CheckpointSession(
-                str(self.model_local_path), checkpoint_file=getattr(self, "checkpoint_file_name", None)
+                src=self.model_local_path if selected is None else selected
             )
 
         norm_names = None

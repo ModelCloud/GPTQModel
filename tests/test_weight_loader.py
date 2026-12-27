@@ -2030,13 +2030,33 @@ def test_checkpoint_session_uses_weight_loader_layout_precedence(tmp_path, singl
         encoding="utf-8",
     )
 
-    session = CheckpointSession(str(tmp_path))
+    session = CheckpointSession(src=tmp_path)
     assert session.weight_map == {"weight": single_name}
     assert session.read(["weight"])["weight"].item() == 1.0
     assert read_checkpoint(str(tmp_path), ["weight"])["weight"].item() == 1.0
 
-    explicit = CheckpointSession(str(tmp_path), checkpoint_file=str(index))
+    direct = CheckpointSession(src=shard)
+    assert direct.weight_map == {"weight": shard.name}
+    assert direct.read(["weight"])["weight"].item() == 2.0
+
+    explicit = CheckpointSession(src=index)
     assert explicit.read(["weight"])["weight"].item() == 2.0
+
+
+def test_checkpoint_session_explicit_index_disambiguates_directory(tmp_path):
+    from gptqmodel.weight_loader import CheckpointSession
+
+    for name, value in (("left", 1.0), ("right", 2.0)):
+        shard = tmp_path / f"{name}.safetensors"
+        save_file({"weight": torch.tensor([value])}, shard)
+        (tmp_path / f"{name}.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {"weight": shard.name}}), encoding="utf-8",
+        )
+
+    with pytest.raises(ValueError, match="more than one"):
+        CheckpointSession(src=tmp_path)
+    session = CheckpointSession(src=tmp_path / "right.safetensors.index.json")
+    assert session.read(["weight"])["weight"].item() == 2.0
 
 
 @pytest.mark.parametrize("placed", [False, True], ids=["in-place", "placement"])
