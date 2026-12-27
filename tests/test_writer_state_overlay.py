@@ -145,7 +145,7 @@ def test_exl3_checkpoint_passthrough_accepts_reshard_per_layer_shards(tmp_path):
         source / "model.safetensors",
     )
     resharded = tmp_path / "resharded"
-    reshard(source, resharded, ShardConfig(layer_prefixes=["model.layers"]))
+    reshard(source, resharded, shard=ShardConfig(layer_prefixes=["model.layers"]))
     weight_map = json.loads(
         (resharded / "model.safetensors.index.json").read_text(encoding="utf-8")
     )["weight_map"]

@@ -3,7 +3,7 @@
 
 """Issue #5412: dequantize a per-layer checkpoint into a nested shard layout.
 
-``reshard(..., layout=ShardLayout.PER_LAYER)`` writes
+``reshard(..., shard=ShardConfig(layout=ShardLayout.PER_LAYER))`` writes
 ``model.layers.N/layer.safetensors`` and indexes those relative names. The
 dense export kept the names, so it tried to write into a subdirectory it had
 never created. Creating that directory and resuming was worse: the recursive
@@ -36,7 +36,7 @@ def _per_layer_checkpoint(tmp_path):
     _tiny_llama_checkpoint(source, bits=4, lm_head_bits=4, legacy_config=False)
 
     per_layer = tmp_path / "per_layer"
-    reshard(source, per_layer, config=ShardConfig(layout=ShardLayout.PER_LAYER))
+    reshard(source, per_layer, shard=ShardConfig(layout=ShardLayout.PER_LAYER))
 
     index = json.loads(
         (per_layer / "model.safetensors.index.json").read_text(encoding="utf-8")
