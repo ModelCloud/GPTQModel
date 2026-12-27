@@ -31,7 +31,7 @@ def test_public_dense_quantize_pack_reload(family, recipe, tmp_path):
     targets = {n for n, m in original.named_modules()
                if (".layers." in n or ".h." in n) and isinstance(m, (torch.nn.Linear, Conv1D))}
     wrapper = GPTQModel.load(
-        str(src), quantize_config=recipe(device="cpu", bits=4, group_size=16,
+        str(src), quant=recipe(device="cpu", bits=4, group_size=16,
                                             offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")),
         backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager",
     )

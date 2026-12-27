@@ -14,7 +14,7 @@ from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
-from gptqmodel import GPTQModel
+from gptqmodel import GPTQModel, ShardConfig
 from gptqmodel.models.definitions.deepseek_v41_flash import DeepSeekV41FlashQModel
 from gptqmodel.models.ports.deepseek_v41_flash.attention import V41AttentionState
 from gptqmodel.models.ports.deepseek_v41_flash.modeling import DeepSeekV41FlashForCausalLM
@@ -579,7 +579,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
 
     wrapped = GPTQModel.load(
         v41_checkpoint, device="cpu",
-        quantize_config=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
+        quant=QuantizeConfig(bits=4, group_size=32, desc_act=False, act_group_aware=False),
     )
     calibration = CalibrationConfig(dataset=[[4, 7, 8, 9, 11, 12], [21, 20, 16, 15, 10, 13]], min_length=0)
     for projection in ("layers.0.engram.wkv", "mtp.0.self_attn.wq_a"):
@@ -610,7 +610,7 @@ def test_v41_gptq_export_preserves_engram_and_mtp(v41_checkpoint, tmp_path):
             assert not projection.training, path
 
     output = tmp_path / "gptq"
-    wrapped.save(output, max_shard_size=11000)
+    wrapped.save(output, shard=ShardConfig(layout="flat", max_shard_size=11000))
     source_map = json.loads((v41_checkpoint / "model.safetensors.index.json").read_text())["weight_map"]
     saved_map = json.loads((output / "model.safetensors.index.json").read_text())["weight_map"]
     for name in source_map:
@@ -635,7 +635,7 @@ def test_v41_q4nx_rejects_shared_expert_projection(v41_checkpoint):
     from gptqmodel.quantization.config import CalibrationConfig, EXL3Config
 
     config = EXL3Config(bits=3, codebook="q4nx", offload_to_disk=False)
-    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quantize_config=config)
+    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quant=config)
     path = "layers.0.mlp.shared_experts.gate"
     source = wrapped.model.get_submodule(path)
     calibration = CalibrationConfig(dataset=[[4, 7, 8]], min_length=0)
@@ -664,7 +664,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         bits=3.5, codebook="q4nx", device="cuda:0", offload_to_disk=False,
         dynamic={path: {"bits": bits} for path, bits in paths.items()},
     )
-    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quantize_config=config)
+    wrapped = GPTQModel.load(v41_checkpoint, device="cpu", quant=config)
     tokens = torch.tensor([[4, 11, 9]])
     assert torch.isfinite(wrapped(tokens).logits).all()
     untouched = wrapped.model.layers[1].mlp.experts[1].gate
@@ -720,7 +720,7 @@ def test_v41_q4nx_selected_projection_quantization(v41_checkpoint, tmp_path, mon
         torch.testing.assert_close(layer(x), expected, atol=2e-3, rtol=2e-3)
 
     output = tmp_path / "exl3"
-    wrapped.save(output, max_shard_size=30000)
+    wrapped.save(output, shard=ShardConfig(layout="flat", max_shard_size=30000))
     serialized = json.loads((output / "model.safetensors.index.json").read_text(encoding="utf-8"))["weight_map"]
     reloaded = GPTQModel.load(output, device="cpu")
     assert reloaded.quantized and reloaded.quantize_config.codebook == "q4nx"
@@ -868,7 +868,7 @@ def test_v41_q4nx_indexed_projection_load_save(v41_checkpoint, tmp_path):
     assert isinstance(mlp.experts[0].gate, ExllamaV3TorchLinear)
     assert mlp.experts[0].up.fp4
     output = tmp_path / "q4nx"
-    model.save(output, max_shard_size=11000)
+    model.save(output, shard=ShardConfig(layout="flat", max_shard_size=11000))
     restored = GPTQModel.load(output, device="cpu", backend="exl3_torch")
     for name, source in tensors.items():
         module, _, leaf = name.rpartition(".")

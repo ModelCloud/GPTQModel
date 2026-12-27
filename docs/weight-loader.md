@@ -26,7 +26,7 @@ GPT-QModel supplies the model-specific grouping, device placement and dtype poli
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("facebook/s2t-large-librispeech-asr", auto_bin_to_safetensor=True)
+model = GPTQModel.load(src="./checkpoint", auto_bin_to_safetensor=True)
 ```
 
 `auto_bin_to_safetensor` defaults to `False`. Set it on a source load for

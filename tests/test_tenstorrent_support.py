@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from gptqmodel.models._const import DEVICE
 from gptqmodel.nn_modules.qlinear._numerics import linear_wide_bias
 from gptqmodel.nn_modules.qlinear.tt_xla import XLALinear
@@ -2709,8 +2710,8 @@ def test_public_export_keeps_the_save_contract(tmp_path):
     second = str(tmp_path / "second")
     loaded.save(
         second,
-        max_shard_size="1KB",
-        safetensors_metadata={"review": "preserve-me"},
+        shard=ShardConfig(layout="flat", max_shard_size="1KB"),
+        meta={"review": "preserve-me"},
     )
 
     # Generation settings survive the round trip.

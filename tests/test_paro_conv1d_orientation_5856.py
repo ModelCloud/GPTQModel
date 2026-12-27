@@ -121,7 +121,7 @@ def test_paro_quantizes_a_gpt2_conv1d_projection():
             opt_fused_rotation=False,
             opt_quantizer_impl="fast",
         )
-        quantized = GPTQModel.load(path, qcfg, dtype=dtype, backend=BACKEND.PARO)
+        quantized = GPTQModel.load(path, quant=qcfg, dtype=dtype, backend=BACKEND.PARO)
         calibration = CalibrationConfig(
             dataset=[{"input_ids": list(range(3, 3 + IN_FEATURES)), "attention_mask": [1] * IN_FEATURES}],
             min_length=1,

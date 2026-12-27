@@ -83,7 +83,7 @@ def _write_tiny_llama(root):
 def _quantize_once(model_dir, rotation):
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4,
             group_size=16,
             desc_act=False,

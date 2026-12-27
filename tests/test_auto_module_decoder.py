@@ -1652,7 +1652,7 @@ def test_floatx_source_quantizes_with_default_auto_nf12(tmp_path, monkeypatch, l
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=QuantizeConfig(bits=4, group_size=32),
+        quant=QuantizeConfig(bits=4, group_size=32),
         device=str(device),
     )
     rows = [

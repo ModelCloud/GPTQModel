@@ -1769,81 +1769,6 @@ SINGLE_SHARD_FILE = "model.safetensors"
 DEFAULT_MAX_SHARD_BYTES = 500 * 1024**2
 
 
-def _write_shards(
-    tensors: dict,
-    output_dir: str,
-    max_shard_bytes: int,
-    safetensors_metadata: "Optional[dict]" = None,
-    *,
-    model=None,
-    layer_prefixes: "Optional[list[str]]" = None,
-) -> dict:
-    """Write one authoritative safetensors layout and retire superseded weights."""
-
-    import json
-    import os
-    import tempfile
-
-    from ..models.writer import (
-        _publish_staged_checkpoint,
-        _read_safetensors_weight_map,
-        _remove_weight_files,
-        _retire_superseded_weight_shards,
-        _stream_state_dict_to_layer_dirs,
-        _tensor_source_from_tensor,
-    )
-    from .model import streaming_state_dict_to_shards
-
-    header_metadata = {str(key): str(value) for key, value in (safetensors_metadata or {}).items()}
-    header_metadata["format"] = "pt"
-    os.makedirs(output_dir, exist_ok=True)
-    previous = _read_safetensors_weight_map(output_dir) or {}
-    state_dict = {
-        name: _tensor_source_from_tensor(name, tensors[name])
-        for name in sorted(tensors)
-    }
-    # Stage every shard and the index before publishing any of them. A write
-    # failure (or a full disk) must leave the previous checkpoint loadable
-    # instead of replacing one shard of an older generation.
-    with tempfile.TemporaryDirectory(prefix=".gptqmodel-blockfloat-stage-", dir=output_dir) as stage:
-        if layer_prefixes is not None:
-            files, weight_map, total_bytes = _stream_state_dict_to_layer_dirs(
-                state_dict,
-                save_dir=output_dir,
-                model_base_name="layer",
-                metadata=header_metadata,
-                max_shard_size=max_shard_bytes,
-                layer_prefixes=layer_prefixes,
-                model=model,
-                retire_old_shards=False,
-                staging_dir=stage,
-            )
-        else:
-            files, weight_map, total_bytes = streaming_state_dict_to_shards(
-                state_dict,
-                save_dir=output_dir,
-                model_base_name="model",
-                single_file_name=SINGLE_SHARD_FILE,
-                metadata=header_metadata,
-                max_shard_size=max_shard_bytes,
-                staging_dir=stage,
-            )
-
-        index_path = os.path.join(stage, INDEX_FILE)
-        os.makedirs(os.path.dirname(index_path), exist_ok=True)
-        with open(index_path, "w", encoding="utf-8") as handle:
-            json.dump(
-                {"metadata": {"total_size": total_bytes}, "weight_map": weight_map},
-                handle,
-                indent=2,
-            )
-        _publish_staged_checkpoint(stage, output_dir, INDEX_FILE, remove_index=False)
-
-    _remove_weight_files(output_dir, "model", keep=[*files, INDEX_FILE])
-    _retire_superseded_weight_shards(output_dir, previous.values(), files)
-    return {"weight_map": weight_map, "shards": len(files), "total_bytes": total_bytes}
-
-
 def read_hf_weight_map(checkpoint_dir: str) -> dict:
     """Read ``model.safetensors.index.json``, or synthesise one for a single file."""
 
@@ -2071,6 +1996,7 @@ def save_blockfloat_model(
     max_shard_bytes: int = DEFAULT_MAX_SHARD_BYTES,
     block_axis: "Optional[str]" = None,
     layer_prefixes: "Optional[list[str]]" = None,
+    single_global: bool = False,
 ) -> dict:
     """Write a self-contained checkpoint in the standard HF layout.
 
@@ -2210,9 +2136,11 @@ def save_blockfloat_model(
             "version": str(BLOCKFLOAT_SAVE_FORMAT_VERSION),
         }
     )
-    written = _write_shards(
+    from ..models.writer import _write_checkpoint_shards
+
+    written = _write_checkpoint_shards(
         tensors, output_dir, max_shard_bytes, header_metadata,
-        model=model, layer_prefixes=layer_prefixes,
+        model=model, layer_prefixes=layer_prefixes, single_global=single_global,
     )
 
     config = model.config.to_dict()

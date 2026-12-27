@@ -166,7 +166,7 @@ def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypat
 
     # AwqTorchLinear needs a group size of 16 that divides every input width.
     model = _routed_tiny_model(dense_layers, intermediate_size=32, moe_intermediate_size=16)
-    model.save(tmp_path / "source", safe_serialization=True)
+    model.save(tmp_path / "source")
     PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(WordLevel({"[PAD]": 0, "[EOS]": 1, "[BOS]": 2, "[UNK]": 3}, unk_token="[UNK]")),
         pad_token="[PAD]",
@@ -176,7 +176,7 @@ def test_awq_scale_search_quantizes_every_linear_and_reloads(tmp_path, monkeypat
     ).save_pretrained(tmp_path / "source")
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None)
     wrapper = GPTQModel.load(
-        str(tmp_path / "source"), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16
+        str(tmp_path / "source"), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16
     )
     applied = []
     original_apply_scale = awq_processor.apply_scale

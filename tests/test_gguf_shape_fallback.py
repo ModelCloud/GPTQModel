@@ -166,7 +166,7 @@ def _tiny_model(tmp_path: Path, config: GGUFConfig) -> GPTQModel:
     _build_tiny_fixture(model_dir)
     return GPTQModel.load(
         str(model_dir),
-        quantize_config=config,
+        quant=config,
         backend=BACKEND.TORCH,
         device="cpu",
         dtype=torch.float32,

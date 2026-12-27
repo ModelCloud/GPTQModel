@@ -67,7 +67,7 @@ def _quantize_and_save(path, output, tokenizer, workers, monkeypatch):
         for text in TEXTS
     ]
     qcfg = CPTCConfig(bits=4, trellis_depth=8, yaqa=True, offload_to_disk=False, device="cpu")
-    model = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH)
+    model = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)
     in_session = {name: tensor.detach().cpu().clone() for name, tensor in model.model.state_dict().items()}
     model.save(str(output))

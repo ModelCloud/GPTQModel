@@ -202,7 +202,7 @@ def test_qwen3_omni_quantize_save_reload_round_trip(tiny_qwen3_omni_checkpoint, 
     )
     model = GPTQModel.load(
         str(tiny_qwen3_omni_checkpoint),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )

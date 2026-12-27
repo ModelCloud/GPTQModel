@@ -26,7 +26,7 @@ def test_integer_masks_avoid_the_collection_wide_float_convention_scan(tmp_path,
 
     def quantize(dtype):
         cfg = QuantizeConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False)
-        model = GPTQModel.load(str(native), cfg, backend=BACKEND.TORCH)
+        model = GPTQModel.load(str(native), quant=cfg, backend=BACKEND.TORCH)
         items = [{"input_ids": row.tolist(), "attention_mask": mask.tolist()}
                  for row, mask in zip(ids, masks.to(dtype))]
         prepared = model.prepare_dataset(items, batch_size=2, calibration_data_min_length=1)

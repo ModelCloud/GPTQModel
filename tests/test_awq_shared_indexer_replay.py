@@ -186,7 +186,7 @@ def _tiny_glm5_next_checkpoint(tmp_path, *, n_group=1):
 def _load(model_dir):
     return GPTQModel.load(
         str(model_dir),
-        quantize_config=_awq_config(),
+        quant=_awq_config(),
         dtype=torch.float32,
     )
 

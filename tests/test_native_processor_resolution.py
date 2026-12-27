@@ -387,7 +387,7 @@ def test_quantize_save_keeps_the_multimodal_processor(model_type, tmp_path):
 
     wrapped = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4, group_size=-1, desc_act=False, sym=True, device="cpu"
         ),
         backend=BACKEND.GPTQ_TORCH,

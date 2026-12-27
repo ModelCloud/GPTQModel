@@ -242,7 +242,7 @@ def test_shared_projections_quantize_with_cpu_hessians(tmp_path, monkeypatch, de
 
     model = GPTQModel.load(
         str(_tiny_model(tmp_path / "tiny")),
-        quantize_config=GPTQConfig(bits=4, group_size=32, device=str(device), offload_to_disk=False),
+        quant=GPTQConfig(bits=4, group_size=32, device=str(device), offload_to_disk=False),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )

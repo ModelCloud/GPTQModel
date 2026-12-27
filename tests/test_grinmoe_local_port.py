@@ -374,7 +374,7 @@ def test_awq_scales_quantizes_and_packs_every_projection_with_router_compensatio
 
     poisoned_checkpoint(tmp_path, hidden_size=32, intermediate_size=64, num_hidden_layers=1)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=fallback, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=qcfg, backend=BACKEND.TORCH,
+    wrapper = GPTQModel.load(str(tmp_path), quant=qcfg, backend=BACKEND.TORCH,
                              dtype=torch.float16, trust_remote_code=False)
     norm = wrapper.model.model.layers[0].post_attention_layernorm
     norm_weight, norm_bias = norm.weight.detach().float().clone(), norm.bias.detach().float().clone()

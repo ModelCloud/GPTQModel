@@ -187,7 +187,7 @@ def test_quantized_checkpoint_reloads_with_tied_decoder(tmp_path, monkeypatch):
     rows = [{"input_ids": list(range(1 + i, 49 + i)), "attention_mask": [1] * 48} for i in range(8)]
     quantized = GPTQModel.load(
         str(source),
-        GPTQConfig(bits=4, group_size=32, device="cpu"),
+        quant=GPTQConfig(bits=4, group_size=32, device="cpu"),
         dtype=torch.bfloat16,
     )
     quantized.quantize(CalibrationConfig(dataset=rows, batch_size=1))

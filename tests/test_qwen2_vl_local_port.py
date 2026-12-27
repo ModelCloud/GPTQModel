@@ -126,7 +126,7 @@ def _tiny_tokenizer(chat_template: str) -> TokenizersBackend:
 def save_fixture(path, text=False, hostile=False, legacy=False):
     torch.manual_seed(317)
     model = native_model(tiny_config(text, tied=legacy))
-    model.save(path, safe_serialization=True)
+    model.save(path)
     if legacy:
         from safetensors.torch import save_file
 
@@ -294,7 +294,7 @@ def test_native_cache_dtype_and_two_safetensors_cycles(tmp_path, text, kv_heads,
         state = {k: v.clone() for k, v in model.state_dict().items()}
         for cycle in range(2):
             path = tmp_path / str(cycle)
-            model.save(path, safe_serialization=True)
+            model.save(path)
             assert not list(path.glob("*.bin"))
             config = Qwen2VLQModel.loader.load_config(path)
             model = Qwen2VLQModel.loader.load(
@@ -561,7 +561,7 @@ def test_public_awq_pack_and_two_reloads(tmp_path, text, legacy, offload):
         offload_to_disk_path=str(tmp_path / "offload"),
     )
     wrapper = GPTQModel.load(
-        str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
     )
     calibration = [
         {"input_ids": torch.tensor([[1, 4, 7, 13, 9, 12, 6, 8]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}

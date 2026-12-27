@@ -18,7 +18,7 @@ from safetensors.torch import load_file, save_file
 from test_llama_local_port import save_tokenizer
 from transformers import AutoConfig, AutoModelForCausalLM
 
-from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
+from gptqmodel import BACKEND, CalibrationConfig, GPTQModel, ShardConfig
 from gptqmodel.nn_modules.qlinear.paro import ParoLinear
 from gptqmodel.quantization import ParoConfig
 from gptqmodel.utils import model_dequant
@@ -65,7 +65,7 @@ def _quantize(source):
         bits=4, group_size=32, sym=True, desc_act=False, device="cpu"
     )
     model = GPTQModel.load(
-        str(source), quantize_config=config, dtype=torch.float16, backend=BACKEND.PARO
+        str(source), quant=config, dtype=torch.float16, backend=BACKEND.PARO
     )
     model.quantize(CalibrationConfig(dataset=CALIBRATION, batch_size=2, min_length=1))
     return model
@@ -129,7 +129,7 @@ def test_paro_dense_export_preserves_bias_and_loads_in_transformers(tmp_path):
     assert biases
 
     checkpoint = tmp_path / "checkpoint"
-    model.save(str(checkpoint), max_shard_size="2KB")
+    model.save(str(checkpoint), shard=ShardConfig(layout="flat", max_shard_size="2KB"))
     dense = tmp_path / "dense"
     dequantize_model(checkpoint, dense, target_dtype=torch.float16, device="cpu")
 

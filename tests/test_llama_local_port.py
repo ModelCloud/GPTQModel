@@ -515,7 +515,7 @@ def test_public_plain_awq_quantizes_every_linear_save_reload(tmp_path, model_typ
     before = {k: v.clone() for k, v in model.state_dict().items() if ".weight" not in k or "norm" in k}
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+        quant=AWQConfig(device="cpu", group_size=16, fallback=None),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )

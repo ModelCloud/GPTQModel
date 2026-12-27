@@ -113,7 +113,7 @@ def test_speech_quantization_reload(tmp_path, checkpoint, method):
     reference, processor = checkpoint
     data = processor("<|audio|> transcribe this clip", audio=waveform(8000))
     config = method(bits=4, group_size=16, device="cpu", offload_to_disk=method is GPTQConfig)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
+    wrapper = GPTQModel.load(str(tmp_path), quant=config, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     wrapper.quantize(CalibrationConfig(dataset=[data], batch_size=1, min_length=1), backend=BACKEND.TORCH)
     dest = tmp_path / "packed"
     wrapper.save(str(dest))

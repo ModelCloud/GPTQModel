@@ -65,7 +65,7 @@ def _quantize(directory):
         device="cpu",
         offload_to_disk=False,
     )
-    model = GPTQModel.load(str(directory), qcfg, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH)
+    model = GPTQModel.load(str(directory), quant=qcfg, dtype=torch.bfloat16, backend=BACKEND.AWQ_TORCH)
     model.quantize(backend=BACKEND.AWQ_TORCH)
     return model.model.get_submodule(TARGET)
 

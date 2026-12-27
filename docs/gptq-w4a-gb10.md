@@ -337,7 +337,7 @@ qcfg = GPTQConfig(
     activation="w4afp8",  # or "w4a_nvfp4"
     offload_to_disk=False,
 )
-model = GPTQModel.load(src=model_path, quantize_config=qcfg, device="cuda", dtype=torch.bfloat16)
+model = GPTQModel.load(src=model_path, quant=qcfg, device="cuda", dtype=torch.bfloat16)
 model.quantize(CalibrationConfig(dataset=calibration_data))
 model.save(dst=output_path)
 loaded = GPTQModel.load(src=output_path, device="cuda", dtype=torch.bfloat16)

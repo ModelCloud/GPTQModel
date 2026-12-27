@@ -463,7 +463,7 @@ def test_awq_quantizes_and_packs_every_supported_linear(tmp_path, hidden_size, f
     ).save_pretrained(tmp_path)
     model = GPTQModel.load(
         str(tmp_path),
-        quantize_config=AWQConfig(device="cpu", group_size=16, fallback=fallback),
+        quant=AWQConfig(device="cpu", group_size=16, fallback=fallback),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         trust_remote_code=False,

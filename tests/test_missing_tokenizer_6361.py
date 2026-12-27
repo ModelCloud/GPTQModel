@@ -143,7 +143,7 @@ def test_missing_tokenizer_files_raise_actionable_error(checkpoints):
     with pytest.raises(ValueError) as excinfo:
         GPTQModel.load(
             str(checkpoints.notok),
-            quantize_config=_quantize_config(),
+            quant=_quantize_config(),
             backend=BACKEND.TORCH,
         )
 
@@ -190,7 +190,7 @@ def test_failed_load_does_not_mutate_pad_ids(checkpoints, monkeypatch):
     with pytest.raises(ValueError, match="Tokenizer files are missing"):
         GPTQModel.load(
             str(checkpoints.notok),
-            quantize_config=_quantize_config(),
+            quant=_quantize_config(),
             backend=BACKEND.TORCH,
         )
 
@@ -256,7 +256,7 @@ def test_quantize_explicit_tokenizer_repairs_pad_token(checkpoints, tmp_path):
     # Reference: a directory that has the tokenizer files.
     reference_model = GPTQModel.load(
         str(checkpoints.reference),
-        quantize_config=copy.deepcopy(_quantize_config()),
+        quant=copy.deepcopy(_quantize_config()),
         backend=BACKEND.TORCH,
     )
     assert reference_model.model.config.pad_token_id == checkpoints.expected_pad_id
@@ -272,7 +272,7 @@ def test_quantize_explicit_tokenizer_repairs_pad_token(checkpoints, tmp_path):
     # must repair both config files instead.
     model = GPTQModel.load(
         str(checkpoints.mutated),
-        quantize_config=copy.deepcopy(_quantize_config()),
+        quant=copy.deepcopy(_quantize_config()),
         backend=BACKEND.TORCH,
         tokenizer=checkpoints.tokenizer,
     )
@@ -311,7 +311,7 @@ def test_quantize_rejects_an_unusable_override_without_mutating(checkpoints):
     _require_real_tokenizer(checkpoints)
     model = GPTQModel.load(
         str(checkpoints.mutated),
-        quantize_config=copy.deepcopy(_quantize_config()),
+        quant=copy.deepcopy(_quantize_config()),
         backend=BACKEND.TORCH,
         tokenizer=checkpoints.tokenizer,
     )
@@ -335,7 +335,7 @@ def test_quantized_checkpoint_without_tokenizer_files_needs_override(checkpoints
     _require_real_tokenizer(checkpoints)
     model = GPTQModel.load(
         str(checkpoints.reference),
-        quantize_config=copy.deepcopy(_quantize_config()),
+        quant=copy.deepcopy(_quantize_config()),
         backend=BACKEND.TORCH,
     )
     model.quantize(

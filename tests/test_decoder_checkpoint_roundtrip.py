@@ -51,7 +51,7 @@ def test_released_layout_quantizes_and_reloads(model_type, tmp_path):
     model.save_pretrained(source)
     save_tokenizer(source)
     config = AWQConfig(device="cpu", bits=4, group_size=16, offload_to_disk=False)
-    wrapper = GPTQModel.load(str(source), quantize_config=config, dtype=torch.float16,
+    wrapper = GPTQModel.load(str(source), quant=config, dtype=torch.float16,
                              backend=BACKEND.TORCH, attn_implementation="eager")
     assert type(wrapper) is MODEL_MAP[model_type]
     if model_type == "beam":

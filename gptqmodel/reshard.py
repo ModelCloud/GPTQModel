@@ -40,6 +40,7 @@ from .utils.sharding import parse_max_shard_size
 log = setup_logger()
 
 _LAYOUT_ALIASES = {
+    "flat": "flat",
     "single": "single",
     "single_file": "single",
     "none": "single",
@@ -101,7 +102,7 @@ _SAFETENSORS_DTYPE_BYTES = {
 class ShardLayout(str, Enum):
     """Output shard layout for :func:`reshard`.
 
-    All three layouts copy tensor payloads byte-for-byte and never dequantize.
+    All layouts copy tensor payloads byte-for-byte and never dequantize.
     They differ in exactly two ways:
 
     1. whether transformer layers get a directory each, and
@@ -113,6 +114,9 @@ class ShardLayout(str, Enum):
     A single tensor is never split across files, so an oversized tensor simply
     occupies a shard of its own.
     """
+
+    #: Size-bounded shards at the checkpoint root, without layer directories.
+    FLAT = "flat"
 
     #: One safetensors file for the entire checkpoint.
     #:
@@ -195,6 +199,7 @@ class ShardConfig:
     =================================  ==========================================
     Layout                             Root non-layer group
     =================================  ==========================================
+    ``FLAT``                           split all tensors into size-bounded root shards
     ``SINGLE``                         ignored; one ``model.safetensors``
     ``PER_LAYER``                      split into size-bounded root shards
     ``PER_LAYER_WITH_SINGLE_GLOBAL``   ignored; one ``global.safetensors``
@@ -209,6 +214,27 @@ class ShardConfig:
     #: Optional explicit layer prefixes such as ``["model.layers"]``. When omitted,
     #: GPT-QModel derives them from the checkpoint config and tensor names.
     layer_prefixes: Optional[Sequence[str]] = None
+
+    @property
+    def per_layer(self) -> bool:
+        return self.layout in (ShardLayout.PER_LAYER, ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL)
+
+    @property
+    def single_global(self) -> bool:
+        return self.layout is ShardLayout.PER_LAYER_WITH_SINGLE_GLOBAL
+
+    @property
+    def limit(self) -> Optional[int]:
+        """Effective byte limit for root shards."""
+        return self.max_shard_size if self.layout in (ShardLayout.FLAT, ShardLayout.PER_LAYER) else None
+
+    @classmethod
+    def for_save(cls, shard: Optional["ShardConfig"], default_size=DEFAULT_MAX_SHARD_SIZE) -> "ShardConfig":
+        if shard is None:
+            return cls(layout=ShardLayout.FLAT, max_shard_size=default_size)
+        if not isinstance(shard, cls):
+            raise TypeError("shard must be a ShardConfig or None")
+        return cls(layout=shard.layout, max_shard_size=shard.max_shard_size, layer_prefixes=shard.layer_prefixes)
 
     def __post_init__(self):
         self.layout = ShardLayout.coerce(self.layout)
@@ -580,7 +606,7 @@ def _group_tensors(
     prefixes: Sequence[str],
     layout: ShardLayout,
 ) -> List[Tuple[str, List[_TensorRef]]]:
-    if layout is ShardLayout.SINGLE:
+    if layout in (ShardLayout.SINGLE, ShardLayout.FLAT):
         # No per-layer directories: every tensor is one group written to a
         # single root model.safetensors.
         return [("", [refs[name] for name in sorted(refs)])]
@@ -878,7 +904,7 @@ def reshard(
         trust_remote_code,
         list(refs),
     )
-    if config.layout is not ShardLayout.SINGLE and not prefixes:
+    if config.per_layer and not prefixes:
         raise ValueError(
             "Unable to detect transformer layer prefixes. Pass "
             "ShardConfig(layer_prefixes=['model.layers']) explicitly."
@@ -920,7 +946,7 @@ def reshard(
                 # PER_LAYER also bounds the root group by max_shard_size, so the
                 # non-layer tensors can span several model-0000N-of-0000M files.
                 # PER_LAYER_WITH_SINGLE_GLOBAL keeps them in exactly one file.
-                max_shard_size = config.max_shard_size if config.layout is ShardLayout.PER_LAYER else None
+                max_shard_size = config.limit
             else:
                 # One directory per layer stack, e.g. model.layers.0/. Both
                 # per-layer layouts apply max_shard_size inside each directory.

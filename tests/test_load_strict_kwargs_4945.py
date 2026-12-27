@@ -60,7 +60,7 @@ def quantized_checkpoint(tmp_path_factory, source_model_path):
 
     model = GPTQModel.load(
         source_model_path,
-        quantize_config=GPTQConfig(
+        quant=GPTQConfig(
             bits=4,
             group_size=128,
             device="cpu",
@@ -128,13 +128,13 @@ def test_quantized_load_rejects_an_option_that_does_not_apply(quantized_checkpoi
     assert "`bits`" in str(excinfo.value)
 
 
-def test_quantized_load_rejects_a_passed_quantize_config(quantized_checkpoint):
+def test_quantized_load_rejects_an_explicit_quant_recipe(quantized_checkpoint):
     """The checkpoint's own config is used; a different one must not be ignored."""
 
-    with pytest.raises(ValueError, match="quantize_config.*quantized checkpoint") as excinfo:
+    with pytest.raises(ValueError, match="quant.*quantized checkpoint") as excinfo:
         GPTQModel.load(
             quantized_checkpoint,
-            AWQConfig(bits=8, group_size=32),
+            quant=AWQConfig(bits=8, group_size=32),
             device="cpu",
         )
 
@@ -162,7 +162,7 @@ def test_unquantized_load_still_raises_for_a_dtype_typo(source_model_path):
     with pytest.raises(TypeError, match="dtpye"):
         GPTQModel.load(
             source_model_path,
-            GPTQConfig(bits=4, group_size=128),
+            quant=GPTQConfig(bits=4, group_size=128),
             device="cpu",
             dtpye=torch.float16,
         )
@@ -187,7 +187,7 @@ def test_new_load_options_are_accepted_from_the_signature_and_pops():
 @pytest.mark.parametrize(
     "option",
     [
-        {"token": None},
+        {"auth": "fixture-credential"},
         {"max_workers": 4},
         {"etag_timeout": 10},
         {"repo_type": "model"},
@@ -197,9 +197,9 @@ def test_quantized_load_accepts_the_hub_staging_options(checkpoint_without_forma
     """`snapshot_download` options are forwarded, so they must not be rejected.
 
     #4972 compared the leftover keywords against a set that already listed the
-    Hub options, so `token=`/`max_workers=` were forwarded to
+    Hub options, so `auth=`/`max_workers=` were forwarded to
     `snapshot_download` and then rejected with a self-contradicting message
-    ("unexpected keyword `token` (did you mean `token`?)") (#5007).
+    ("unexpected keyword `auth` (did you mean `auth`?)") (#5007).
     """
 
     model = GPTQModel.load(
@@ -217,18 +217,18 @@ def test_quantized_load_still_rejects_a_hub_option_typo(checkpoint_without_forma
     """Accepting the Hub options must not accept a misspelling of one."""
 
     with pytest.raises(TypeError, match="unexpected keyword argument") as excinfo:
-        GPTQModel.load(checkpoint_without_format, device="cpu", tokn="hf_123")
+        GPTQModel.load(checkpoint_without_format, device="cpu", authh="hf_123")
 
     message = str(excinfo.value)
-    assert "`tokn`" in message
-    assert "did you mean `token`" in message
+    assert "`authh`" in message
+    assert "did you mean `auth`" in message
 
 
 def test_config_selection_forwards_the_hub_token():
     """Model-type detection reads the config with the caller's credential.
 
     `GPTQModel.load` resolves the model type before the loader stages the
-    checkpoint. Without `token` in the selection set, a private or gated
+    checkpoint. Without `auth` in the selection set, a private or gated
     repository failed there even though the weights download could use it
     (#5007).
     """

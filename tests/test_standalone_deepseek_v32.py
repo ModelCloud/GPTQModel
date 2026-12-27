@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_mixtral import check_packed_moe
 
 
@@ -46,7 +47,7 @@ def packed(tmp_path_factory):
     )
     torch.manual_seed(321)
     model = DeepseekV32ForCausalLM(cfg)
-    model.save(source, max_shard_size="32KB")
+    model.save(source, shard=ShardConfig(layout="flat", max_shard_size="32KB"))
     save_tokenizer(source)
     subprocess.run(
         [sys.executable, "-m", "tests.test_standalone_deepseek", str(source), str(output)],

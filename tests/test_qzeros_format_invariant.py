@@ -433,7 +433,7 @@ def _quantized_nll(tmp_path, fmt):
     )
     model = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.GPTQ_TORCH,
         device="cpu",
         dtype=torch.float16,

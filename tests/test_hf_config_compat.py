@@ -47,24 +47,6 @@ def test_get_hf_config_dtype_rejects_a_non_dtype_torch_attribute():
         get_hf_config_dtype(config)
 
 
-def test_normalize_torch_dtype_kwarg_moves_alias_to_dtype():
-    kwargs = {"torch_dtype": torch.float16}
-
-    resolved = normalize_torch_dtype_kwarg(kwargs, api_name="test")
-
-    assert resolved is torch.float16
-    assert kwargs == {"dtype": torch.float16}
-
-
-def test_normalize_torch_dtype_kwarg_resolves_explicit_dtype_parameter():
-    kwargs = {"torch_dtype": torch.bfloat16}
-
-    resolved = normalize_torch_dtype_kwarg(kwargs, api_name="test", explicit_dtype="auto")
-
-    assert resolved is torch.bfloat16
-    assert kwargs == {}
-
-
 @pytest.mark.parametrize("value", ["bfloat16", "torch.bfloat16"])
 def test_normalize_torch_dtype_kwarg_resolves_dtype_strings(value):
     kwargs = {"dtype": value}
@@ -81,13 +63,6 @@ def test_normalize_torch_dtype_kwarg_rejects_invalid_dtype_string():
             {"dtype": "not-a-torch-dtype"},
             api_name="test",
         )
-
-
-def test_normalize_torch_dtype_kwarg_rejects_conflicting_values():
-    kwargs = {"dtype": torch.float16, "torch_dtype": torch.bfloat16}
-
-    with pytest.raises(ValueError, match="both `dtype` and deprecated `torch_dtype`"):
-        normalize_torch_dtype_kwarg(kwargs, api_name="test")
 
 
 def test_normalize_gguf_src_rejects_public_kwarg():

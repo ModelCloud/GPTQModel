@@ -103,7 +103,7 @@ class TestBits(unittest.TestCase):
     def quant_and_eval(self, calibration_dataset, model_id, quant_backend, quantize_config, tokenizer):
         model = GPTQModel.load(
             model_id,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=calibration_dataset), backend=quant_backend)
         with tempfile.TemporaryDirectory() as tmp_dir:

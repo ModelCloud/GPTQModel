@@ -128,7 +128,7 @@ def _quantize_and_save(native: Path, output: Path, pattern: str, method: str, ca
         )
     model = GPTQModel.load(
         str(native),
-        quantize_config=_quantize_config(pattern, method, cast),
+        quant=_quantize_config(pattern, method, cast),
         backend=BACKEND.TORCH,
     )
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1), backend=BACKEND.TORCH)

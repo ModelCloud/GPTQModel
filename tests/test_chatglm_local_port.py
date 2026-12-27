@@ -146,7 +146,7 @@ def test_chatglm_released_tokenizer_roundtrip_retry(tmp_path, monkeypatch, relea
     # Repeat both serialization boundaries; original asset hashes remain exact.
     for index in range(2):
         saved = tmp_path / f'saved-{index}'
-        loaded.model.save(saved, safe_serialization=True)
+        loaded.model.save(saved)
         loaded.tokenizer.save(saved)
         assert hashlib.sha256((saved / 'tokenizer.model').read_bytes()).hexdigest() == contract['files']['tokenizer.model']
         assert list(saved.glob('*.safetensors'))
@@ -191,7 +191,7 @@ def test_chatglm_released_tokenizer_awq_roundtrips(tmp_path, monkeypatch, releas
     _write_released_tokenizer(tmp_path, release)
     marker = _poison(tmp_path)
     _bypass(monkeypatch, True)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device='cpu', group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device='cpu', group_size=16, fallback=None),
                             trust_remote_code=True, backend=BACKEND.TORCH, dtype=torch.float16)
     # Calibrate actual released token IDs produced by the public tokenizer.
     calibration = [wrapper.tokenizer(sample['text'], return_tensors='pt') for sample in contract['texts']]
@@ -736,7 +736,7 @@ def test_chatglm_quantizes_fused_gate_up_from_checkpoint_source(tmp_path, projec
 
     model = GPTQModel.load(
         str(source),
-        quantize_config=QuantizeConfig(bits=4, group_size=16, device="cpu"),
+        quant=QuantizeConfig(bits=4, group_size=16, device="cpu"),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
     )
@@ -836,7 +836,7 @@ def test_chatglm_awq_quantizes_all_linears_and_reloads(tmp_path, rope_ratio, pos
                    multi_query_attention=mqa)
     model.save(tmp_path)
     _write_tokenizer(tmp_path)
-    wrapper = GPTQModel.load(str(tmp_path), quantize_config=AWQConfig(device="cpu", group_size=16, fallback=None),
+    wrapper = GPTQModel.load(str(tmp_path), quant=AWQConfig(device="cpu", group_size=16, fallback=None),
                             backend=BACKEND.TORCH, dtype=torch.float16)
     calibration = [{"input_ids": torch.tensor([[4, 5, 6, 7, 8, 9, 10, 11]]),
                     "attention_mask": torch.ones(1, 8, dtype=torch.long)} for _ in range(2)]

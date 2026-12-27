@@ -479,7 +479,7 @@ def test_released_inventory_hash_and_canonical_export(tmp_path):
 
     model, _, _, _, _ = _integrated("single", "eager")
     output = tmp_path / "export"
-    model.save(output, safe_serialization=True)
+    model.save(output)
     _write_tokenizer(output)
     exported = load_file(output / "model.safetensors")
     assert set(exported) == set(model.state_dict())
@@ -860,7 +860,7 @@ def test_tiny_quantize_save_reload_generate(tmp_path, method, device):
         packed_type = TorchLinear
     wrapper = GPTQModel.load(
         str(source),
-        quantize_config=qcfg,
+        quant=qcfg,
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         trust_remote_code=False,

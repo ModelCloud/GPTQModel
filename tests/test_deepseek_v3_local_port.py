@@ -165,7 +165,7 @@ def test_native_checkpoint_cache_generation_and_safetensors_roundtrip(tmp_path, 
     with torch.inference_mode():
         torch.testing.assert_close(model(ids, use_cache=False).logits, expected, rtol=1e-5, atol=1e-6)
     saved = tmp_path / "saved"
-    model.save(saved, safe_serialization=True)
+    model.save(saved)
     assert list(saved.glob("*.safetensors")) and not list(saved.glob("*.bin"))
     reloaded = DeepSeekV3QModel.loader.load(saved, attn_implementation="eager").eval()
     with torch.inference_mode():

@@ -10,6 +10,7 @@ import torch
 from safetensors.torch import load_file, save_file
 from torch.nn import functional as F
 
+from gptqmodel import ShardConfig
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.checkpoint import checkpoint_tensors, quantize_checkpoint
 from tests.test_standalone_llama import _NEW_TOKENS, _PROMPTS, _worker, convert_sharded
@@ -39,7 +40,7 @@ def source(tmp_path_factory):
         gate.e_score_correction_bias.copy_(torch.linspace(-0.1, 0.15, 4) + 3e-5)
     root = tmp_path_factory.mktemp("k-exaone")
     fused = root / "fused"
-    model.save(fused, max_shard_size="35KB", save_original_format=False)
+    model.save(fused, shard=ShardConfig(layout="flat", max_shard_size="35KB"), save_original_format=False)
     save_tokenizer(fused)
     path = root / "split"
     path.mkdir()

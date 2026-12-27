@@ -64,7 +64,7 @@ def test_release_layout_public_quantize_pack_reload(family, recipe, tmp_path):
         device="cpu", bits=4, group_size=16, offload_to_disk=True, offload_to_disk_path=str(tmp_path / "offload")
     )
     wrapper = GPTQModel.load(
-        str(src), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(src), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
     )
     assert type(wrapper) is MODEL_MAP[family]
     # Resolve every split against the disk-backed checkpoint before packing.
@@ -113,7 +113,7 @@ def test_release_layout_direct_cpu_load(family, tmp_path):
     source = _release_checkpoint(tmp_path, family)
     wrapper = GPTQModel.load(
         str(tmp_path),
-        quantize_config=GPTQConfig(device="cpu", group_size=16, offload_to_disk=False),
+        quant=GPTQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
         dtype=torch.float32,
         attn_implementation="eager",

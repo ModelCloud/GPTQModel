@@ -506,7 +506,7 @@ class TestModelSave(unittest.TestCase):
 
         model = GPTQModel.load(
             self.pretrained_model_id,
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
         model.quantize(CalibrationConfig(dataset=self.calibration_dataset, batch_size=1))
         with tempfile.TemporaryDirectory() as tmp_dir_name:
@@ -528,7 +528,7 @@ class TestModelSave(unittest.TestCase):
 
         model = GPTQModel.load(
             "/monster/data/model/Qwen3-30B-A3B-layers-1/",
-            quantize_config=quantize_config,
+            quant=quantize_config,
         )
 
         assert len(self.calibration_dataset) == 1

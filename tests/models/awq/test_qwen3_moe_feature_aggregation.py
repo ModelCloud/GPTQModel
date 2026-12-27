@@ -69,7 +69,7 @@ def test_qwen3_moe_awq_aggregates_variable_length_features_across_batches():
         offload_to_disk=False,
         moe=MoEConfig(routing=ExpertsRoutingOverride()),
     )
-    model = GPTQModel.load(str(MODEL_PATH), quantize_config=quantize_config)
+    model = GPTQModel.load(str(MODEL_PATH), quant=quantize_config)
     assert model.__class__.awq_input_feature_aggregation("mlp") == {
         "mode": "token_rows",
         "capture_root": True,

@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from gptqmodel import ShardConfig
 from tests.test_standalone_llama import _worker, compare_decoding
 
 
@@ -31,7 +32,7 @@ def rwkv_source(tmp_path_factory):
     source = tmp_path_factory.mktemp("rwkv-source")
     config = RwkvConfig(vocab_size=96, hidden_size=32, intermediate_size=64, num_hidden_layers=3, rescale_every=2)
     torch.manual_seed(5321)
-    RwkvForCausalLM(config).half().eval().save(source, max_shard_size="20KB")
+    RwkvForCausalLM(config).half().eval().save(source, shard=ShardConfig(layout="flat", max_shard_size="20KB"))
     write_tokenizer(source)
     return source
 

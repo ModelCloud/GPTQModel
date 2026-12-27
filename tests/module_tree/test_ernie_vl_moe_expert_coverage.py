@@ -414,7 +414,7 @@ def test_quantized_model_covers_both_expert_families(tmp_path):
 
     module = GPTQModel.load(
         str(model_dir),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4, group_size=32, desc_act=False, device="cpu"
         ),
         backend=BACKEND.TORCH,

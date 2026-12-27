@@ -224,7 +224,7 @@ def test_dense_two_cycles_assignment_failure_repair_retry(tmp_path, dtype, assig
         expected = original(**inputs, use_cache=False).logits
     for index in range(2):
         directory = tmp_path / str(index)
-        copied.save(directory, safe_serialization=True)
+        copied.save(directory)
         assert not list(directory.glob("*.bin"))
         payload = directory / "model.safetensors"
         if index == 0:
@@ -334,7 +334,7 @@ def test_public_image_awq_all_linears_and_two_exact_reloads(tmp_path, monkeypatc
     original, marker = write_checkpoint(source, layout)
     qcfg = AWQConfig(device="cpu", group_size=16, fallback=None, offload_to_disk=offload,
                      offload_to_disk_path=str(tmp_path / "offload") if offload else None)
-    loaded = GPTQModel.load(str(source), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    loaded = GPTQModel.load(str(source), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     inputs = media_inputs(dtype=torch.float16)
     # Construct at the load dtype so native RoPE keeps its FP32 frequency buffers.
     reference = native_reference(original, load_dtype=torch.float16)
@@ -509,7 +509,7 @@ def test_real_released_tokenizer_public_ids_chat_media_and_two_reloads(tmp_path,
                 assert loaded.generate(**inputs, max_new_tokens=1, do_sample=False).shape == (1, 6)
         if cycle < 2:
             destination = tmp_path / str(cycle)
-            loaded.model.save(destination, safe_serialization=True)
+            loaded.model.save(destination)
             loaded.tokenizer.save(destination)
             source = destination
     assert not marker.exists()

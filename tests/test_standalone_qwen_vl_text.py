@@ -9,6 +9,8 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
+from gptqmodel import ShardConfig
+
 
 @pytest.fixture(
     scope="module",
@@ -56,7 +58,7 @@ def packed(tmp_path_factory, request):
         # Hold the head dimension constant while exercising multiple activation-order groups.
         options.update(hidden_size=64, num_attention_heads=8, num_key_value_heads=4)
     model = cls(config(**options)).half().eval()
-    model.save(root / "source", max_shard_size="24KB")
+    model.save(root / "source", shard=ShardConfig(layout="flat", max_shard_size="24KB"))
     save_tokenizer(root / "source")
     if mode == "calibrated":
         from gptqmodel_torch.checkpoint import checkpoint_tensors
@@ -87,7 +89,7 @@ def packed(tmp_path_factory, request):
         quant = AWQConfig(device="cpu", bits=4, group_size=32, sym=False, offload_to_disk=False, fallback=None)
         native = GPTQModel.load(
             str(root / "source"),
-            quantize_config=quant,
+            quant=quant,
             backend=BACKEND.TORCH,
             dtype=torch.float16,
             attn_implementation="eager",

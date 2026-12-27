@@ -99,7 +99,7 @@ def _perplexity(model, tokens: torch.Tensor, seq_len: int) -> float:
 def _quantized_perplexity(model_id, load_kwargs, qcfg, calibration, eval_tokens, seq_len):
     model = GPTQModel.load(
         model_id,
-        qcfg,
+        quant=qcfg,
         device="cuda",
         dtype=torch.bfloat16,
         **load_kwargs,

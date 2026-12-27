@@ -59,7 +59,7 @@ def test_causal_checkpoint_public_quantize_and_reload(tmp_path, family, recipe):
     save_tokenizer(src)
     quant = recipe(device="cpu", bits=4, group_size=16, offload_to_disk=False)
     wrapper = GPTQModel.load(
-        str(src), quantize_config=quant, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
+        str(src), quant=quant, backend=BACKEND.TORCH, dtype=torch.float16, attn_implementation="eager"
     )
     ids = torch.tensor([[5, 8, 12, 3, 22, 17, 6, 9]])
     samples = [{"input_ids": v, "attention_mask": torch.ones_like(v)} for v in (ids, ids.flip(-1))]

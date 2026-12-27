@@ -140,7 +140,7 @@ def test_requested_weight_error_diagnostic_preserves_loss_and_packed_bytes(monke
     )
 
     model = _make_model()
-    result = model.quantize(measure_weight_error=True)
+    result = model.quantize(measure_error=True)
 
     [entry] = result["weight_only_gguf"]
     assert len(measured_pack_calls) == 1

@@ -795,7 +795,7 @@ def test_g2ptq_end_to_end_quantizes_and_runs(desc_act, act_group_aware):
             act_group_aware=act_group_aware,
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05),
         )
-        qm = GPTQModel.load(directory, qcfg, dtype=torch.bfloat16)
+        qm = GPTQModel.load(directory, quant=qcfg, dtype=torch.bfloat16)
         qm.quantize(
             CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
             backend=RUNTIME_BACKEND.GPTQ_TORCH,
@@ -842,7 +842,7 @@ def test_g2ptq_default_last_block_uses_the_kl_trust_alpha():
             device="cuda:0",
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
         )
-        qm = GPTQModel.load(directory, qcfg, dtype=torch.bfloat16)
+        qm = GPTQModel.load(directory, quant=qcfg, dtype=torch.bfloat16)
         qm.quantize(
             CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
             backend=RUNTIME_BACKEND.GPTQ_TORCH,
@@ -884,7 +884,7 @@ def test_g2ptq_quantizes_the_output_head_with_the_kl_objective():
             lm_head=True,
             g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
         )
-        qm = GPTQModel.load(directory, qcfg, dtype=torch.bfloat16)
+        qm = GPTQModel.load(directory, quant=qcfg, dtype=torch.bfloat16)
         qm.quantize(
             CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
             backend=RUNTIME_BACKEND.GPTQ_TORCH,
@@ -932,7 +932,7 @@ def test_g2ptq_requantizes_both_embedding_endpoints(tmp_path):
         device="cuda:0",
         g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
     )
-    qm = GPTQModel.load(str(source), qcfg, dtype=torch.bfloat16)
+    qm = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
     calibration = CalibrationConfig(dataset=rows, batch_size=1, min_length=1)
     qm.quantize(calibration, backend=RUNTIME_BACKEND.GPTQ_TORCH)
 
@@ -947,7 +947,7 @@ def test_g2ptq_requantizes_both_embedding_endpoints(tmp_path):
     try:
         qm.requantize(
             calibration,
-            embed_quant_mode=QuantizeEmbed.BOTH,
+            embed=QuantizeEmbed.BOTH,
             backend=RUNTIME_BACKEND.GPTQ_TORCH,
         )
     finally:
@@ -989,7 +989,7 @@ def test_g2ptq_checkpoint_round_trips_through_save_and_reload(tmp_path):
         lm_head=True,
         g2ptq=G2PTQConfig(num_groups=2, alpha_mse=0.05, alpha_kl=0.1),
     )
-    qm = GPTQModel.load(str(source), qcfg, dtype=torch.bfloat16)
+    qm = GPTQModel.load(str(source), quant=qcfg, dtype=torch.bfloat16)
     qm.quantize(
         CalibrationConfig(dataset=rows, batch_size=1, min_length=1),
         backend=RUNTIME_BACKEND.GPTQ_TORCH,

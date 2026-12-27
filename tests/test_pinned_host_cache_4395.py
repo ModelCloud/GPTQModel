@@ -142,7 +142,7 @@ def test_quantize_releases_pinned_host_cache(tmp_path, monkeypatch):
 
     model = GPTQModel.load(
         str(source),
-        QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
+        quant=QuantizeConfig(bits=4, group_size=32, offload_to_disk=False),
         device="cpu",
         dtype=torch.float32,
     )

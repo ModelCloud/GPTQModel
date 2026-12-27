@@ -296,7 +296,7 @@ def test_model_save_routes_embedding_only_lifecycle_with_metadata(tmp_path):
         AssertionError("embedding-only lifecycle must not use the full save path")
     )
 
-    model.save(str(tmp_path / "saved"), meta_quantizer="test-quantizer:1.0")
+    model.save(str(tmp_path / "saved"), quantizer="test-quantizer:1.0")
 
     assert captured == {
         "save_dir": str(tmp_path / "saved"),

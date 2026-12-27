@@ -148,7 +148,7 @@ def test_tiny_awq_gsq_quantizes_and_reloads(tmp_path: Path):
 
     model = GPTQModel.load(
         str(model_dir),
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             bits=4,
             group_size=32,
             desc_act=False,

@@ -127,7 +127,7 @@ def main():
         if cuda:
             torch.cuda.empty_cache()
             torch.cuda.reset_peak_memory_stats(device)
-        model = GPTQModel.load(args.model, qcfg, dtype=torch.float16)
+        model = GPTQModel.load(args.model, quant=qcfg, dtype=torch.float16)
         start = time.time()
         model.quantize(
             CalibrationConfig(

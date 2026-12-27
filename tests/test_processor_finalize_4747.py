@@ -200,7 +200,7 @@ def test_gptaq_quantize_clears_the_native_caches_before_returning(tmp_path, monk
 
     model = GPTQModel.load(
         str(tmp_path / "source"),
-        quantize_config=QuantizeConfig(
+        quant=QuantizeConfig(
             bits=4, group_size=32, device="cpu", offload_to_disk=False,
             gptaq=GPTAQConfig(device="cpu"),
         ),
@@ -234,7 +234,7 @@ def test_awq_pack_module_drops_the_dense_fake_quantized_weight(tmp_path, monkeyp
 
     model = GPTQModel.load(
         str(tmp_path / "source"),
-        quantize_config=AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
+        quant=AWQConfig(bits=4, group_size=32, device="cpu", offload_to_disk=False),
         backend=BACKEND.TORCH,
     )
     model.quantize(CalibrationConfig(dataset=_calibration(), batch_size=1, min_length=1), backend=BACKEND.TORCH)

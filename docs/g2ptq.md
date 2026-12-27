@@ -22,7 +22,7 @@ config = GPTQConfig(
     group_size=128,
     g2ptq=G2PTQConfig(alpha_mse=0.01, alpha_kl=0.05, num_groups=4, seed=0),
 )
-model = GPTQModel.load(src="model-path", quantize_config=config)
+model = GPTQModel.load(src="model-path", quant=config)
 model.quantize(calibration)
 ```
 
@@ -262,7 +262,7 @@ flowchart TD
   warning and uses block-wise MSE instead.
 - **Embedding endpoints.** A token-id embedding table has no float activation
   block to differentiate, so `quantize()`/`requantize()` with
-  `embed_quant_mode=INPUT` or `BOTH` quantizes it with plain GPTQ. A linear
+  `embed=QuantizeEmbed.INPUT` or `BOTH` quantizes it with plain GPTQ. A linear
   output head still uses the KL block refresh when it is requantized.
 - **Group count.** `num_groups` must divide the module's output channels. When
   it does not (for example a vocabulary-sized head), one group is used and a

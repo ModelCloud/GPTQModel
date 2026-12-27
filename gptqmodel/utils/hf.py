@@ -200,25 +200,8 @@ def normalize_torch_dtype_kwarg(
     if explicit_dtype is _MISSING:
         current_dtype = kwargs.pop("dtype", _MISSING)
 
-    torch_dtype = kwargs.pop("torch_dtype", _MISSING)
     current_dtype = _resolve_dtype(current_dtype)
-    torch_dtype = _resolve_dtype(torch_dtype)
-    if torch_dtype is _MISSING:
-        if explicit_dtype is _MISSING and current_dtype is not _MISSING:
-            kwargs["dtype"] = current_dtype
-        return current_dtype
-
-    log.warn.once(f"{api_name}: `torch_dtype` is deprecated; use `dtype` instead.")
-
-    if current_dtype is _MISSING or current_dtype is None or current_dtype == "auto":
-        current_dtype = torch_dtype
-    elif current_dtype != torch_dtype:
-        raise ValueError(
-            f"{api_name}: received both `dtype` and deprecated `torch_dtype` with different values. "
-            "Please pass only `dtype`."
-        )
-
-    if explicit_dtype is _MISSING:
+    if explicit_dtype is _MISSING and current_dtype is not _MISSING:
         kwargs["dtype"] = current_dtype
     return current_dtype
 
@@ -460,7 +443,7 @@ def _resolve_hf_gguf_artifact(src: str, selection: dict) -> Optional[tuple[str, 
         from . import hub
 
         revision = selection.get("_commit_hash") or selection.get("revision")
-        token = selection.get("token", selection.get("use_auth_token"))
+        token = selection.get("token")
         try:
             if hub_constants.HF_HUB_OFFLINE or selection.get("local_files_only"):
                 from huggingface_hub.errors import IncompleteSnapshotError
@@ -536,6 +519,7 @@ def _detect_native_model_port_causallm_support(src: str, **config_selection_kwar
         config = NativeConfig.load(
             normalized_src,
             trust_remote_code=False,
+            auth=selected.pop("token", None),
             **selected,
         )
     except Exception as exc:
@@ -590,8 +574,6 @@ def _validate_selected_gguf(src, kwargs):
         path = os.path.join(root, filename)
         assert_source_read_allowed(root, path, kind="GGUF checkpoint")
     else:
-        if "use_auth_token" in selection:
-            selection.setdefault("token", selection.pop("use_auth_token"))
         path = cached_file(src, filename, **selection)
         # All later reads from this Hub source must see the inspected revision.
         from .hub import extract_commit_hash
@@ -651,8 +633,6 @@ def _load_remote_model_config(src, payload, **kwargs):
         for key in ("cache_dir", "force_download", "proxies", "token", "revision", "local_files_only")
         if key in selection
     }
-    if "token" not in dynamic_kwargs and "use_auth_token" in selection:
-        dynamic_kwargs["token"] = selection["use_auth_token"]
     config_class = get_class_from_dynamic_module(
         reference,
         src,
@@ -762,7 +742,9 @@ def has_native_model_port_support(src, loader, **config_load_kwargs) -> bool:
     from ..models.ports.native.auto import NativeConfig
 
     try:
-        config = NativeConfig.load(src, trust_remote_code=False, **config_load_kwargs)
+        config = NativeConfig.load(
+            src, trust_remote_code=False, auth=config_load_kwargs.pop("token", None), **config_load_kwargs
+        )
         return local_model_loader_for_config(config.to_dict()) is not None
     except (AttributeError, KeyError, TypeError, ValueError, OSError, ImportError):
         return False

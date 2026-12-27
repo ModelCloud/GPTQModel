@@ -9,7 +9,7 @@ New encodings use the canonical `(nc, fine_bits)` fine step from the FTQ format.
 ```python
 from gptqmodel import FTQConfig, GPTQModel
 
-model = GPTQModel.load(src="unsloth/Llama-3.2-1B", quantize_config=FTQConfig(bits=4, device="cuda:0"))
+model = GPTQModel.load(src="unsloth/Llama-3.2-1B", quant=FTQConfig(bits=4, device="cuda:0"))
 model.quantize()
 model.save(dst="llama-3.2-1b-ftq")
 

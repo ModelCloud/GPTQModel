@@ -531,7 +531,7 @@ def test_qwen3_5_moe_quantize_batch_size_two_rebuilds_full_attention_mask(
     def quantize(offload_to_disk):
         model = GPTQModel.load(
             str(tmp_path),
-            QuantizeConfig(
+            quant=QuantizeConfig(
                 device=device, bits=4, group_size=32, fallback=None, offload_to_disk=offload_to_disk,
             ),
             backend=BACKEND.TORCH,

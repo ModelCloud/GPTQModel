@@ -497,7 +497,7 @@ def test_public_gptq_and_plain_awq_roundtrip(tmp_path):
             "awq",
         ),
     ]:
-        wrapper = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+        wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
         if folds is not None:
             for layer in wrapper.model.model.layers:
                 assert wrapper.awq_fold_declarations(layer) == folds
@@ -609,7 +609,7 @@ def test_direct_query_branch_quantization_roundtrip(tmp_path, method):
             offload_to_disk_path=str(tmp_path / "offload"),
         )
         packed_type = AwqTorchLinear
-    wrapper = GPTQModel.load(str(path), quantize_config=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
+    wrapper = GPTQModel.load(str(path), quant=qcfg, backend=BACKEND.TORCH, dtype=torch.float16)
     if method == "awq":
         for layer in wrapper.model.model.layers:
             assert wrapper.awq_fold_declarations(layer) == []

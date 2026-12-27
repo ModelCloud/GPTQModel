@@ -17,12 +17,14 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import pcre
 import torch
 from torch import nn
 
 from gptqmodel_torch.checkpoint_keys import expert_projection_bias_candidates
+from gptqmodel_torch.checkpoint_paths import validate_checkpoint_auth
 
 from ...._model_global_state import model_global_state_lock
 from .checkpoint import (
@@ -986,7 +988,8 @@ def load(
     ignore_mismatched_sizes=False,
     force_download=False,
     local_files_only=False,
-    token=None,
+    auth: str | None = None,
+    dtype=None,
     revision="main",
     use_safetensors=None,
     weights_only=True,
@@ -1001,7 +1004,10 @@ def load(
     proxies = kwargs.pop("proxies", None)
     kwargs.pop("tqdm_class", None)
     output_loading_info = kwargs.pop("output_loading_info", False)
-    dtype = kwargs.pop("dtype", None)
+    validate_checkpoint_auth(auth)
+    for key in ("token", "use_auth_token", "torch_dtype"):
+        if key in kwargs:
+            raise TypeError(f"Unexpected load option `{key}`")
     device_map = kwargs.pop("device_map", None)
     kwargs.pop("max_memory", None)
     kwargs.pop("offload_folder", None)
@@ -1065,7 +1071,7 @@ def load(
         "force_download": force_download,
         "proxies": proxies,
         "local_files_only": local_files_only,
-        "token": token,
+        "token": auth,
         "revision": revision,
         "subfolder": subfolder,
     }
@@ -1367,22 +1373,39 @@ def resize_token_embeddings(model, new_num_tokens=None, pad_to_multiple_of=None,
     return model_embeds
 
 
+if TYPE_CHECKING:
+    from ....reshard import ShardConfig
+
+
 def save(
     model,
     dst,
+    *,
     is_main_process=True,
     state_dict=None,
     push_to_hub=False,
-    max_shard_size="50GB",
+    shard: ShardConfig | None = None,
+    meta: dict[str, str] | None = None,
     variant=None,
-    token=None,
     save_peft_format=True,
     save_original_format=True,
     distributed_checkpoint=False,
-    **kwargs,
 ):
     """Save the model's config, generation config and safetensors weights."""
 
+    from ....reshard import ShardConfig, _detect_layer_prefixes
+    from ...writer import (
+        _normalize_metadata,
+        _read_safetensors_weight_map,
+        _retire_superseded_weight_shards,
+        _write_checkpoint_shards,
+    )
+
+    policy = ShardConfig.for_save(shard, "50GB")
+    if variant and policy.per_layer:
+        raise ValueError("variant is not supported with per-layer shards")
+
+    metadata = {**_normalize_metadata(meta), "format": "pt"}
     if push_to_hub:
         raise NotImplementedError("GPT-QModel does not upload checkpoints from `save`.")
     if distributed_checkpoint:
@@ -1410,12 +1433,21 @@ def save(
     if save_original_format:
         state_dict = revert_weight_conversion(model, state_dict)
 
+    if policy.per_layer:
+        _write_checkpoint_shards(
+            state_dict, dst, policy.max_shard_size, metadata, model=model,
+            layer_prefixes=policy.layer_prefixes or _detect_layer_prefixes(list(state_dict)),
+            single_global=policy.single_global,
+        )
+        return
+
     weights_name = _add_variant("model.safetensors", variant)
     filename_pattern = weights_name.replace(".safetensors", "{suffix}.safetensors")
     from huggingface_hub import split_torch_state_dict_into_shards
 
+    previous = {} if variant else (_read_safetensors_weight_map(dst) or {})
     state_dict_split = split_torch_state_dict_into_shards(
-        state_dict, filename_pattern=filename_pattern, max_shard_size=max_shard_size
+        state_dict, filename_pattern=filename_pattern, max_shard_size=policy.limit or (1 << 63) - 1
     )
 
     weights_no_suffix = weights_name.replace(".safetensors", "")
@@ -1431,7 +1463,6 @@ def save(
         ):
             os.remove(full_filename)
 
-    metadata = {"format": "pt"}
     for shard_file, tensor_names in state_dict_split.filename_to_tensors.items():
         shard_state_dict = {}
         for tensor_name in tensor_names:
@@ -1439,6 +1470,7 @@ def save(
             shard_state_dict[tensor_name] = tensor.detach().contiguous()
         _save_safetensors(shard_state_dict, os.path.join(dst, shard_file), metadata=metadata)
 
+    save_index_file = os.path.join(dst, _add_variant("model.safetensors.index.json", variant))
     if state_dict_split.is_sharded:
         index = {
             "metadata": {
@@ -1447,9 +1479,13 @@ def save(
             },
             "weight_map": state_dict_split.tensor_to_filename,
         }
-        save_index_file = os.path.join(dst, _add_variant("model.safetensors.index.json", variant))
         with open(save_index_file, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(index, indent=2, sort_keys=True) + "\n")
+    elif os.path.isfile(save_index_file):
+        os.remove(save_index_file)
+    if state_dict_split.is_sharded and os.path.isfile(os.path.join(dst, weights_name)):
+        os.remove(os.path.join(dst, weights_name))
+    _retire_superseded_weight_shards(dst, previous.values(), state_dict_split.filename_to_tensors)
 
 
 def _save_safetensors(tensors: dict, filename: str, metadata=None) -> None:

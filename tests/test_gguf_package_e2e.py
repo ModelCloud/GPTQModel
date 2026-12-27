@@ -53,7 +53,7 @@ def engines(tmp_path_factory):
     checkpoint = root / "checkpoint"
     model = GPTQModel.load(
         str(MODEL_ID),
-        GGUFConfig(bits="q4_k_m", offload_to_disk=False),
+        quant=GGUFConfig(bits="q4_k_m", offload_to_disk=False),
         device="cuda:0",
         dtype=torch.float16,
     )

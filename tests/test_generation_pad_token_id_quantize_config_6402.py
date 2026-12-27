@@ -22,9 +22,9 @@ import json
 
 import pytest
 import torch
-from transformers import AutoTokenizer, Qwen3Config, Qwen3ForCausalLM
+from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from gptqmodel import CalibrationConfig, GPTQModel
+from gptqmodel import CalibrationConfig, GPTQModel, Tokenizer
 from gptqmodel.quantization.config import QuantizeConfig
 from gptqmodel.utils.backend import BACKEND
 from tests.tiny_tokenizer import write_tiny_tokenizer
@@ -83,7 +83,7 @@ def _load(path, *, quantize_config=False, tokenizer=None):
         "attn_implementation": "eager",
     }
     if quantize_config:
-        kwargs["quantize_config"] = _quantize_config()
+        kwargs["quant"] = _quantize_config()
     else:
         kwargs["device"] = "cpu"
     if tokenizer is not None:
@@ -94,7 +94,7 @@ def _load(path, *, quantize_config=False, tokenizer=None):
 def _tokenizer_with_other_pad_id(path):
     """A caller-supplied tokenizer whose pad id is not the fixture's ``0``."""
 
-    tokenizer = AutoTokenizer.from_pretrained(str(path))
+    tokenizer = Tokenizer.load(src=str(path))
     tokenizer.pad_token = tokenizer.eos_token
     assert tokenizer.pad_token_id == 2
     return tokenizer

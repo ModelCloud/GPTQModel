@@ -353,7 +353,7 @@ qcfg = ADMMQConfig(
     pairswap_mode="always",
     pairswap_rounds=5,
 )
-model = GPTQModel.load(src="Qwen/Qwen2.5-0.5B-Instruct", quantize_config=qcfg, device="cuda")
+model = GPTQModel.load(src="Qwen/Qwen2.5-0.5B-Instruct", quant=qcfg, device="cuda")
 model.quantize(CalibrationConfig(dataset=calibration_texts, batch_size=1))
 model.save(dst="qwen-admmq-4bit")
 ```

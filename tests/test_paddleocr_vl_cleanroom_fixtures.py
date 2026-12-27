@@ -630,7 +630,7 @@ def test_tiny_awq_quantize_save_reload(tmp_path):
     ]
     model = GPTQModel.load(
         str(target),
-        quantize_config=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
+        quant=AWQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         trust_remote_code=False,
@@ -686,7 +686,7 @@ def test_tiny_gptq_quantize_save_reload(tmp_path):
     ]
     model = GPTQModel.load(
         str(target),
-        quantize_config=GPTQConfig(device="cpu", group_size=16, offload_to_disk=False),
+        quant=GPTQConfig(device="cpu", group_size=16, offload_to_disk=False),
         backend=BACKEND.TORCH,
         dtype=torch.float16,
         trust_remote_code=False,

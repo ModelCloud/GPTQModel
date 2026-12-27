@@ -678,7 +678,7 @@ def test_awq_quantize_tiny_deepseek_vl2_replays_rotary_seq_len(tmp_path, monkeyp
 
     quantized = GPTQModel.load(
         str(source),
-        quantize_config=AWQConfig(
+        quant=AWQConfig(
             bits=4,
             group_size=16,
             offload_to_disk=False,

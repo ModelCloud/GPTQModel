@@ -798,3 +798,14 @@ def test_reshard_reuses_source_layout_for_output_tensors(tmp_path, monkeypatch):
     assert len(layout_calls) == 2
     assert set(layout_calls.values()) == {2}
     _assert_tensors_equal(load_file(str(target / "model.safetensors")), state)
+
+
+def test_flat_layout_keeps_size_bounded_shards_at_root(tmp_path):
+    source = tmp_path / "source"
+    expected = _build_source(source)
+    target = tmp_path / "target"
+    reshard(source, target, ShardConfig(layout=ShardLayout.FLAT, max_shard_size=64))
+    files = set(_read_index(target)["weight_map"].values())
+    assert len(files) > 1
+    assert all(Path(name).name == name for name in files)
+    _assert_tensors_equal({k: v for name in files for k, v in load_file(target / name).items()}, expected)

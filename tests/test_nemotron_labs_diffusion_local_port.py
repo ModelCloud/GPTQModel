@@ -188,7 +188,7 @@ def test_prefix_cache_read_only_then_commit_and_safetensors(tmp_path, dtype, imp
     state = {k: v.clone() for k, v in model.state_dict().items()}
     for cycle in range(2):
         destination = tmp_path / str(cycle)
-        model.save(destination, safe_serialization=True)
+        model.save(destination)
         assert list(destination.glob("*.safetensors")) and not list(destination.glob("*.bin"))
         model = Definition.loader.load(destination, dtype=dtype, attn_implementation=impl).eval()
         for key, value in model.state_dict().items():
@@ -547,7 +547,7 @@ def test_public_awq_pack_infer_two_safetensors_cycles(tmp_path, paradigm, offloa
                                                                      "post_attention_layernorm.weight"))}
     marker = hostile_checkpoint(path, model)
     config = AWQConfig(bits=4, group_size=16, device="cpu", offload_to_disk=offload, fallback=None)
-    loaded = GPTQModel.load(str(path), quantize_config=config, backend=BACKEND.TORCH,
+    loaded = GPTQModel.load(str(path), quant=config, backend=BACKEND.TORCH,
                            dtype=torch.float16, attn_implementation="eager")
     rows = [{"input_ids": torch.tensor([[1, 4, 7, 9, 10, 12, 15, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)},
             {"input_ids": torch.tensor([[1, 3, 6, 8, 11, 13, 16, 2]]), "attention_mask": torch.ones(1, 8, dtype=torch.long)}]

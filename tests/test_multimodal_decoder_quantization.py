@@ -73,7 +73,7 @@ def test_public_multimodal_decoder_calibration_and_awq_reload(tmp_path, family):
     ref.save_pretrained(source, save_original_format=False)
     del ref
     quant = AWQConfig(bits=4, group_size=16, device="cpu", fallback=None)
-    model = GPTQModel.load(str(source), quantize_config=quant, backend=BACKEND.TORCH,
+    model = GPTQModel.load(str(source), quant=quant, backend=BACKEND.TORCH,
                            dtype=torch.float16, attn_implementation="eager")
     calls = []
     handle = model.model.get_submodule(frontend).register_forward_hook(lambda *_: calls.append(True))

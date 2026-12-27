@@ -105,7 +105,7 @@ def main():
     config = GPTQConfig(bits=base, group_size=group_size, sym=True, desc_act=False,
                         act_group_aware=False, format=FORMAT.GPTQ_V2, device=device,
                         offload_to_disk=False)
-    wrapper = GPTQModel.load(args.model, quantize_config=config, dtype=torch.bfloat16,
+    wrapper = GPTQModel.load(args.model, quant=config, dtype=torch.bfloat16,
                              attn_implementation='sdpa')
     model = wrapper.model.to(device)
 
