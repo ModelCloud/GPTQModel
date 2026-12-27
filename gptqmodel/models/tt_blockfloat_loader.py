@@ -16,13 +16,12 @@ import json
 import os
 
 from ..quantization import METHOD, QuantizeConfig
-from ..utils.tt_blockfloat_quant import build_blockfloat_model
 
 
-def read_quantization_config(model_local_path: str) -> dict:
+def read_quantization_config(src: str | os.PathLike[str]) -> dict:
     """The checkpoint's ``quantization_config`` block, or ``{}``."""
 
-    config_path = os.path.join(model_local_path, "config.json")
+    config_path = os.path.join(src, "config.json")
     if not os.path.isfile(config_path):
         return {}
     with open(config_path) as handle:
@@ -31,36 +30,24 @@ def read_quantization_config(model_local_path: str) -> dict:
     return dict(quantization_config) if isinstance(quantization_config, dict) else {}
 
 
-def is_tt_blockfloat_checkpoint(model_local_path: str) -> bool:
+def is_tt_blockfloat_checkpoint(src: str | os.PathLike[str]) -> bool:
     """Whether a local directory declares the ``tt-blockfloat`` method.
 
     Decided from ``config.json`` alone, the same field every other quantized
     checkpoint is dispatched on. No file-name sniffing.
     """
 
-    if not isinstance(model_local_path, str) or not os.path.isdir(model_local_path):
+    if not isinstance(src, (str, os.PathLike)) or not os.path.isdir(src):
         return False
-    return read_quantization_config(model_local_path).get("quant_method") == METHOD.TT_BLOCKFLOAT
+    return read_quantization_config(src).get("quant_method") == METHOD.TT_BLOCKFLOAT
 
 
-def build_tt_blockfloat_model(
-    model_local_path: str, *, dtype=None
-):
-    """Build the torch model, returning ``(model, restored, info)``.
-
-    ``dtype`` is passed through unchanged so ``None`` means "the checkpoint's
-    own precision" (bf16 for a bf16 source), the same as ``from_pretrained``.
-    """
-
-    return build_blockfloat_model(model_local_path, dtype=dtype)
-
-
-def quantize_config_from_checkpoint(model_local_path: str) -> QuantizeConfig:
+def quantize_config_from_checkpoint(src: str | os.PathLike[str]) -> QuantizeConfig:
     """Build the ``QuantizeConfig`` a loaded block-float model reports."""
 
     import torch
 
-    qcfg = read_quantization_config(model_local_path)
+    qcfg = read_quantization_config(src)
     config = QuantizeConfig(
         method=METHOD.TT_BLOCKFLOAT,
         bits=int(qcfg.get("bits", 4)),
@@ -82,7 +69,6 @@ def quantize_config_from_checkpoint(model_local_path: str) -> QuantizeConfig:
 
 
 __all__ = [
-    "build_tt_blockfloat_model",
     "is_tt_blockfloat_checkpoint",
     "quantize_config_from_checkpoint",
     "read_quantization_config",

@@ -262,11 +262,11 @@ flowchart LR
 
 ## Native block-float checkpoint payload (`save_blockfloat_checkpoint`)
 
-`save_blockfloat_checkpoint()` writes the decoder blocks of a model into a
+`save_blockfloat_checkpoint(model, dst=path, meta=manifest_fields)` writes the decoder blocks of a model into a
 single payload (`blockfloat.safetensors`) plus a sidecar manifest
 (`blockfloat.json`). It is the checkpoint format read by
-`read_blockfloat_checkpoint()`, `expand_native_layer()`,
-`load_native_checkpoint_into_dense_model()` and `load_blockfloat_into_model()`.
+`read_blockfloat_checkpoint(src=path)`, `expand_native_layer()`, and
+`load_blockfloat_into_model(model, src=path)`.
 It is not the HF-style directory written by `save_blockfloat_model()`, which
 publishes every tensor as sharded safetensors and has no sidecar manifest.
 
@@ -277,7 +277,7 @@ module's own dtype, so an off-grid layer is preserved rather than narrowed.
 
 The manifest used to list only the encoded layers. A dense fallback therefore
 had no entry: `read_blockfloat_checkpoint()` never returned it and
-`load_native_checkpoint_into_dense_model()` treated the missing entry as "no
+`load_blockfloat_into_model()` treated the missing entry as "no
 work to do". The load succeeded and left exactly those fallback layers at their
 initial values -- the weights the save path had just written.
 
@@ -308,7 +308,7 @@ flowchart TD
     O -- dense --> Q["entry weight/dtype"]
     P --> R["expand_native_layer: recompose"]
     Q --> S["expand_native_layer: return weight"]
-    R --> T["load_native_checkpoint_into_dense_model:<br/>copy weight + bias"]
+    R --> T["load_blockfloat_into_model:<br/>copy weight + bias"]
     S --> T
     T --> U{"every manifest layer matched?"}
     U -- no --> V["ValueError: no target module"]:::fail

@@ -18,6 +18,11 @@ per-hop destination validation.
 
 ## 1. Listener and request contract
 
+Chat completions report the configured model name in the response's `model`
+field. If the name is empty or absent, `OpenAiServer.src` and the response
+use the local checkpoint path. Set the model name before serving if clients
+should not see that path.
+
 `serve()` and `OpenAiServer.start()` now call `_validate_bind()` before
 uvicorn is configured. A non-loopback host without `api_key` raises
 `ValueError`; an explicit `api_key` keeps the documented public deployment
