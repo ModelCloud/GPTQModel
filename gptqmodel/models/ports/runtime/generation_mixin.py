@@ -420,8 +420,10 @@ class GenerationMixin(ContinuousMixin):
             # Load custom generate function if `src` defines it (and override `generate`)
             if hasattr(self, "load_custom_generate") and trust_remote_code:
                 try:
+                    hub_options = download_kwargs.copy()
+                    hub_options["token"] = hub_options.pop("auth", None)
                     custom_generate = self.load_custom_generate(
-                        src, trust_remote_code=trust_remote_code, **download_kwargs
+                        src, trust_remote_code=trust_remote_code, **hub_options
                     )
                     self.generate = functools.partial(custom_generate, model=self)
                 except OSError:  # there is no custom generate function

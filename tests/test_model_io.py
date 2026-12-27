@@ -10,6 +10,7 @@ import torch
 from gptqmodel import GPTQModel, ModelConfig, Processor, Tokenizer
 from gptqmodel.models import auto
 from gptqmodel.models.base import BaseQModel
+from gptqmodel.models.ports.runtime import GenerationConfig
 
 
 @pytest.mark.parametrize("packed", [True, False])
@@ -41,7 +42,7 @@ def test_load_classifies_once_and_uses_the_selected_definition(tmp_path, monkeyp
     assert calls == [str(tmp_path)]
 
 
-@pytest.mark.parametrize("loader", [GPTQModel, ModelConfig, Tokenizer, Processor])
+@pytest.mark.parametrize("loader", [GPTQModel, ModelConfig, Tokenizer, Processor, GenerationConfig])
 @pytest.mark.parametrize("auth", [True, False])
 def test_boolean_auth_fails_before_checkpoint_resolution(loader, auth, tmp_path):
     with pytest.raises(TypeError, match="auth must be a credential string"):
@@ -94,24 +95,38 @@ def test_native_assets_round_trip(tmp_path):
 
 
 @pytest.mark.parametrize("filename", ["generation_config.json", "config.json"])
-def test_generation_settings_follow_checkpoint_subfolder(tmp_path, filename):
+def test_generation_settings_follow_checkpoint_subfolder(tmp_path, filename, monkeypatch):
     from gptqmodel.models.ports.clover_moe.modeling_clover_moe import CloverMoeModelLM
     from gptqmodel.models.ports.native.diffusion_gemma.generation_diffusion_gemma import DiffusionGemmaGenerationMixin
-    from gptqmodel.models.ports.runtime import GenerationConfig
+    from gptqmodel.models.ports.runtime import generation_config
     from gptqmodel.models.ports.runtime.generation_mixin import GenerationMixin
 
     folder = tmp_path / "snapshot"
     folder.mkdir()
     (folder / filename).write_text('{"eos_token_id": 37}', encoding="utf-8")
-    options = {"subfolder": folder.name, "local_files_only": True}
+    options = {"subfolder": folder.name, "local_files_only": True, "auth": "fixture-credential"}
+    cached_file = generation_config.cached_file
+    requests = []
+
+    def resolve(src, name, **kwargs):
+        requests.append((name, kwargs["token"]))
+        return cached_file(src, name, **kwargs)
+
+    monkeypatch.setattr(generation_config, "cached_file", resolve)
     for port in (GenerationMixin, CloverMoeModelLM, DiffusionGemmaGenerationMixin):
         model = SimpleNamespace(
             can_generate=lambda: True,
             generation_config=GenerationConfig(eos_token_id=23),
             generation_config_class=getattr(port, "generation_config_class", GenerationConfig),
         )
+        requests.clear()
         port.configure_generation(model, None, str(tmp_path), download_kwargs=options)
         uses_default = port is DiffusionGemmaGenerationMixin and filename == "config.json"
+        expected = [("generation_config.json", options["auth"])]
+        if filename == "config.json" and not uses_default:
+            expected.append((filename, options["auth"]))
+        assert requests == expected
+        assert options["auth"] not in model.generation_config.to_json_string()
         assert model.generation_config.eos_token_id == (23 if uses_default else 37)
 
 
