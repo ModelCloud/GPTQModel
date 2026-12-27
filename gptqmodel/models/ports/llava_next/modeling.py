@@ -32,6 +32,9 @@ class LlavaNextModel(LlavaModel):
             nn.Parameter(torch.zeros(config.text_config.hidden_size)) if config.use_image_newline_parameter else None
         )
 
+    def _project_tiles(self, pixel_values, feature_layer, strategy):
+        return torch.stack(super().get_image_features(pixel_values, feature_layer, strategy).pooler_output)
+
     def get_image_features(self, pixel_values, vision_feature_layer=None, vision_feature_select_strategy=None,
                            image_sizes=None, **kwargs):
         if image_sizes is None or pixel_values.ndim not in (4, 5):
@@ -52,9 +55,9 @@ class LlavaNextModel(LlavaModel):
         # The CLIP class token has no location in the spatial grid. Preserve it
         # on the overview tile for feature selection strategies that request it.
         strategy = vision_feature_select_strategy or self.config.vision_feature_select_strategy
-        projected = super().get_image_features(pixel_values, vision_feature_layer, strategy).pooler_output
+        projected = self._project_tiles(pixel_values, vision_feature_layer, strategy)
         packed = []
-        for group, size, (rows, cols) in zip(torch.stack(projected).split(counts), sizes, grids, strict=True):
+        for group, size, (rows, cols) in zip(projected.split(counts), sizes, grids, strict=True):
             base, tiles = group[0], group[1:]
             if strategy == "full":
                 tiles = tiles[:, 1:]

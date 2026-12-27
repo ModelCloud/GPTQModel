@@ -2033,6 +2033,15 @@
       }
     }
   },
+  "llava_onevision": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "llava_onevision1_5": {
     "default": {
       "layers": {

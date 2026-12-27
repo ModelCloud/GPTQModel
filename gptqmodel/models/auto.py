@@ -208,6 +208,7 @@ from .definitions.language_variants import (  # noqa: E402
     SarvamMLAQModel,
 )
 from .definitions.lara_mini import LaraMiniQModel  # noqa: E402
+from .definitions.llava_onevision import LlavaOnevisionQModel  # noqa: E402
 from .definitions.llava_onevision1_5 import LlavaOnevision15QModel  # noqa: E402
 from .definitions.minicpm5_moe import MiniCPM5MoeQModel  # noqa: E402
 from .definitions.omniasr import OmniASRQModel  # noqa: E402
@@ -751,6 +752,7 @@ MODEL_MAP = {
     "locateanything": LocateAnythingQModel,
     "llava": LlavaQModel,
     "llava_next": LlavaNextQModel,
+    "llava_onevision": LlavaOnevisionQModel,
     "llava_qwen2": LlavaQwen2QModel,
     "nemotron_h": NemotronHQModel,
     "nemotron_h_puzzle": NemotronHPuzzleQModel,
