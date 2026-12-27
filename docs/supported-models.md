@@ -489,7 +489,7 @@ from gptqmodel.models.ports.zonos3_mini.modeling import Zonos3Mini
 
 def synthesize(text, src="/models/ZONOS3-Mini", decoder_src="/models/ZAC-1"):
     model = Zonos3Mini.load(src=src)
-    prompt = model.prompt(text, model.load_tokenizer(src))
+    prompt = model.prompt(text, model.load_tokenizer(src=src))
     frames = model.generate_frames(prompt, temperature=0.75, repetition_penalty=2.4)
     codes = model.align_frames(frames)
     with torch.no_grad():
@@ -515,7 +515,7 @@ from gptqmodel.models.ports.zonos3_small.modeling import Zonos3Small
 
 def speech_and_text(waveform, src="/models/ZONOS3-Small"):
     model = Zonos3Small.load(src=src)
-    tokenizer = model.load_tokenizer(src)
+    tokenizer = model.load_tokenizer(src=src)
 
     # Transcribe one mono 44.1 kHz waveform shaped [1, samples].
     prompt = model.audio_prompt(waveform, tokenizer, task="asr")
