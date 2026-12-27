@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from ...configuration import ModelingConfig
@@ -240,7 +240,7 @@ class DeepseekV4Config(ModelingConfig):
         legacy_compress_rate_hca = kwargs.pop("compress_rate_hca", None)
         legacy_num_hash_layers = kwargs.pop("num_hash_layers", None)
         legacy_qk_rope_head_dim = kwargs.pop("qk_rope_head_dim", None)
-        PreTrainedConfig.__post_init__(self, **kwargs)
+        ConfigBase.__post_init__(self, **kwargs)
         n = self.num_hidden_layers
 
         # V4.1 ships `expert_dtype` in the quantization config, so V4's moves there too

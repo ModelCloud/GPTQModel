@@ -6,14 +6,14 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...runtime import auto_docstring
 +from ..classification_config import DefaultClassifierDropoutConfig
  
  
  @auto_docstring(checkpoint="openai-community/gpt2")
  @strict
--class GPT2Config(PreTrainedConfig):
+-class GPT2Config(ConfigBase):
 +class GPT2Config(DefaultClassifierDropoutConfig):
      r"""
      summary_type (`string`, *optional*, defaults to `"cls_index"`):

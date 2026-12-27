@@ -7,7 +7,7 @@
 +from ...runtime import auto_docstring
 +from ...runtime import logging
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
  from ...rope_parameters import RopeParameters
@@ -19,7 +19,7 @@
  
  @auto_docstring(checkpoint="mistralai/Ministral-3-8B-Base-2512")
  @strict
--class Ministral3Config(PreTrainedConfig):
+-class Ministral3Config(ConfigBase):
 +class Ministral3Config(TokenClassificationConfig):
      r"""
      Example:

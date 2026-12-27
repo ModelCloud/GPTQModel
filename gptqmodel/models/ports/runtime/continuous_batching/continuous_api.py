@@ -30,7 +30,7 @@ from torch import nn
 from tqdm import tqdm
 from tqdm.contrib.logging import logging_redirect_tqdm
 
-from ..configuration import PretrainedConfig
+from ..configuration import ConfigBase
 from ..generation_config import ContinuousBatchingConfig, GenerationConfig
 from ..generation_primitives import LogitsProcessorList
 from ..generic import is_flash_attention_requested
@@ -74,7 +74,7 @@ All defaults are stored in ContinuousBatchingConfig.resolve_sentinel_values().
 
 # We cannot use `ModelBase` for circular import reasons, so this helps keep track of the basic types
 class ProtoModel(nn.Module):
-    config: PretrainedConfig
+    config: ConfigBase
     dtype: torch.dtype
     device: torch.device
 
@@ -305,7 +305,7 @@ class ContinuousBatchProcessor:
     def __init__(
         self,
         cache: PagedAttentionCache,
-        config: PretrainedConfig,
+        config: ConfigBase,
         generation_config: GenerationConfig,
         continuous_batching_config: ContinuousBatchingConfig,
         logit_processor: ContinuousBatchingLogitsProcessorList,

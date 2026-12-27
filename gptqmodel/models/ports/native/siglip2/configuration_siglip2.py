@@ -17,7 +17,7 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from ...configuration import ModelingConfig
@@ -144,8 +144,8 @@ class Siglip2Config(ModelingConfig):
         "text_config": Siglip2TextConfig,
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     initializer_factor: float = 1.0
 
 

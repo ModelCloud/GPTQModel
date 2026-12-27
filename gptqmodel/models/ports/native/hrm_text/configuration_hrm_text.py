@@ -15,7 +15,7 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 from ...runtime import is_flash_attention_requested
 from ...runtime import interval
@@ -134,7 +134,7 @@ class HrmTextConfig(ModelingConfig):
                     "`config.prefix_lm=True`: FlashAttention cannot represent the PrefixLM 4-D mask "
                     "overlay. Use `'sdpa'` (default) or `'flex_attention'`, or set `config.prefix_lm=False`."
                 )
-        PreTrainedConfig._attn_implementation.__set__(self, value)
+        ConfigBase._attn_implementation.__set__(self, value)
 
 
 __all__ = ["HrmTextConfig"]

@@ -11,7 +11,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel.models.ports.runtime import ModelBase, PreTrainedConfig
+from gptqmodel.models.ports.runtime import ConfigBase, ModelBase
 from gptqmodel.models.ports.runtime.checkpoint_io import _move_missing_keys_from_meta_to_device
 from gptqmodel.utils.structure import (
     NonPersistentBufferRequest,
@@ -23,7 +23,7 @@ from gptqmodel.weight_loader.source import (
 )
 
 
-class _ContractConfig(PreTrainedConfig):
+class _ContractConfig(ConfigBase):
     model_type = "nonpersistent_buffer_contract_probe"
 
     def __init__(self, width=4, num_positions=6, **kwargs):

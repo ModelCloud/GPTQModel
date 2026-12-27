@@ -10,7 +10,7 @@ from gptqmodel_torch.locateanything_sampling import build_token_ids
 from ..configuration import ModelingConfig
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 _DECODER_CONFIGS = {
@@ -41,7 +41,7 @@ def normalize_attn_implementation(value):
 def _as_dict(value) -> dict:
     if value is None:
         return {}
-    if isinstance(value, PreTrainedConfig):
+    if isinstance(value, ConfigBase):
         return value.to_dict()
     return dict(value)
 

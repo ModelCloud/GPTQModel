@@ -625,10 +625,12 @@ def _pypcre_only(text):
     return "".join(kept)
 
 
-def _model_names(text):
-    """Translate upstream model base names and concrete vision models during port generation."""
+def _port_names(text):
+    """Translate upstream class names during port generation."""
     return (
         text.replace("PreTrainedAudioTokenizerBase", "AudioTokenizerBase")
+        .replace("PreTrainedConfig", "ConfigBase")
+        .replace("PretrainedConfig", "ConfigBase")
         .replace("PreTrainedModel", "ModelBase")
         .replace("PretrainedModel", "Model")
     )
@@ -650,7 +652,7 @@ def rewrite(text):
     text = AUTO.sub("from ..auto import", text)
     text = INITIALIZATION_IMPORT.sub(_rewrite_initialization_import, text)
     text = _move_runtime_imports(text)
-    return _model_names(text)
+    return _port_names(text)
 
 
 HEADER = (
@@ -925,7 +927,7 @@ def registry(families):
     tables = {key: {} for key in TASK_TABLES}
     for task, model_type, family, module, name in _task_entries(vendored):
         if family in vendored:
-            tables[task][model_type] = [f"gptqmodel.models.ports.native.{family}.{module}", _model_names(name)]
+            tables[task][model_type] = [f"gptqmodel.models.ports.native.{family}.{module}", _port_names(name)]
     # zai-org/GLM-OCR declares GLM-4.6V's processor in processor_config.json.
     if "glm_ocr" in vendored:
         for key in ("PROCESSOR", "IMAGE_PROCESSOR", "VIDEO_PROCESSOR"):

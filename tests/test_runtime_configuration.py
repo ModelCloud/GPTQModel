@@ -13,18 +13,17 @@ from gptqmodel.models.ports import runtime
 
 
 def test_configuration_seam_owns_the_config_base():
-    assert runtime.PreTrainedConfig is not framework.PreTrainedConfig
-    assert runtime.PretrainedConfig is runtime.PreTrainedConfig
+    assert runtime.ConfigBase is not framework.PreTrainedConfig
     assert runtime.SubConfigSpec is not framework.SubConfigSpec
-    assert runtime.PreTrainedConfig.__module__ == "gptqmodel.models.ports.runtime.configuration"
+    assert runtime.ConfigBase.__module__ == "gptqmodel.models.ports.runtime.configuration"
     assert runtime.SubConfigSpec.__module__ == "gptqmodel.models.ports.runtime.configuration"
 
 
 def test_package_config_accepts_package_subconfig_specs():
-    class ChildConfig(runtime.PreTrainedConfig):
+    class ChildConfig(runtime.ConfigBase):
         model_type = "runtime_seam_child"
 
-    class ParentConfig(runtime.PreTrainedConfig):
+    class ParentConfig(runtime.ConfigBase):
         child_config: ChildConfig | None = None
         sub_configs_defaults = {"child_config": runtime.SubConfigSpec(config_class=ChildConfig)}
 
@@ -36,12 +35,12 @@ def test_package_config_accepts_package_subconfig_specs():
 def test_package_config_distinguishes_framework_configs_at_the_boundary():
     framework_config = framework.PreTrainedConfig()
 
-    assert not isinstance(framework_config, runtime.PreTrainedConfig)
-    assert not issubclass(framework.PreTrainedConfig, runtime.PreTrainedConfig)
+    assert not isinstance(framework_config, runtime.ConfigBase)
+    assert not issubclass(framework.PreTrainedConfig, runtime.ConfigBase)
 
 
 def test_package_config_round_trips_and_serializes():
-    config = runtime.PreTrainedConfig(
+    config = runtime.ConfigBase(
         vocab_size=32,
         hidden_size=16,
         num_hidden_layers=2,
@@ -53,11 +52,11 @@ def test_package_config_round_trips_and_serializes():
     assert config.num_labels == 2
     assert config.to_dict()["hidden_size"] == 16
     assert config.to_dict()["transformers_version"]
-    assert runtime.PreTrainedConfig.from_dict(config.to_dict()).to_dict() == config.to_dict()
+    assert runtime.ConfigBase.from_dict(config.to_dict()).to_dict() == config.to_dict()
 
 
 def test_released_rope_scaling_is_normalized_at_parse_time():
-    class RopeConfig(runtime.PreTrainedConfig):
+    class RopeConfig(runtime.ConfigBase):
         model_type = "runtime_rope"
         rope_parameters: dict | None = None
 

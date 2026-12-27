@@ -8,7 +8,7 @@ import math
 from typing import Any
 
 from ..configuration import ModelingConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 _ROPE_DEFAULTS = {
@@ -481,7 +481,7 @@ class MistralLarge4Config(ModelingConfig):
         config_class = self.sub_configs[field]
         if isinstance(value, config_class):
             return value
-        if isinstance(value, PreTrainedConfig):
+        if isinstance(value, ConfigBase):
             value = value.to_dict()
         if value is None:
             value = {}

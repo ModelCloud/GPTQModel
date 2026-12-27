@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="Qwen/Qwen2-Audio-7B")
  @strict
--class Qwen2AudioEncoderConfig(PreTrainedConfig):
+-class Qwen2AudioEncoderConfig(ConfigBase):
 +class Qwen2AudioEncoderConfig(ModelingConfig):
      r"""
      max_source_positions (`int`, *optional*, defaults to 1500):
@@ -23,7 +23,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2-Audio-7B")
  @strict
--class Qwen2AudioConfig(PreTrainedConfig):
+-class Qwen2AudioConfig(ConfigBase):
 +class Qwen2AudioConfig(ModelingConfig):
      r"""
      Example:
@@ -41,8 +41,8 @@
              init_kwargs={
                  "d_model": 1280,
 @@ -115,6 +115,7 @@
-     audio_config: dict | PreTrainedConfig | None = None
-     text_config: dict | PreTrainedConfig | None = None
+     audio_config: dict | ConfigBase | None = None
+     text_config: dict | ConfigBase | None = None
      audio_token_index: int = 151646
 +    ignore_index: int = -100
  

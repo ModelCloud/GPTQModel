@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -18,7 +18,7 @@
      """,
      checkpoint="arcee-ai/Trinity-Mini",
  )
--class AfmoeConfig(PreTrainedConfig):
+-class AfmoeConfig(ConfigBase):
 +class AfmoeConfig(InferredHeadDim, ModelingConfig):
      r"""
      global_attn_every_n_layers (`int`, *optional*, defaults to 4):

@@ -19,7 +19,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -90,8 +90,8 @@ class Mistral3Config(ModelingConfig):
         ),
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_index: int = 10
     projector_hidden_act: str = "gelu"
     vision_feature_layer: int | list[int] = -1

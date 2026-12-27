@@ -3,7 +3,7 @@
 @@ -18,7 +18,10 @@
  from huggingface_hub.dataclasses import strict
  
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="google/siglip-base-patch16-224")
  @strict
--class SiglipTextConfig(PreTrainedConfig):
+-class SiglipTextConfig(ConfigBase):
 +class SiglipTextConfig(ModelingConfig):
      r"""
      Example:
@@ -25,7 +25,7 @@
  
  @auto_docstring(checkpoint="google/siglip-base-patch16-224")
  @strict
--class SiglipVisionConfig(PreTrainedConfig):
+-class SiglipVisionConfig(ConfigBase):
 +class SiglipVisionConfig(ModelingConfig):
      r"""
      vision_use_head ('bool', *optional*):
@@ -34,7 +34,7 @@
  
  @auto_docstring(checkpoint="google/siglip-base-patch16-224")
  @strict
--class SiglipConfig(PreTrainedConfig):
+-class SiglipConfig(ConfigBase):
 +class SiglipConfig(ModelingConfig):
      r"""
      Example:

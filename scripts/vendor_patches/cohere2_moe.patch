@@ -4,7 +4,7 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
  from ...runtime import auto_docstring
 +
 +from ...configuration import ModelingConfig
@@ -12,7 +12,7 @@
  
  @auto_docstring(checkpoint="CohereLabs/command-a-plus-05-2026")
  @strict
--class Cohere2MoeConfig(PreTrainedConfig):
+-class Cohere2MoeConfig(ConfigBase):
 +class Cohere2MoeConfig(ModelingConfig):
      r"""
      logit_scale (`float`, *optional*, defaults to 0.0625):

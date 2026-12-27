@@ -9,7 +9,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel.models.ports.runtime import ModelBase, PreTrainedConfig
+from gptqmodel.models.ports.runtime import ConfigBase, ModelBase
 from gptqmodel.models.ports.runtime.checkpoint_io import (
     _log_loading_report,
     _move_missing_keys_from_meta_to_device,
@@ -62,7 +62,7 @@ def test_load_errors_raise_before_mismatch_check():
         _log_loading_report(_Model(), "source", True, info)
 
 
-class _BufferConfig(PreTrainedConfig):
+class _BufferConfig(ConfigBase):
     model_type = "runtime_checkpoint_io_buffer_probe"
 
     def __init__(self, hidden_size=8, num_positions=64, **kwargs):

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from ricursiveAI/Ripple-65B-Preview@2f007aabfcedd0f8763d86d08f9aa0afbc344cea.
-"""HuggingFace PretrainedConfig for the Ricursive transformer architecture."""
+"""HuggingFace ConfigBase for the Ricursive transformer architecture."""
 
 from copy import copy
 
@@ -77,7 +77,7 @@ class RicursiveConfig(ModelingConfig):
         self.embed_scale = embed_scale
 
         # Per-layer type: "sliding_attention" (window + RoPE) or "full_attention" (no RoPE)
-        # These names follow the HuggingFace PretrainedConfig layer_types validation.
+        # These names follow the HuggingFace ConfigBase layer_types validation.
         if layer_types is not None:
             self.layer_types = layer_types
         else:
@@ -122,7 +122,7 @@ class RicursiveConfig(ModelingConfig):
 
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
 
-        # Must be set AFTER super().__init__ — HF's PretrainedConfig.__init__
+        # Must be set AFTER super().__init__ — HF's ConfigBase.__init__
         # pops "architectures" from kwargs (default None) and assigns it to
         # self.architectures, which would otherwise overwrite our value.
         self.architectures = ["RicursiveForCausalLM"]

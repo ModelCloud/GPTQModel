@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
  from ...rope_parameters import RopeParameters
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen3-30B-A3B-Base")
  @strict
--class Qwen3MoeConfig(PreTrainedConfig):
+-class Qwen3MoeConfig(ConfigBase):
 +class Qwen3MoeConfig(InferredHeadDim, TokenClassificationConfig):
      r"""
      decoder_sparse_step (`int`, *optional*, defaults to 1):

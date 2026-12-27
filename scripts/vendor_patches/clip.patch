@@ -3,7 +3,7 @@
 @@ -18,7 +18,10 @@
  from huggingface_hub.dataclasses import strict
  
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 -from ...runtime import auto_docstring, logging
 +from ...runtime import auto_docstring
 +from ...runtime import logging
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
  @strict
--class CLIPTextConfig(PreTrainedConfig):
+-class CLIPTextConfig(ConfigBase):
 +class CLIPTextConfig(ModelingConfig):
      r"""
      Example:
@@ -25,7 +25,7 @@
  
  @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
  @strict
--class CLIPVisionConfig(PreTrainedConfig):
+-class CLIPVisionConfig(ConfigBase):
 +class CLIPVisionConfig(ModelingConfig):
      r"""
      Example:
@@ -34,7 +34,7 @@
  
  @auto_docstring(checkpoint="openai/clip-vit-base-patch32")
  @strict
--class CLIPConfig(PreTrainedConfig):
+-class CLIPConfig(ConfigBase):
 +class CLIPConfig(ModelingConfig):
      r"""
      text_config (`dict`, *optional*):

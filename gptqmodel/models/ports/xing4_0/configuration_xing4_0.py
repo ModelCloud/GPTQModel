@@ -132,7 +132,7 @@ class Xing4_0Config(ModelingConfig):
         self.initializer_range = initializer_range
         self.rms_norm_eps = rms_norm_eps
         self.use_cache = use_cache
-        # Released checkpoints serialize `rope_scaling`/`rope_theta`; PreTrainedConfig folds
+        # Released checkpoints serialize `rope_scaling`/`rope_theta`; ConfigBase folds
         # those kwargs into `rope_parameters` at parse time.
         self.rope_parameters = rope_parameters
         self.attention_bias = attention_bias

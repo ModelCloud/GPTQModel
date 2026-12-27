@@ -15,9 +15,9 @@ import torch
 from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
 from ..models.ports.runtime import (
+    ConfigBase,
     GenerationConfig,
     ModelBase,
-    PreTrainedConfig,
     PreTrainedTokenizerBase,
     TokenizersBackend,
 )
@@ -609,7 +609,7 @@ def _model_config_payload(model_id_or_path, **kwargs):
     payload = read_model_config_metadata(model_id_or_path, config_format_version=config_format_version(), **kwargs)
     if payload is not None:
         return payload
-    payload, _ = PreTrainedConfig.get_config_dict(model_id_or_path, **kwargs)
+    payload, _ = ConfigBase.get_config_dict(model_id_or_path, **kwargs)
     return payload
 
 
@@ -914,7 +914,7 @@ def _load_package_tokenizer(path, model_config, *, prefer_serialized_tokenizer=T
     kwargs.pop("trust_remote_code", None)
     kwargs.pop("code_revision", None)
     load_kwargs = Tokenicer.prepare_load_kwargs(path, **kwargs)
-    config = model_config if isinstance(model_config, PreTrainedConfig) else None
+    config = model_config if isinstance(model_config, ConfigBase) else None
     native_ernie = load_ernie_vl(path, config=config, **load_kwargs)
     if native_ernie is not None:
         return native_ernie
@@ -1352,7 +1352,7 @@ def load_hf_tokenizer(
                 **tokenizer_kwargs,
             )
     _register_vendored_tokenizer(tokenizer_or_path)
-    if isinstance(model_config, PreTrainedConfig):
+    if isinstance(model_config, ConfigBase):
         # Tokenicer's model_config controls normalization; AutoTokenizer uses
         # the separate `config` argument for class selection. Reuse the config
         # already selected by our policy so tokenizer initialization cannot
@@ -1479,12 +1479,12 @@ def _load_sanitized_generation_config(path: str) -> Optional[GenerationConfig]:
         if declared is None:
             # No readable payload, so there is no declared `do_sample` to
             # preserve. Let transformers resolve the defaults.
-            cfg = GenerationConfig.load(pretrained_model_name=path)
+            cfg = GenerationConfig.load(model_id_or_path=path)
         else:
             # Load with `do_sample=True` so transformers does not warn that the
             # file's sampling fields are invalid, then restore the declared
             # value. The file remains authoritative.
-            cfg = GenerationConfig.load(pretrained_model_name=path, do_sample=True)
+            cfg = GenerationConfig.load(model_id_or_path=path, do_sample=True)
             cfg.do_sample = declared.get("do_sample") if "do_sample" in declared else None
     except Exception:
         log.debug("generation config %s could not be loaded; falling back to defaults", path, exc_info=True)
@@ -1558,7 +1558,7 @@ def autofix_hf_model_config(model: ModelBase, path: str = None):
             try:
                 cfg = _load_sanitized_generation_config(path)
                 if cfg is None:
-                    cfg = GenerationConfig.load(pretrained_model_name=path)
+                    cfg = GenerationConfig.load(model_id_or_path=path)
                     _sanitize_generation_config(cfg, drop_sampling_fields=False)
                 if cfg != model.generation_config:
                     # ``generation_config.json`` is the checkpoint's own

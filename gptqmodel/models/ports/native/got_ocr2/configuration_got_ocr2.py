@@ -18,7 +18,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -111,8 +111,8 @@ class GotOcr2Config(ModelingConfig):
         "vision_config": GotOcr2VisionConfig,
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_index: int = 151859
     image_seq_length: int = 576
     tie_word_embeddings: bool = True

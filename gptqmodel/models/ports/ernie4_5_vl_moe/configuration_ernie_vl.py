@@ -27,8 +27,8 @@ class ErnieVLConfig(Ernie4_5_VLMoeConfig):
     """Load JSON only and return a canonical native config (including conversions)."""
 
     @classmethod
-    def get_config_dict(cls, pretrained_model_name_or_path, **kwargs):
-        values, remaining = super().get_config_dict(pretrained_model_name_or_path, **kwargs)
+    def get_config_dict(cls, model_id_or_path, **kwargs):
+        values, remaining = super().get_config_dict(model_id_or_path, **kwargs)
         values["model_type"] = Ernie4_5_VLMoeConfig.model_type
         return values, remaining
 

@@ -8,7 +8,7 @@ from gptqmodel_torch.qwen4_ple_config import Qwen4PLEConfig
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..native.qwen4_exp.configuration_qwen4_exp import Qwen4ExpVisionConfig
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class Qwen4TextConfig(GroupedConfigMixin, ModelingConfig):
@@ -100,6 +100,6 @@ class Qwen4Config(ModelingConfig):
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
 
     def _component(self, field, value):
-        if isinstance(value, PreTrainedConfig):
+        if isinstance(value, ConfigBase):
             return value
         return self.sub_configs[field](**(value or {}))

@@ -12,7 +12,7 @@ from ..native.unlimited_ocr.modeling_unlimited_ocr import (
     UnlimitedOcrForConditionalGeneration as NativeUnlimitedOcrForConditionalGeneration,
 )
 from ..native.unlimited_ocr.processing_unlimited_ocr import UnlimitedOcrProcessor as NativeUnlimitedOcrProcessor
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class UnlimitedOcrConfigLoader:
@@ -20,7 +20,7 @@ class UnlimitedOcrConfigLoader:
 
     @classmethod
     def load(cls, path, **kwargs):
-        payload, kwargs = PreTrainedConfig.get_config_dict(path, **kwargs)
+        payload, kwargs = ConfigBase.get_config_dict(path, **kwargs)
         if payload.get("model_type") not in {"unlimited_ocr", "unlimited-ocr"}:
             raise ValueError("Unlimited-OCR requires unlimited_ocr or unlimited-ocr model_type")
         payload["model_type"] = "unlimited_ocr"

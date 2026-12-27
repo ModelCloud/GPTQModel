@@ -4,17 +4,17 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
  @strict
--class Glm46VConfig(PreTrainedConfig):
+-class Glm46VConfig(ConfigBase):
 +class Glm46VConfig(ModelingConfig):
      r"""
      image_start_token_id (`int`, *optional*, defaults to 151339):
@@ -29,7 +29,7 @@
 +        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="glm4v_vision"),
      }
  
-     text_config: dict | PreTrainedConfig | None = None
+     text_config: dict | ConfigBase | None = None
 --- a/glm46v/image_processing_glm46v.py
 +++ b/glm46v/image_processing_glm46v.py
 @@ -22,9 +22,13 @@

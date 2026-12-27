@@ -4,7 +4,7 @@
 
 from ..native.qwen2_5_vl.configuration_qwen2_5_vl import Qwen2_5_VLConfig, Qwen2_5_VLTextConfig
 from ..native.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLForConditionalGeneration, Qwen2_5_VLTextModel
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 class Qwen2_5_VLConfigLoader:
@@ -12,7 +12,7 @@ class Qwen2_5_VLConfigLoader:
 
     @classmethod
     def load(cls, path, **kwargs):
-        payload, _ = PreTrainedConfig.get_config_dict(path, **kwargs)
+        payload, _ = ConfigBase.get_config_dict(path, **kwargs)
         types = {"qwen2_5_vl": Qwen2_5_VLConfig, "qwen2_5_vl_text": Qwen2_5_VLTextConfig}
         model_type = payload.get("model_type")
         config_type = types.get(model_type) if isinstance(model_type, str) else None

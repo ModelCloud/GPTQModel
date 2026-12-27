@@ -8,7 +8,7 @@ from collections.abc import Sequence
 
 from gptqmodel_torch.inkling_sliding import SlidingAttentionConfig
 
-from ..runtime import PreTrainedConfig
+from ..runtime import ConfigBase
 
 
 _MISSING = object()
@@ -73,7 +73,7 @@ def _normalize_schedule_lookup(schedule, length: int):
     return [schedule] * length
 
 
-class Step3p5Config(PreTrainedConfig):
+class Step3p5Config(ConfigBase):
     """Configuration for the Step-3.5-Flash text decoder.
 
     The boundary accepts the released per-layer schedules and legacy

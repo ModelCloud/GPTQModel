@@ -1070,9 +1070,9 @@ def load(
         "subfolder": subfolder,
     }
 
-    from .configuration import PreTrainedConfig
+    from .configuration import ConfigBase
 
-    if not isinstance(config, PreTrainedConfig):
+    if not isinstance(config, ConfigBase):
         config_path = config if config is not None else pretrained_model_name_or_path
         config_class = cls.config_class
         if config_class is None:

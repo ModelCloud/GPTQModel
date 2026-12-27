@@ -15,7 +15,7 @@
 # limitations under the License.
 
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from ...configuration import ModelingConfig
@@ -124,7 +124,7 @@ class ParakeetCTCConfig(ModelingConfig):
     vocab_size: int = 1025
     ctc_loss_reduction: str = "mean"
     ctc_zero_infinity: bool = True
-    encoder_config: dict | PreTrainedConfig | None = None
+    encoder_config: dict | ConfigBase | None = None
     pad_token_id: int | None = 1024
 
     def __post_init__(self, **kwargs):
@@ -171,7 +171,7 @@ class ParakeetRNNTConfig(ModelingConfig):
     num_decoder_layers: int = 2
     hidden_act: str = "relu"
     max_symbols_per_step: int = 10
-    encoder_config: dict | PreTrainedConfig | None = None
+    encoder_config: dict | ConfigBase | None = None
     pad_token_id: int = 2
     blank_token_id: int = 8192
     is_encoder_decoder: bool = True

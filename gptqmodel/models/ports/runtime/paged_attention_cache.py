@@ -30,7 +30,7 @@ import numpy as np
 import pcre
 import torch
 
-from .configuration import PreTrainedConfig
+from .configuration import ConfigBase
 from .generation_config import ContinuousBatchingConfig
 from .generic import is_flash_attention_requested
 from .import_utils import is_torch_distributed_available, is_torch_xpu_available
@@ -54,7 +54,7 @@ _NUMA_BIND_POLICY_PATTERN = pcre.compile(r"bind(=[a-z|]+)?:(?P<nodes>\d+(-\d+)?(
 _NUMA_NODE_MEMTOTAL_PATTERN = pcre.compile(r"Node \d+ MemTotal:\s+(?P<size_kb>\d+) kB")
 
 
-def find_num_key_value_heads(config: PreTrainedConfig) -> int:
+def find_num_key_value_heads(config: ConfigBase) -> int:
     """Find the number of key-value heads for the given config."""
     kv_heads = getattr(config, "num_key_value_heads", None)
     if kv_heads is not None:
@@ -65,7 +65,7 @@ def find_num_key_value_heads(config: PreTrainedConfig) -> int:
     raise ValueError(f"num_key_value_heads or num_attention_heads could not be found in the config:\n{config}")
 
 
-def find_head_dim(config: PreTrainedConfig) -> int:
+def find_head_dim(config: ConfigBase) -> int:
     """Find the head dimension for the given config."""
     head_dim = getattr(config, "head_dim", None)
     if head_dim is not None:
@@ -876,7 +876,7 @@ class FullAttentionCacheAllocator(CacheAllocator):
     def __init__(
         self,
         index: int,
-        config: PreTrainedConfig,
+        config: ConfigBase,
         num_key_value_heads: int,
         cache_dtype: torch.dtype,
         page_size: int,
@@ -1020,7 +1020,7 @@ class SlidingAttentionCacheAllocator(FullAttentionCacheAllocator):
     def __init__(
         self,
         index: int,
-        config: PreTrainedConfig,
+        config: ConfigBase,
         num_key_value_heads: int,
         cache_dtype: torch.dtype,
         page_size: int,
@@ -1120,7 +1120,7 @@ class MLACacheAllocator(FullAttentionCacheAllocator):
     def __init__(
         self,
         index: int,
-        config: PreTrainedConfig,
+        config: ConfigBase,
         num_key_value_heads: int,
         cache_dtype: torch.dtype,
         page_size: int,
@@ -1186,7 +1186,7 @@ FULL_ATTENTION = FullAttentionCacheAllocator.layer_type
 SLIDING_ATTENTION = SlidingAttentionCacheAllocator.layer_type
 
 
-def group_layers_by_attn_type(config: PreTrainedConfig) -> dict[str, list[int]]:
+def group_layers_by_attn_type(config: ConfigBase) -> dict[str, list[int]]:
     """Group layer indices by attention type."""
     layer_types = getattr(config, "layer_types", None)
     if layer_types is None:
@@ -1209,7 +1209,7 @@ class PagedAttentionCache:
 
     def __init__(
         self,
-        config: PreTrainedConfig,
+        config: ConfigBase,
         continuous_batching_config: ContinuousBatchingConfig,
         device: torch.device | str,
         distributed_helper: DistributedHelper,
@@ -1543,7 +1543,7 @@ class PagedAttentionMemoryHandler:
 
     def __init__(
         self,
-        config: PreTrainedConfig,
+        config: ConfigBase,
         cb_config: ContinuousBatchingConfig,
         dtype: torch.dtype,
         bytes_per_sector: int,

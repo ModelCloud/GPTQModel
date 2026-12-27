@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...rope_parameters import RopeParameters
  from ...runtime import auto_docstring
  from ...runtime import interval
@@ -18,7 +18,7 @@
  
  @auto_docstring(checkpoint="meta-llama/Llama-2-7b-hf")
  @strict
--class LlamaConfig(PreTrainedConfig):
+-class LlamaConfig(ConfigBase):
 +class LlamaConfig(InferredHeadDim, TokenClassificationConfig):
      r"""
      ```python

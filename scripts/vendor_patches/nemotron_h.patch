@@ -10,7 +10,7 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, remap_legacy_layer_types
+-from ...runtime import ConfigBase, remap_legacy_layer_types
 -from ...runtime import auto_docstring, logging
 +from ...runtime import remap_legacy_layer_types
 +from ...runtime import auto_docstring
@@ -24,7 +24,7 @@
  
  @auto_docstring(checkpoint="nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16")
  @strict
--class NemotronHConfig(PreTrainedConfig):
+-class NemotronHConfig(ConfigBase):
 +class NemotronHConfig(ModelingConfig):
      r"""
      layers_block_type (`list`, *optional*):

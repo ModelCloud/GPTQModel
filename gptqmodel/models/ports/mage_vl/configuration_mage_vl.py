@@ -5,7 +5,7 @@ from huggingface_hub.dataclasses import strict
 
 from ..configuration import ModelingConfig
 from ..native.auto import CONFIG_MAPPING, NativeConfig
-from ..runtime import PreTrainedConfig, classproperty
+from ..runtime import ConfigBase, classproperty
 
 
 @strict
@@ -43,13 +43,13 @@ class MageVLConfig(ModelingConfig):
     MageVLModel model according to the specified arguments, defining the model architecture. Instantiating a configuration
     with the defaults will yield a Mage-VL configuration.
 
-    Configuration objects inherit from [`PreTrainedConfig`] and can be used to control the model outputs. Read the
-    documentation from [`PreTrainedConfig`] for more information.
+    Configuration objects inherit from [`ConfigBase`] and can be used to control the model outputs. Read the
+    documentation from [`ConfigBase`] for more information.
 
     Args:
-        text_config (`Union[PreTrainedConfig, dict]`, *optional*, defaults to `Qwen3Config`):
+        text_config (`Union[ConfigBase, dict]`, *optional*, defaults to `Qwen3Config`):
             The config object or dictionary of the text backbone.
-        vision_config (`Union[PreTrainedConfig, dict]`, *optional*, defaults to `MageVLVisionConfig`):
+        vision_config (`Union[ConfigBase, dict]`, *optional*, defaults to `MageVLVisionConfig`):
             The config object or dictionary of the vision backbone.
         image_token_id (`int`, *optional*, defaults to 151655):
             The image token index to encode the image prompt.
@@ -71,8 +71,8 @@ class MageVLConfig(ModelingConfig):
 
     keys_to_ignore_at_inference = ["cache"]
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     image_token_id: int = 151655
     video_token_id: int = 151656
     vision_start_token_id: int = 151652

@@ -4,7 +4,7 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...runtime import auto_docstring, is_timm_available, requires_backends
 +from ...runtime import auto_docstring
  
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="resnet50")
  @strict
--class TimmWrapperConfig(PreTrainedConfig):
+-class TimmWrapperConfig(ConfigBase):
 +class TimmWrapperConfig(ModelingConfig):
      r"""
      architecture (`str`, *optional*, defaults to `"resnet50"`):

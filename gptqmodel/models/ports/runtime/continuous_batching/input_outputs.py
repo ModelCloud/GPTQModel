@@ -18,7 +18,7 @@ from typing import TypedDict
 import numpy as np
 import torch
 
-from ..configuration import PretrainedConfig
+from ..configuration import ConfigBase
 from ..generation_config import ContinuousBatchingConfig
 from ..paged_attention_cache import FULL_ATTENTION, SLIDING_ATTENTION, PagedAttentionCache
 from .cb_logits_processors import ContinuousBatchingLogitsProcessorList
@@ -89,7 +89,7 @@ class ContinuousBatchingIOs:
     def __init__(
         self,
         cache: PagedAttentionCache,
-        config: PretrainedConfig,
+        config: ConfigBase,
         continuous_batching_config: ContinuousBatchingConfig,
         device: torch.device,
         model_dtype: torch.dtype,
@@ -592,7 +592,7 @@ class HostDeviceIOPair:
     def __init__(
         self,
         cache: PagedAttentionCache,
-        config: PretrainedConfig,
+        config: ConfigBase,
         continuous_batching_config: ContinuousBatchingConfig,
         device: torch.device,
         model_dtype: torch.dtype,
@@ -684,7 +684,7 @@ class ContinuousBatchingAsyncIOs:
     def __init__(
         self,
         cache: PagedAttentionCache,
-        config: PretrainedConfig,
+        config: ConfigBase,
         continuous_batching_config: ContinuousBatchingConfig,
         device: torch.device,
         model_dtype: torch.dtype,

@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
  from ...rope_parameters import RopeParameters
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="swiss-ai/Apertus-8B-Instruct-2509")
  @strict
--class ApertusConfig(PreTrainedConfig):
+-class ApertusConfig(ConfigBase):
 +class ApertusConfig(InferredHeadDim, TokenClassificationConfig):
      r"""
      ```python

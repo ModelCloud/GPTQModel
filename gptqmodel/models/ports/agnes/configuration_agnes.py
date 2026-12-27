@@ -21,7 +21,7 @@ from gptqmodel_torch.deltanet_config import DeltaNetConfig
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
 from ..rope_parameters import RopeParameters
-from ..runtime import PreTrainedConfig, auto_docstring
+from ..runtime import ConfigBase, auto_docstring
 
 
 LAYER_GLOBAL = "agnes_global_attention"
@@ -189,8 +189,8 @@ class AgnesConfig(ModelingConfig):
     sub_configs = {"text_config": AgnesTextConfig, "vision_config": AgnesVisionConfig}
     keys_to_ignore_at_inference = ["cache"]
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
 
     image_token_id: int = 248056
     video_token_id: int = 248057

@@ -44,7 +44,7 @@ from ..models._const import (
     EXPERT_INDEX_PLACEHOLDER,
     SUPPORTS_MODULE_TYPES,
 )
-from ..models.ports.runtime import Conv1D, PretrainedConfig, build_glob_alternation, id_tensor_storage
+from ..models.ports.runtime import ConfigBase, Conv1D, build_glob_alternation, id_tensor_storage
 from ..nn_modules.qlinear import (
     QZEROS_FORMAT_BUFFER,
     AWQuantLinear,
@@ -3865,7 +3865,7 @@ def get_checkpoints(model_id_or_path: str, extensions: List[str], possible_model
 
 
 # return the most stable tensor dtype for quantization while minimizing vram
-def auto_dtype(config: PretrainedConfig,
+def auto_dtype(config: ConfigBase,
                device: DEVICE,
                quant_inference: bool = False) -> torch.dtype:
 

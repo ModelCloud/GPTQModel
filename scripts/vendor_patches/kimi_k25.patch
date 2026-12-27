@@ -4,17 +4,17 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 +from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
  @strict
--class Kimi_K25VisionConfig(PreTrainedConfig):
+-class Kimi_K25VisionConfig(ConfigBase):
 +class Kimi_K25VisionConfig(ModelingConfig):
      r"""
      pos_emb_height (`int`, *optional*):
@@ -23,7 +23,7 @@
  
  @auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
  @strict
--class Kimi_K25Config(PreTrainedConfig):
+-class Kimi_K25Config(ConfigBase):
 +class Kimi_K25Config(ModelingConfig):
      r"""
      projection_hidden_size (`int`, *optional*, defaults to `1152`):

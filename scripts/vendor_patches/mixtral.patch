@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from gptqmodel.models.ports.native.classification_config import TokenClassificationConfig
 +
  from ...rope_parameters import RopeParameters
@@ -15,7 +15,7 @@
  
  @auto_docstring(checkpoint="mistralai/Mixtral-8x7B-v0.1")
  @strict
--class MixtralConfig(PreTrainedConfig):
+-class MixtralConfig(ConfigBase):
 +class MixtralConfig(TokenClassificationConfig):
      r"""
      Example:

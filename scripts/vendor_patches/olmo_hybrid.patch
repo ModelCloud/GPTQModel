@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...rope_parameters import RopeParameters
  from ...runtime import auto_docstring
  from ...runtime import interval
@@ -20,7 +20,7 @@
  
  @auto_docstring(checkpoint="allenai/Olmo-Hybrid-7B")
  @strict
--class OlmoHybridConfig(PreTrainedConfig):
+-class OlmoHybridConfig(ConfigBase):
 +class OlmoHybridConfig(GroupedConfigMixin, InferredHeadDim, ModelingConfig):
      r"""
      linear_num_key_heads (`int`, *optional*):

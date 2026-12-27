@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -14,7 +14,7 @@
  
  @auto_docstring(checkpoint="CohereForAI/c4ai-command-r-v01")
  @strict
--class Cohere2Config(PreTrainedConfig):
+-class Cohere2Config(ConfigBase):
 +class Cohere2Config(ModelingConfig):
      r"""
      logit_scale (`float`, *optional*, defaults to 0.0625):

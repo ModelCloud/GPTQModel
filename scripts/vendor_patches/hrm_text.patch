@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 -from ...rope_parameters import RopeParameters
  from ...runtime import auto_docstring
  from ...runtime import is_flash_attention_requested
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="sapientinc/HRM-Text-1B")
  @strict
--class HrmTextConfig(PreTrainedConfig):
+-class HrmTextConfig(ConfigBase):
 +class HrmTextConfig(ModelingConfig):
      r"""
      H_cycles (`int`, *optional*, defaults to 2):

@@ -11,7 +11,7 @@ from ..native.phi3.configuration_phi3 import Phi3Config
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen3.configuration_qwen3 import Qwen3Config
 from ..native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
-from ..runtime import PretrainedConfig
+from ..runtime import ConfigBase
 from .configuration_intern_vit import InternVisionConfig
 from .conversation import get_conv_template
 
@@ -36,7 +36,7 @@ def decoder_config_class(architecture):
 class InternVLChatConfig(ModelingConfig):
     model_type = "internvl_chat"
     is_composition = True
-    sub_configs = {"vision_config": InternVisionConfig, "llm_config": PretrainedConfig}
+    sub_configs = {"vision_config": InternVisionConfig, "llm_config": ConfigBase}
 
     def __init__(self, vision_config=None, llm_config=None, use_backbone_lora=0,
                  use_llm_lora=0, select_layer=-1, force_image_size=None,

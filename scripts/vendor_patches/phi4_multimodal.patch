@@ -5,7 +5,7 @@
  
  from huggingface_hub.dataclasses import strict
 -
- from ...runtime import PreTrainedConfig
+ from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
 +
 +from ...configuration import ModelingConfig
@@ -16,7 +16,7 @@
  
  @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
  @strict
--class Phi4MultimodalVisionConfig(PreTrainedConfig):
+-class Phi4MultimodalVisionConfig(ConfigBase):
 +class Phi4MultimodalVisionConfig(ModelingConfig):
      r"""
      crop_size (`int`, *optional*, defaults to 448):
@@ -25,7 +25,7 @@
  
  @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
  @strict
--class Phi4MultimodalAudioConfig(PreTrainedConfig):
+-class Phi4MultimodalAudioConfig(ConfigBase):
 +class Phi4MultimodalAudioConfig(ModelingConfig):
      r"""
      num_blocks (`int`, *optional*, defaults to 24):
@@ -42,7 +42,7 @@
  
  @auto_docstring(checkpoint="microsoft/Phi-4-multimodal-instruct")
  @strict
--class Phi4MultimodalConfig(PreTrainedConfig):
+-class Phi4MultimodalConfig(ConfigBase):
 +class Phi4MultimodalConfig(InferredHeadDim, ModelingConfig):
      r"""
      original_max_position_embeddings (`int`, *optional*, defaults to 4096):

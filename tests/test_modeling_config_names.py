@@ -9,6 +9,7 @@ import pytest
 import torch
 from huggingface_hub.errors import StrictDataclassClassValidationError, StrictDataclassFieldValidationError
 
+from gptqmodel import ConfigBase
 from gptqmodel.models.ports.moss_transcribe_diarize import MossTranscribeDiarizeAudioConfig
 from gptqmodel.models.ports.native.bart.configuration_bart import BartConfig
 from gptqmodel.models.ports.native.gpt2.configuration_gpt2 import GPT2Config
@@ -54,10 +55,8 @@ def test_family_aliases_mutation_and_constructor_conflicts():
 
 def test_nested_checkpoint_and_per_layer_names(tmp_path):
     composite = LlavaConfig(text_config={"model_type": "llama", "layers_hidden": 2, "vocab": 96})
-    from transformers import LlamaConfig as FrameworkLlamaConfig
-
-    foreign = FrameworkLlamaConfig(num_hidden_layers=3, vocab_size=128)
-    assert LlavaConfig(text_config=foreign).text_config.layers_hidden == 3
+    supplied = ConfigBase(model_type="llama", num_hidden_layers=3, vocab_size=128)
+    assert LlavaConfig(text_config=supplied).text_config.layers_hidden == 3
     composite.save(tmp_path)
     wire = json.loads((tmp_path / "config.json").read_text())["text_config"]
     assert wire["num_hidden_layers"] == 2 and wire["vocab_size"] == 96
@@ -86,11 +85,10 @@ def test_flat_encoder_decoder_config_projects_its_own_layer_count():
 
 
 @pytest.mark.parametrize("omni_port", [False, True])
-def test_direct_native_constructor_ingests_framework_config(omni_port):
+def test_direct_native_constructor_normalizes_generic_config(omni_port):
     import inspect
 
     import torch
-    from transformers import Lfm3Config as FrameworkLfm3Config
 
     if omni_port:
         from gptqmodel.models.ports.lfm3_omni.configuration_lfm3 import Lfm3Config as LocalConfig
@@ -99,19 +97,19 @@ def test_direct_native_constructor_ingests_framework_config(omni_port):
         from gptqmodel.models.ports.native.lfm3.configuration_lfm3 import Lfm3Config as LocalConfig
         from gptqmodel.models.ports.native.lfm3.modeling_lfm3 import Lfm3Model
 
-    foreign = FrameworkLfm3Config(
+    supplied = ConfigBase(
         vocab_size=96, hidden_size=64, intermediate_size=128, num_hidden_layers=2, head_dim=16,
         num_attention_heads=4, num_key_value_heads=2, layer_types=["conv", "full_attention"],
         pad_token_id=0, bos_token_id=1, eos_token_id=2, attn_implementation="eager",
     )
-    original = foreign.to_dict()
-    owned = LocalConfig.from_framework_config(foreign)
+    original = supplied.to_dict()
+    owned = LocalConfig.from_dict(original, attn_implementation="eager")
     reference = Lfm3Model(owned).eval()
-    model = Lfm3Model(config=foreign).eval()
+    model = Lfm3Model(config=supplied).eval()
     assert reference.config is owned and type(model.config) is LocalConfig
     assert model.config.layers_hidden == len(model.layers) == 2 and model.config.vocab == 96
     assert model.config._attn_implementation == "eager"
-    assert foreign.to_dict() == original
+    assert supplied.to_dict() == original
     assert next(iter(inspect.signature(Lfm3Model).parameters)) == "config"
     model.load_state_dict(reference.state_dict(), strict=True)
     ids = torch.tensor([[1, 4, 6]])
@@ -218,16 +216,14 @@ def test_nested_geometry_override_keeps_explicit_checkpoint_schedule():
         ("idefics2", "Idefics2ForConditionalGeneration"),
     ],
 )
-def test_inherited_image_generation_constructor_normalizes_stock_config(family, architecture):
+def test_inherited_image_generation_constructor_normalizes_nested_config(family, architecture):
     fixture = Path(__file__).parent / "fixtures" / "ports" / "native_parity" / f"{family}.json"
     spec = json.loads(fixture.read_text())
     model_module = importlib.import_module(f"gptqmodel.models.ports.native.{family}.modeling_{family}")
-    oracle_config_module = importlib.import_module(f"transformers.models.{family}.{spec['config_module']}")
     model_class = getattr(model_module, architecture)
-    config_class = getattr(oracle_config_module, spec["config_class"])
-    supplied = config_class.from_dict(spec["config"])
+    supplied = ConfigBase.from_dict(spec["config"])
     original = supplied.to_dict()
-    native_config = model_class.config_class.from_framework_config(supplied)
+    native_config = model_class.config_class.from_dict(spec["config"])
     reference = model_class(native_config).eval()
     actual = model_class(config=supplied).eval()
     assert supplied.to_dict() == original

@@ -29,9 +29,9 @@ from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
     Cache,
+    ConfigBase,
     GradientCheckpointingLayer,
     OutputRecorder,
-    PreTrainedConfig,
     TransformersKwargs,
     Unpack,
     auto_docstring,
@@ -318,7 +318,7 @@ class Lfm3VlModelBase(TypedModelBase):
 
     @staticmethod
     def create_masks_for_generate(
-        config: PreTrainedConfig,
+        config: ConfigBase,
         inputs_embeds: torch.Tensor,
         attention_mask: torch.Tensor | None,
         past_key_values: Cache | None,

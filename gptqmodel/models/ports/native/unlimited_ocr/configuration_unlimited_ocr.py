@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from gptqmodel_torch.expert_selection import OcrExpertSelectionConfig
@@ -132,8 +132,8 @@ class UnlimitedOcrVisionConfig(ModelingConfig):
         "sam_config": UnlimitedOcrSamVisionConfig,
         "encoder_config": UnlimitedOcrVisionEncoderConfig,
     }
-    sam_config: dict | PreTrainedConfig | None = None
-    encoder_config: dict | PreTrainedConfig | None = None
+    sam_config: dict | ConfigBase | None = None
+    encoder_config: dict | ConfigBase | None = None
 
 
 @auto_docstring(checkpoint="baidu/Unlimited-OCR")
@@ -277,8 +277,8 @@ class UnlimitedOcrConfig(ModelingConfig):
         "text_config": UnlimitedOcrTextConfig,
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     image_token_id: int = 128815
     tie_word_embeddings: bool = False
 

@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -15,7 +15,7 @@
  
  @auto_docstring(checkpoint="ibm-granite/granite-swash-2b")
  @strict
--class GraniteSWAConfig(PreTrainedConfig):
+-class GraniteSWAConfig(ConfigBase):
 +class GraniteSWAConfig(InferredHeadDim, ModelingConfig):
      r"""
      sliding_window (`int`, *optional*, defaults to 128):

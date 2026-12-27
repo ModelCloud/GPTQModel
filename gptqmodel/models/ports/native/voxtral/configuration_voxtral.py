@@ -18,7 +18,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 
 
@@ -113,8 +113,8 @@ class VoxtralConfig(ModelingConfig):
         "audio_config": SubConfigSpec(config_class=NativeConfig, model_type="voxtral_encoder"),
     }
 
-    audio_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    audio_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     audio_token_id: int | None = None
     projector_hidden_act: str = "gelu"
 

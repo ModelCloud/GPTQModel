@@ -15,7 +15,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig
+from ...runtime import ConfigBase
 from ...runtime import auto_docstring
 
 from gptqmodel_torch.qwen_omni_audio_window import SpatialAudioWindowConfig
@@ -229,9 +229,9 @@ class Qwen3OmniMoeThinkerConfig(OmniThinkerSpatialConfig, ModelingConfig):
         "audio_config": Qwen3OmniMoeAudioEncoderConfig,
     }
 
-    audio_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    audio_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     position_id_per_seconds: int = 25
     audio_start_token_id: int = 151647
     user_token_id: int = 872
@@ -455,8 +455,8 @@ class Qwen3OmniMoeTalkerConfig(ModelingConfig):
         "code_predictor_config": Qwen3OmniMoeTalkerCodePredictorConfig,
     }
 
-    code_predictor_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    code_predictor_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     num_code_groups: int = 32
     thinker_hidden_size: int = 2048
     codec_eos_token_id: int = 4198
@@ -595,9 +595,9 @@ class Qwen3OmniMoeConfig(OmniSpatialConfig, ModelingConfig):
         "code2wav_config": Qwen3OmniMoeCode2WavConfig,
     }
 
-    thinker_config: dict | PreTrainedConfig | None = None
-    talker_config: dict | PreTrainedConfig | None = None
-    code2wav_config: dict | PreTrainedConfig | None = None
+    thinker_config: dict | ConfigBase | None = None
+    talker_config: dict | ConfigBase | None = None
+    code2wav_config: dict | ConfigBase | None = None
     enable_audio_output: bool = True
     im_start_token_id: int = 151644
     im_end_token_id: int = 151645
@@ -614,7 +614,7 @@ class Qwen3OmniMoeConfig(OmniSpatialConfig, ModelingConfig):
         if self.initializer_range is None:
             self.initializer_range = self.thinker_config.initializer_range
 
-    def get_text_config(self, decoder=False) -> "PreTrainedConfig":
+    def get_text_config(self, decoder=False) -> "ConfigBase":
         """
         Returns the config that is meant to be used with text IO. On most models, it is the original config instance
         itself. On specific composite models, it is under a set of valid names.

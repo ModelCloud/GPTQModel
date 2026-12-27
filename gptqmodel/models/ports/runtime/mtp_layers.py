@@ -36,14 +36,14 @@ from .model_base import ModelBase
 
 
 if TYPE_CHECKING:
-    from .configuration import PreTrainedConfig
+    from .configuration import ConfigBase
     from .generation_logits import LogitsProcessorList
 
 
 class MtpLayerHC(nn.Module):
     def __init__(
         self,
-        config: "PreTrainedConfig",
+        config: "ConfigBase",
         decoder_layer_cls: type[nn.Module],
         norm_cls: type[nn.Module],
         mixer_cls: type[nn.Module],
@@ -92,7 +92,7 @@ class MtpLayerHC(nn.Module):
 class MtpLayer(nn.Module):
     def __init__(
         self,
-        config: "PreTrainedConfig",
+        config: "ConfigBase",
         decoder_layer_cls: type[nn.Module],
         norm_cls: type[nn.Module],
         layer_idx: int,

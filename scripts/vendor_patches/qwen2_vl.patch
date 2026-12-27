@@ -4,10 +4,10 @@
  import inspect
  
  from huggingface_hub.dataclasses import strict
-+from ...runtime import PreTrainedConfig
++from ...runtime import ConfigBase
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
  @strict
--class Qwen2VLVisionConfig(PreTrainedConfig):
+-class Qwen2VLVisionConfig(ConfigBase):
 +class Qwen2VLVisionConfig(AxialVisionConfig, ModelingConfig):
      model_type = "qwen2_vl_vision"
      base_config_key = "vision_config"
@@ -26,7 +26,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
  @strict
--class Qwen2VLTextConfig(PreTrainedConfig):
+-class Qwen2VLTextConfig(ConfigBase):
 +class Qwen2VLTextConfig(InferredHeadDim, ModelingConfig):
      r"""
      ```python
@@ -68,7 +68,7 @@
  
  @auto_docstring(checkpoint="Qwen/Qwen2-VL-7B-Instruct")
  @strict
--class Qwen2VLConfig(PreTrainedConfig):
+-class Qwen2VLConfig(ConfigBase):
 +class Qwen2VLConfig(ModelingConfig):
      r"""
      Example:

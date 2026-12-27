@@ -71,7 +71,7 @@ class Xing4_0RotaryEmbedding(RotaryEmbedding):
         """
         Computes the inverse frequencies according to the original RoPE implementation
         Args:
-            config ([`~transformers.PreTrainedConfig`]):
+            config ([`ConfigBase`]):
                 The model configuration.
             device (`torch.device`):
                 The device to use for initialization of the inverse frequencies.

@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 -from ...runtime import auto_docstring
 +from gptqmodel_torch.kda_config import KimiDeltaConfig
 +
@@ -15,7 +15,7 @@
  
  @auto_docstring(checkpoint="moonshotai/Kimi-Linear-48B-A3B-Instruct")
  @strict
--class KimiLinearConfig(PreTrainedConfig):
+-class KimiLinearConfig(ConfigBase):
 +class KimiLinearConfig(ModelingConfig):
      r"""
      n_group (`int`, *optional*, defaults to 8):

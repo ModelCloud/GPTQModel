@@ -16,7 +16,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
 from ..auto import NativeConfig
 
 
@@ -69,9 +69,9 @@ class NemotronH_Omni_Reasoning_V3_Config(ModelingConfig):
         ),
     }
 
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
-    audio_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
+    audio_config: dict | ConfigBase | None = None
     force_image_size: int | None = None
     downsample_ratio: float = 0.5
     projector_hidden_size: int = 4096

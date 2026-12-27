@@ -6,7 +6,7 @@
  from huggingface_hub.dataclasses import strict
 +from ...runtime import auto_docstring
  
--from ...runtime import PreTrainedConfig
+-from ...runtime import ConfigBase
 +from ...configuration import ModelingConfig
  from ...rope_parameters import RopeParameters
 -from ...runtime import auto_docstring
@@ -14,7 +14,7 @@
  
  @auto_docstring(checkpoint="RecursiveSI/flint")
  @strict
--class FlintConfig(PreTrainedConfig):
+-class FlintConfig(ConfigBase):
 +class FlintConfig(ModelingConfig):
      r"""
      shared_expert_intermediate_size (`int`, *optional*, defaults to 1024):

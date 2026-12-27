@@ -4,11 +4,11 @@
  
  from huggingface_hub.dataclasses import strict
  
--from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import ConfigBase, SubConfigSpec
 -from ...runtime import auto_docstring, logging
 -from ..auto import AutoConfig
 +from ...configuration import ModelingConfig
-+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
++from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
 +from ..auto import NativeConfig
  
  
@@ -17,7 +17,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
  @strict
--class SmolVLMVisionConfig(PreTrainedConfig):
+-class SmolVLMVisionConfig(ConfigBase):
 +class SmolVLMVisionConfig(ModelingConfig):
      r"""
      Example:
@@ -26,7 +26,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
  @strict
--class SmolVLMConfig(PreTrainedConfig):
+-class SmolVLMConfig(ConfigBase):
 +class SmolVLMConfig(ModelingConfig):
      r"""
      scale_factor (`int`, *optional*, defaults to 2):

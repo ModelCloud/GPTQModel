@@ -3,13 +3,13 @@
 from ..configuration import ModelingConfig
 from ..native.gemma.configuration_gemma import GemmaConfig
 from ..native.siglip.configuration_siglip import SiglipVisionConfig
-from ..runtime import PretrainedConfig
+from ..runtime import ConfigBase
 
 
 def _local_config(value, config_class):
     if isinstance(value, config_class):
         return value
-    if isinstance(value, PretrainedConfig):
+    if isinstance(value, ConfigBase):
         value = value.to_dict()
     return config_class(**value)
 

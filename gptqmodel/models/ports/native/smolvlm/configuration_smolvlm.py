@@ -19,7 +19,7 @@
 from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring, logging
 from ..auto import NativeConfig
 
 
@@ -89,8 +89,8 @@ class SmolVLMConfig(ModelingConfig):
     use_cache: bool = True
     image_token_id: int = 128257
     tie_word_embeddings: bool = False
-    vision_config: dict | PreTrainedConfig | None = None
-    text_config: dict | PreTrainedConfig | None = None
+    vision_config: dict | ConfigBase | None = None
+    text_config: dict | ConfigBase | None = None
     scale_factor: int = 2
 
     def __post_init__(self, **kwargs):

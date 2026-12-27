@@ -20,7 +20,7 @@ from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
-from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ...runtime import ConfigBase, SubConfigSpec, auto_docstring
 from ..auto import NativeConfig
 from ..configuration_vision_geometry import AxialVisionConfig
 
@@ -71,8 +71,8 @@ class Exaone4_5_Config(ModelingConfig):
         "text_config": SubConfigSpec(config_class=NativeConfig, model_type="exaone4"),
     }
 
-    text_config: dict | PreTrainedConfig | None = None
-    vision_config: dict | PreTrainedConfig | None = None
+    text_config: dict | ConfigBase | None = None
+    vision_config: dict | ConfigBase | None = None
     image_token_id: int = 67
     video_token_id: int = 68
     tie_word_embeddings: bool = False

@@ -11,8 +11,8 @@ class DeepseekV2Config(ModelingConfig):
     model according to the specified arguments, defining the model architecture. Instantiating a configuration with the
     defaults will yield a similar configuration to that of the DeepSeek-V2 with multi-latent attention.
 
-    Configuration objects inherit from [`PreTrainedConfig`] and can be used to control the model outputs. Read the
-    documentation from [`PreTrainedConfig`] for more information.
+    Configuration objects inherit from [`ConfigBase`] and can be used to control the model outputs. Read the
+    documentation from [`ConfigBase`] for more information.
 
 
     Args:
@@ -92,7 +92,7 @@ class DeepseekV2Config(ModelingConfig):
             The base period of the RoPE embeddings.
         rope_parameters (`Dict`, *optional*):
             Standardized RoPE parameters (`rope_type` default/linear/dynamic/yarn plus its fields). A raw checkpoint
-            field of the older name is converted into it by `PreTrainedConfig` at parse time.
+            field of the older name is converted into it by `ConfigBase` at parse time.
         attention_bias (`bool`, defaults to `False`, *optional*, defaults to `False`):
             Whether to use a bias in the query, key, value and output projection layers during self-attention.
         attention_dropout (`float`, *optional*, defaults to 0.0):

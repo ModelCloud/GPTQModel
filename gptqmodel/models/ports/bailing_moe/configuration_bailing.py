@@ -52,7 +52,7 @@ class BailingConfig(ModelingConfig):
         values.pop("kwargs")
         values.pop("__class__", None)
         # Released checkpoints may carry a `rope_scaling` field; it stays in kwargs so
-        # `PreTrainedConfig` converts it into the standardized `rope_parameters` at parse time.
+        # `ConfigBase` converts it into the standardized `rope_parameters` at parse time.
         self.rope_parameters = kwargs.pop("rope_parameters", None)
         for key, value in values.items():
             setattr(self, key, value)
