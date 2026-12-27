@@ -20,12 +20,12 @@ license-files = [
 ]
 dependencies = [
     "torch>=2.15.0",
-    "datashoal==0.1.8",
+    "datashoal==0.1.9",
     "packaging>=26.3",
     "pypcre>=0.9.2",
     "logbar>=0.4.16",
     "tqdm>=4.60",
-    "tokenicer==0.1.15",
+    "tokenicer==0.1.16",
     "tokenizers>=0.23.1,<0.24",
 ]
 
