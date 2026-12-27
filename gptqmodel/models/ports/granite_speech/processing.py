@@ -31,12 +31,12 @@ class GraniteSpeechProcessor(ProcessorMixin):
         ), dtype=torch.float32)
 
     @classmethod
-    def from_pretrained(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
+    def load(cls, directory, tokenizer=None, config=None, subfolder="", **kwargs):
         from ....utils.hf import load_hf_tokenizer
 
         root = Path(directory) / subfolder
         if config is None:
-            config = GraniteSpeechConfig.from_pretrained(directory, subfolder=subfolder, **kwargs)
+            config = GraniteSpeechConfig.load(directory, subfolder=subfolder, **kwargs)
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(directory, model_config=config, subfolder=subfolder, **kwargs)
         path = root / "processor_config.json"
@@ -47,7 +47,7 @@ class GraniteSpeechProcessor(ProcessorMixin):
         template = path.read_text() if path.exists() else tokenizer.chat_template
         return cls(tokenizer, config, settings.get("audio_token", "<|audio|>"), frontend.get("melspec_kwargs"), template)
 
-    def save_pretrained(self, directory, **kwargs):
+    def save(self, directory, **kwargs):
         root = Path(directory)
         root.mkdir(parents=True, exist_ok=True)
         settings = {"processor_class": type(self).__name__, "audio_token": self.audio_token,
@@ -55,7 +55,7 @@ class GraniteSpeechProcessor(ProcessorMixin):
         (root / "processor_config.json").write_text(json.dumps(settings, indent=2) + "\n")
         if self.chat_template is not None:
             (root / "chat_template.jinja").write_text(self.chat_template)
-        return self.tokenizer.save_pretrained(directory, **kwargs)
+        return self.tokenizer.save(directory, **kwargs)
 
     def _features(self, clips):
         waveforms = []
