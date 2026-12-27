@@ -208,6 +208,7 @@
     "llama4_text": "Llama4TextQModel",
     "llava": "LlavaQModel",
     "llava_next": "LlavaNextQModel",
+    "llava_next_video": "LlavaNextVideoQModel",
     "llava_onevision": "LlavaOnevisionQModel",
     "llava_qwen2": "LlavaQwen2QModel",
     "locateanything": "LocateAnythingQModel",
@@ -4382,6 +4383,17 @@
       ]
     },
     "LlavaNextQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "LlavaNextVideoQModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],

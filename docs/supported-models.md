@@ -105,6 +105,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Llama 3.2 VL | `mllama`, `mllama_text_model` |
 | LLaVA-1.5 | `llava` |
 | LLaVA-NeXT | `llava_next` |
+| LLaVA-NeXT-Video | `llava_next_video` |
 | LLaVA-OneVision | `llava_onevision` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
@@ -560,3 +561,13 @@ same number of frames.
 For GPTQ or AWQ, calibrate with processor-prepared rows containing images
 or video clips and representative text. Quantization targets the Qwen2
 decoder. The SigLIP tower and multimodal projector stay in floating point.
+
+### LLaVA-NeXT-Video
+
+Load a `llava_next_video` checkpoint with `GPTQModel.load`. Pass images and
+sampled clips to `model.processor` with one `<image>` or `<video>` marker per
+input. Use equal frame counts for clips in the same batch. Pass the processor
+output to `model.generate` or use it as a calibration row with representative text.
+
+GPTQ and AWQ target the language decoder. The CLIP tower, frame pooling
+and multimodal projector retain floating-point weights.
