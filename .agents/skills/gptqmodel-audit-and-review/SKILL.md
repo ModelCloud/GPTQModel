@@ -110,12 +110,20 @@ and link any corresponding repository issues.
 - For [scale searches](../gptqmodel-quantization-quality/SKILL.md#scale-candidates-and-checkpoint-storage),
   check whether every scoring branch excludes a winning fit whose scale
   fails the packer's storage requirements.
+- For [optional dependencies](../gptqmodel-regression-test-design/references/configuration-and-replay.md#optional-dependency-isolation),
+  check that the import probe starts before package import and covers lazy
+  symbol resolution. Verify preloaded downstream bindings separately.
+- For [router precision](../gptqmodel-regression-test-design/SKILL.md#router-precision),
+  check that rounding would erase a gap across the selection boundary and
+  that the test observes probabilities even if the selected ID survives.
 - For [calibration masks](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
-  check which tokens reach the processor and which mask reaches the layer.
+  check which tokens reach the processor and which keys each layer can see.
+  Trace modality policy through both native forward and replay.
 - For [resumed capture](../gptqmodel-quantization-quality/SKILL.md#resuming-hessian-capture),
   trace which rows the published sum and count each cover. At a
   [retry](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#failure-cancellation-and-retry-after-partial-progress),
-  check how the caller knows whether the failed chunk wrote to shared storage.
+  check whether the failed chunk wrote to shared storage and whether
+  earlier partials are still available to rebuild the sum.
 - For [MPS host arithmetic](../gptqmodel-device-families/SKILL.md#float64-work-on-mps),
   trace every operand through the first operation combining the host result
   with a scale, index or activation from the original device.

@@ -23,18 +23,10 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    `trust_remote_code`. A model that Transformers implements natively is still
    ported, so a Transformers upgrade cannot change GPT-QModel's math, module
    names or state_dict keys.
-2. **Ports import Transformers framework infrastructure only.** Allowed:
-   `PreTrainedModel`, `PreTrainedConfig`, `cache_utils` (`Cache`,
-   `DynamicCache`, cache layers), `masking_utils`, `ALL_ATTENTION_FUNCTIONS` /
-   `modeling_flash_attention_utils`, `modeling_rope_utils`,
-   `modeling_layers` (`GradientCheckpointingLayer`), `generation`
-   (`GenerationMixin`, generation config), `activations`, `modeling_outputs`,
-   `initialization`, `integrations`, `processing_utils`,
-   `tokenization_utils_*`/`TokenizersBackend`, `image_processing_utils*`,
-   `feature_extraction_utils`, `utils`. **Nothing from `transformers.models.*`**:
-   not a config, block, norm, MLP, attention, rotary, vision tower, processor
-   or helper function. Reuse an existing GPT-QModel primitive or implement
-   the required behavior in GPT-QModel.
+2. **Use package-owned framework primitives.** Runtime code must never
+   import Transformers or PEFT, including through lazy imports. Use
+   `gptqmodel.models.ports.runtime` for model bases, generation, caches and
+   attention. Keep optional processor dependencies local to their consumers.
 3. **5.26 conventions only, zero back-compat.** Follow existing GPT-QModel
    implementations such as `ports/ergo` and `ports/exaone`:
    - positions from `position_ids` / `cache.get_seq_length()`; no
@@ -42,7 +34,7 @@ docs/transformers5-model-ports.md). Every supported model is selected by its def
    - caches are `Cache` subclasses or 5.26 cache layers; kwarg
      `cache`; no tuple caches, `from_legacy_cache`,
      `to_legacy_cache`, `get_usable_length`, `seen_tokens`, `_reorder_cache`;
-   - masks from `masking_utils` (`create_causal_mask`,
+   - masks from the package runtime (`create_causal_mask`,
      `create_sliding_window_causal_mask`, `create_bidirectional_mask`, ...);
      no `_prepare_4d_*`, `AttentionMaskConverter`, `_update_causal_mask`;
    - attention through `ALL_ATTENTION_FUNCTIONS` / `eager_attention_forward`;
@@ -107,9 +99,8 @@ Import framework primitives from `gptqmodel/models/ports/runtime`, not from
 checkpointing layer, forward decorators, output-capture hooks
 (`capture_outputs`, `OutputRecorder`), flash-attention kwargs, output
 dataclasses, and generic task heads. Ports inherit the package-owned base in `runtime/model_base.py`.
-The framework loader and saver are confined to `runtime/_framework_io.py`, the
-single checkpoint-boundary bridge; do not add a second import of
-`transformers.modeling_utils` anywhere in the package.
+Use [runtime checkpoint I/O](../../../gptqmodel/models/ports/runtime/checkpoint_io.py)
+for native pretrained loads and saves.
 
 The vocabulary keeps a *Known runtime deviations* table of modules that still
 register a released spelling. Do not add to it. A new `gate_name` /
@@ -215,7 +206,12 @@ forward-path hits that discover model geometry or select a module.
      check its protected checkpoint values on a half-precision load and retain
      the release's active layer types when shrinking rotary configurations.
      Use the [native port checkpoint fixtures](../gptqmodel-regression-test-design/SKILL.md#native-port-checkpoint-fixtures).
-   - **Routed experts and packed vision.** When an expert representation changes,
+   - **Attention policy.** For hybrid decoders, compare
+     [visible keys per query](../gptqmodel-regression-test-design/references/configuration-and-replay.md#calibration-mask-meaning-and-shape)
+     in native forward and calibration under each supported policy.
+   - **Routed experts and packed vision.** Test [router selection](../gptqmodel-regression-test-design/SKILL.md#router-precision)
+     before fixing the expert IDs for a multiplication test.
+     When an expert representation changes,
      hand-label physical rows in released checkpoint order. Use distinct gate
      and up values and a fractional routing weight that distinguishes BF16
      rounding before and after multiplication. Compare each executable route
@@ -230,8 +226,9 @@ forward-path hits that discover model geometry or select a module.
    - **Plans:** module-plan tests and an explicit AWQ policy
      ([model-plan tests](../gptqmodel-model-plan-tests/SKILL.md),
      [AWQ onboarding](../gptqmodel-awq-model-onboarding/SKILL.md)).
-   - **Guard:** `tests/test_model_port_policy.py` passes (it fails on any
-     `transformers.models.*` import in a port, any stale 4.x pattern, or any
-     definition without a `LocalModelLoader`).
+   - **Guard:** run the [port policy](../../../tests/test_model_port_policy.py)
+     and [dependency inventory](../../../tests/test_transformers_dependency_inventory.py).
+     Exercise [cold imports](../gptqmodel-regression-test-design/references/configuration-and-replay.md#optional-dependency-isolation)
+     through the definition's actual loader paths.
 5. **Keep it lean.** Ship only runtime code/data in the package. Test fixtures
    live under `tests/fixtures/ports/<port>/`; prefer digests to large JSON.

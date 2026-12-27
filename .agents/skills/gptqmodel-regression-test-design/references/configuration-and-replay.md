@@ -88,20 +88,6 @@ correct logits twice. Compare synchronized live accelerator bytes with the
 resident control when testing that leak. See the [loader fixtures](../../../../tests/test_weight_loader.py)
 and [quantized residency check](../../../../tests/test_cpu_offload_whole_model_residency_6592.py).
 
-**Optional dependency isolation.** Import order and call scope are independent.
-Run each order in a fresh interpreter with Accelerate installed. Load a tiny
-local packed checkpoint through plain Transformers with `device_map="cpu"`
-both after importing GPT-QModel and with Optimum importing it during the load.
-Assert the packed layers survive and run a forward. Pair this with a native
-`GPTQModel.load` using `placement` and check which loader owns placement.
-For a lazy Transformers module, assert it is absent from `sys.modules`,
-import it inside the isolated scope, then exercise its Accelerate binding
-outside the scope. For hook changes, resize a hooked embedding and forward
-through it. Check the replacement hook's owner and the new token's logits.
-Run a Trainer step when training is affected. See the
-[scope contract](../../../../docs/weight-loader.md#accelerate-scope) and
-[subprocess fixtures](../../../../tests/test_accelerate_isolation.py).
-
 For packer selection, vary supported global widths through the public quantize
 entry point and check the actual packed class. Pair shape-free backend selection
 with concrete per-layer validation. Carry an inference-only backend from a
@@ -118,6 +104,30 @@ Check the temporary capture representation during the statistics forward and
 the restored dense source at quantizer preprocessing, followed by final packing.
 Use a fused expert fixture with distinct gate/up rows, scales and bias to check
 the checkpoint-to-defused-source handoff.
+
+### Optional dependency isolation
+
+Use a fresh interpreter for each case. A preloaded module bypasses import
+hooks and a swallowed import failure leaves no entry in `sys.modules`.
+
+- Install a recording finder before importing GPT-QModel. Run the
+  [native load, quantize, save, reload and generation fixture](../../../../tests/test_optional_transformers_import.py)
+  with Transformers discoverable and again with the finder blocking it.
+  Require zero probes for the package and its submodules, finite reloaded
+  logits and generated tokens beyond the prompt.
+- With [vision extras unavailable](../../../../tests/test_no_transformers_family_imports.py),
+  resolve the config, model and tokenizer symbols declared by the actual
+  loader. Importing the package alone can miss a sibling processor pulled
+  in by a lazy export.
+- [Preload Transformers](../../../../tests/test_transformers_unpatched.py)
+  and check its bindings by identity across native import and load. For
+  inbound integration changes, run a plain Transformers packed forward with
+  `device_map="cpu"` after GPT-QModel import and with Optimum importing it
+  during load. Check [Accelerate hooks](../../../../tests/test_hf_bridge_accelerate_hooks.py)
+  and compare placement ownership with native `GPTQModel.load` using
+  `placement`. For hook changes, resize a hooked embedding, check its new
+  hook owner and forward the new token. Run a Trainer step for training
+  changes. See [Accelerate scope](../../../../docs/weight-loader.md#accelerate-scope).
 
 ## Calibration representations and repeated replay
 
@@ -150,6 +160,18 @@ Use both unequal lengths and equal-shaped distinct values. Verify a new run
 releases old state.
 
 ### Calibration mask meaning and shape
+
+**Measure attention visibility.** A truthy modality policy can let text
+attend to future tokens while preserving mask shape and token counts.
+For [Gemma 4 text under `"vision"`](../../../../tests/test_gemma4_vision_replay_mask.py),
+use a sequence longer than the sliding window. At each attention call,
+probe the selected backend with the actual mask and causal settings,
+zero queries and keys, identity values and dropout off. Each positive
+output coordinate identifies a visible key. Require a native visit and
+calibration visits to both patterns. Check every visit on valid queries
+against `key <= query`, excluding padding and, for sliding layers, keys
+with `query - key >= window`. Include an explicitly bidirectional control
+so forcing every policy causal also fails.
 
 Pass IDs `[[10, 11, 12], [20, 21, 22]]` with float masks
 `[[1.0, 0.5, 0.0], [0.0, 0.0, 0.0]]` through a row list, a column

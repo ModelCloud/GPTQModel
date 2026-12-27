@@ -103,6 +103,16 @@ Where adoption is supported, repeat on a follower that adopts A before B.
    run. For the exact integer-sum fixture compare packed codes, stored scales
    and loss. A second read without B only tests idempotence.
 
+**Failure after releasing a partial.** For [MACaQ and NVFP4](../../../tests/test_gram_capture.py),
+retain A's snapshot and split B across two partials. Let the first merge
+and verify its entry was removed before failing the second addition.
+The remaining partials can no longer reproduce B. Check A is intact and
+that materialization, quantization and another append each reject the
+incomplete capture. Adopt a fresh leader with a distinct sum and count
+and check that both replace the failed capture. Keep the
+[recoverable GPTQ transfer](../gptqmodel-regression-test-design/references/failure-and-concurrency.md#failure-cancellation-and-retry-after-partial-progress)
+as a separate case.
+
 ## Per-device calibration reductions
 
 Worker arrival can change floating-point sums even when every worker
