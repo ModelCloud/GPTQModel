@@ -61,7 +61,7 @@ still works for it.
 
 ## Why `save()` does not delete the run directory
 
-`save_quantized()` resolves every remaining meta module through
+`_save_quantized()` resolves every remaining meta module through
 `get_state_dict_for_save(model, offload_root=...)`. After [#4450] the loop
 restores every hooked module into memory, so for ordinary runs nothing is meta
 and nothing is meta. File-backed modules map files inside the run directory, so it is kept until the model is released. The directory is released at teardown. Because the in-session model

@@ -8,7 +8,7 @@ The looper processors consume the same class; there is no second definition.
 ```python
 from gptqmodel import BACKEND, CalibrationConfig, GPTQConfig, GPTQModel, SinkTokenPolicy
 
-model = GPTQModel.load("Qwen/Qwen3-0.6B", GPTQConfig(bits=4, group_size=128))
+model = GPTQModel.load(src="Qwen/Qwen3-0.6B", quantize_config=GPTQConfig(bits=4, group_size=128))
 model.quantize(
     CalibrationConfig(
         dataset=calibration_texts,  # strings, token ids, input_ids rows, HF datasets, ...

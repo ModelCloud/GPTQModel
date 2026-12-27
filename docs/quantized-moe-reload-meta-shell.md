@@ -18,7 +18,7 @@ storage with `to_empty` and lets the loader fill the packed weights.
 
 ```mermaid
 flowchart TD
-    A[GPTQModel.load quantized checkpoint] --> B[Package-owned from_config CPU shell]
+    A[GPTQModel.load quantized checkpoint] --> B[Package-owned build CPU shell]
     B --> C{quantized-load path?}
     C -- no --> D[Defusing materializes real bf16 experts<br/>quantization needs the fused values]
     C -- yes --> E[_meta_fused_expert_params<br/>3-D gate_up_proj/gate_proj/up_proj/down_proj + bias -> meta]
@@ -40,7 +40,7 @@ Failure and ambiguity paths are deliberately narrow:
   legacy host materialization; this is a missed optimization, not a regression.
 - `_materialize_meta_expert_linears` only calls `to_empty` on modules whose
   tensors are **all** on `meta`. A partially-meta module is left alone, so the
-  real CPU weights built by `from_config` are never discarded.
+  real CPU weights built by `build` are never discarded.
 - The `to_empty` allocation reserves virtual storage without touching pages, so
   host RSS stays flat; a host with overcommit disabled can still fail here.
 

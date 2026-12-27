@@ -13,7 +13,6 @@ from safetensors.torch import load_file
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
-from transformers import PreTrainedTokenizerFast
 
 from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.models.ports.step3p7.configuration_step3p7 import Step3p7Config
@@ -48,7 +47,7 @@ def _write_tokenizer(path: Path) -> None:
     }
     tokenizer = Tokenizer(WordLevel(vocab, unk_token="<pad>"))
     tokenizer.pre_tokenizer = Whitespace()
-    PreTrainedTokenizerFast(
+    TokenizersBackend(
         tokenizer_object=tokenizer,
         pad_token="<pad>",
         bos_token="<s>",
@@ -62,7 +61,7 @@ def _write_tokenizer(path: Path) -> None:
             "<patch_newline>",
             "<im_patch>",
         ],
-    ).save_pretrained(path)
+    ).save(dst=path)
 
 
 def test_image_processor_matches_frozen_fixture_exactly():
@@ -286,7 +285,7 @@ def test_processor_rejects_placeholder_count_mismatch(tmp_path):
         processor(text="<im_patch> <im_patch>", images=_rgb_image(), return_tensors="pt")
 
 
-def test_processor_from_pretrained_save_chat_template_and_hostile_auto_map(tmp_path):
+def test_processor_load_save_chat_template_and_hostile_auto_map(tmp_path):
     import json
     import shutil
 

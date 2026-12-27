@@ -422,9 +422,9 @@ def quantize_ostquant(source, calibration, output_dir, *, device):
         ost_teacher_cache="auto",
         ost_seed=42,
     )
-    model = GPTQModel.load(source, quantize_config=qcfg, dtype=torch.bfloat16)
+    model = GPTQModel.load(src=source, quantize_config=qcfg, dtype=torch.bfloat16)
     model.quantize(CalibrationConfig(dataset=calibration, batch_size=1, min_length=1))
-    model.save(output_dir)
+    model.save(dst=output_dir)
 ```
 
 The stage reuses the calibration batches that the GPTQ processor would have

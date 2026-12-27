@@ -13,7 +13,7 @@ for the published checkpoint.
 from gptqmodel import GPTQModel
 
 model = GPTQModel.load(
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    src="deepseek-ai/DeepSeek-V4.1-Flash-1017",
     placement="accel",
 )
 ```
@@ -76,7 +76,7 @@ from gptqmodel import GPTQModel
 from gptqmodel.quantization.config import CalibrationConfig, GPTQConfig
 
 model = GPTQModel.load(
-    "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    src="deepseek-ai/DeepSeek-V4.1-Flash-1017",
     placement="accel",
     quantize_config=GPTQConfig(bits=4, group_size=128),
 )
@@ -84,7 +84,7 @@ model.quantize(
     CalibrationConfig(dataset=calibration_rows),
     projections=["layers.1.attn.wq_a", "layers.14.attn.indexer.wq_b"],
 )
-model.save("deepseek-v41-flash-gptq")
+model.save(dst="deepseek-v41-flash-gptq")
 ```
 
 Calibration runs the backbone with Engram and keeps dSpark disabled. The save
@@ -108,7 +108,7 @@ from gptqmodel.quantization import EXL3Config
 from gptqmodel.quantization.config import CalibrationConfig
 
 model = GPTQModel.load(
-    "deepseek-ai/DeepSeek-V4.1-Flash",
+    src="deepseek-ai/DeepSeek-V4.1-Flash",
     placement="accel",
     quantize_config=EXL3Config(bits=3.5, codebook="q4nx"),
 )
@@ -116,7 +116,7 @@ model.quantize(
     CalibrationConfig(dataset=calibration_rows),
     projections=[f"layers.14.ffn.experts.0.w{i}" for i in (1, 3, 2)],
 )
-model.save("deepseek-v41-flash-q4nx")
+model.save(dst="deepseek-v41-flash-q4nx")
 ```
 
 The indexed export specifies each replaced projection's rate and codebook in
@@ -267,7 +267,7 @@ and Engram even if all its attention and expert projections resolve.
 flowchart TD
     LOAD["GPTQModel.load"] --> DEF["DeepSeekV41FlashQModel.loader resolves the config"]
     DEF --> IDX["load_checkpoint reads the index"]
-    IDX --> SHELL["LocalModelLoader.from_config builds a meta model"]
+    IDX --> SHELL["LocalModelLoader.build builds a meta model"]
     SHELL --> MATCH{"Checkpoint matches the model?"}
     MATCH -->|"Yes"| SELECT["_configure_projection_backends checks devices and geometry"]
     MATCH -->|"No"| ERROR["Raise with the missing or unexpected tensor"]

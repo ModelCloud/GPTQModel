@@ -230,9 +230,9 @@ def test_admmq_perplexity_beats_gptq_on_real_model():
     calibration_rows = 24
     seq_len = 2048
 
-    from transformers import AutoTokenizer
+    from gptqmodel import Tokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_id, **load_kwargs)
+    tokenizer = Tokenizer.load(src=model_id, **load_kwargs)
     calibration_ids = _wikitext_windows(tokenizer, "train", calibration_rows, seq_len)
     calibration = [
         tokenizer.decode(row.tolist())

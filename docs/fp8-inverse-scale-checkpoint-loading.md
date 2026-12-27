@@ -10,7 +10,7 @@ checkpoint path restores these buffers from the checkpoint after loading.
 
 ```mermaid
 flowchart TD
-    A["from_quantized"] --> S["Collect weight_scale_inv in both FP32 name lists"]
+    A["_load_quantized"] --> S["Collect weight_scale_inv in both FP32 name lists"]
     S --> B["load_checkpoint_in_model_then_tie_weights"]
     B --> C["weight_loader.load_checkpoint_in_model"]
     C --> D{"dtype is BF16?"}

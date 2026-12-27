@@ -197,7 +197,7 @@ from gptqmodel import GPTQModel, KVBitsConfig, SealKVConfig
 # Qwen3-0.6B: balance only the measured layer.
 kv = SealKVConfig(bits=KVBitsConfig(key=2, value=2), codebook="cptc-rate2",
                   dynamic={r"+:model\.layers\.0\.self_attn$": {"balance": True}})
-model = GPTQModel.load(model_id, backend="mlx", kv=kv)
+model = GPTQModel.load(src=model_id, backend="mlx", kv=kv)
 
 # Qwen3.6 hybrid: fit only the measured full-attention modules.
 kv = SealKVConfig(bits=KVBitsConfig(2, 2), codebook="cptc-rate2", dynamic={

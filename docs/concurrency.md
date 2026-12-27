@@ -264,7 +264,7 @@ flowchart TD
     A["thread 1: GPTQModel.load"] --> B["acquire _MODEL_LOAD_LOCK"]
     C["thread 2: GPTQModel.load"] --> D{"lock free"}
     D -- no --> E["wait for the other load"]
-    B --> F["native from_pretrained or from_config"]
+    B --> F["native load or build"]
     F --> G["assert_loaded_model_state"]
     G -- "invariant violated" --> H["RuntimeError: load fails loudly"]
     G -- "consistent" --> I["release lock, return model"]

@@ -4,7 +4,7 @@ Checkpoint indexes, safetensors headers, and model configuration files are
 untrusted input. Two kinds of values in them are used as filesystem paths:
 
 1. **Tensor names** drive the per-layer directory names that `reshard()` and
-   `save_quantized(split_by="layer")` create.
+   `_save_quantized(split_by="layer")` create.
 2. **`weight_map` shard names** drive the files that a module-replacement
    `save()` reads and rewrites.
 
@@ -44,7 +44,9 @@ flowchart TD
     class X,Y failure;
 ```
 
-## `save_quantized(split_by="layer")`: staged layer directories
+<a id="save_quantizedsplit_bylayer-staged-layer-directories"></a>
+
+## `model.save(dst=directory, split_by="layer")` and staged layer directories
 
 `_resolve_layer_split_group()` falls back to the tensor-name prefix when a
 name is outside the model definition's declared layer prefixes.
@@ -56,7 +58,7 @@ a partial publication or escape the staging tree.
 
 ```mermaid
 flowchart TD
-    A["save_quantized(split_by='layer')"] --> B["_stream_state_dict_to_layer_dirs"]
+    A["_save_quantized(split_by='layer')"] --> B["_stream_state_dict_to_layer_dirs"]
     B --> C["_resolve_layer_split_group(tensor name)"]
     C --> D["validate_relative_checkpoint_path(group)"]
     D -- invalid --> X["CheckpointPathError before first shard write"]
@@ -113,14 +115,14 @@ flowchart TD
 A definition lists the non-weight files a quantized checkpoint must keep in
 `checkpoint_auxiliary_files`, for example `spk_dict.pt` (Qwen2.5-Omni) or the
 standalone processor/tokenizer configs (Gemma 3, Gemma 4, Gemma 4 unified).
-`save_quantized` copies them with `writer._copy_declared_checkpoint_auxiliary_files`;
+`_save_quantized` copies them with `writer._copy_declared_checkpoint_auxiliary_files`;
 definitions have no per-model copy hook. A file the source does not ship is
 skipped, with a warning unless the definition sets
 `warn_missing_checkpoint_auxiliary_files = False` (optional legacy assets).
 
 ```mermaid
 flowchart TD
-    A["save_quantized"] --> B["_copy_declared_checkpoint_auxiliary_files"]
+    A["_save_quantized"] --> B["_copy_declared_checkpoint_auxiliary_files"]
     B --> C["for name in checkpoint_auxiliary_files"]
     C --> D["validate_relative_checkpoint_path"]
     D -- invalid --> X["CheckpointPathError"]

@@ -34,7 +34,7 @@
 
 **8.0.0 (Unreleased)**
 
-- **Breaking model I/O change**. Use [`GPTQModel.load(path)` and `model.save(directory)`](docs/loader-quantized-redirect.md) for both source and packed checkpoints. Use `QuantizeConfig.load(directory)` and `config.save(directory)` for quantization settings. Construct native configs with `ModelConfig.build(model_type, **settings)`.
+- **Breaking model I/O change**. Use [`GPTQModel.load(src=path)` and `model.save(dst=directory)`](docs/loader-quantized-redirect.md) for both source and packed checkpoints. Use `QuantizeConfig.load(src=directory)` and `config.save(dst=directory)` for quantization settings. Construct native configs with `ModelConfig.build(model_type, **settings)`. [Checkpoint API and asset examples](https://github.com/ModelCloud/GPTQModel/wiki/Checkpoint-API)
 - **Standalone PyTorch** now owns generation, continuous batching, paged KV caches, tokenizer and processor loading, and GGUF conversion for supported architectures. Transformers 5.26 moves to the test and parity requirements and is no longer required to install or run GPT-QModel. [Inbound GPTQ and AWQ integrations](docs/transformers5-model-ports.md#inbound-gptq-and-awq-integrations) · [Runtime coverage](docs/standalone-transformers-coverage.md) · [Test requirements](requirements/test.txt)
 - **Model support** adds Clover MoE, ERNIE 5.5 Flash Preview, GigaChat 3.5 and 4, Intern-S2-Mobius, IQuest Loop Coder, MiniCPM-SALA, Mistral Large 4, Phi-3-small, PLaMo 3, SDAR, Step-3.5-Flash, Step-3.7-Flash, and Step-5 Preview. New multimodal ports include dots.ocr, Idefics3, Kimi-VL A3B-Instruct, LightOnOCR 1 and 2, LLaVA-NeXT, LLaVA-NeXT-Video, LLaVA-OneVision, Video-LLaVA, ViP-LLaVA, PaddleOCR-VL, and Step3-VL-10B. The release also adds PaliGemma and PaliGemma 2, Granite Speech and Speech Plus, Moonshine Tiny and Base, Moonshine Streaming Tiny, Small, and Medium, Speech2Text, Qwen3 ASR, Cohere Transcribe 2 and Nano, both Gemma 4 assistants, and the MusicGen and MusicGen Melody composite checkpoints. Coverage varies by model and operation. [Supported models](docs/supported-models.md)
 - **Model and checkpoint compatibility** standardizes runtime module paths, including split attention projections under `self_attn.q`, `self_attn.k`, and `self_attn.v`. Loaders translate supported legacy checkpoint names at the boundary. Dense export restores published names and layouts for older decoder families, including GPT-2 Conv1D orientation and fused Phi-3 and Mixtral projections. [Modeling vocabulary](MODELING_VOCABULARY.md) · [Checkpoint export](docs/native-checkpoint-export.md)
@@ -577,7 +577,7 @@ an explicit backend when tuning a deployment.
 ```python
 from gptqmodel import GPTQModel
 
-model = GPTQModel.load("ModelCloud/Llama-3.2-1B-Instruct-gptqmodel-4bit-vortex-v2.5")
+model = GPTQModel.load(src="ModelCloud/Llama-3.2-1B-Instruct-gptqmodel-4bit-vortex-v2.5")
 tokens = model.generate("Uncovering deep insights begins with", max_new_tokens=64)[0]
 print(model.tokenizer.decode(tokens))
 ```
@@ -631,10 +631,10 @@ dataset = load_dataset(
 calibration = [row["text"] for row in dataset.take(256)]
 
 model = GPTQModel.load(
-    "Qwen/Qwen3-0.6B", GPTQConfig(bits=4, group_size=128),
+    src="Qwen/Qwen3-0.6B", quantize_config=GPTQConfig(bits=4, group_size=128),
 )
 model.quantize(CalibrationConfig(dataset=calibration, batch_size=1))
-model.save("Qwen3-0.6B-GPTQ-4bit")
+model.save(dst="Qwen3-0.6B-GPTQ-4bit")
 ```
 
 `quantize()` takes every calibration choice in one `CalibrationConfig`: `dataset`,

@@ -145,7 +145,7 @@ flowchart TD
 ```
 
 Both save paths apply the rule: `_save_model_configs_without_weights` (normal
-quantized save) and `save_quantized_embeddings` (module-replacement save).
+quantized save) and `_save_module_replacements` (module-replacement save).
 
 ## 5. GPT-QModel-only `quant_method`
 

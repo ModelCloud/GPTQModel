@@ -103,9 +103,9 @@ if qcfg.requires_calibration_dataset():
         batch_size=1,
     )
 
-model = GPTQModel.load(model_id, qcfg, device="cuda:0", dtype=torch.float16)
+model = GPTQModel.load(src=model_id, quantize_config=qcfg, device="cuda:0", dtype=torch.float16)
 model.quantize(calibration, backend=backend)
-model.save(quant_path)
+model.save(dst=quant_path)
 
 # Release the first model before loading the saved checkpoint.
 del model
@@ -113,7 +113,7 @@ gc.collect()
 torch.cuda.empty_cache()
 
 loaded = GPTQModel.load(
-    quant_path, device="cuda:0", dtype=load_dtype, backend=backend,
+    src=quant_path, device="cuda:0", dtype=load_dtype, backend=backend,
 )
 tokens = loaded.generate(
     "The capital of France is", max_new_tokens=16, do_sample=False,

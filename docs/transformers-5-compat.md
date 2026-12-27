@@ -427,9 +427,9 @@ load path and forgotten in another:
 
 ```mermaid
 flowchart LR
-    A["from_pretrained native<br/>loader.py:1823"] --> H["_call_before_model_load"]
-    B["from_pretrained quantize<br/>loader.py:1911"] --> H
-    C["from_quantized reload<br/>loader.py:2504"] --> H
+    A["_load_source for inference"] --> H["_call_before_model_load"]
+    B["_load_source for quantization"] --> H
+    C["_load_quantized for packed weights"] --> H
     H --> D["cls.before_model_load(cls, load_quantized_model=...)"]
     D --> E["definitions guard their patches,<br/>so repeated loads are idempotent"]
 ```

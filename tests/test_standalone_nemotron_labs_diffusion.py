@@ -161,7 +161,7 @@ def test_nemotron_prefill_cache_matches_block_logits_across_cohorts(source, tmp_
 def test_nemotron_sequential_gptq_replays_checkpoint_attention(tmp_path, mode):
     directory = tmp_path / "source"
     oracle = tiny_model(hidden_size=32, intermediate_size=64, dlm_paradigm=mode)
-    oracle.save_pretrained(directory)
+    oracle.save(dst=directory)
     ids = torch.tensor([[4, 6, 8, 5, 10, 13, 9]])
     packed = quantize_checkpoint(
         directory, tmp_path / "calibrated", group_size=16, checkpoint_format="gptq_v2",

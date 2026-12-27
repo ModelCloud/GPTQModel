@@ -99,7 +99,7 @@ def load_native_state(native, state):
 
 def save_checkpoint(path, hf_model, malicious=False):
     path.mkdir(exist_ok=True)
-    hf_model.save_pretrained(path, safe_serialization=True)
+    hf_model.save(dst=path, safe_serialization=True)
     # #6386 rejects a tokenizer that cannot encode text; a four-token
     # `WordLevel` vocabulary is all-special and therefore unusable.
     write_tiny_tokenizer(path, vocab_size=int(hf_model.config.vocab_size))
@@ -340,10 +340,11 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
     ).to(dtype)
     # Independent native layout: for three layers, first dense 3/1/2 gives
     # respectively all-dense / dense+MoE+MoE / dense+dense+MoE.
-    native = NativeModel.build(tiny_config(
+    native = NativeModel(tiny_config(
         q_lora_rank=q_rank, num_hidden_layers=3, first_k_dense_replace=native_dense,
         norm_topk_prob=False, initializer_range=0.2,
-    ), experts_implementation="eager").eval().to(dtype)
+    )).eval().to(dtype)
+    native.set_experts_implementation("eager")
     load_native_state(native, hf_model.state_dict())
     native.model.rotary_emb = NativeRotaryEmbedding(config=native.config)
     ids = torch.tensor([[1, 4, 7, 9, 12, 6], [1, 8, 5, 3, 11, 4]])
@@ -371,7 +372,7 @@ def test_external_cache_manual_1_4_1_native_identity_and_reload(tmp_path, return
         torch.testing.assert_close(layer.values, reference.values, rtol=0, atol=0)
     rtol, atol = {torch.float32: (2e-5, 2e-6), torch.float16: (2e-3, 2e-3), torch.bfloat16: (2e-2, 2e-2)}[dtype]
     torch.testing.assert_close(actual, native(ids, use_cache=False).logits, rtol=rtol, atol=atol)
-    hf_model.save_pretrained(tmp_path, safe_serialization=True)
+    hf_model.save(dst=tmp_path, safe_serialization=True)
     restored = DeepseekV2ForCausalLM.load(tmp_path, dtype=dtype, experts_implementation="eager").eval()
     assert set(restored.state_dict()) == set(hf_model.state_dict())
     for name, tensor in hf_model.state_dict().items():
@@ -653,10 +654,10 @@ def test_dynamic_rope_preserves_expanded_phase_when_refreshing_buffers():
 
 @pytest.mark.parametrize("q_rank,dtype,construction,rope_type", [
     (None, torch.float16, "cast", "default"),
-    (8, torch.bfloat16, "from_config", "dynamic"),
+    (8, torch.bfloat16, "build", "dynamic"),
     (None, torch.bfloat16, "cast", "yarn"),
-    (8, torch.float16, "from_config", "yarn"),
-    (None, torch.float16, "from_config", "dynamic"),
+    (8, torch.float16, "build", "yarn"),
+    (None, torch.float16, "build", "dynamic"),
 ])
 @torch.inference_mode()
 def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, construction, rope_type):
@@ -689,7 +690,7 @@ def test_rope_precision_cast_reload_and_generation(tmp_path, q_rank, dtype, cons
     load_native_state(reference, hf_model.state_dict())
     reference.model.rotary_emb = NativeRotaryEmbedding(config=native_cfg)
     torch.testing.assert_close(expected, reference(ids, position_ids=positions, use_cache=False).logits, rtol=0, atol=0)
-    hf_model.save_pretrained(tmp_path, safe_serialization=True)
+    hf_model.save(dst=tmp_path, safe_serialization=True)
     restored = DeepseekV2ForCausalLM.load(tmp_path, dtype=dtype).eval()
     actual = restored(ids, position_ids=positions, use_cache=False).logits
     assert torch.isfinite(expected).all()

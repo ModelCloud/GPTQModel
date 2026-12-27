@@ -9,17 +9,14 @@ kernel, packing or calibration change moving the numbers.
 ## Usage
 
 ```python
-from transformers import AutoModelForCausalLM
 from gptqmodel import GPTQModel
 from gptqmodel.measure import (
     GradedThresholdConfig, KLDConfig, MeasureConfig, MetricGrades,
     PPLConfig, RMSEConfig, TOPKConfig,
 )
 
-quantized = GPTQModel.load("ModelCloud/Qwen2.5-0.5B-gptq-4bit")
-reference = AutoModelForCausalLM.from_pretrained(
-    "Qwen/Qwen2.5-0.5B-Instruct", torch_dtype="bfloat16"
-).to("cuda")
+quantized = GPTQModel.load(src="ModelCloud/Qwen2.5-0.5B-gptq-4bit")
+reference = "Qwen/Qwen2.5-0.5B-Instruct"
 
 report = quantized.measure(MeasureConfig(
     metrics=(

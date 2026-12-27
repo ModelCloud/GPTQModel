@@ -165,7 +165,7 @@ re-save raised `TypeError: asdict() should be called on dataclass instances`.
 
 ```mermaid
 flowchart TD
-    A["from_quantized device and device_map"] --> B["_normalize_requested_device_map"]
+    A["_load_quantized device and device_map"] --> B["_normalize_requested_device_map"]
     B -->|"device_map is cpu or cuda:N string"| C["map to empty-key device map"]
     B -->|"Accelerate-style keyword"| D["keep keyword string"]
     B --> E{"device also set?"}
@@ -241,7 +241,7 @@ Measured with the commands in the pull request:
 
 ## Quantized load keyword validation (#4945)
 
-`from_quantized` consumes its options with `pop`. A keyword that no `pop`
+`_load_quantized` consumes its options with `pop`. A keyword that no `pop`
 touched used to reach `QuantizeConfig.load`, which ignored it, so a
 typo of a real option changed nothing. The loader now records every consumed
 key and rejects the rest, deriving the accepted set from the function's own
@@ -258,7 +258,7 @@ flowchart TD
     F -- no --> H{"kwargs left after<br/>normalisation?"}
     H -- no --> I["continue the load"]
     H -- yes --> J["TypeError naming each key,<br/>difflib hint when close"]
-    B -- no --> K["from_pretrained: HF constructor<br/>already raises for unknown keys"]
+    B -- no --> K["load: HF constructor<br/>already raises for unknown keys"]
 ```
 
 ## AWQ `zero_point` / `sym` export (#6168)
@@ -350,7 +350,7 @@ flowchart TD
 Canonical `format` now controls checkpoint family and pack dtype independent of
 mapping order. A valid payload that only has the AutoAWQ `version` spelling
 continues through the legacy branch. `from_quant_config()` and its public
-`from_pretrained()` sidecar path share the same decision.
+`load()` sidecar path share the same decision.
 
 | Test | Invariant |
 | --- | --- |

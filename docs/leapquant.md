@@ -36,7 +36,7 @@ LeapQuant uses three training-free mechanisms:
 from gptqmodel import GPTQModel, LeapQuantConfig
 
 model = GPTQModel.load(
-    "Kimi/Kimi-K3",
+    src="Kimi/Kimi-K3",
     state_quant=LeapQuantConfig(bits=8, window=16, rank=4),
 )
 out = model.generate("...", max_new_tokens=128)

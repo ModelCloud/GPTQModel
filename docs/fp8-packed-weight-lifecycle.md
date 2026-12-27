@@ -12,7 +12,7 @@ the requested device change to byte views and restore their native dtypes.
 
 ```mermaid
 flowchart TD
-    A["from_quantized"] --> B["Collect TorchFP8Linear weight names and dtypes"]
+    A["_load_quantized"] --> B["Collect TorchFP8Linear weight names and dtypes"]
     B --> C["load_checkpoint_in_model_then_tie_weights"]
     C --> D{"Checkpoint is safetensors?"}
     D -- Yes --> E["_remap_safetensors_checkpoint_keys<br/>exclude_names = packed FP8 weights"]

@@ -20,11 +20,11 @@ by `tests/test_fitq_codec.py`.
 ```python
 from gptqmodel import CalibrationConfig, FITQConfig, GPTQModel
 
-model = GPTQModel.load("ibm-granite/granite-3.1-1b-a400m-instruct", FITQConfig(bits=3))
+model = GPTQModel.load(src="ibm-granite/granite-3.1-1b-a400m-instruct", quantize_config=FITQConfig(bits=3))
 model.quantize(CalibrationConfig(dataset=calibration, batch_size=4))
-model.save("granite-fitq-t3")
+model.save(dst="granite-fitq-t3")
 
-model = GPTQModel.load("granite-fitq-t3")  # AUTO: native kernels on CUDA/ROCm, native CPU decoder
+model = GPTQModel.load(src="granite-fitq-t3")  # AUTO: native kernels on CUDA/ROCm, native CPU decoder
 ```
 
 | `bits` | Code type | Family | Default beam (`keep`) |

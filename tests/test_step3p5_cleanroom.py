@@ -747,7 +747,7 @@ def test_strict_loading_reports_missing_and_rejects_duplicate_targets(tmp_path, 
         _load(duplicate_dir)
 
 
-def test_save_pretrained_roundtrip(tmp_path):
+def test_save_roundtrip(tmp_path):
     model = _load(_write_checkpoint(tmp_path / "source", "hybrid"))
     destination = tmp_path / "saved"
     model.save(destination)

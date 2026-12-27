@@ -1188,9 +1188,9 @@ class TestCalibrationDataDeviceIntegration:
         # Skip if model is missing (matching test_failsafe.py pattern)
         _skip_if_model_missing(self.NATIVE_MODEL_ID)
 
-        from transformers import AutoTokenizer
+        from gptqmodel import Tokenizer
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.NATIVE_MODEL_ID, use_fast=True)
+        self.tokenizer = Tokenizer.load(src=self.NATIVE_MODEL_ID)
         if not self.tokenizer.pad_token_id:
             self.tokenizer.pad_token_id = self.tokenizer.eos_token_id
 

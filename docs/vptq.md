@@ -67,9 +67,9 @@ qcfg = VPTQConfig(
     num_res_centroids=[-1, 16], # 16-entry residual codebook
 )
 
-model = GPTQModel.load(model_id, qcfg)
+model = GPTQModel.load(src=model_id, quantize_config=qcfg)
 model.quantize(CalibrationConfig(dataset=calibration_dataset, batch_size=1), backend=BACKEND.VPTQ_TORCH)
-model.save(quant_path)
+model.save(dst=quant_path)
 ```
 
 The default configuration stores 12 main bits plus 4 residual bits per

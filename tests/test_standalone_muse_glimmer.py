@@ -62,7 +62,7 @@ def test_muse_glimmer_packed_media_and_dispatch(tmp_path, mode, device):
     config._attn_implementation = "eager"
     oracle = MuseGlimmerForConditionalGeneration(config).eval()
     source = tmp_path / "source"
-    oracle.save_pretrained(source)
+    oracle.save(dst=source)
     rows = [
         {"input_ids": torch.tensor([[1, 124, 124, 124, 124, 124, 124, 11]]),
          "pixel_values": torch.randn(24, 24), "image_grid_thw": torch.tensor([[1, 4, 6]])},

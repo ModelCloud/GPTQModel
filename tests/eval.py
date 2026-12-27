@@ -490,12 +490,7 @@ def _build_evalution_runtime(
         model_args: Dict[str, Any],
         tokenizer: Any,
 ):
-    from transformers import PreTrainedModel
-
-    try:
-        from peft import PeftModel
-    except Exception:  # pragma: no cover - optional dependency
-        PeftModel = ()
+    from torch.nn import Module
 
     engine_options, load_kwargs = _split_evalution_model_args(model_args)
     engine_dtype = _normalize_dtype_name(engine_options.get("dtype"))
@@ -584,7 +579,7 @@ def _build_evalution_runtime(
         session = engine.build(model_config)
         return engine, model_config, session
 
-    if isinstance(model_or_id_or_path, (PreTrainedModel, PeftModel)) or hasattr(model_or_id_or_path, "model"):
+    if isinstance(model_or_id_or_path, Module) or hasattr(model_or_id_or_path, "model"):
         model_path = _resolve_model_path(model_or_id_or_path)
         if model_path is None:
             raise ValueError("Evalution requires a model path when evaluating a live model instance.")
