@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Typed quantization configuration and representation contracts
 
-**Status:** revision 0.17 design proposal, 2026-12-27. No new API below is implemented by this PR.
+**Status:** revision 0.18 design proposal, 2026-12-27. No new API below is implemented by this PR.
 
 Recommendation: use a small, abstract `BaseQuantizeConfig`, typed weight specifications, shallow method-specific inheritance, and composed solver options. Separate the recipe used to produce weights from the specification required to load them and from the machine-specific execution settings.
 
@@ -300,6 +300,8 @@ The proposed `order` enum replaces the current mutually exclusive `desc_act` and
 
 The existing group-aware implementation scores groups by their maximum Hessian-diagonal value. This option preserves membership of the groups used by its ordering permutation. `weights.size` defines group size; `solver.order` defines processing order. Static versus adaptive scale estimation is a separate solver policy.
 
+[Solver control](quantization-solver-control.md) defines the solver types of each method, per-target tuning, selection between settings, and reports.
+
 Damping magnitude/retry policy, static-group behavior and supported error-feedback variants can live in GPTQ solver options. Shared value types such as damping settings may be composed by multiple methods, while each method validates its own supported policies. VPTQ may expose k-means/error-feedback options; AWQ exposes its activation-aware transform search, while its local quantizer scale/clip objective belongs to the supported scale-fitting policy. A simple rounding method need not expose a method-solver object at all, although it still needs scale fitting. The common base should not force every method to accept GPTQ options.
 
 Nesting makes ownership explicit and allows a solver preset to be reused with different valid weight specifications. Users can omit it to accept method defaults. `method` selects the procedure; the method-specific solver type validates its tuning options. It is unnecessary to repeat another method selector inside a solver whose type is already determined by the enclosing config.
@@ -488,7 +490,7 @@ Resolve scale partition, vector/codebook partition, codec storage geometry, solv
 | `activation` | Typed activation policy; saved scales and transforms enter the artifact specification |
 | `lm_head`, embedding mode, EXL3 head/include controls | Shared target-selection rules with explicit role-specific weight overrides; tied-weight conflicts validated |
 | `true_sequential` | Quantization schedule policy, not a weight property |
-| `fallback` | Calibration coverage/fallback policy; resolved per-module outcomes recorded in provenance |
+| `fallback` | Its own recipe slot, set per target like `solver`; resolved per-module outcomes recorded in provenance |
 | `adapter`, EoRA; norm tuning | Typed recovery stages with explicit support restrictions; persisted inference payloads described in the artifact spec |
 | devices, P2P, VRAM pools, offload, GC, logging | Existing action-local execution profile and `Local` resource context |
 | `compile`, inference backend/device | `InferenceConfig`, resolved through shared capability/device machinery |

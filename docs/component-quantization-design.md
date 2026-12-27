@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Draft design for component and phased quantization
 
-**Status:** design discussion, revision 0.17, 2026-12-27.
+**Status:** design discussion, revision 0.18, 2026-12-27.
 
 **Related issue:** [#2928](https://github.com/ModelCloud/GPTQModel/issues/2928).
 
@@ -35,6 +35,7 @@ checkpoint-specific example provides a concrete review target:
 | --- | --- |
 | [Typed configuration and representation](quantization-config-design.md) | Small method configs, typed weights/formats/scale solvers, numerical versus execution ownership, and saved payload contracts. |
 | [Recipe mixes](quantization-recipe-mixes.md) | The short form for end users: named parts, shorthand, presets, previews and errors, with exact lowering to typed recipes and rules. |
+| [Solver control](quantization-solver-control.md) | Solver settings by target, `BestOf` selection on held-out samples, input-weighted scale search, previews and reports. |
 | [Component composer](quantization-composer-api.md) | Preferred component recipes, serial argument order, explicit `Parallel`, typed `Use`, and scoped `Default`/`MoE` overrides. |
 | [Composition and targeting](quantization-composition-targeting.md) | Checkpoints that hold several models: one-pass and multi-pass recipes, selectors by attention kind and shared state, draft models, and looped layers. |
 | [2026 architecture audit](quantization-architecture-2026.md) | Source-backed family/pattern coverage, compatibility gaps, and adapter acceptance cases. |
@@ -73,6 +74,9 @@ write.
 
 Revision 0.17 lets a mix target layers, experts and projections. Targets now
 follow the module tree and the [modeling vocabulary](../MODELING_VOCABULARY.md).
+
+Revision 0.18 adds [solver control](quantization-solver-control.md): tuning by
+target, selection on held-out data, and full reports.
 
 ## 1. Problem and current baseline
 
@@ -1210,6 +1214,7 @@ The following are proposed acceptance criteria and experiments.
 | V46 | Mixed-source component | A component holding FP4, FP8 and dense owners resolves each owner's source separately, preserves unselected payloads, and never re-fuses newly quantized modules into a source container. |
 | V47 | Shipped-name collisions | A redesigned class that reuses a shipped name rejects the shipped arguments with an error that names the replacement. It never accepts them with a new meaning. |
 | V48 | Accessible authoring | Shorthand, recipe mixes and typed forms resolve to the same recipe and satisfy RM1-RM14 in the [recipe-mix contract](quantization-recipe-mixes.md#8-acceptance-criteria). |
+| V49 | Solver control | Per-target tuning, candidate selection, previews and reports satisfy SC1-SC11 in the [solver contract](quantization-solver-control.md#8-acceptance-criteria). |
 
 The inventory is a maintained coverage checklist, not proof that the current
 repository already supports all those combinations. Migrating every kernel at
@@ -1274,6 +1279,7 @@ proposed defaults, not final design approval.
 | D32 | The redesign replaces shipped names such as `GPTQConfig` in one breaking release; old arguments fail with their replacement. | Should the new API first ship under a separate namespace so both can be compared? |
 | D33 | Each trellis codebook has its own format type, rates and admitted tile solvers. | Which additional beam widths justify new native kernels? |
 | D34 | `RecipeMix` is the end-user form. It lowers to disjoint `Rules` and never merges fields. Names come from the modeling vocabulary. | What measurements admit a preset? |
+| D35 | `BestOf` scores candidates on held-out calibration samples, then refits the winner on all of them. | Which methods declare a comparable score first, and does local selection improve whole-model quality? |
 
 Unresolved research topics include whether interface reconstruction suffices for
 most multimodal error, how to detect a beneficial coupling region, how many replay
@@ -1326,6 +1332,7 @@ These are discussion gates, not an approved execution checklist or timeline.
 | 0.15, 2026-12-27 | Check against main `582099d1` and released V4.1 Flash, Qwen4 and Inkling 2 checkpoints. Add composition and targeting: one-pass `rules=`, set-based and state-based selectors, `Draft`, looped-layer policy, and pass-aware state. Correct format ownership, mixed-source rejection, fused-expert partial writes, FP8 production, method inventories, and rule-precedence ownership. Add the three-model V4.1 variant, CT1-CT14, V45-V47, D27-D32, QD20-QD21, P19-P20 and DS9-DS11. |
 | 0.16, 2026-12-27 | Correct the EXL3 format, which allowed only whole-number depths: add codebook-specific formats with half rates and typed tile solvers. Add recipe mixes with named parts, shorthand, presets, and exact lowering to `Rules`. Add RM1-RM10, V48, D33 and D34. |
 | 0.17, 2026-12-27 | Add `.layers()`, `.override()` and `defaults=` to recipe mixes, and make typed values the main form. Replace `role=`, `projection=` and `experts(type=...)` with steps in module-tree order: `T.layers([12]).experts([3]).proj("down")`. Take part and step names from the modeling vocabulary. Add RM11-RM14. |
+| 0.18, 2026-12-27 | Add solver control: `tune()` by target, `BestOf` with held-out selection, input-weighted scale search, one `damping` name, full settings previews and per-module reports. Add SC1-SC11, V49 and D35. |
 
 ## Sources
 

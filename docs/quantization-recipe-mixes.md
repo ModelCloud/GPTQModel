@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Recipe mixes: short to write, fully typed underneath
 
-**Status:** revision 0.17 design proposal, 2026-12-27. Nothing here is
+**Status:** revision 0.18 design proposal, 2026-12-27. Nothing here is
 implemented.
 
 A model may need five codebooks, three solvers and a different rate per kind of
@@ -25,7 +25,8 @@ and passes.
 | Different formats for different parts | A `RecipeMix` with named parts |
 | Different formats in some layers | `.layers(...)` on the mix |
 | One expert, projection or module | `.override(target, recipe)` on the mix |
-| Solver control | A full method config in any of these places |
+| Different solver settings, same formats | `.tune(target, solver=...)` on the mix |
+| Full control of one recipe | A full method config in any of these places |
 
 Moving down the table never means rewriting what is above it.
 
@@ -85,6 +86,10 @@ mix = RecipeMix(
 The shared solver leaves its tile solver automatic, so each codebook still gets
 the one it needs. Each method that can be written as a bare format has a matching
 `*Defaults` type. Defaults are filled in once and never merged into a full config.
+
+[Solver control](quantization-solver-control.md) goes further: `.tune()` changes the
+solver of any target without repeating its format, and `BestOf` tries several
+settings per module and keeps the best.
 
 ### Specific layers and modules
 
@@ -171,6 +176,8 @@ drafter = mix.without("shared_experts")
   setting cannot survive next to a new codebook.
 - `but()` keeps the mix's layer settings and overrides. The preview lists them,
   so a remaining `q4nx` layer setting in `for_amd` is visible.
+- `without()` also accepts a target. It removes the overrides and solver settings
+  written for exactly that target, so they can be set again.
 - A mix can be used by several components. The main model owns a shared head, so a
   mix with `lm_head=` needs `without("lm_head")` before a drafter can use it.
 - A part value may be a `Recipe` with extensions, such as
