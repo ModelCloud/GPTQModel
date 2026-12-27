@@ -116,6 +116,7 @@ CONFIG = vendored.CONFIG | _entries({
     "hubert": "hubert.configuration.HubertConfig",
     "unispeech": "unispeech.configuration.UniSpeechConfig",
     "wav2vec2": "wav2vec2.configuration.Wav2Vec2Config",
+    "wav2vec2-conformer": "wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig",
     "wavlm": "wavlm.configuration.WavLMConfig",
     "t5": "t5.configuration.T5Config",
     "mt5": "t5.configuration.MT5Config",
@@ -311,6 +312,7 @@ CTC = _entries({
     "hubert": "hubert.modeling.HubertForCTC",
     "unispeech": "unispeech.modeling.UniSpeechForCTC",
     "wav2vec2": "wav2vec2.modeling.Wav2Vec2ForCTC",
+    "wav2vec2-conformer": "wav2vec2_conformer.modeling.Wav2Vec2ConformerForCTC",
     "wavlm": "wavlm.modeling.WavLMForCTC",
 })
 DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwen2", "qwen3_5", "qwen3_5_moe", "qwen3_5_text")})
@@ -325,6 +327,7 @@ PROCESSOR = vendored.PROCESSOR | _entries({
     "hubert": "hubert.processing.HubertProcessor",
     "unispeech": "unispeech.processing.UniSpeechProcessor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2Processor",
+    "wav2vec2-conformer": "wav2vec2_conformer.processing.Wav2Vec2ConformerProcessor",
     "wavlm": "wavlm.processing.WavLMProcessor",
     "video_llava": "video_llava.processing.VideoLlavaProcessor",
     "vipllava": "native.llava.processing_llava.LlavaProcessor",
@@ -391,6 +394,7 @@ FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "hubert": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "unispeech": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wav2vec2": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
+    "wav2vec2-conformer": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "wavlm": "wav2vec2.processing.Wav2Vec2FeatureExtractor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",
