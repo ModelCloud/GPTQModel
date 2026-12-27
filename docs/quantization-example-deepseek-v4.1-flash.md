@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # DeepSeek V4.1 Flash: mock config and design target
 
-**Status:** revision 0.15 design example, 2026-12-27. This is a proposed API and
+**Status:** revision 0.16 design example, 2026-12-27. This is a proposed API and
 an acceptance target for the redesign, not an executable current-package example
 or a validated quantization recipe. No model loading or quantization was performed.
 See the [main design](component-quantization-design.md),
@@ -175,7 +175,7 @@ and vision in one run, each with its own recipe:
 T = DynamicModuleTargeting
 int8 = GPTQConfig(weights=GroupWeights(format=IntFormat(bits=8), size=128))
 int4 = GPTQConfig(weights=GroupWeights(format=IntFormat(bits=4), size=128))
-trellis3 = EXL3Config(weights=TrellisWeights(format=TrellisFormat(depth=3, codebook="mcg")))
+trellis3 = EXL3Config(MCGFormat(rate=3))
 
 three_models = Quantize(
     Vision(int8).Use(ImageDataSet(image_text_samples)),

@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Public API proposal: simple operations, composable plans
 
-**Status:** revision 0.15 design sketch, 2026-12-27. None of these new APIs is
+**Status:** revision 0.16 design sketch, 2026-12-27. None of these new APIs is
 implemented by this PR. Names and signatures remain open for discussion.
 The [main proposal](component-quantization-design.md) defines numerical semantics;
 the [parallel contract](quantization-parallel-execution.md) defines legal layouts;
@@ -520,7 +520,9 @@ job = QuantizeComponent(
 ```
 
 Rules are scoped to the operation's target. Precedence is plugin defaults, then
-explicit base recipe configuration, then explicitly selected overrides. Overlapping
+explicit base recipe configuration, including the parts of a
+[recipe mix](quantization-recipe-mixes.md#lowering-to-rules), then explicitly
+selected overrides. Overlapping
 overrides that disagree require an explicit priority or disjoint selectors;
 insertion order is not precedence. A higher explicit priority wins; conflicting
 values at equal priority fail, while identical requests can coalesce.

@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Typed quantization configuration and representation contracts
 
-**Status:** revision 0.15 design proposal, 2026-12-27. No new API below is implemented by this PR.
+**Status:** revision 0.16 design proposal, 2026-12-27. No new API below is implemented by this PR.
 
 Recommendation: use a small, abstract `BaseQuantizeConfig`, typed weight specifications, shallow method-specific inheritance, and composed solver options. Separate the recipe used to produce weights from the specification required to load them and from the machine-specific execution settings.
 
@@ -25,11 +25,11 @@ This is the recipe/representation layer of the [component quantization design](c
 | Output layout and container | Action-level `ExportConfig`, checked at compilation and finalization |
 | Saved representation | `QuantizedModelSpec` inside the composition manifest; `ModelArtifact` pins the committed result |
 
-No second calibration dataset hierarchy, device-selection API, or orchestration loop is introduced. Python method configs replace the earlier draft's short `GPTQ(bits=...)` / `AWQ(bits=...)` factories; no compatibility aliases are retained. Numeric descriptors keep `IntFormat` / `FloatFormat`, nested discriminators use `type`, and serialized method selection uses `method`.
+No second calibration dataset hierarchy, device-selection API, or orchestration loop is introduced. Python method configs replace the earlier draft's short `GPTQ(bits=...)` / `AWQ(bits=...)` factories; no compatibility aliases are retained. [Recipe mixes](quantization-recipe-mixes.md) provide the short form for everyday use and produce these same configs. Numeric descriptors keep `IntFormat` / `FloatFormat`, nested discriminators use `type`, and serialized method selection uses `method`.
 
 ## 1. Current methods and representations
 
-> **Update for revision 0.15.** The table below describes commit `35987dfb`. At main `582099d1` there are 22 `METHOD` values. The [method inventory](quantization-method-lifecycles.md#methods-added-since-the-audit) covers the additions. Two rows below have changed: `FP8Config` is now [load-only](fp8-load-only.md), so GPT-QModel no longer produces FP8, and `NF12ADConfig` is now `NF12Config`. The proposal below uses the current names.
+> **Update for revision 0.15.** The table below describes commit `35987dfb`. At main `582099d1` there are 22 `METHOD` values. The [method inventory](quantization-method-lifecycles.md#methods-added-since-the-audit) covers the additions. Three rows below have changed: `FP8Config` is now [load-only](fp8-load-only.md), so GPT-QModel no longer produces FP8, and `NF12ADConfig` is now `NF12Config`. The `EXL3Config` row is also out of date: main now has five codebooks, and three of them accept half-bit rates, as [listed below](#trellis-formats-and-tile-solvers). The proposal below uses the current names.
 
 At `35987dfb` there were 11 `METHOD` values and 12 concrete method configs when RTN is included. TT block-float is a loadable representation, but is explicitly excluded from the normal quantization API. A configured width or format does not imply that every backend can produce or execute it.
 
@@ -158,7 +158,7 @@ BitsAndBytesConfig(
     )
 )
 
-EXL3Config(weights=TrellisWeights(format=TrellisFormat(depth=3, codebook="mcg")))
+EXL3Config(weights=TrellisWeights(format=MCGFormat(rate=3)))
 
 VPTQConfig(
     weights=VectorWeights(
@@ -177,6 +177,8 @@ NF12Config(weights=NF12Weights(format=NF12Format(), scale_solver=None))
 ```
 
 For the common GPTQ case, grouped integer weights can retain useful defaults, so `GPTQConfig()` remains concise. Default values should be centralized in the relevant spec rather than repeated in every leaf class.
+
+A format may be passed in place of `weights` when the method has a default partition for it: `GPTQConfig(IntFormat(bits=4))` and `EXL3Config(MCGFormat(rate=3))`. The constructor wraps it immediately, so there is still one stored form.
 
 ### Complete GPTQ pipeline example
 
@@ -326,7 +328,7 @@ WeightSpec
 
 There is no broad `FloatWeights` sibling: block-scaled floats belong to `BlockWeights`. Current FP8 also supports row and whole-tensor scales, which use `ChannelWeights` and `TensorWeights` with the same `FloatFormat`. The hierarchy separates partitioning from numeric representation. A float encoding alone does not imply a block partition, and integer encodings can also be block-based. BNB, GGML and TT block-float use `BlockWeights` with their corresponding format descriptors instead of introducing another weights class for each codec.
 
-Every leaf, including `VectorWeights`, `TrellisWeights` and `NF12Weights`, must expose `format`. Vector/codebook topology belongs in `VectorFormat`; vector orientation and codebook partitioning belong in `VectorWeights`. Trellis depth/codebook identity belong in `TrellisFormat`; NF12 exponent-base policy belongs in `NF12Format`. The specialized weight classes constrain structure and admissible formats; they must not duplicate writable format fields. This is a set of structural contracts, not a proof that all representations reduce to one scalar partition or one scale tensor.
+Every leaf, including `VectorWeights`, `TrellisWeights` and `NF12Weights`, must expose `format`. Vector/codebook topology belongs in `VectorFormat`; vector orientation and codebook partitioning belong in `VectorWeights`. Trellis rate and codebook identity belong in the concrete [`TrellisFormat`](#trellis-formats-and-tile-solvers) type; NF12 exponent-base policy belongs in `NF12Format`. The specialized weight classes constrain structure and admissible formats; they must not duplicate writable format fields. This is a set of structural contracts, not a proof that all representations reduce to one scalar partition or one scale tensor.
 
 For example:
 
@@ -387,9 +389,58 @@ The shared field does not imply a universal `fit(weight) -> scale` function. A m
 
 Refinement is ordered: primary quantization produces an initial representation; GSQ or another admitted stage may update its codes/scales; packing consumes the final validated result. Scale-fitting settings own the initial fitting policy, while a refinement stage owns its own update objective and learning rates. Both may affect scales at different stages. An inference artifact records final values and required transforms, with the full stage sequence retained as provenance. No consumer reruns the initial scale solver during load.
 
-`bits` remains an integer on `IntFormat`. Fixed formats derive their nominal width. VPTQ derives index-stream cost from its vector/codebook geometry rather than accepting a rounded `bits` label. EXL3 exposes integer `depth` on `TrellisFormat`. Mixed-rate budget targets belong to an allocation config, for example `AllocationConfig(target_bpw=2.5)`, which resolves to concrete encodings per module.
+`bits` remains an integer on `IntFormat`. Fixed formats derive their nominal width. VPTQ derives index-stream cost from its vector/codebook geometry rather than accepting a rounded `bits` label. EXL3 exposes `rate` on codebook-specific `TrellisFormat` types, including the half rates that codebook supports. Mixed-rate budget targets belong to an allocation config, for example `AllocationConfig(target_bpw=2.5)`, which resolves to concrete encodings per module.
 
 Retire `BaseComplexBits`, the `QuantBits = GGUFBits` alias and numeric impersonation. An encoding should have exact identity: `q4_0 != q4_1`, even though both have nominal width 4. Do not make an encoding compare equal to the integer 4 or participate in arithmetic as though it were a width. Strings are accepted by explicit parsers/convenience constructors and become typed objects immediately.
+
+### Trellis formats and tile solvers
+
+EXL3 has five codebooks. They accept different rates and need different solvers, so each is its own format type:
+
+| Format | Rates (bits per weight) | Tile solver | Solver used while searching scales | Quantizes on |
+|---|---|---|---|---|
+| `ThreeInstFormat` (`3inst`) | 1–8, whole numbers | `ViterbiTileSolverConfig` | Same | CUDA, ROCm |
+| `MCGFormat` (`mcg`) | 1–8, whole numbers | `ViterbiTileSolverConfig` | Same | CUDA, ROCm |
+| `Mul1Format` (`mul1`) | 1–8, plus 1.5, 2.5, 3.5 | `ViterbiTileSolverConfig` | Same | CUDA, ROCm |
+| `Q4NXFormat` (`q4nx`) | 2.5, 3 | `Q4NXBeamSolverConfig(beam=128)` | `Q4NXBeamSolverConfig(beam=16)` | NVIDIA CUDA only |
+| | 3.5 | `ExactTileSolverConfig` | Same | NVIDIA CUDA only |
+| `R4NXFormat` (`r4nx`) | 2.5, 3 | `R4NXBeamSolverConfig(beam=128)` | `R4NXBeamSolverConfig(beam=32)` | CUDA, ROCm |
+| | 3.5, 4 | `ExactTileSolverConfig` | Same | CUDA, ROCm |
+
+The values match current main: the [solver dispatch](../gptqmodel/exllamav3/modules/quant/exl3_lib/quantize.py), the [Q4NX kernel](../gptqmodel_ext/exllamav3/quant/q4nx_quant.cu) and the [R4NX encoder](../gptqmodel/exllamav3/r4nx.py).
+
+`TrellisFormat` is the abstract base of these types. `rate` is the number of code bits per weight; unlike the `bits` of `IntFormat`, it can be fractional. A rate outside the list fails at construction.
+
+Three objects divide the work:
+
+| Object | Owns |
+|---|---|
+| `LDLQSolverConfig` | Hessian damping, seed, error feedback between tiles, and `tile`: the solver for the final encoding |
+| `GoldenSectionScaleSolverConfig` | Search range, tolerance, output-scale policy, and `tile`: the solver that ranks scale candidates |
+| `*TileSolverConfig` / `*BeamSolverConfig` | How one 256-weight tile is matched to a code sequence |
+
+Both `tile` fields default to `AutoTileSolverConfig()`, which selects the table's entry for the format and rate. Everything written out, with today's values:
+
+```python
+EXL3Config(
+    weights=TrellisWeights(
+        format=Q4NXFormat(rate=2.5),
+        scale_solver=GoldenSectionScaleSolverConfig(
+            low=0.1, high=1.9, tol=0.01, output_scales="auto",
+            tile=Q4NXBeamSolverConfig(beam=16),
+        ),
+    ),
+    solver=LDLQSolverConfig(damping=0.025, seed=787, tile=Q4NXBeamSolverConfig(beam=128)),
+)
+```
+
+This equals `EXL3Config(Q4NXFormat(rate=2.5))`.
+
+- Each tile solver declares the formats and rates it accepts. A mismatch fails at construction and names the solver to use. A beam solver is rejected where the search is exact, because its width would have no effect.
+- Damping, seed, search range and tolerance are fixed in code today. Exposing them needs only plumbing. Beam widths are compiled into the native kernels, so other widths are rejected during compilation until a kernel supports them. They are never accepted and ignored.
+- All of these settings can change the weights, so they belong to the recipe and its identity. Tile batch size and scratch memory do not; they stay in execution settings.
+- A new codebook registers a format type, its rates, its admitted tile solvers with one default, and its quantize and decode devices. Several solvers may be registered for one codebook. The coordinator does not change.
+- The projections of one expert should share a codebook and rate. Mixing them is valid, but gives up grouped expert kernels, and the preview says so.
 
 ### Segmentation: shared vocabulary, distinct semantics
 
@@ -431,7 +482,8 @@ Resolve scale partition, vector/codebook partition, codec storage geometry, solv
 | Paro `krot` and `opt_*` | Rotation/optimization dataclasses; shared optimizer options only where definitions and defaults agree |
 | VPTQ vector/centroid/partition fields | Vector/codebook topology in `weights.format`; orientation/partition in `weights`; k-means, damping and error-feedback chunking stay in VPTQ solver options |
 | VPTQ `enable_norm`, `norm_dim` | `scale_solver=None`, or a supported `AffineNormalizationScaleSolverConfig(axis=...)`; do not retain an independent boolean that can contradict the solver |
-| EXL3 `out_scales` | An option on its native scale strategy, with input/output/global component semantics; do not conflate it with tensor/block geometry |
+| EXL3 `codebook`, `bits` | The concrete trellis format type and its `rate` |
+| EXL3 `out_scales` | `output_scales` on `GoldenSectionScaleSolverConfig`, with input/output/global component semantics; do not conflate it with tensor/block geometry |
 | `preprocessors`, `smoother`, `smooth`, `rotation` | One ordered preparation pipeline. Fallback smoothing stays inside its fallback policy when it is conditional |
 | `activation` | Typed activation policy; saved scales and transforms enter the artifact specification |
 | `lm_head`, embedding mode, EXL3 head/include controls | Shared target-selection rules with explicit role-specific weight overrides; tied-weight conflicts validated |
@@ -508,14 +560,14 @@ The redesign reuses shipped class names with different arguments: main accepts `
 
 | Shipped argument or object | New owner |
 |---|---|
-| `bits`, `group_size`, `sym` | `weights` and `weights.format` |
+| `bits`, `group_size`, `sym`, EXL3 `codebook` | `weights` and `weights.format` |
 | `desc_act`, `act_group_aware`, `static_groups`, `damp_percent`, `damp_auto_increment` | `solver` |
 | `mse` | `weights.scale_solver` |
 | `gptaq`, `foem`, `g2ptq`, `jointq` | Solver variants of `GPTQConfig`; each declares its own observations |
 | `gsq`, `gsq_training`, `adapter`, `rotation`, `smoother`, `preprocessors` | Recipe extensions through `use()` |
 | `moequant` | `agq` is a solver option. `ebss` generates calibration text, so it is a data source, not a recipe setting |
 | `activation` | `activations` |
-| `dynamic`, `lm_head`, `modules_to_not_convert`, EXL3 `module_include` | `Rules` and component targets |
+| `dynamic`, `lm_head`, `modules_to_not_convert`, EXL3 `head_bits` and `module_include` | [`RecipeMix` parts](quantization-recipe-mixes.md#3-part-names), `Rules` and component targets |
 | `format`, `pack_dtype` | `ExportConfig` |
 | `device`, `compute_device_filter`, `offload_to_disk`, `p2p`, `pack_impl`, `telemetry` | `Local` and execution settings |
 | `CalibrationConfig` | `QDataSet` and `CalibrationDataSet`; `adapter_dataset` becomes the `adapter` role and `spill_path` a `Local` buffer setting |
@@ -657,6 +709,7 @@ Representative acceptance cases for the implementation:
 | TT or E8M0 existing artifact on an admitted reader | Load/decode succeeds without producer/calibration dependencies; unsupported dense quantization fails |
 | RTN or SINQ plus a calibration-dependent stage | Missing required inputs rejected during preflight |
 | A shipped argument such as `GPTQConfig(bits=4)` passed to the redesigned class | Rejected with the replacement argument named; never accepted with a new meaning |
+| A trellis format with another codebook's tile solver, an unavailable rate, or a beam setting where the search is exact | Rejected at construction with the accepted alternative named |
 | Refinement changes codes/scales | Packing and reload use final values, not the initial fit |
 | Conflicting tied aliases or forced incompatible fusion | Clear preflight error; no silent duplication, untie or coercion |
 | Recipe round trip with omitted/default/null/auto selections | Stable intent and field-specific semantics; artifact output has resolved values |

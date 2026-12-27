@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0 -->
 
 # Composition and targeting for multi-model checkpoints
 
-**Status:** revision 0.15 design proposal, 2026-12-27. Nothing here is
+**Status:** revision 0.16 design proposal, 2026-12-27. Nothing here is
 implemented by this PR, and no model was quantized for it.
 This document extends the [composer](quantization-composer-api.md) and the
 [targeting contract](quantization-plan-api.md#5-automatic-mapped-targets-and-dynamic-module-selection).
@@ -44,6 +44,10 @@ Each level answers a different question. Only the first two existed in 0.14.
 | Overlap independent components | `Quantize(Parallel(Vision(...), Audio(...)))` | Concurrent programs, joined before the next item. |
 | Several recipes in one component, **one pass** | `Language(base, rules=Rules().override(selector, Recipe(...)))` | One dependency-ordered traversal. Each region runs the program of the recipe that owns each module. |
 | Several recipes in one component, **separate passes** | `Quantize(Language(a, target=x, name="attention"), Language(b, target=y, name="experts"))` | The second pass observes the installed result of the first. |
+
+For the third row, a [recipe mix](quantization-recipe-mixes.md) is the short form:
+`Language(RecipeMix(base, routed_experts=...))` names common parts without writing
+selectors.
 
 The last two are different numerical experiments. In one pass, an expert in
 layer 3 is fitted before attention in layer 30 has changed. In two passes, all
@@ -382,7 +386,7 @@ Language(
     source=source.dequantized(),
     rules=Rules().override(
         T().experts(type="routed"),
-        Recipe(EXL3Config(weights=TrellisWeights(format=TrellisFormat(depth=3, codebook="mcg")))),
+        Recipe(EXL3Config(MCGFormat(rate=3))),
     ),
 ).Use(texts)
 ```
