@@ -103,18 +103,126 @@
  if TYPE_CHECKING:
 --- a/idefics2/processing_idefics2.py
 +++ b/idefics2/processing_idefics2.py
-@@ -23,9 +23,12 @@
+@@ -17,16 +17,27 @@
+ Processor class for IDEFICS2.
+ """
  
- from ...runtime import BatchFeature
- from ...runtime import ImageInput, is_valid_image, load_image
+-import pcre
+ from itertools import accumulate
+ from typing import TYPE_CHECKING, Union
+ 
+-from ...runtime import BatchFeature
+-from ...runtime import ImageInput, is_valid_image, load_image
 -from ...runtime import MultiModalData, ProcessingKwargs, ProcessorMixin, Unpack
-+from ...runtime import ProcessorMixin
-+from ...runtime import MultiModalData, ProcessingKwargs
-+from ...runtime import Unpack
- from ...runtime import AddedToken, TextInput
+-from ...runtime import AddedToken, TextInput
 -from ...runtime import auto_docstring, logging
-+from ...runtime import auto_docstring
-+from ...runtime import logging
- from ...runtime import deprecate_attr
+-from ...runtime import deprecate_attr
++import pcre
++
++from ...runtime import (
++    AddedToken,
++    BatchFeature,
++    ImageInput,
++    MultiModalData,
++    ProcessingKwargs,
++    ProcessorMixin,
++    TextInput,
++    Unpack,
++    auto_docstring,
++    deprecate_attr,
++    is_valid_image,
++    load_image,
++    logging,
++)
++from ...runtime.image_utils import is_pil_image, make_nested_list_of_images
  
+ 
+ if TYPE_CHECKING:
+@@ -38,10 +49,6 @@
+ 
+ def is_url(val) -> bool:
+     return isinstance(val, str) and val.startswith("http")
+-
+-
+-def is_image_or_image_url(elem):
+-    return is_url(elem) or is_valid_image(elem)
+ 
+ 
+ @auto_docstring
+@@ -106,7 +113,7 @@
+         if text is not None:
+             if isinstance(text, str):
+                 text = [text]
+-            elif not isinstance(text, list) or not isinstance(text[0], str):
++            elif not isinstance(text, list) or not text or not all(isinstance(sample, str) for sample in text):
+                 raise ValueError("Invalid input text. Please provide a string, or a list of strings")
+ 
+             # Replace the image token with fake tokens around the expanded image token sequence of length `image_seq_len`
+@@ -114,7 +121,8 @@
+             image_token = self.image_token
+             image_str = f"{fake_image_token}{image_token * self.image_seq_len}{fake_image_token}"
+ 
+-            if self.image_processor.do_image_splitting:
++            image_options = self.image_processor._merge_and_standardize_kwargs(**output_kwargs["images_kwargs"])
++            if image_options["do_image_splitting"]:
+                 # A single image token is split into 4 patches + 1 original image
+                 image_str = image_str * 5
+ 
+@@ -134,43 +142,21 @@
+             inputs.update(text_inputs)
+ 
+         if images is not None:
+-            if is_image_or_image_url(images):
+-                images = [[images]]
+-            elif isinstance(images, (list, tuple)) and is_image_or_image_url(images[0]):
+-                if text is not None:
+-                    if sum(n_images_in_text) != len(images):
+-                        raise ValueError(
+-                            f"The total number of {image_token} tokens in the prompts should be the same as the number of images passed."
+-                            f" Found {sum(n_images_in_text)} {image_token} tokens and {len(images)} images."
+-                        )
+-                    # Reorganize the images to match the prompts
+-                    cumsum_images_in_text = [0] + list(accumulate(n_images_in_text))
+-                    images = [
+-                        images[cumsum_images_in_text[i] : cumsum_images_in_text[i + 1]]
+-                        for i in range(len(n_images_in_text))
+-                    ]
+-                else:
+-                    images = [images]
++            images = self.image_processor.fetch_images(images)
++            nested = isinstance(images, (list, tuple)) and all(isinstance(row, (list, tuple)) for row in images)
++            images = make_nested_list_of_images(images)
++            if text is not None and not nested:
++                flat = images[0]
++                boundaries = tuple(accumulate(n_images_in_text, initial=0))
++                if boundaries[-1] != len(flat):
++                    raise ValueError("Each Idefics2 image requires one placeholder")
++                images = [flat[start:end] for start, end in zip(boundaries, boundaries[1:])]
+ 
+-            elif (
+-                not isinstance(images, (list, tuple))
+-                and not isinstance(images[0], (list, tuple))
+-                and not is_image_or_image_url(images[0][0])
+-            ):
+-                raise ValueError(
+-                    "Invalid input images. Please provide a single image or a list of images or a list of list of images."
+-                )
+-
+-            n_images_in_images = [len(sample) for sample in images]
+-            if text is not None and not n_images_in_images == n_images_in_text:
+-                raise ValueError(
+-                    f"The number of images in the text {n_images_in_text} and images  {n_images_in_images} should be the same."
+-                )
+-
+-            # Load images if they are URLs
+-            images = [[load_image(im) for im in sample] for sample in images]
+-            image_inputs = self.image_processor(images, **output_kwargs["images_kwargs"])
+-            inputs.update(image_inputs)
++            if text is not None and [len(sample) for sample in images] != n_images_in_text:
++                raise ValueError("Idefics2 image counts must match placeholders in each prompt")
++            if any(images):
++                images = [[load_image(im) if is_pil_image(im) else im for im in row] for row in images]
++                inputs.update(self.image_processor(images, **output_kwargs["images_kwargs"]))
+ 
+         return BatchFeature(inputs, tensor_type=return_tensors)
  

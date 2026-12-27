@@ -111,6 +111,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Video-LLaVA | `video_llava` |
 | ViP-LLaVA | `vipllava` |
 | LLaVA-OneVision | `llava_onevision` |
+| Idefics2 | `idefics2` |
 | Idefics3 | `idefics3` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
@@ -668,6 +669,32 @@ The original checkpoints identify their architecture as LightOnOCR under the
 `mistral3` model type. GPT-QModel reads that combination as `lighton_ocr` and
 uses the canonical type when saving. GPTQ and AWQ pack the Qwen3 linears while
 the image tower, patch merger, and projector stay in floating point.
+
+### Idefics2
+
+Load `HuggingFaceM4/idefics2-8b`, `idefics2-8b-base` or
+`idefics2-8b-chatty` with `GPTQModel.load`. Use one `<image>` placeholder per
+input image. The Instruct and Chatty checkpoints enable five-view image splitting
+by default. The Base checkpoint uses one view. You can pass
+`do_image_splitting=False` to the processor to use one view for a call.
+
+```python
+from PIL import Image
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("HuggingFaceM4/idefics2-8b")
+inputs = model.processor(
+    images=Image.open("page.png"),
+    text="User:<image> Transcribe the heading on this page.<end_of_utterance>\nAssistant:",
+    return_tensors="pt",
+).to(model.model.device)
+output = model.generate(**inputs, max_new_tokens=32)
+print(model.processor.batch_decode(output[:, inputs.input_ids.shape[-1]:], skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack the Mistral decoder. The SigLIP vision tower and
+Perceiver connector stay dense. Calibration can use conversations or
+processor output dictionaries.
 
 ### Idefics3
 

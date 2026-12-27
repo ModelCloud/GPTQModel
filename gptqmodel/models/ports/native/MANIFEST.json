@@ -788,7 +788,7 @@
   "status": "patched"
  },
  "idefics2/processing_idefics2.py": {
-  "sha256": "5cd07d1bb28761b6be438376dec2c6f79867ca1005126746208b314ec2be8640",
+  "sha256": "c2f6fd7f50caea07e8582de70822553d12b89f2feed3e10efa4a57139b7e15f9",
   "status": "patched"
  },
  "inkling/__init__.py": {
