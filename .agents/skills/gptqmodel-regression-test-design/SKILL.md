@@ -495,7 +495,8 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   and check the first quantized output before any refit.
 - For [resumed Hessian capture](../gptqmodel-quantization-quality/SKILL.md#resuming-hessian-capture),
   append new rows after materialization and after adoption. Check both the
-  combined statistic and the earlier snapshot.
+  combined statistic and the earlier snapshot. Fail a later merge after
+  the first partial has been released and test reuse of the same task.
 - Inject failure after the first state change. Compare a supported retry
   on the same owner with a fresh run. If a write may have left uncounted
   rows in a live sum, verify that reuse fails. For overlapping work, vary
@@ -538,7 +539,8 @@ See the [grouped QQQ storage tests](../../../tests/test_qqq_group_scale_storage_
   Assert the differentiable path runs and each operand gradient matches the
   dense reference, in both eager and compiled forwards.
 - For [calibration masks](references/configuration-and-replay.md#calibration-mask-meaning-and-shape),
-  test the same values at dataset ingestion and decoder replay.
+  test the same values at dataset ingestion and decoder replay. Check
+  which keys each query can attend to separately from token retention.
 - For [ByteLevel tokenizers](../gptqmodel-tokenizer-normalization/SKILL.md#added-literals-and-byte-runs),
   decode before and after extending the vocabulary on the same instance.
 
@@ -825,6 +827,18 @@ calibration objectives and candidate ranking, use the
 - For [row-normalized codebooks](../gptqmodel-quantization-quality/SKILL.md#row-normalized-codebook-fitting),
   use a ranking reversal to test assignment and a single cluster with
   unequal member scales to isolate the centroid update.
+
+#### Router precision
+
+Fixed expert IDs bypass selection. For [Gemma 4 routing](../../../tests/test_gemma4_router_precision.py),
+choose two BF16 logits near 0 and 0.001 with one winner. Verify independently
+that FP32 softmax preserves the gap and casting its probabilities to BF16
+collapses it. Check the probability gap, selected ID and normalized weight
+through the real router. A tie can pick the right ID by chance. Swap the
+logits and require the winner to switch. Follow the model's selection rules
+for actual ties. For the expert-parallel combine, reverse two expert slots
+with opposite outputs and unequal FP32 weights. Check the residual after
+restoring slot order and the returned expert dtype.
 
 #### Effective weight in model coordinates
 
