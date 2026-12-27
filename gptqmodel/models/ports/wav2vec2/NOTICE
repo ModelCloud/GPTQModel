@@ -1,0 +1,14 @@
+Wav2Vec2 CTC
+Independent implementation using the published checkpoint inventories and
+observed behavior. Uses GPT-QModel's native attention and the Tokenicer
+character CTC tokenizer provider.
+
+Architecture
+https://arxiv.org/abs/2006.11477
+
+Published checkpoints
+https://huggingface.co/facebook/wav2vec2-base-960h/tree/22aad52d435eb6dbaf354bdad9b0da84ce7d6156
+https://huggingface.co/facebook/wav2vec2-large-robust-ft-libri-960h/tree/5d28473cc25ef7b338c9f731fe55626c4b082f58
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/wav2vec2

@@ -7,7 +7,7 @@ shape, or inheritance chain does not grant eligibility.
 
 <!-- BEGIN GENERATED: fusion-summary -->
 The checked-in [qualification inventory](../tests/module_tree/fixtures/fusable_models.json)
-accounts for all **371 registered model types**: **75 qualified** and **296 not
+accounts for all **372 registered model types**: **75 qualified** and **297 not
 qualified for the current executor**. Qualified means the real tiny native
 model resolves the declared parents and the planner admits them. It does not
 mean every layer or quantization setting is compatible. In particular, expert
@@ -464,6 +464,7 @@ layout alone does not authorize it.
 | `video_llava` | `VideoLlavaQModel` | Projection fusion has not been qualified for the Video-LLaVA decoder. |
 | `vipllava` | `VipLlavaQModel` | Projection fusion has not been qualified for ViP-LLaVA. |
 | `voxtral` | `VoxtralGPTQ` | Installed native layout does not resolve the definition decoder prefix; needs separate layout validation. |
+| `wav2vec2` | `Wav2Vec2CTCQModel` | Wav2Vec2 CTC keeps split projections in its acoustic encoder. |
 | `whisper` | `WhisperDecoderQModel` | Definition does not opt this model type into projection fusion. |
 | `xglm` | `XGLMQModel` | Definition does not opt this model type into projection fusion. |
 | `xing4_0` | `Xing4_0QModel` | Package-owned Xing4.0 MLA/hyperconnection dense and routed/shared MoE decoder; fusion executor has not been qualified. |

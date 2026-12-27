@@ -3901,6 +3901,15 @@
       }
     }
   },
+  "wav2vec2": {
+    "default": {
+      "layers": {
+        "wav2vec2.encoder.layers": [
+        {"layers": "0-11", "groups": []}
+        ]
+      }
+    }
+  },
   "whisper": {
     "default": {
       "spec": {"overrides": {"architectures": ["WhisperForCausalLM"]}},

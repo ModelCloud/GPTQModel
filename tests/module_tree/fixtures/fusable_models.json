@@ -3385,6 +3385,10 @@
       "definition": "MoonshineQModel",
       "reason": "Projection fusion has not been qualified for the Moonshine cross-attention decoder."
     },
+    "wav2vec2": {
+      "definition": "Wav2Vec2CTCQModel",
+      "reason": "Wav2Vec2 CTC keeps split projections in its acoustic encoder."
+    },
     "speech_to_text": {
       "definition": "Speech2TextQModel",
       "reason": "Projection fusion has not been qualified for the Speech2Text cross-attention decoder."
