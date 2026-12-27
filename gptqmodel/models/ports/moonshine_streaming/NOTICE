@@ -1,0 +1,11 @@
+Moonshine Streaming
+Independent implementation using the published configuration, tensor
+layout, processor assets, and observed reference behavior.
+
+Published checkpoints and processors
+https://huggingface.co/moonshine-ai/moonshine-streaming-tiny/tree/f8e9dfd8c562c257c151a907b7b7f2fe8ff8511a
+https://huggingface.co/moonshine-ai/moonshine-streaming-small/tree/2c036506f23a09c18df5a50057599ba6d9280999
+https://huggingface.co/moonshine-ai/moonshine-streaming-medium/tree/57b843633a8c183cadf6699ffa761377a933a866
+
+Behavioral reference revision
+https://github.com/huggingface/transformers/tree/f49b28caecaa62d8ada68f639d06aad8b2aea7b6/src/transformers/models/moonshine_streaming

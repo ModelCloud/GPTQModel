@@ -130,6 +130,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moshi temporal decoder | `moshi` |
 | MOSS / MOSS Transcribe Diarize | `moss`, `moss_transcribe_diarize` |
 | Moonshine Tiny and Base | `moonshine` |
+| Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | MPT | `mpt` |
 | Muse Glimmer | `muse_glimmer` |
 | MusicGen and MusicGen Melody | `musicgen`, `musicgen_melody`, `musicgen_decoder`, `musicgen_melody_decoder` |
@@ -596,3 +597,25 @@ For GPTQ or AWQ, prepare one waveform and representative transcript with
 row. The plan quantizes the text decoder, including cross-attention
 projections. The waveform encoder and tied token weights stay in floating
 point. Use short audio clips that fit the checkpoint's context.
+
+### Moonshine Streaming Tiny, Small, and Medium
+
+Use the same 16 kHz waveform and transcript calibration workflow as Moonshine.
+The processor pads the audio batch to the published frame boundary. GPTQ and
+AWQ pack the ten linear projections per text decoder block, including
+cross-attention. The waveform frontend, audio encoder, learned audio positions,
+and any encoder-to-decoder projection stay in floating point.
+
+```mermaid
+flowchart LR
+    A[MoonshineStreamingProcessor] --> B[WaveformFrontend]
+    B --> C[MoonshineStreamingEncoder]
+    C --> D[MoonshineStreamingDecoder]
+    D --> E[EncoderDecoderCache]
+    D --> F[Transcript tokens]
+```
+
+The model accepts a complete utterance per generation call. The encoder uses
+its checkpoint's attention windows and the decoder reuses cross-attention
+keys and values while generating the transcript. Live incremental audio
+ingestion across calls is outside this interface.
