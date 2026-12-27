@@ -454,6 +454,13 @@ class WeightOnlyProcessor(LoopProcessor):
         )
 
         if self._uses_direct_pack(active_qcfg):
+            if self.measure_weight_error:
+                target_qmodule = qmodules[module.full_name]
+                supports_adapter = getattr(target_qmodule, "supports_model_frame_weight", None)
+                if not callable(supports_adapter) or not supports_adapter():
+                    raise NotImplementedError(
+                        f"{type(target_qmodule).__name__} does not declare a model_frame_weight() contract."
+                    )
             if pack_result is not None:
                 # The encode already ran in a worker process; only the buffer
                 # registration and module install remain on this process.
@@ -497,10 +504,12 @@ class WeightOnlyProcessor(LoopProcessor):
             if self.measure_weight_error:
                 diagnostic_start = time.perf_counter()
                 reference_weight = qmodule._weight_to_matrix(original_layer).detach()
-                dequant_weight = qmodule.effective_weight()
-                # GGUF exposes [in, out]. The other direct packers use [out, in].
-                if active_qcfg.method == METHOD.GGUF:
-                    dequant_weight = dequant_weight.T
+                dequant_weight = qmodule.model_frame_weight()
+                if tuple(dequant_weight.shape) != tuple(reference_weight.shape):
+                    raise ValueError(
+                        f"{type(qmodule).__name__}.model_frame_weight() returned shape "
+                        f"{tuple(dequant_weight.shape)}, expected {tuple(reference_weight.shape)}."
+                    )
                 mean_abs_err = _mean_abs_error(reference_weight, dequant_weight)
                 del reference_weight, dequant_weight
                 if timer is not None:

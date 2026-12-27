@@ -1858,6 +1858,10 @@ def _dequantize_gguf_tensor_numpy(data: np.ndarray, tensor_type) -> np.ndarray:
 
 
 class GGUFTorchLinear(WeightOnlyQuantLinear):
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "in_out"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.float32
+
     # GGUF publishes its quantized block payload as the module's only tensor.
     CHECKPOINT_REQUIRED_BUFFERS = ("qweight",)
 

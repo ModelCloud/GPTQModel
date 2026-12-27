@@ -134,6 +134,10 @@ class NF12Linear(WeightOnlyQuantLinear):
     weights apart from the kernel's accumulation order.
     """
 
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.bfloat16
+
     # The packed mantissas, the escape table and the exponent base are the
     # complete NF12 payload. A layer with no escapes still publishes an empty
     # `nf12_escapes` (the writer keeps named empty buffers), so the table is

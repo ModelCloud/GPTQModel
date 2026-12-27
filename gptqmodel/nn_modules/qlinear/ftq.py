@@ -704,6 +704,10 @@ class FTQLinear(_FTQExecution, ForwardDtypeLockMixin, nn.Module):
 class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
     """Fixed-rate FTQ projection registered with the GPT-QModel checkpoint loader."""
 
+    MODEL_FRAME_WEIGHT_SUPPORTED = True
+    MODEL_FRAME_WEIGHT_LAYOUT = "out_in"
+    MODEL_FRAME_WEIGHT_DTYPE = torch.float32
+
     SUPPORTS_BACKENDS = [BACKEND.FTQ, BACKEND.FTQ_TORCH]
     SUPPORTS_METHODS = [METHOD.FTQ]
     SUPPORTS_FORMATS = {FORMAT.FTQ: 100}
@@ -853,6 +857,10 @@ class FTQModelLinear(_FTQExecution, WeightOnlyQuantLinear):
         self.register_buffer("bias", bias)
 
     pack = pack_original
+
+    def _decode_model_frame_source(self, *, dtype: torch.dtype | None = None) -> torch.Tensor:
+        weight = self.effective_weight()
+        return weight if dtype is None else weight.to(dtype=dtype)
 
     def effective_weight(self):
         return self.dequantize_weight()
