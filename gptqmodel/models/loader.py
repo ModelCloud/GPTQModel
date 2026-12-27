@@ -2741,7 +2741,7 @@ def _direct_cpu_build(cls, model_local_path, config, init_kwargs, gguf_kwargs, *
 def _load_tt_blockfloat_model(
     model_cls,
     *,
-    model_local_path,
+    src,
     dtype,
     trust_remote_code=False,
     checkpoint_selection=None,
@@ -2755,26 +2755,16 @@ def _load_tt_blockfloat_model(
     embedding, norms and head come from the checkpoint's own payloads.
     """
 
-    from .tt_blockfloat_loader import (
-        build_tt_blockfloat_model,
-        quantize_config_from_checkpoint,
-    )
+    from ..utils.tt_blockfloat_quant import build_blockfloat_model
+    from .tt_blockfloat_loader import quantize_config_from_checkpoint
 
-    # ``dtype`` is passed through as-is: ``None``/the normaliser's "not
-    # provided" sentinel means "the checkpoint's declared precision", which is
-    # what the GPTQ/AWQ routes get from ``from_pretrained``. Forcing float32
-    # here doubled the resident model for no numerical gain.
-    checkpoint_dir = (
-        checkpoint_selection.require_local_path()
-        if checkpoint_selection is not None
-        else model_local_path
-    )
-    model, restored, info = build_tt_blockfloat_model(checkpoint_dir, dtype=dtype)
+    # Preserve the checkpoint precision when the caller omits dtype.
+    model, restored, info = build_blockfloat_model(src=src, dtype=dtype)
 
     seq_len = find_config_seq_len(model.config.to_dict(), _SEQ_LEN_KEYS)
     model.seqlen = seq_len if seq_len is not None else 4096
 
-    qcfg = quantize_config_from_checkpoint(checkpoint_dir)
+    qcfg = quantize_config_from_checkpoint(src=src)
     quantization_config = info.get("quantization_config") or {}
     widths = quantization_config.get("bits_per_layer")
     width_label = (
@@ -2793,7 +2783,7 @@ def _load_tt_blockfloat_model(
         quantize_config=qcfg,
         load_quantized_model=True,
         trust_remote_code=trust_remote_code,
-        model_local_path=checkpoint_dir,
+        model_local_path=src,
         checkpoint_selection=checkpoint_selection,
     )
 
@@ -4045,7 +4035,7 @@ def ModelLoader(cls):
                 )
             return _load_tt_blockfloat_model(
                 cls,
-                model_local_path=checkpoint_dir,
+                src=checkpoint_dir,
                 dtype=dtype,
                 trust_remote_code=trust_remote_code,
                 checkpoint_selection=checkpoint_selection,

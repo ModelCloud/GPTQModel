@@ -190,7 +190,7 @@ def run_eval(
     restored = 0
     checkpoint_source = None
     if native:
-        from gptqmodel.utils.tt_blockfloat_quant import load_native_checkpoint_into_dense_model
+        from gptqmodel.utils.tt_blockfloat_quant import load_blockfloat_into_model
 
         # Weights and tokenizer must come from the same model. A checkpoint scored
         # against a different tokenizer is a silent mis-measurement, so say so
@@ -202,7 +202,7 @@ def run_eval(
                 f"is being scored with {model_id!r}; weights and tokenizer differ.",
                 flush=True,
             )
-        restored = len(load_native_checkpoint_into_dense_model(model, native))
+        restored = len(load_blockfloat_into_model(model, src=native))
         if verbose:
             print(f"[E] loaded {restored} layers from {native}", flush=True)
     model.eval()

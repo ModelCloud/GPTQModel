@@ -205,11 +205,11 @@ def test_out_axis_checkpoint_round_trip(tmp_path):
     qcfg = json.load(open(tmp_path / "config.json"))["quantization_config"]
     assert qcfg["block_axis"] == "out"
     assert info["layers"] == 2 * 7 + 1
-    state = bq.load_hf_state_dict(str(tmp_path))
+    state = bq.load_hf_state_dict(src=str(tmp_path))
     assert [int(v) for v in state["model.layers.0.mlp.down_proj.code_shape"]] == [128, 64]
     assert [int(v) for v in state["model.embed_tokens.code_shape"]] == [64, 256]
 
-    reloaded, restored, _ = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
+    reloaded, restored, _ = bq.build_blockfloat_model(src=str(tmp_path), dtype=torch.float32)
     assert len(restored) == 15
     assert reloaded.model.layers[0].mlp.down.block_axis == "out"
     assert reloaded.lm_head.embedding is reloaded.model.token_embedding
@@ -228,8 +228,8 @@ def test_out_axis_checkpoint_round_trip(tmp_path):
     again = tmp_path / "again"
     bq.save_blockfloat_model(reloaded, str(again))
     assert json.load(open(again / "config.json"))["quantization_config"]["block_axis"] == "out"
-    state2 = bq.load_hf_state_dict(str(again))
-    canonical, canonical_restored, _ = bq.build_blockfloat_model(str(again), dtype=torch.float32)
+    state2 = bq.load_hf_state_dict(src=str(again))
+    canonical, canonical_restored, _ = bq.build_blockfloat_model(src=str(again), dtype=torch.float32)
     assert canonical_restored == restored
     assert set(state2) == set(canonical.state_dict())
     for name, value in canonical.state_dict().items():
@@ -262,7 +262,7 @@ def test_out_axis_checkpoint_rejects_swapped_code_shape(tmp_path):
     tensors[key] = tensors[key].flip(0)
     save_file(tensors, str(shard), metadata={"format": "pt"})
     with pytest.raises(ValueError, match="code_shape"):
-        bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
+        bq.build_blockfloat_model(src=str(tmp_path), dtype=torch.float32)
 
 
 def test_writer_rejects_axis_contradicting_packed_modules(tmp_path):
@@ -271,7 +271,7 @@ def test_writer_rejects_axis_contradicting_packed_modules(tmp_path):
                                  text=["hello world " * 50] * 4, embed_bits=8,
                                  block_axis="out")
     bq.save_blockfloat_model(model, str(tmp_path / "a"), bits=4, embed_bits=8, block_axis="out")
-    reloaded, _, _ = bq.build_blockfloat_model(str(tmp_path / "a"), dtype=torch.float32)
+    reloaded, _, _ = bq.build_blockfloat_model(src=str(tmp_path / "a"), dtype=torch.float32)
     with pytest.raises(ValueError, match="contradicts"):
         bq.save_blockfloat_model(reloaded, str(tmp_path / "b"), block_axis="in")
 
@@ -334,10 +334,10 @@ def test_native_llama_embed_bits_rounds_packs_and_reloads_input_embedding(tmp_pa
     torch.testing.assert_close(model.get_input_embeddings().weight, expected, rtol=0, atol=0)
 
     bq.save_blockfloat_model(model, str(tmp_path), bits=4, embed_bits=8)
-    state = bq.load_hf_state_dict(str(tmp_path))
+    state = bq.load_hf_state_dict(src=str(tmp_path))
     assert f"{path}.weight" not in state
     assert state[f"{path}.codes"].numel() == original.numel()
-    loaded, _, info = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
+    loaded, _, info = bq.build_blockfloat_model(src=str(tmp_path), dtype=torch.float32)
     assert info["quantization_config"]["bits_per_layer"][path] == 8
     table = loaded.get_input_embeddings()
     assert table is loaded.lm_head.embedding
@@ -361,12 +361,12 @@ def test_out_axis_checkpoint_reloads_odd_input_width_at_exact_packed_values(tmp_
     with torch.no_grad():
         source.weight.fill_(1.0)
     bq.save_blockfloat_model(model, str(tmp_path), bits=4, block_axis="out")
-    state = bq.load_hf_state_dict(str(tmp_path))
+    state = bq.load_hf_state_dict(src=str(tmp_path))
     key = "model.layers.0.mlp.down_proj"
     assert state[f"{key}.code_shape"].tolist() == [49, 32]
     assert state[f"{key}.exponents"].shape == (49, 2)
 
-    target, _, _ = bq.build_blockfloat_model(str(tmp_path), dtype=torch.float32)
+    target, _, _ = bq.build_blockfloat_model(src=str(tmp_path), dtype=torch.float32)
     loaded = target.model.layers[0].mlp.down
     assert loaded.block_axis == "out"
     assert torch.equal(loaded.codes, state[f"{key}.codes"])
