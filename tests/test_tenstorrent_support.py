@@ -2540,7 +2540,7 @@ def test_resave_of_a_loaded_checkpoint_keeps_its_packed_weights(tmp_path):
     first_dir = str(tmp_path / "first")
     second_dir = str(tmp_path / "second")
     first = bq.save_blockfloat_model(
-        model, first_dir, bits=4, embed_bits=8, metadata={"source_model": "original/model"}
+        model, first_dir, bits=4, embed_bits=8, config_meta={"source_model": "original/model"}
     )
     loaded, restored = bq.load_blockfloat_model(first_dir)
 
@@ -2700,7 +2700,7 @@ def test_public_export_keeps_the_save_contract(tmp_path):
 
     first = str(tmp_path / "first")
     bq.save_blockfloat_model(
-        model, first, bits=4, embed_bits=8, metadata={"source_model": "original/model"}
+        model, first, bits=4, embed_bits=8, config_meta={"source_model": "original/model"}
     )
 
     loaded = GPTQModel.load(first, device="cpu")
