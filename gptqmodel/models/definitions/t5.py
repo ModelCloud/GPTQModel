@@ -4,7 +4,7 @@
 
 from ..base import BaseQModel
 from ..local import DecoderCheckpointLoader
-from ..ports.t5.checkpoint import checkpoint_key
+from ..ports.t5.checkpoint import LAZY_CHECKPOINT_ALIASES, checkpoint_key, checkpoint_key_for_lazy_load
 
 
 class T5QModel(BaseQModel):
@@ -14,7 +14,8 @@ class T5QModel(BaseQModel):
         checkpoint_key_for_load=checkpoint_key,
     )
     checkpoint_key_for_load = staticmethod(checkpoint_key)
-    checkpoint_key_for_lazy_load = checkpoint_key
+    checkpoint_key_for_lazy_load = staticmethod(checkpoint_key_for_lazy_load)
+    lazy_checkpoint_aliases = LAZY_CHECKPOINT_ALIASES
     calibration_inputs = "tensor_kwargs"
     CAPTURE_DERIVE_POSITION_IDS = False
     pre_lm_head_norm_module = "decoder.norm"

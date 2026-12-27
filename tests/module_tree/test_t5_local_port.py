@@ -136,6 +136,10 @@ def checkpoint(tmp_path, gated, model_type="t5"):
         state[source] = state.pop(runtime)
     if model_type == "t5":
         state["decoder.block.0.layer.1.EncDecAttention.relative_attention_bias.weight"] = torch.full((8, 3), 9.0)
+    else:
+        # XLSum serializes all three paths for its shared input embedding.
+        state["encoder.embed_tokens.weight"] = state["shared.weight"].clone()
+        state["decoder.embed_tokens.weight"] = state["shared.weight"].clone()
     model.save(tmp_path, state_dict=state)
     return model
 
@@ -185,6 +189,8 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
     wrapped = GPTQModel.load(tmp_path, quant=quant, dtype=torch.bfloat16, backend=BACKEND.TORCH)
     if method is GPTQConfig:
         assert wrapped.checkpoint_source is not None
+        source, *_ = wrapped.checkpoint_source.resolve_tensor_source("encoder.token_embedding", "weight")
+        assert source == "shared.weight"
     row = example()
     wrapped.quantize(CalibrationConfig(dataset=[row], batch_size=1), backend=BACKEND.TORCH)
     output = tmp_path / "packed"
@@ -196,6 +202,8 @@ def test_t5_quantizes_paired_batches_and_reloads(tmp_path, model_type, gated, me
     assert (model.get_input_embeddings().weight is model.get_output_embeddings().weight) == (not gated)
     for name, value in model.encoder.state_dict().items():
         torch.testing.assert_close(value, original.encoder.state_dict()[name].to(value.dtype))
+    head = model.get_output_embeddings().weight
+    torch.testing.assert_close(head, original.get_output_embeddings().weight.to(head.dtype))
     with torch.no_grad():
         assert torch.isfinite(model(**row, use_cache=False).logits).all()
         output_ids = loaded.generate(input_ids=row["input_ids"], attention_mask=row["attention_mask"], max_new_tokens=3)

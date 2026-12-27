@@ -7,10 +7,14 @@ from gptqmodel_torch.checkpoint_keys import canonicalize_checkpoint_key
 
 _ATTENTION = {"SelfAttention": "self_attn", "EncDecAttention": "cross_attn"}
 _MLP = {"wi": "up", "wi_0": "gate", "wi_1": "up", "wo": "down"}
+_EMBEDDING_FALLBACKS = ("encoder.embed_tokens.weight", "decoder.embed_tokens.weight")
+LAZY_CHECKPOINT_ALIASES = tuple(
+    (r"^encoder\.token_embedding(?=\.|$)", key.removesuffix(".weight")) for key in _EMBEDDING_FALLBACKS
+)
 
 
 def checkpoint_key(name):
-    if name in {"shared.weight", "encoder.embed_tokens.weight", "decoder.embed_tokens.weight"}:
+    if name == "shared.weight" or name in _EMBEDDING_FALLBACKS:
         return "encoder.token_embedding.weight"
     parts = name.split(".")
     if len(parts) == 3 and parts[0] in {"encoder", "decoder"} and parts[1] == "final_layer_norm":
@@ -31,3 +35,8 @@ def checkpoint_key(name):
         )
         return ".".join((prefix, norm, *tail))
     return name
+
+
+def checkpoint_key_for_lazy_load(name):
+    # The shared owner can coexist with both aliases. Register only the owner in the direct index.
+    return name if name in _EMBEDDING_FALLBACKS else checkpoint_key(name)
