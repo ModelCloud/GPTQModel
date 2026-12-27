@@ -30,7 +30,7 @@ from gptqmodel.models.ports.mistral_large4.checkpoint import (
     from_external_state_dict,
     to_external_state_dict,
 )
-from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, PreTrainedTokenizerFast
+from gptqmodel.models.ports.runtime import ALL_ATTENTION_FUNCTIONS, TokenizersBackend
 from gptqmodel.quantization import (
     AWQConfig,
     CalibrationConfig,
@@ -79,7 +79,7 @@ def _tokenizer():
     vocab.update({str(index): index for index in range(4, 48)})
     backend = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
     backend.pre_tokenizer = pre_tokenizers.Whitespace()
-    return PreTrainedTokenizerFast(
+    return TokenizersBackend(
         tokenizer_object=backend,
         unk_token="<unk>",
         pad_token="<unk>",
@@ -441,7 +441,7 @@ def test_processor_counts_pixels_and_save_reload(tmp_path):
         assert reloaded._get_num_multimodal_tokens(image_sizes=[size]).num_image_tokens[0] == count
 
 
-def _make_fixture_source(directory: Path) -> tuple[Path, PreTrainedTokenizerFast]:
+def _make_fixture_source(directory: Path) -> tuple[Path, TokenizersBackend]:
     source = directory / "source"
     source.mkdir()
     config = json.loads((FIXTURE / "config.json").read_text())

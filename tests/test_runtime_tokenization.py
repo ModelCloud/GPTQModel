@@ -33,20 +33,17 @@ def test_tokenization_aliases_match_the_framework():
 def test_tokenizer_classes_keep_native_identity():
     assert runtime.AddedToken is tokenizers.AddedToken
     assert runtime.AddedToken is tokenization_utils_base.AddedToken
-    assert runtime.PreTrainedTokenizerBase is tokenization_base.PreTrainedTokenizerBase
-    assert runtime.PreTrainedTokenizerBase is not tokenization_utils_base.PreTrainedTokenizerBase
-    assert not issubclass(tokenization_utils_base.PreTrainedTokenizerBase, runtime.PreTrainedTokenizerBase)
+    assert runtime.TokenizerBase is tokenization_base.TokenizerBase
+    assert runtime.TokenizerBase is not tokenization_utils_base.PreTrainedTokenizerBase
+    assert not issubclass(tokenization_utils_base.PreTrainedTokenizerBase, runtime.TokenizerBase)
     assert runtime.TokenizersBackend is not tokenization_utils_tokenizers.TokenizersBackend
-    assert issubclass(runtime.TokenizersBackend, tokenization_base.PreTrainedTokenizerBase)
+    assert issubclass(runtime.TokenizersBackend, tokenization_base.TokenizerBase)
     assert not issubclass(runtime.TokenizersBackend, tokenization_utils_base.PreTrainedTokenizerBase)
     assert not issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.TokenizersBackend)
-    assert runtime.PreTrainedTokenizerFast is runtime.TokenizersBackend
-    assert issubclass(runtime.TokenizersBackend, tokenization_tokenizers.TokenizersBackend)
-    assert runtime.TokenizersBackend is not tokenization_tokenizers.TokenizersBackend
+    assert runtime.TokenizersBackend is tokenization_tokenizers.TokenizersBackend
     assert runtime.PythonBackend is not tokenization_python.PythonBackend
-    assert runtime.PreTrainedTokenizer is runtime.PythonBackend
     assert runtime.PythonBackend.__module__ == "gptqmodel_torch.runtime.tokenization_python"
-    assert issubclass(runtime.PythonBackend, runtime.PreTrainedTokenizerBase)
+    assert issubclass(runtime.PythonBackend, runtime.TokenizerBase)
     assert not issubclass(tokenization_python.PythonBackend, runtime.PythonBackend)
     assert not issubclass(tokenization_utils_tokenizers.TokenizersBackend, runtime.PythonBackend)
 
@@ -81,9 +78,9 @@ def test_owned_python_backend_distinguishes_framework_slow_tokenizers():
     framework = FrameworkSlowTokenizer()
     package = PackageSlowTokenizer()
     assert not isinstance(framework, runtime.PythonBackend)
-    assert not isinstance(framework, runtime.PreTrainedTokenizerBase)
+    assert not isinstance(framework, runtime.TokenizerBase)
     assert isinstance(package, runtime.PythonBackend)
-    assert isinstance(package, runtime.PreTrainedTokenizerBase)
+    assert isinstance(package, runtime.TokenizerBase)
     assert not isinstance(framework, PackageSlowTokenizer)
     assert not issubclass(type(framework), PackageSlowTokenizer)
 
@@ -217,9 +214,9 @@ def test_package_fast_backend_keeps_native_identity():
     assert not isinstance(ours, tokenization_utils_base.PreTrainedTokenizerBase)
     assert ours.__class__ is type(ours)
     assert isinstance(ours, runtime.TokenizersBackend)
-    assert isinstance(ours, runtime.PreTrainedTokenizerBase)
+    assert isinstance(ours, runtime.TokenizerBase)
     assert not isinstance(theirs, runtime.TokenizersBackend)
-    assert not isinstance(theirs, runtime.PreTrainedTokenizerBase)
+    assert not isinstance(theirs, runtime.TokenizerBase)
     assert not isinstance(ours, CustomBackend)
     assert not isinstance(theirs, CustomBackend)
     assert not issubclass(runtime.PythonBackend, runtime.TokenizersBackend)

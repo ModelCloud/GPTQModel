@@ -210,7 +210,7 @@ from .fusable import FusableConfig, require_fusable_config
 from .loader import ModelLoader, _setup_rotation_online_had, model_load_lock
 from .local import LocalModelLoader, local_model_loader_for_config
 from .module_plan import ModulePlan, iter_variants, split_spec
-from .ports.runtime import ModelBase, PreTrainedTokenizerBase, ProcessorMixin
+from .ports.runtime import ModelBase, ProcessorMixin, TokenizerBase
 from .quantization_run_plan import ProcessorStep, QuantizationRunPlan, processor_class
 from .shared_input import SharedInputPlan, build_shared_input_plan
 from .writer import ModelWriter
@@ -2156,7 +2156,7 @@ class BaseQModel(nn.Module):
         model: ModelBase,
         quantized: bool,
         quantize_config: Optional[BaseQuantizeConfig],
-        tokenizer: Optional[PreTrainedTokenizerBase] = None,
+        tokenizer: Optional[TokenizerBase] = None,
         qlinear_kernel: nn.Module = None,
         load_quantized_model: bool = False,
         trust_remote_code: bool = False,
@@ -2304,7 +2304,7 @@ class BaseQModel(nn.Module):
         if tokenizer is not None:
             if isinstance(tokenizer, Tokenicer):
                 self.tokenizer = tokenizer
-            elif isinstance(tokenizer, PreTrainedTokenizerBase):
+            elif isinstance(tokenizer, TokenizerBase):
                 self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=trust_remote_code,
@@ -2312,7 +2312,7 @@ class BaseQModel(nn.Module):
                 )
             else:
                 raise ValueError(
-                    f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`.")
+                    f"Unsupported `tokenizer` type: Expected `TokenizerBase`, actual = `{type(tokenizer)}`.")
             self.model.tokenizer = self.tokenizer.tokenizer # helpful for CI tests
         else:
             self.tokenizer = tokenizer # TODO none?
@@ -3521,7 +3521,7 @@ class BaseQModel(nn.Module):
         *,
         # Replaces the model's tokenizer: it tokenizes the calibration text and
         # is the tokenizer `save()` writes and `generate()` uses.
-        tokenizer: Optional[PreTrainedTokenizerBase] = None,
+        tokenizer: Optional[TokenizerBase] = None,
         backend: Optional[Backend] = BACKEND.AUTO,
         # eora adapter generation needs config Lora(rank=1, path='lora.safetensors');
         # its samples are `CalibrationConfig.adapter_dataset`.
@@ -3786,7 +3786,7 @@ class BaseQModel(nn.Module):
 
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
-            if isinstance(tokenizer, PreTrainedTokenizerBase):
+            if isinstance(tokenizer, TokenizerBase):
                 # The supplied tokenizer's own pad metadata is authoritative.
                 # Re-deriving it from `model_config.pad_token_id` reused the id
                 # an earlier unusable tokenizer had written (`0` -> `"!"` in
@@ -3802,7 +3802,7 @@ class BaseQModel(nn.Module):
                     generation_config.pad_token_id = pad_token_id
             else:
                 raise ValueError(
-                    f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`.")
+                    f"Unsupported `tokenizer` type: Expected `TokenizerBase`, actual = `{type(tokenizer)}`.")
 
         if format_code == FORMAT.BITBLAS:
             from ..nn_modules.qlinear.bitblas import BITBLAS_AVAILABLE, bitblas_unavailable_reason
@@ -4221,7 +4221,7 @@ class BaseQModel(nn.Module):
         calibration: CalibrationConfig,
         *,
         embed_quant_config: Optional[Union[QuantizeEmbedConfig, QuantizeEmbed]] = None,
-        tokenizer: Optional[PreTrainedTokenizerBase] = None,
+        tokenizer: Optional[TokenizerBase] = None,
         backend: Optional[BACKEND] = BACKEND.AUTO,
         adapter: Adapter = None,
         embed_quant_mode: Optional[QuantizeEmbed] = None,
@@ -4342,7 +4342,7 @@ class BaseQModel(nn.Module):
         *,
         calibration: CalibrationConfig,
         norm: NormConfig,
-        tokenizer: Optional[PreTrainedTokenizerBase],
+        tokenizer: Optional[TokenizerBase],
     ) -> List[str]:
         """Validate the student and requested norm policy before embedding packing."""
         from ..quantization.norm_tuning import validate_tuning_model
@@ -4369,9 +4369,9 @@ class BaseQModel(nn.Module):
                 "module_tree; norm tuning is unavailable."
             )
 
-        if tokenizer is not None and not isinstance(tokenizer, PreTrainedTokenizerBase):
+        if tokenizer is not None and not isinstance(tokenizer, TokenizerBase):
             raise ValueError(
-                f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`."
+                f"Unsupported `tokenizer` type: Expected `TokenizerBase`, actual = `{type(tokenizer)}`."
             )
 
         return names
@@ -4381,7 +4381,7 @@ class BaseQModel(nn.Module):
         *,
         calibration: CalibrationConfig,
         norm: NormConfig,
-        tokenizer: Optional[PreTrainedTokenizerBase],
+        tokenizer: Optional[TokenizerBase],
         names: Optional[List[str]] = None,
         prepared_teacher: Optional[nn.Module] = None,
     ) -> Dict[str, Any]:
@@ -4565,7 +4565,7 @@ class BaseQModel(nn.Module):
         *,
         calibration: CalibrationConfig,
         embed_quant_config: QuantizeEmbedConfig,
-        tokenizer: Optional[PreTrainedTokenizerBase],
+        tokenizer: Optional[TokenizerBase],
         backend: Optional[BACKEND],
         adapter: Adapter,
     ):
@@ -5192,7 +5192,7 @@ class BaseQModel(nn.Module):
         adapter: Adapter,
         quantized_modules: Dict[str, BaseQuantLinear],
         calibration: CalibrationConfig,
-        tokenizer: Optional[PreTrainedTokenizerBase] = None,
+        tokenizer: Optional[TokenizerBase] = None,
     ):
         if not isinstance(calibration, CalibrationConfig):
             raise TypeError(
@@ -5218,7 +5218,7 @@ class BaseQModel(nn.Module):
 
         # Use the provided tokenizer if one is passed to quantize()
         if tokenizer is not None:
-            if isinstance(tokenizer, PreTrainedTokenizerBase):
+            if isinstance(tokenizer, TokenizerBase):
                 self.tokenizer = load_explicit_tokenizer(
                     tokenizer,
                     trust_remote_code=self.trust_remote_code,
@@ -5226,7 +5226,7 @@ class BaseQModel(nn.Module):
                 )
             else:
                 raise ValueError(
-                    f"Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, actual = `{type(tokenizer)}`.")
+                    f"Unsupported `tokenizer` type: Expected `TokenizerBase`, actual = `{type(tokenizer)}`.")
 
         from ..adapter.adapter import Lora
         from ..looper.dequantize_processor import DequantizeProcessor
@@ -6206,7 +6206,7 @@ class BaseQModel(nn.Module):
             processor = self._load_required_processor(model_local_path)
             # The native loader can return a bare tokenizer for text-only
             # checkpoints, even when a processor metadata file exists.
-            if isinstance(processor, PreTrainedTokenizerBase):
+            if isinstance(processor, TokenizerBase):
                 raise OSError(f"Required processor for `{model_local_path}` resolved to a tokenizer.")
         except UnsafeModelArtifactError:
             raise

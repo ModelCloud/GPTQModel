@@ -144,7 +144,7 @@ from .tokenization_python import ExtensionsTrie
 if TYPE_CHECKING:
     from .generation_primitives import BaseStreamer
     from .model_base import ModelBase
-    from .tokenization_base import PreTrainedTokenizerBase
+    from .tokenization_base import TokenizerBase
 
 
 
@@ -1120,8 +1120,8 @@ class GenerationMixin(ContinuousMixin):
         logits_processor: LogitsProcessorList,
         model_kwargs: dict[str, Any],
         assistant_model: Optional["ModelBase"] = None,
-        target_tokenizer: Optional["PreTrainedTokenizerBase"] = None,
-        assistant_tokenizer: Optional["PreTrainedTokenizerBase"] = None,
+        target_tokenizer: Optional["TokenizerBase"] = None,
+        assistant_tokenizer: Optional["TokenizerBase"] = None,
     ) -> CandidateGenerator:
         """
         Returns the candidate generator to be used in `assisted_generation`
@@ -1186,8 +1186,8 @@ class GenerationMixin(ContinuousMixin):
             )
         elif different_tokenizers:
             assistant_model = cast("ModelBase", assistant_model)
-            target_tokenizer = cast("PreTrainedTokenizerBase", target_tokenizer)
-            assistant_tokenizer = cast("PreTrainedTokenizerBase", assistant_tokenizer)
+            target_tokenizer = cast("TokenizerBase", target_tokenizer)
+            assistant_tokenizer = cast("TokenizerBase", assistant_tokenizer)
             if generation_config.do_sample is True:
                 atm_translator = AssistantVocabTranslatorCache.get_translator(
                     target_tokenizer,
@@ -1488,7 +1488,7 @@ class GenerationMixin(ContinuousMixin):
         self: "ModelBase",
         generation_config: GenerationConfig,
         stopping_criteria: StoppingCriteriaList | None,
-        tokenizer: Optional["PreTrainedTokenizerBase"] = None,
+        tokenizer: Optional["TokenizerBase"] = None,
     ) -> StoppingCriteriaList:
         criteria = StoppingCriteriaList()
         if generation_config.max_length is not None:
@@ -2857,13 +2857,13 @@ class GenerationMixin(ContinuousMixin):
         return True
 
     def heal_tokens(
-        self, input_ids: torch.LongTensor, tokenizer: Optional["PreTrainedTokenizerBase"] = None
+        self, input_ids: torch.LongTensor, tokenizer: Optional["TokenizerBase"] = None
     ) -> torch.LongTensor:
         r"""
         Generates sequences of token ids for models with a language modeling head.
         Parameters:
             input_ids (`torch.LongTensor`): The sequence used as a prompt for the generation.
-            tokenizer (`PreTrainedTokenizerBase`, *optional*): The tokenizer used to decode the input ids.
+            tokenizer (`TokenizerBase`, *optional*): The tokenizer used to decode the input ids.
         Return:
             `torch.LongTensor` where each sequence has its tail token replaced with its appropriate extension.
         """
@@ -3751,8 +3751,8 @@ class GenerationMixin(ContinuousMixin):
         streamer: Optional["BaseStreamer"] = None,
         inputs_tensor: torch.Tensor | None = None,
         assistant_model: Optional["ModelBase"] = None,
-        assistant_tokenizer: Optional["PreTrainedTokenizerBase"] = None,
-        tokenizer: Optional["PreTrainedTokenizerBase"] = None,
+        assistant_tokenizer: Optional["TokenizerBase"] = None,
+        tokenizer: Optional["TokenizerBase"] = None,
         **model_kwargs,
     ) -> GenerateNonBeamOutput | torch.LongTensor:
         r"""
@@ -3783,9 +3783,9 @@ class GenerationMixin(ContinuousMixin):
                 the tensor that produced `model_kwargs["encoder_outputs"]`.
             assistant_model (`ModelBase`, *optional*):
                 The model used to assist the generation process. If not provided, the main model will be used.
-            assistant_tokenizer (`PreTrainedTokenizerBase`, *optional*):
+            assistant_tokenizer (`TokenizerBase`, *optional*):
                 The tokenizer used for the assistant model. If not provided, the token space is assumed to be the same.
-            tokenizer (`PreTrainedTokenizerBase`, *optional*):
+            tokenizer (`TokenizerBase`, *optional*):
                 The tokenizer used for the main model. If not provided, the token space is assumed to be the same.
             model_kwargs:
                 Additional model specific keyword arguments will be forwarded to the `forward` function of the model.

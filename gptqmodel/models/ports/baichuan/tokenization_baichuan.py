@@ -29,7 +29,7 @@ from typing import Any, Dict, Optional, Tuple
 from gptqmodel_torch.tokenization import SentencePieceProcessor
 from gptqmodel_torch.tokenization.special_tokens import SentencePieceSpecialTokensMixin
 
-from ..runtime import AddedToken, PreTrainedTokenizer, logging
+from ..runtime import AddedToken, PythonBackend, logging
 
 
 logger = logging.get_logger(__name__)
@@ -37,7 +37,7 @@ logger = logging.get_logger(__name__)
 VOCAB_FILES_NAMES = {"vocab_file": "tokenizer.model"}
 
 
-class BaichuanTokenizer(SentencePieceSpecialTokensMixin, PreTrainedTokenizer):
+class BaichuanTokenizer(SentencePieceSpecialTokensMixin, PythonBackend):
     """
     Source-matched Baichuan 1/2 SentencePiece tokenizer for Transformers 5.
 

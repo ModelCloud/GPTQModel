@@ -268,7 +268,7 @@ class GlmAsrProcessor(ProcessorMixin):
 
     def decode(self, *args, strip_prefix=False, **kwargs):
         """
-        Forward arguments to [`~PreTrainedTokenizer.decode`] and optionally remove the assistant framing the model
+        Forward arguments to [`~PythonBackend.decode`] and optionally remove the assistant framing the model
         was trained to produce.
 
         AF3 transcription requests respond with sentences such as `"The spoken content of the audio is \"...\"."`.

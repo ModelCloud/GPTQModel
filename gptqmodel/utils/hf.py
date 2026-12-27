@@ -18,7 +18,7 @@ from ..models.ports.runtime import (
     ConfigBase,
     GenerationConfig,
     ModelBase,
-    PreTrainedTokenizerBase,
+    TokenizerBase,
     TokenizersBackend,
 )
 from ..utils.logger import setup_logger
@@ -1260,9 +1260,9 @@ def load_explicit_tokenizer(
 
     if isinstance(tokenizer, Tokenicer):
         tokenizer = tokenizer.tokenizer
-    if not isinstance(tokenizer, PreTrainedTokenizerBase):
+    if not isinstance(tokenizer, TokenizerBase):
         raise ValueError(
-            "Unsupported `tokenizer` type: Expected `PreTrainedTokenizerBase`, "
+            "Unsupported `tokenizer` type: Expected `TokenizerBase`, "
             f"actual = `{type(tokenizer)}`."
         )
     validate_chat_template(getattr(tokenizer, "chat_template", None), "explicit tokenizer")
@@ -1360,7 +1360,7 @@ def load_hf_tokenizer(
         kwargs["config"] = model_config
     config_snapshot = _snapshot_config_special_tokens(model_config)
     try:
-        if not checkpoint_path and isinstance(tokenizer_or_path, PreTrainedTokenizerBase):
+        if not checkpoint_path and isinstance(tokenizer_or_path, TokenizerBase):
             # An explicit tokenizer must repair the model's pad token from its
             # own metadata: the config may still carry the stale id an earlier
             # unusable tokenizer wrote (#6361).

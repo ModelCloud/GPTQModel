@@ -26,8 +26,8 @@ from .tokenization_base import (
     BatchEncoding,
     EncodedInput,
     PreTokenizedInput,
-    PreTrainedTokenizerBase,
     TextInput,
+    TokenizerBase,
 )
 
 
@@ -393,11 +393,11 @@ def _insert_one_token_to_ordered_list(token_list: list[str], new_token: str):
 
 
 @add_end_docstrings(INIT_TOKENIZER_DOCSTRING)
-class PythonBackend(PreTrainedTokenizerBase):
+class PythonBackend(TokenizerBase):
     """
     Base class for all slow tokenizers.
 
-    Inherits from [`~tokenization_utils_base.PreTrainedTokenizerBase`].
+    Inherits from [`~tokenization_utils_base.TokenizerBase`].
 
     Handle all the shared methods for tokenization and special tokens as well as methods downloading/caching/loading
     pretrained tokenizers as well as adding tokens to the vocabulary.
@@ -431,7 +431,7 @@ class PythonBackend(PreTrainedTokenizerBase):
         # Patterns: "none", "cls_sep", "eos", "bos", "bos_eos", "cls_double_sep", "prefix_suffix"
         self.special_tokens_pattern = kwargs.pop("special_tokens_pattern", None)
 
-        # 6. Set backend to "custom" if not already set (for direct PreTrainedTokenizer subclasses)
+        # 6. Set backend to "custom" if not already set (for direct PythonBackend subclasses)
         if "backend" not in kwargs:
             kwargs["backend"] = "custom"
 
@@ -1416,7 +1416,3 @@ class PythonBackend(PreTrainedTokenizerBase):
                 index += 1
 
         return (vocab_file, merge_file)
-
-
-# Backward compatibility alias
-PreTrainedTokenizer = PythonBackend

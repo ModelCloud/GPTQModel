@@ -596,7 +596,7 @@
   "status": "patched"
  },
  "glmasr/processing_glmasr.py": {
-  "sha256": "bca1db486f082a842ac0199b60735e478625d8d98b3fd70194d20f5f9b7f6ccc",
+  "sha256": "d7086f790ecbccb4ed08eeda173adf4232ade332a74cc372c17dc573c34917d9",
   "status": "patched"
  },
  "got_ocr2/__init__.py": {
@@ -1152,7 +1152,7 @@
   "status": "patched"
  },
  "nemotron_h_omni/processing_nemotron_h_omni.py": {
-  "sha256": "6703af55e8dc400ce16697decd5d35cf06bbd430e2a5574d37acb0cc578b4bd4",
+  "sha256": "602474f247c2e513fad62ac9aaedabe69a395f4d5836f199f32bf1a3e4f902cb",
   "status": "patched"
  },
  "nemotron_h_omni/video_processing_nemotron_h_omni.py": {
@@ -1244,11 +1244,11 @@
   "status": "patched"
  },
  "parakeet/processing_parakeet.py": {
-  "sha256": "0bdef8031593d818b6dbebb2d0a4d184e4b45dd9b9e3b38be2e1c47878ea81cb",
+  "sha256": "1022014a527185ea99751c8075ffb436b4d2ad07bf68c753d56f51f940f78e3e",
   "status": "patched"
  },
  "parakeet/tokenization_parakeet.py": {
-  "sha256": "81ffece7f86768b71451c3ff64f5ac37177bafe59479d635c8e37b3eadd0caca",
+  "sha256": "44270bb882cedcf323937bc52f55c13ced2da679e4d5ea71bf690ef1c61f0f6e",
   "status": "verbatim"
  },
  "phi/__init__.py": {
@@ -1528,7 +1528,7 @@
   "status": "verbatim"
  },
  "siglip/tokenization_siglip.py": {
-  "sha256": "bd511c3370ea10788d1a2c5af3f8ecca32465c4c90009ca0c2d5abb6e44cbc7d",
+  "sha256": "fc7e6cd0ac934bf0ae302c8b3c6806e74b76a90089e567fdea9fcb918c55f68f",
   "status": "patched"
  },
  "siglip2/__init__.py": {
@@ -1640,7 +1640,7 @@
   "status": "patched"
  },
  "unlimited_ocr/processing_unlimited_ocr.py": {
-  "sha256": "bbc7718d9cf38e815ffb599ad606a7047532c19611ef4f1b2b68e8590580e44f",
+  "sha256": "21f2dcefd8078a52d31bcc39c2e24e084ac6a04a762ccef6d399c34969cbcfa6",
   "status": "patched"
  },
  "voxtral/__init__.py": {
@@ -1680,7 +1680,7 @@
   "status": "verbatim"
  },
  "whisper/tokenization_whisper.py": {
-  "sha256": "0c49c39515eb2d1bd045b46e0f7f8063d935cd433fd16dcb24cd8e3868e7af9e",
+  "sha256": "2d31f101518888003ebf3c5eecf2da5f16c3d1600a61421ec8cccc8f381b55e7",
   "status": "patched"
  },
  "zamba/__init__.py": {

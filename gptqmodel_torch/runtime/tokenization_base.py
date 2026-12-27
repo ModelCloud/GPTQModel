@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Package-owned tokenizer base classes and output containers.
 
-``BatchEncoding``, ``PreTrainedTokenizerBase`` and their helpers are adapted
+``BatchEncoding``, ``TokenizerBase`` and their helpers are adapted
 from ``transformers.tokenization_utils_base`` (Apache-2.0, Copyright 2020 The
 HuggingFace Inc. team). Package tokenizer backends inherit this base.
 """
@@ -150,9 +150,9 @@ _V = TypeVar("_V", default=Any)
 
 class BatchEncoding(UserDict, Generic[_V]):
     """
-    Holds the output of the [`~tokenization_utils_base.PreTrainedTokenizerBase.__call__`],
-    [`~tokenization_utils_base.PreTrainedTokenizerBase.encode_plus`] and
-    [`~tokenization_utils_base.PreTrainedTokenizerBase.batch_encode_plus`] methods (tokens, attention_masks, etc).
+    Holds the output of the [`~tokenization_utils_base.TokenizerBase.__call__`],
+    [`~tokenization_utils_base.TokenizerBase.encode_plus`] and
+    [`~tokenization_utils_base.TokenizerBase.batch_encode_plus`] methods (tokens, attention_masks, etc).
 
     This class is derived from a python dictionary and can be used as a dictionary. In addition, this class exposes
     utility methods to map from word/character space to token space.
@@ -817,7 +817,7 @@ ENCODE_PLUS_ADDITIONAL_KWARGS_DOCSTRING = r"""
             return_offsets_mapping (`bool`, *optional*, defaults to `False`):
                 Whether or not to return `(char_start, char_end)` for each token.
 
-                This is only available on fast tokenizers inheriting from [`PreTrainedTokenizerFast`], if using
+                This is only available on fast tokenizers inheriting from [`TokenizersBackend`], if using
                 Python's tokenizer, this method will raise `NotImplementedError`.
             return_length  (`bool`, *optional*, defaults to `False`):
                 Whether or not to return the lengths of the encoded inputs.
@@ -871,7 +871,7 @@ INIT_TOKENIZER_DOCSTRING = r"""
     Args:
         model_max_length (`int`, *optional*):
             The maximum length (in number of tokens) for the inputs to the transformer model. When the tokenizer is
-            loaded with [`~tokenization_utils_base.PreTrainedTokenizerBase.from_pretrained`], this will be set to the
+            loaded with [`~tokenization_utils_base.TokenizerBase.load`], this will be set to the
             value stored for the associated model in `max_model_input_sizes` (see above). If no value is provided, will
             default to VERY_LARGE_INTEGER (`int(1e30)`).
         padding_side (`str`, *optional*):
@@ -915,7 +915,7 @@ INIT_TOKENIZER_DOCSTRING = r"""
 
 
 @add_end_docstrings(INIT_TOKENIZER_DOCSTRING)
-class PreTrainedTokenizerBase(PushToHubMixin):
+class TokenizerBase(PushToHubMixin):
     """
     Base class for all tokenizer backends.
     """
@@ -1170,7 +1170,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         self, new_tokens: str | AddedToken | Sequence[str | AddedToken], special_tokens: bool = False
     ) -> int:
         """
-        #TODO remove this from here! PreTrainedTokenizerBase should be agnostic of AddedToken.
+        #TODO remove this from here! TokenizerBase should be agnostic of AddedToken.
 
         Add a list of new tokens. If the new tokens are not in the vocabulary, they are added to the end. Added tokens and
         tokens from the vocabulary of the tokenization algorithm are therefore not treated in the same way.
@@ -1466,7 +1466,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
     @classmethod
     def load(
         cls,
-        pretrained_model_name_or_path: str | os.PathLike,
+        model_id_or_path: str | os.PathLike,
         *init_inputs,
         cache_dir: str | os.PathLike | None = None,
         force_download: bool = False,
@@ -1477,16 +1477,16 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         **kwargs,
     ):
         r"""
-        Instantiate a [`~tokenization_utils_base.PreTrainedTokenizerBase`] (or a derived class) from a predefined
+        Instantiate a [`~tokenization_utils_base.TokenizerBase`] (or a derived class) from a predefined
         tokenizer.
 
         Args:
-            pretrained_model_name_or_path (`str` or `os.PathLike`):
+            model_id_or_path (`str` or `os.PathLike`):
                 Can be either:
 
                 - A string, the *model id* of a predefined tokenizer hosted inside a model repo on huggingface.co.
                 - A path to a *directory* containing vocabulary files required by the tokenizer, for instance saved
-                  using the [`~tokenization_utils_base.PreTrainedTokenizerBase.save_pretrained`] method, e.g.,
+                  using the [`~tokenization_utils_base.TokenizerBase.save`] method, e.g.,
                   `./my_model_directory/`.
                 - (**Deprecated**, not applicable to all derived classes) a path to a single saved vocabulary
                   file (if and only if the tokenizer only requires a single vocabulary file like Bert or XLNet), e.g.,
@@ -1532,24 +1532,10 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         Examples:
 
         ```python
-        # We can't instantiate directly the base class *PreTrainedTokenizerBase* so let's show our examples on a derived class: BertTokenizer
-        # Download vocabulary from huggingface.co and cache.
-        tokenizer = BertTokenizer.from_pretrained("google-bert/bert-base-uncased")
+        from gptqmodel import Tokenizer
 
-        # Download vocabulary from huggingface.co (user-uploaded) and cache.
-        tokenizer = BertTokenizer.from_pretrained("dbmdz/bert-base-german-cased")
-
-        # If vocabulary files are in a directory (e.g. tokenizer was saved using *save_pretrained('./test/saved_model/')*)
-        tokenizer = BertTokenizer.from_pretrained("./test/saved_model/")
-
-        # If the tokenizer uses a single vocabulary file, you can point directly to this file
-        tokenizer = BertTokenizer.from_pretrained("./test/saved_model/my_vocab.txt")
-
-        # You can link tokens to special vocabulary when instantiating
-        tokenizer = BertTokenizer.from_pretrained("google-bert/bert-base-uncased", unk_token="<unk>")
-        # You should be sure '<unk>' is in the vocabulary when doing that.
-        # Otherwise use tokenizer.add_special_tokens({'unk_token': '<unk>'}) instead)
-        assert tokenizer.unk_token == "<unk>"
+        tokenizer = Tokenizer.load(model_id_or_path="./checkpoint")
+        tokenizer.save("./export")
         ```"""
         proxies = kwargs.pop("proxies", None)
         subfolder = kwargs.pop("subfolder", None)
@@ -1564,21 +1550,21 @@ class PreTrainedTokenizerBase(PushToHubMixin):
 
         # Resolve the revision once: the repo listings and all the files below then come from the same repo state.
         revision = resolve_revision(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             revision,
             token=token,
             local_files_only=local_files_only,
             cache_dir=cache_dir,
         )
 
-        pretrained_model_name_or_path = str(pretrained_model_name_or_path)
+        model_id_or_path = str(model_id_or_path)
         vocab_files = {}
         additional_files_names = {}
         init_configuration = {}
 
-        is_local = os.path.isdir(pretrained_model_name_or_path)
+        is_local = os.path.isdir(model_id_or_path)
         single_file_id = None
-        if os.path.isfile(pretrained_model_name_or_path):
+        if os.path.isfile(model_id_or_path):
             # For legacy support: allow single-file loading if:
             # 1. Only one vocab file is required, OR
             # 2. It's a fast tokenizer with tokenizer_file (which is optional), OR
@@ -1592,15 +1578,15 @@ class PreTrainedTokenizerBase(PushToHubMixin):
                     "supported for this tokenizer. Use a model identifier or the path to a directory instead."
                 )
             file_id = "vocab_file"
-            if pretrained_model_name_or_path.endswith("tokenizer.json"):
+            if model_id_or_path.endswith("tokenizer.json"):
                 file_id = "tokenizer_file"
-            vocab_files[file_id] = pretrained_model_name_or_path
+            vocab_files[file_id] = model_id_or_path
             single_file_id = file_id
         else:
             if gguf_file:
                 vocab_files["vocab_file"] = gguf_file
             else:
-                # At this point pretrained_model_name_or_path is either a directory or a model identifier name
+                # At this point model_id_or_path is either a directory or a model identifier name
                 additional_files_names = {
                     "added_tokens_file": ADDED_TOKENS_FILE,  # kept only for legacy
                     "special_tokens_map_file": SPECIAL_TOKENS_MAP_FILE,  # kept only for legacy
@@ -1616,7 +1602,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
             if "tokenizer_file" in vocab_files:
                 fast_tokenizer_file = FULL_TOKENIZER_FILE
                 resolved_config_file = cached_file(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     TOKENIZER_CONFIG_FILE,
                     cache_dir=cache_dir,
                     force_download=force_download,
@@ -1637,14 +1623,14 @@ class PreTrainedTokenizerBase(PushToHubMixin):
 
             # This block looks for any extra chat template files
             if is_local:
-                template_dir = Path(pretrained_model_name_or_path, CHAT_TEMPLATE_DIR)
+                template_dir = Path(model_id_or_path, CHAT_TEMPLATE_DIR)
                 if template_dir.is_dir():
                     for template_file in template_dir.glob("*.jinja"):
                         template_name = template_file.name.removesuffix(".jinja")
                         vocab_files[f"chat_template_{template_name}"] = f"{CHAT_TEMPLATE_DIR}/{template_file.name}"
             else:
                 for template in list_repo_templates(
-                    pretrained_model_name_or_path,
+                    model_id_or_path,
                     local_files_only=local_files_only,
                     revision=revision,
                     cache_dir=cache_dir,
@@ -1656,11 +1642,11 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         remote_files = []
         if not is_local and not local_files_only:
             try:
-                remote_files = hf_api().list_repo_files(pretrained_model_name_or_path, revision=revision)
+                remote_files = hf_api().list_repo_files(model_id_or_path, revision=revision)
             except Exception:
                 remote_files = []
-        elif pretrained_model_name_or_path and os.path.isdir(pretrained_model_name_or_path):
-            remote_files = os.listdir(pretrained_model_name_or_path)
+        elif model_id_or_path and os.path.isdir(model_id_or_path):
+            remote_files = os.listdir(model_id_or_path)
 
         if "tokenizer_file" in vocab_files and vocab_files["tokenizer_file"] not in "\n".join(remote_files):
             # mistral tokenizer names are different, but we can still convert them if
@@ -1684,7 +1670,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
             else:
                 try:
                     resolved_vocab_files[file_id] = cached_file(
-                        pretrained_model_name_or_path,
+                        model_id_or_path,
                         file_path,
                         cache_dir=cache_dir,
                         force_download=force_download,
@@ -1702,9 +1688,9 @@ class PreTrainedTokenizerBase(PushToHubMixin):
                 except Exception:
                     # For any other exception, we throw a generic error.
                     raise OSError(
-                        f"Can't load tokenizer for '{pretrained_model_name_or_path}'. If you were trying to load it from "
+                        f"Can't load tokenizer for '{model_id_or_path}'. If you were trying to load it from "
                         "'https://huggingface.co/models', make sure you don't have a local directory with the same name. "
-                        f"Otherwise, make sure '{pretrained_model_name_or_path}' is the correct path to a directory "
+                        f"Otherwise, make sure '{model_id_or_path}' is the correct path to a directory "
                         f"containing all relevant files for a {cls.__name__} tokenizer."
                     )
 
@@ -1714,7 +1700,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
 
         return cls._load_assets(
             resolved_vocab_files,
-            pretrained_model_name_or_path,
+            model_id_or_path,
             init_configuration,
             *init_inputs,
             token=token,
@@ -1729,7 +1715,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
     def _load_assets(
         cls,
         resolved_vocab_files,
-        pretrained_model_name_or_path,
+        model_id_or_path,
         init_configuration,
         *init_inputs,
         token=None,
@@ -1816,7 +1802,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
                 init_kwargs[args_name] = file_path
         tokenizer_file = resolved_vocab_files.get("tokenizer_file", None)
 
-        init_kwargs["name_or_path"] = pretrained_model_name_or_path
+        init_kwargs["name_or_path"] = model_id_or_path
         init_kwargs["is_local"] = _is_local
         init_kwargs["local_files_only"] = local_files_only
 
@@ -1963,7 +1949,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
 
 
         This method make sure the full tokenizer can then be re-loaded using the
-        [`~tokenization_utils_base.PreTrainedTokenizer.from_pretrained`] class method..
+        [`~tokenization_utils_base.TokenizerBase.load`] class method..
 
         Warning,None This won't save modifications you may have applied to the tokenizer after the instantiation (for
         instance, modifying `tokenizer.do_lower_case` after creation).
@@ -2056,11 +2042,12 @@ class PreTrainedTokenizerBase(PushToHubMixin):
             added_tokens[key] = value.__getstate__()
         tokenizer_config["added_tokens_decoder"] = added_tokens
 
-        # Add tokenizer class to the tokenizer config to be able to reload it with from_pretrained
+        from .tokenization_tokenizers import TokenizersBackend
+
         tokenizer_class = self.__class__.__name__
 
         # tokenizers backend don't need to save added_tokens_decoder and additional_special_tokens
-        if any(base.__name__ == "TokenizersBackend" for base in self.__class__.__mro__):
+        if isinstance(self, TokenizersBackend):
             tokenizer_config.pop("added_tokens_decoder", None)
             tokenizer_config.pop("additional_special_tokens", None)
 
@@ -2121,11 +2108,11 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         Save a tokenizer using the slow-tokenizer/legacy format: vocabulary + added tokens.
 
         Fast tokenizers can also be saved in a unique JSON file containing {config + vocab + added-tokens} using the
-        specific [`~tokenization_utils_tokenizers.PreTrainedTokenizerFast._save_pretrained`]
+        specific [`~tokenization_utils_tokenizers.TokenizersBackend._save_assets`]
         """
         if legacy_format is False:
             raise ValueError(
-                "Only fast tokenizers (instances of PreTrainedTokenizerFast) can be saved in non legacy format."
+                "Only fast tokenizers (instances of TokenizersBackend) can be saved in non legacy format."
             )
 
         save_directory = str(save_directory)
@@ -2171,7 +2158,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
         Save only the vocabulary of the tokenizer (vocabulary + added tokens).
 
         This method won't save the configuration and special token mappings of the tokenizer. Use
-        [`~PreTrainedTokenizerFast._save_pretrained`] to save the whole state of the tokenizer.
+        [`~TokenizersBackend._save_assets`] to save the whole state of the tokenizer.
 
         Args:
             save_directory (`str`):
@@ -2197,7 +2184,7 @@ class PreTrainedTokenizerBase(PushToHubMixin):
                 Whether or not to add the special tokens associated with the corresponding model.
             kwargs (additional keyword arguments, *optional*):
                 Will be passed to the underlying model specific encode method. See details in
-                [`~PreTrainedTokenizerBase.__call__`]
+                [`~TokenizerBase.__call__`]
 
         Returns:
             `list[str]`: The list of tokens.
@@ -3537,7 +3524,7 @@ def get_fast_tokenizer_file(tokenization_files: list[str]) -> str:
 
 
 # Shared helper to locate a SentencePiece model file for a repo/path
-def find_sentencepiece_model_file(pretrained_model_name_or_path, **kwargs):
+def find_sentencepiece_model_file(model_id_or_path, **kwargs):
     """
     Find any .model file (SentencePiece model) in the model directory or Hub repo.
 
@@ -3551,7 +3538,7 @@ def find_sentencepiece_model_file(pretrained_model_name_or_path, **kwargs):
     for candidate in ("tokenizer.model", "spm.model"):
         try:
             if has_file(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 candidate,
                 revision=kwargs.get("revision"),
                 token=kwargs.get("token"),
@@ -3567,9 +3554,9 @@ def find_sentencepiece_model_file(pretrained_model_name_or_path, **kwargs):
     local_files_only = kwargs.get("local_files_only", False)
 
     # Local directory scan
-    if os.path.isdir(pretrained_model_name_or_path):
+    if os.path.isdir(model_id_or_path):
         dir_path = (
-            os.path.join(pretrained_model_name_or_path, subfolder) if subfolder else pretrained_model_name_or_path
+            os.path.join(model_id_or_path, subfolder) if subfolder else model_id_or_path
         )
         if os.path.isdir(dir_path):
             for filename in os.listdir(dir_path):
@@ -3580,7 +3567,7 @@ def find_sentencepiece_model_file(pretrained_model_name_or_path, **kwargs):
     if not local_files_only:
         try:
             entries = hf_api().list_repo_tree(
-                repo_id=pretrained_model_name_or_path,
+                repo_id=model_id_or_path,
                 revision=kwargs.get("revision"),
                 path_in_repo=subfolder if subfolder else None,
                 recursive=False,
@@ -3596,7 +3583,7 @@ def find_sentencepiece_model_file(pretrained_model_name_or_path, **kwargs):
     return None
 
 
-def load_vocab_and_merges(pretrained_model_name_or_path, **kwargs):
+def load_vocab_and_merges(model_id_or_path, **kwargs):
     """
     Resolve and load tokenizer vocabulary files from a repo/path.
 
@@ -3613,7 +3600,7 @@ def load_vocab_and_merges(pretrained_model_name_or_path, **kwargs):
     merges = None
     try:
         resolved_vocab_file = cached_file(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             "vocab.json",
             cache_dir=kwargs.get("cache_dir"),
             force_download=kwargs.get("force_download", False),
@@ -3638,7 +3625,7 @@ def load_vocab_and_merges(pretrained_model_name_or_path, **kwargs):
     if vocab is None:
         try:
             resolved_vocab_txt = cached_file(
-                pretrained_model_name_or_path,
+                model_id_or_path,
                 "vocab.txt",
                 cache_dir=kwargs.get("cache_dir"),
                 force_download=kwargs.get("force_download", False),
@@ -3664,7 +3651,7 @@ def load_vocab_and_merges(pretrained_model_name_or_path, **kwargs):
 
     try:
         resolved_merges_file = cached_file(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             "merges.txt",
             cache_dir=kwargs.get("cache_dir"),
             force_download=kwargs.get("force_download", False),
@@ -3695,9 +3682,9 @@ def load_vocab_and_merges(pretrained_model_name_or_path, **kwargs):
 
 
 # To update the docstring, we need to copy the method, otherwise we change the original docstring.
-PreTrainedTokenizerBase.push_to_hub = copy_func(PreTrainedTokenizerBase.push_to_hub)
-if PreTrainedTokenizerBase.push_to_hub.__doc__ is not None:
-    PreTrainedTokenizerBase.push_to_hub.__doc__ = PreTrainedTokenizerBase.push_to_hub.__doc__.format(
+TokenizerBase.push_to_hub = copy_func(TokenizerBase.push_to_hub)
+if TokenizerBase.push_to_hub.__doc__ is not None:
+    TokenizerBase.push_to_hub.__doc__ = TokenizerBase.push_to_hub.__doc__.format(
         object="tokenizer", object_class="AutoTokenizer", object_files="tokenizer files"
     )
 

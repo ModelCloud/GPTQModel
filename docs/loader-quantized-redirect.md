@@ -156,3 +156,27 @@ flowchart LR
     C --> D[Build typed ConfigBase subclass]
     D --> E[Model constructor]
 ```
+
+## Tokenizer classes
+
+Use `Tokenizer.load` to select a tokenizer from checkpoint metadata. Type
+annotations and runtime checks can use `TokenizerBase` across both backends.
+
+```python
+from gptqmodel import Tokenizer, TokenizerBase
+
+tokenizer = Tokenizer.load(model_id_or_path="./checkpoint")
+assert isinstance(tokenizer, TokenizerBase)
+tokenizer.save("./export")
+```
+
+The standalone and integrated runtimes share the same classes. Import
+`PythonBackend` or `TokenizersBackend` from `gptqmodel_torch.runtime` when
+implementing a tokenizer. External class names in checkpoint metadata
+remain data for the registry. The Python aliases have been removed.
+
+```mermaid
+classDiagram
+    TokenizerBase <|-- PythonBackend
+    TokenizerBase <|-- TokenizersBackend
+```

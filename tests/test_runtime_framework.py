@@ -9,7 +9,7 @@ from gptqmodel.models.ports.runtime import (
     ConfigBase,
     DynamicCache,
     ModelBase,
-    PreTrainedTokenizerBase,
+    TokenizerBase,
     framework,
 )
 
@@ -18,7 +18,7 @@ def test_resolve_framework_class_returns_runtime_infrastructure_classes():
     assert framework.resolve_framework_class("ModelBase") is ModelBase
     assert framework.resolve_framework_class("DynamicCache") is DynamicCache
     assert framework.resolve_framework_class("ConfigBase") is ConfigBase
-    assert framework.resolve_framework_class("PreTrainedTokenizerBase") is PreTrainedTokenizerBase
+    assert framework.resolve_framework_class("TokenizerBase") is TokenizerBase
 
 
 def test_resolve_framework_class_rejects_model_families_and_unknown_names():

@@ -5,10 +5,10 @@
 
 from pathlib import Path
 
-from ..runtime import PreTrainedTokenizer
+from ..runtime import PythonBackend
 
 
-class GPTPanguTokenizer(PreTrainedTokenizer):
+class GPTPanguTokenizer(PythonBackend):
     vocab_files_names = {"vocab_file": "vocab.model"}
     model_input_names = ["input_ids", "attention_mask"]
 

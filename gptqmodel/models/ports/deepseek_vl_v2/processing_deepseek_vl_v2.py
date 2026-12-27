@@ -25,7 +25,7 @@ import torch
 from PIL import Image, ImageOps
 from torch.nn.utils.rnn import pad_sequence
 
-from ..runtime import PreTrainedTokenizerBase, ProcessorMixin
+from ..runtime import ProcessorMixin, TokenizerBase
 from .conversation import get_conv_template
 
 
@@ -134,7 +134,7 @@ class DeepseekVLV2Processor(ProcessorMixin):
 
     def __init__(
         self,
-        tokenizer: PreTrainedTokenizerBase,
+        tokenizer: TokenizerBase,
         candidate_resolutions: Tuple[Tuple[int, int]],
         patch_size: int,
         downsample_ratio: int,

@@ -15,7 +15,7 @@ from gptqmodel_torch.tokenization import Encoding, load_tiktoken_bpe
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode
 from gptqmodel_torch.tokenization.kimi_decode import KimiNativeDecodeMixin
 
-from ..runtime import PythonBackend as PreTrainedTokenizer
+from ..runtime import PythonBackend
 from .tool_declaration_ts import encode_tools_to_typescript_style
 
 
@@ -23,11 +23,11 @@ logger = getLogger(__name__)
 VOCAB_FILES_NAMES = {"vocab_file": "tiktoken.model"}
 
 
-class TikTokenTokenizer(KimiNativeDecodeMixin, PreTrainedTokenizer):
+class TikTokenTokenizer(KimiNativeDecodeMixin, PythonBackend):
     """
     Tokenizing and encoding/decoding text using the Tiktoken tokenizer. See megatron/tokenizer/tiktoken_tokenizer.py.
 
-    This tokenizer inherits from [`PreTrainedTokenizer`] which contains most of the main methods. Users should refer to
+    This tokenizer inherits from [`PythonBackend`] which contains most of the main methods. Users should refer to
     this superclass for more information regarding those methods.
 
     Args:
@@ -222,7 +222,7 @@ class TikTokenTokenizer(KimiNativeDecodeMixin, PreTrainedTokenizer):
         """
         return [text]
 
-    """ ----- Below are the abstract methods required by PreTrainedTokenizer ----- """
+    """ ----- Below are the abstract methods required by PythonBackend ----- """
 
     @property
     def vocab_size(self) -> int:

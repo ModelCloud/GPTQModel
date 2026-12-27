@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Union
 
 from gptqmodel_torch.tokenization import SentencePieceProcessor
 
-from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PreTrainedTokenizer
+from ..runtime import BatchEncoding, EncodedInput, PaddingStrategy, PythonBackend
 
 
 class SPTokenizer:
@@ -63,7 +63,7 @@ class SPTokenizer:
         return self.sp_model.IdToPiece(index)
 
 
-class ChatGLM2Tokenizer(PreTrainedTokenizer):
+class ChatGLM2Tokenizer(PythonBackend):
     vocab_files_names = {"vocab_file": "tokenizer.model"}
 
     model_input_names = ["input_ids", "attention_mask", "position_ids"]

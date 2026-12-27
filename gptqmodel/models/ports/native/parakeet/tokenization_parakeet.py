@@ -21,7 +21,7 @@ from ...runtime import TokenizersBackend
 
 class ParakeetTokenizer(TokenizersBackend):
     """
-    Inherits all methods from [`PreTrainedTokenizerFast`]. Users should refer to this superclass for more information regarding those methods,
+    Inherits all methods from [`TokenizersBackend`]. Users should refer to this superclass for more information regarding those methods,
     except for `_decode` which is overridden to adapt it to CTC decoding:
     1. Group consecutive tokens
     2. Filter out the blank token

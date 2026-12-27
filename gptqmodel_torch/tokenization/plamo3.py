@@ -554,7 +554,7 @@ class Plamo3Tokenizer(PythonBackend):
     @classmethod
     def load(
         cls,
-        pretrained_model_name_or_path: str | os.PathLike,
+        model_id_or_path: str | os.PathLike,
         *inputs,
         cache_dir=None,
         force_download=False,
@@ -566,7 +566,7 @@ class Plamo3Tokenizer(PythonBackend):
     ):
         if inputs:
             raise ValueError("Plamo3Tokenizer.load accepts keyword arguments only")
-        path = Path(pretrained_model_name_or_path)
+        path = Path(model_id_or_path)
         subfolder = kwargs.pop("subfolder", None)
         if not path.exists() and not path.is_absolute() and kwargs.get("vocab_file") is None:
             filenames = [
@@ -580,7 +580,7 @@ class Plamo3Tokenizer(PythonBackend):
                 "chat_templates/*.jinja",
             ]
             path = Path(snapshot_download(
-                str(pretrained_model_name_or_path),
+                str(model_id_or_path),
                 revision=revision,
                 cache_dir=cache_dir,
                 force_download=force_download,

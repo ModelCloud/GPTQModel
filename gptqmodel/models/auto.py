@@ -53,7 +53,7 @@ from typing import TYPE_CHECKING as _TYPE_CHECKING  # noqa: E402
 from typing import Any, Dict, List, Optional, Union  # noqa: E402
 
 import torch  # noqa: E402
-from .ports.runtime import ConfigBase, PreTrainedTokenizerBase  # noqa: E402
+from .ports.runtime import ConfigBase, TokenizerBase  # noqa: E402
 
 from ..adapter.adapter import Adapter, Lora, normalize_adapter  # noqa: E402
 from ..quantization import (  # noqa: E402
@@ -1310,7 +1310,7 @@ class GPTQModel:
             module_tree: Optional[Union[str, List[Any], tuple]] = None,
             runtime: Optional[RuntimeConfig] = None,
             state_quant: Optional["LeapQuantConfig"] = None,
-            tokenizer: Optional[PreTrainedTokenizerBase] = None,
+            tokenizer: Optional[TokenizerBase] = None,
             *,
             engram: Optional[EngramConfig] = None,
             kv: Optional[TurboQuantConfig | SealKVConfig] = None,
@@ -1512,7 +1512,7 @@ class GPTQModel:
             quantized_model_id_or_path: str, # gptqmodel quantized model
             calibration: CalibrationConfig,
             *,
-            tokenizer: Optional[PreTrainedTokenizerBase] = None,
+            tokenizer: Optional[TokenizerBase] = None,
             # pass-through vars for load()
             trust_remote_code: bool = False,
             dtype: Optional[Union[str, torch.dtype]] = None,

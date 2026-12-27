@@ -16,10 +16,10 @@ import json
 import os
 from shutil import copyfile
 
-from ..runtime import PreTrainedTokenizer
+from ..runtime import PythonBackend
 
 
-class InternLMTokenizer(PreTrainedTokenizer):
+class InternLMTokenizer(PythonBackend):
     vocab_files_names = {"vocab_file": "tokenizer.model"}
     model_input_names = ["input_ids", "attention_mask"]
 

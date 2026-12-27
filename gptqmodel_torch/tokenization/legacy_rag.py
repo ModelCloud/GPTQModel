@@ -56,7 +56,7 @@ class RagTokenizer:
         self.generator.save(generator_path)
 
     @classmethod
-    def load(cls, pretrained_model_name_or_path, **kwargs):
+    def load(cls, model_id_or_path, **kwargs):
         config = kwargs.pop("config", None)
         selection = {
             key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs
@@ -68,37 +68,37 @@ class RagTokenizer:
             if root_subfolder is not None:
                 config_selection["subfolder"] = root_subfolder
             payload = _tokenizer_metadata(
-                pretrained_model_name_or_path, "config.json", **config_selection
+                model_id_or_path, "config.json", **config_selection
             )
             question_encoder_config = _sub_config(
                 payload.get("question_encoder"),
                 "dpr",
-                pretrained_model_name_or_path,
+                model_id_or_path,
             )
             generator_config = _sub_config(
-                payload.get("generator"), "bart", pretrained_model_name_or_path
+                payload.get("generator"), "bart", model_id_or_path
             )
         else:
             question_encoder_config = _sub_config(
                 _config_field(config, "question_encoder"),
                 "dpr",
-                pretrained_model_name_or_path,
+                model_id_or_path,
             )
             generator_config = _sub_config(
                 _config_field(config, "generator"),
                 "bart",
-                pretrained_model_name_or_path,
+                model_id_or_path,
             )
 
         prefix = f"{root_subfolder.strip('/')}/" if root_subfolder else ""
         question_encoder = load_tokenizer(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             config=question_encoder_config,
             subfolder=f"{prefix}question_encoder_tokenizer",
             **selection,
         )
         generator = load_tokenizer(
-            pretrained_model_name_or_path,
+            model_id_or_path,
             config=generator_config,
             subfolder=f"{prefix}generator_tokenizer",
             **selection,

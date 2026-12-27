@@ -18,11 +18,10 @@ from ..runtime.tokenization import (
     AddedToken,
     BatchEncoding,
     EncodedInput,
-    PreTrainedTokenizer,
+    PythonBackend,
     TextInput,
     TextInputPair,
 )
-
 from ._framework import TokenizersBackend
 
 
@@ -60,7 +59,7 @@ ENCODE_PLUS_ADDITIONAL_KWARGS_DOCSTRING = r"""
             return_offsets_mapping (`bool`, *optional*, defaults to `False`):
                 Whether or not to return `(char_start, char_end)` for each token.
 
-                This is only available on fast tokenizers inheriting from [`PreTrainedTokenizerFast`], if using
+                This is only available on fast tokenizers inheriting from [`TokenizersBackend`], if using
                 Python's tokenizer, this method will raise `NotImplementedError`.
             return_length  (`bool`, *optional*, defaults to `False`):
                 Whether or not to return the lengths of the encoded inputs.
@@ -143,7 +142,7 @@ class LukeTokenizer(TokenizersBackend):
 
     </Tip>
 
-    This tokenizer inherits from [`PreTrainedTokenizer`] which contains most of the main methods. Users should refer to
+    This tokenizer inherits from [`PythonBackend`] which contains most of the main methods. Users should refer to
     this superclass for more information regarding those methods. It also creates entity sequences, namely
     `entity_ids`, `entity_attention_mask`, `entity_token_type_ids`, and `entity_position_ids` to be used by the LUKE
     model.
@@ -382,19 +381,19 @@ class LukeTokenizer(TokenizersBackend):
     def build_inputs_with_special_tokens(
         self, token_ids_0: list[int], token_ids_1: list[int] | None = None
     ) -> list[int]:
-        return PreTrainedTokenizer.build_inputs_with_special_tokens(self, token_ids_0, token_ids_1)
+        return PythonBackend.build_inputs_with_special_tokens(self, token_ids_0, token_ids_1)
 
     def get_special_tokens_mask(
         self, token_ids_0: list[int], token_ids_1: list[int] | None = None, already_has_special_tokens: bool = False
     ) -> list[int]:
-        return PreTrainedTokenizer.get_special_tokens_mask(
+        return PythonBackend.get_special_tokens_mask(
             self, token_ids_0, token_ids_1, already_has_special_tokens=already_has_special_tokens
         )
 
     def create_token_type_ids_from_sequences(
         self, token_ids_0: list[int], token_ids_1: list[int] | None = None
     ) -> list[int]:
-        return PreTrainedTokenizer.create_token_type_ids_from_sequences(self, token_ids_0, token_ids_1)
+        return PythonBackend.create_token_type_ids_from_sequences(self, token_ids_0, token_ids_1)
 
     def __call__(
         self,

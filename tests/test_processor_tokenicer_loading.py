@@ -32,8 +32,8 @@ def test_git_processor_tokenizer_uses_tokenicer(monkeypatch):
     tokenizer = object()
     config = object()
     calls = _record_tokenicer(monkeypatch)
-    monkeypatch.setattr(mod.NativeTokenizer, "from_pretrained", staticmethod(lambda *a, **k: tokenizer))
-    monkeypatch.setattr(mod.CLIPImageProcessor, "from_pretrained", staticmethod(lambda *a, **k: object()))
+    monkeypatch.setattr(mod.NativeTokenizer, "load", staticmethod(lambda *a, **k: tokenizer))
+    monkeypatch.setattr(mod.CLIPImageProcessor, "load", staticmethod(lambda *a, **k: object()))
 
     processor_dict, _ = mod.GitProcessor._resolve_subprocessors("checkpoint", {}, config=config)
 
@@ -50,8 +50,8 @@ def test_inkling2_processor_tokenizer_uses_tokenicer(monkeypatch):
     tokenizer = object()
     config = object()
     calls = _record_tokenicer(monkeypatch)
-    monkeypatch.setattr(mod.NativeTokenizer, "from_pretrained", staticmethod(lambda *a, **k: tokenizer))
-    monkeypatch.setattr(image_processing.Inkling2ImageProcessor, "from_pretrained", staticmethod(lambda *a, **k: object()))
+    monkeypatch.setattr(mod.NativeTokenizer, "load", staticmethod(lambda *a, **k: tokenizer))
+    monkeypatch.setattr(image_processing.Inkling2ImageProcessor, "load", staticmethod(lambda *a, **k: object()))
 
     processor_dict, _ = mod.Inkling2Processor._resolve_subprocessors("checkpoint", {}, config=config)
 
@@ -66,9 +66,9 @@ def test_moss_transcribe_processor_tokenizer_uses_tokenicer(monkeypatch):
     tokenizer = object()
     config = object()
     calls = _record_tokenicer(monkeypatch)
-    monkeypatch.setattr(mod.NativeTokenizer, "from_pretrained", staticmethod(lambda *a, **k: tokenizer))
+    monkeypatch.setattr(mod.NativeTokenizer, "load", staticmethod(lambda *a, **k: tokenizer))
     monkeypatch.setattr(
-        mod.MossTranscribeDiarizeFeatureExtractor, "from_pretrained", staticmethod(lambda *a, **k: object())
+        mod.MossTranscribeDiarizeFeatureExtractor, "load", staticmethod(lambda *a, **k: object())
     )
 
     processor_dict, _ = mod.MossTranscribeDiarizeProcessor._resolve_subprocessors(
@@ -86,8 +86,8 @@ def test_fuyu_processor_tokenizer_uses_tokenicer(monkeypatch):
     tokenizer = object()
     config = object()
     calls = _record_tokenicer(monkeypatch)
-    monkeypatch.setattr(mod.FuyuTokenizer, "from_pretrained", staticmethod(lambda *a, **k: tokenizer))
-    monkeypatch.setattr(mod.FuyuImageProcessor, "from_pretrained", classmethod(lambda cls, *a, **k: object()))
+    monkeypatch.setattr(mod.FuyuTokenizer, "load", staticmethod(lambda *a, **k: tokenizer))
+    monkeypatch.setattr(mod.FuyuImageProcessor, "load", classmethod(lambda cls, *a, **k: object()))
 
     processor_dict, _ = mod.FuyuProcessor._resolve_subprocessors("checkpoint", {}, config=config)
 
@@ -116,16 +116,16 @@ def test_nemotron_omni_processor_tokenizer_uses_central_loader(monkeypatch):
         calls.append((path, kwargs))
         return tokenizer
 
-    monkeypatch.setattr(mod.NemotronOmniConfig, "from_pretrained", classmethod(lambda cls, *a, **k: config))
+    monkeypatch.setattr(mod.NemotronOmniConfig, "load", classmethod(lambda cls, *a, **k: config))
     monkeypatch.setattr(hf, "load_hf_tokenizer", load)
     monkeypatch.setattr(
         image_mod.NemotronH_Omni_Reasoning_V3ImageProcessor,
-        "from_pretrained",
+        "load",
         classmethod(lambda cls, *a, **k: SimpleNamespace(image_mean=[0], image_std=[1], patch_size=2)),
     )
     monkeypatch.setattr(
         video_mod.NemotronH_Omni_Reasoning_V3VideoProcessor,
-        "from_pretrained",
+        "load",
         classmethod(lambda cls, *a, **k: object()),
     )
     captured = {}

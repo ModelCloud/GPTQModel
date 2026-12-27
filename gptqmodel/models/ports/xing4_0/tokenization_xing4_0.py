@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from gptqmodel_torch.tokenization.special_tokens import SentencePieceSpecialTokensMixin
 
-from ..runtime import AddedToken, PreTrainedTokenizer, logging
+from ..runtime import AddedToken, PythonBackend, logging
 
 
 logger = logging.get_logger(__name__)
@@ -22,7 +22,7 @@ PRETRAINED_VOCAB_FILES_MAP = {
 }
 
 
-class Xing4_0Tokenizer(SentencePieceSpecialTokensMixin, PreTrainedTokenizer):
+class Xing4_0Tokenizer(SentencePieceSpecialTokensMixin, PythonBackend):
     vocab_files_names = VOCAB_FILES_NAMES
     pretrained_vocab_files_map = PRETRAINED_VOCAB_FILES_MAP
     model_input_names = ["input_ids", "attention_mask"]

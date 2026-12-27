@@ -29,7 +29,7 @@ import pcre
 from gptqmodel_torch.tokenization import SentencePieceProcessor
 from gptqmodel_torch.tokenization.bpe import bytes_to_unicode, get_pairs
 
-from ..runtime import AddedToken, PreTrainedTokenizer, TextInput, logging
+from ..runtime import AddedToken, PythonBackend, TextInput, logging
 
 
 logger = logging.get_logger(__name__)
@@ -387,7 +387,7 @@ class SmilesCheckModule(InternS1CheckModuleMixin):
 
 
 # @requires(backends=("sentencepiece",))
-class InternS1Tokenizer(PreTrainedTokenizer):
+class InternS1Tokenizer(PythonBackend):
     """
     Construct an InternS1 tokenizer. Based on byte-level Byte-Pair-Encoding.
 
@@ -423,7 +423,7 @@ class InternS1Tokenizer(PreTrainedTokenizer):
     ['Describe', 'Ġ', '<SMILES>', 'C', '1', '=CC=C(', 'C=C', '1', ')C', '=O', '</SMILES>', 'Ġand', 'Ġ', 'CC', '1', '=CC=CC=C', '1', 'C', '=O']
     ```
 
-    Users should refer to this superclass [`PreTrainedTokenizer`] for more information regarding those overloaded methods
+    Users should refer to this superclass [`PythonBackend`] for more information regarding those overloaded methods
 
     Args:
         vocab_file (`str`):

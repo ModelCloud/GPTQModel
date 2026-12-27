@@ -23,7 +23,7 @@ from .image_processing_minicpmv import MiniCPMVBatchFeature, MiniCPMVImageProces
 class MiniCPMVProcessor(ProcessorMixin):
     attributes = ["image_processor", "tokenizer"]
     image_processor_class = "BaseImageProcessor"
-    tokenizer_class = "PreTrainedTokenizerBase"
+    tokenizer_class = "TokenizerBase"
 
     def __init__(self, image_processor, tokenizer):
         self.image_processor = image_processor

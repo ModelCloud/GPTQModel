@@ -5,7 +5,7 @@
 
 from tokenicer.chat import render_chat_result
 
-from ._framework import PreTrainedTokenizerBase
+from ._framework import TokenizerBase
 from .tokenicer import Tokenicer
 
 
@@ -17,8 +17,8 @@ def _plain_text_eligible(backend, options):
         options.get("tokenize") is not False
         or options.keys() - {"tokenize", "add_generation_prompt"}
         or type(options.get("add_generation_prompt", False)) is not bool
-        or getattr(apply, "__func__", None) is not PreTrainedTokenizerBase.apply_chat_template
-        or getattr(backend.get_chat_template, "__func__", None) is not PreTrainedTokenizerBase.get_chat_template
+        or getattr(apply, "__func__", None) is not TokenizerBase.apply_chat_template
+        or getattr(backend.get_chat_template, "__func__", None) is not TokenizerBase.get_chat_template
     )
 
 

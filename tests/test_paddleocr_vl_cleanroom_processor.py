@@ -18,7 +18,7 @@ from gptqmodel.models.ports.paddleocr_vl.image_processing_paddleocr_vl import (
 from gptqmodel.models.ports.paddleocr_vl.processing_paddleocr_vl import (
     PaddleOCRVLProcessor,
 )
-from gptqmodel.models.ports.runtime import PreTrainedTokenizerBase, TokenizersBackend
+from gptqmodel.models.ports.runtime import TokenizerBase, TokenizersBackend
 from tests.tiny_tokenizer import write_tiny_tokenizer
 
 
@@ -67,7 +67,7 @@ _SPECIAL_IDS = {
 }
 
 
-class _FixtureTokenizer(PreTrainedTokenizerBase):
+class _FixtureTokenizer(TokenizerBase):
     """Deterministic tokenizer for the published prompt-ID contract."""
 
     def __init__(self):
