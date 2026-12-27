@@ -24,9 +24,8 @@ from ...runtime import (
     CausalLMOutputWithPast,
     GradientCheckpointingLayer,
     slice_logits_to_keep,
-    merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_opt import OPTConfig
 
 
@@ -96,7 +95,7 @@ class OPTDecoderLayer(GradientCheckpointingLayer):
         return (x if before else self.final_layernorm(x)), weights
 
 
-class OPTPreTrainedModel(NativePreTrainedModel):
+class OPTModelBase(NativeModelBase):
     config_class = OPTConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -116,7 +115,7 @@ class OPTLearnedPositionalEmbedding(nn.Embedding):
         return super().forward(position_ids + 2)
 
 
-class OPTDecoder(OPTPreTrainedModel):
+class OPTDecoder(OPTModelBase):
     def __init__(self, config):
         super().__init__(config)
         width, embed = config.hidden_size, config.word_embed_proj_dim
@@ -180,7 +179,7 @@ class OPTDecoder(OPTPreTrainedModel):
         )
 
 
-class OPTModel(OPTPreTrainedModel):
+class OPTModel(OPTModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.decoder = OPTDecoder(config)
@@ -213,7 +212,7 @@ class OPTModel(OPTPreTrainedModel):
         )
 
 
-class OPTForCausalLM(OPTPreTrainedModel, GenerationMixin):
+class OPTForCausalLM(OPTModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.decoder.token_embedding.weight"}
 
     def __init__(self, config):
@@ -250,18 +249,18 @@ class OPTForCausalLM(OPTPreTrainedModel, GenerationMixin):
         )
 
 
-class OPTForSequenceClassification(GenericForSequenceClassification, OPTPreTrainedModel):
+class OPTForSequenceClassification(GenericForSequenceClassification, OPTModelBase):
     def __init__(self, config):
-        OPTPreTrainedModel.__init__(self, config)
+        OPTModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = OPTModel(config)
         self.score = nn.Linear(config.word_embed_proj_dim, config.labels, bias=False)
         self.post_init()
 
 
-class OPTForQuestionAnswering(GenericForQuestionAnswering, OPTPreTrainedModel):
+class OPTForQuestionAnswering(GenericForQuestionAnswering, OPTModelBase):
     def __init__(self, config):
-        OPTPreTrainedModel.__init__(self, config)
+        OPTModelBase.__init__(self, config)
         self.model = OPTModel(config)
         self.qa_outputs = nn.Linear(config.word_embed_proj_dim, 2)
         self.post_init()
@@ -275,7 +274,7 @@ class OPTForQuestionAnswering(GenericForQuestionAnswering, OPTPreTrainedModel):
 
 __all__ = [
     "OPTModel",
-    "OPTPreTrainedModel",
+    "OPTModelBase",
     "OPTForCausalLM",
     "OPTForSequenceClassification",
     "OPTForQuestionAnswering",

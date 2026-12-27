@@ -10,7 +10,7 @@ from ...runtime import GenericForSequenceClassification, GenericForTokenClassifi
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
 from ..helium.modeling_helium import apply_rotary_pos_emb
@@ -98,7 +98,7 @@ class GlmDecoderLayer(CacheAliasPreNormForward, GradientCheckpointingLayer):
         self.post_attention_layernorm = GlmRMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class GlmPreTrainedModel(NativePreTrainedModel):
+class GlmModelBase(NativeModelBase):
     config_class = GlmConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -111,7 +111,7 @@ class GlmPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": GlmDecoderLayer, "attentions": GlmAttention}
 
 
-class GlmModel(DenseDecoderForward, GlmPreTrainedModel):
+class GlmModel(DenseDecoderForward, GlmModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -124,7 +124,7 @@ class GlmModel(DenseDecoderForward, GlmPreTrainedModel):
         self.post_init()
 
 
-class GlmForCausalLM(IndexedCausalLMForward, GlmPreTrainedModel, GenerationMixin):
+class GlmForCausalLM(IndexedCausalLMForward, GlmModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -138,18 +138,18 @@ class GlmForCausalLM(IndexedCausalLMForward, GlmPreTrainedModel, GenerationMixin
         self.post_init()
 
 
-class GlmForSequenceClassification(GenericForSequenceClassification, GlmPreTrainedModel):
+class GlmForSequenceClassification(GenericForSequenceClassification, GlmModelBase):
     def __init__(self, config):
-        GlmPreTrainedModel.__init__(self, config)
+        GlmModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = GlmModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class GlmForTokenClassification(GenericForTokenClassification, GlmPreTrainedModel):
+class GlmForTokenClassification(GenericForTokenClassification, GlmModelBase):
     def __init__(self, config):
-        GlmPreTrainedModel.__init__(self, config)
+        GlmModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = GlmModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -161,7 +161,7 @@ class GlmForTokenClassification(GenericForTokenClassification, GlmPreTrainedMode
 
 __all__ = [
     "GlmModel",
-    "GlmPreTrainedModel",
+    "GlmModelBase",
     "GlmForCausalLM",
     "GlmForSequenceClassification",
     "GlmForTokenClassification",

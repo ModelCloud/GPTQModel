@@ -77,7 +77,7 @@ class DeepseekV2DecoderLayer(mla.DeepseekV3DecoderLayer):
     norm_class = DeepseekV2RMSNorm
 
 
-class DeepseekV2PreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class DeepseekV2ModelBase(mla.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["router.weight"]
 
     config_class = DeepseekV2Config
@@ -94,11 +94,11 @@ class DeepseekV2PreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class DeepseekV2Model(DeepseekV2PreTrainedModel, mla.DeepseekV3Model):
+class DeepseekV2Model(DeepseekV2ModelBase, mla.DeepseekV3Model):
     layer_class = DeepseekV2DecoderLayer
     rotary_class = DeepseekV2RotaryEmbedding
     norm_class = DeepseekV2RMSNorm
 
 
-class DeepseekV2ForCausalLM(DeepseekV2PreTrainedModel, mla.DeepseekV3ForCausalLM):
+class DeepseekV2ForCausalLM(DeepseekV2ModelBase, mla.DeepseekV3ForCausalLM):
     decoder_class = DeepseekV2Model

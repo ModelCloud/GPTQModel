@@ -19,7 +19,7 @@ from ...runtime import (
     slice_logits_to_keep,
     torch_compilable_check,
 )
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
 from ..siglip.modeling_siglip import SiglipAttention, SiglipEncoderLayer, SiglipMLP
 from .configuration_minicpmv4_6 import MiniCPMV4_6Config, MiniCPMV4_6VisionConfig
@@ -114,7 +114,7 @@ class MiniCPMV4_6ViTWindowAttentionMerger(nn.Module):
         return projected[None] + x.reshape(1, -1, size, x.size(-1)).mean(2)
 
 
-class MiniCPMV4_6VisionPreTrainedModel(NativePreTrainedModel):
+class MiniCPMV4_6VisionModelBase(NativeModelBase):
     config_class = MiniCPMV4_6VisionConfig
     main_input_name = "pixel_values"
     supports_gradient_checkpointing = True
@@ -126,7 +126,7 @@ class MiniCPMV4_6VisionPreTrainedModel(NativePreTrainedModel):
         return True
 
 
-class MiniCPMV4_6VisionModel(MiniCPMV4_6VisionPreTrainedModel):
+class MiniCPMV4_6VisionModel(MiniCPMV4_6VisionModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = MiniCPMV4_6VisionEmbeddings(config)
@@ -198,7 +198,7 @@ class MiniCPMV4_6Merger(nn.Module):
         return outputs
 
 
-class MiniCPMV4_6PreTrainedModel(NativePreTrainedModel):
+class MiniCPMV4_6ModelBase(NativeModelBase):
     config_class = MiniCPMV4_6Config
     base_model_prefix = "model"
     input_modalities = ("image", "text", "video")
@@ -211,7 +211,7 @@ class MiniCPMV4_6PreTrainedModel(NativePreTrainedModel):
         return True
 
 
-class MiniCPMV4_6Model(MiniCPMV4_6PreTrainedModel):
+class MiniCPMV4_6Model(MiniCPMV4_6ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = MiniCPMV4_6VisionModel(config.vision_config)
@@ -292,7 +292,7 @@ class MiniCPMV4_6Model(MiniCPMV4_6PreTrainedModel):
         )
 
 
-class MiniCPMV4_6ForConditionalGeneration(ImageTokenGeneration, MiniCPMV4_6PreTrainedModel, GenerationMixin):
+class MiniCPMV4_6ForConditionalGeneration(ImageTokenGeneration, MiniCPMV4_6ModelBase, GenerationMixin):
     decoder_type = MiniCPMV4_6Model
 
     def get_image_features(self, *args, **kwargs):
@@ -366,4 +366,4 @@ class MiniCPMV4_6ForConditionalGeneration(ImageTokenGeneration, MiniCPMV4_6PreTr
         return inputs
 
 
-__all__ = ["MiniCPMV4_6PreTrainedModel", "MiniCPMV4_6Model", "MiniCPMV4_6ForConditionalGeneration"]
+__all__ = ["MiniCPMV4_6ModelBase", "MiniCPMV4_6Model", "MiniCPMV4_6ForConditionalGeneration"]

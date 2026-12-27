@@ -23,7 +23,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import RoutedCausalLMForward
 from ..decoder_forward import PreNormDecoderForward
 from ..dense_mlp import ActivatedGatedMLP
@@ -108,7 +108,7 @@ class Ernie4_5_MoeDecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer
         self.post_attention_layernorm = Ernie4_5_MoeRMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class Ernie4_5_MoePreTrainedModel(NativePreTrainedModel):
+class Ernie4_5_MoeModelBase(NativeModelBase):
     config_class = Ernie4_5_MoeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -132,7 +132,7 @@ class Ernie4_5_MoePreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"router_logits": OutputRecorder(Ernie4_5_MoeTopKRouter, index=0), "hidden_states": Ernie4_5_MoeDecoderLayer, "attentions": Ernie4_5_MoeAttention}
 
 
-class Ernie4_5_MoeModel(Ernie4_5_MoePreTrainedModel):
+class Ernie4_5_MoeModel(Ernie4_5_MoeModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -165,7 +165,7 @@ class Ernie4_5_MoeModel(Ernie4_5_MoePreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Ernie4_5_MoeForCausalLM(RoutedCausalLMForward, Ernie4_5_MoePreTrainedModel, GenerationMixin):
+class Ernie4_5_MoeForCausalLM(RoutedCausalLMForward, Ernie4_5_MoeModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -182,4 +182,4 @@ class Ernie4_5_MoeForCausalLM(RoutedCausalLMForward, Ernie4_5_MoePreTrainedModel
         self.post_init()
 
 
-__all__ = ["Ernie4_5_MoeForCausalLM", "Ernie4_5_MoeModel", "Ernie4_5_MoePreTrainedModel"]
+__all__ = ["Ernie4_5_MoeForCausalLM", "Ernie4_5_MoeModel", "Ernie4_5_MoeModelBase"]

@@ -28,7 +28,7 @@ from gptqmodel_torch.model_nodes import describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
@@ -293,7 +293,7 @@ class Spark2_5DecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class Spark2_5PreTrainedModel(TypedPreTrainedModel):
+class Spark2_5ModelBase(TypedModelBase):
     config_class = Spark2_5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = False
@@ -329,7 +329,7 @@ class Spark2_5PreTrainedModel(TypedPreTrainedModel):
                     module.weight[module.padding_idx].zero_()
 
 
-class Spark2_5Model(Spark2_5PreTrainedModel):
+class Spark2_5Model(Spark2_5ModelBase):
     def __init__(self, config: Spark2_5Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -443,7 +443,7 @@ class Spark2_5Model(Spark2_5PreTrainedModel):
         )
 
 
-class Spark2_5ForCausalLM(Spark2_5PreTrainedModel, GenerationMixin):
+class Spark2_5ForCausalLM(Spark2_5ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embedding.weight"}  # noqa: RUF012
 
     def __init__(self, config):

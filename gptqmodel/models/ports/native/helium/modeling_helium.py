@@ -11,7 +11,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ...runtime import GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import CausalMaskDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
@@ -75,7 +75,7 @@ class HeliumDecoderLayer(GradientCheckpointingLayer):
     forward = GemmaDecoderLayer.forward
 
 
-class HeliumPreTrainedModel(NativePreTrainedModel):
+class HeliumModelBase(NativeModelBase):
     @classmethod
     def _can_set_attn_implementation(cls):
         return True
@@ -89,7 +89,7 @@ class HeliumPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": HeliumDecoderLayer, "attentions": HeliumAttention}
 
 
-class HeliumModel(CausalMaskDecoderForward, HeliumPreTrainedModel):
+class HeliumModel(CausalMaskDecoderForward, HeliumModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -102,7 +102,7 @@ class HeliumModel(CausalMaskDecoderForward, HeliumPreTrainedModel):
         self.post_init()
 
 
-class HeliumForCausalLM(SlicedCausalLMForward, HeliumPreTrainedModel, GenerationMixin):
+class HeliumForCausalLM(SlicedCausalLMForward, HeliumModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -116,18 +116,18 @@ class HeliumForCausalLM(SlicedCausalLMForward, HeliumPreTrainedModel, Generation
         self.post_init()
 
 
-class HeliumForSequenceClassification(GenericForSequenceClassification, HeliumPreTrainedModel):
+class HeliumForSequenceClassification(GenericForSequenceClassification, HeliumModelBase):
     def __init__(self, config):
-        HeliumPreTrainedModel.__init__(self, config)
+        HeliumModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = HeliumModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class HeliumForTokenClassification(GenericForTokenClassification, HeliumPreTrainedModel):
+class HeliumForTokenClassification(GenericForTokenClassification, HeliumModelBase):
     def __init__(self, config):
-        HeliumPreTrainedModel.__init__(self, config)
+        HeliumModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = HeliumModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -135,5 +135,5 @@ class HeliumForTokenClassification(GenericForTokenClassification, HeliumPreTrain
         self.post_init()
 
 
-__all__ = ["HeliumPreTrainedModel", "HeliumModel", "HeliumForCausalLM", "HeliumForSequenceClassification",
+__all__ = ["HeliumModelBase", "HeliumModel", "HeliumForCausalLM", "HeliumForSequenceClassification",
            "HeliumForTokenClassification"]

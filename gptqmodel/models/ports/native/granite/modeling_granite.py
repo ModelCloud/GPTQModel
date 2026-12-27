@@ -24,7 +24,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..decoder_rotary import DecoderRotaryEmbedding
 from ..dense_mlp import BiasedDecoderMLP
 from .configuration_granite import GraniteConfig
@@ -106,7 +106,7 @@ class GraniteDecoderLayer(GradientCheckpointingLayer):
         return intermediate + self.residual_multiplier * self.mlp(self.post_attention_layernorm(intermediate))
 
 
-class GranitePreTrainedModel(NativePreTrainedModel):
+class GraniteModelBase(NativeModelBase):
     config_class = GraniteConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -119,7 +119,7 @@ class GranitePreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": GraniteDecoderLayer, "attentions": GraniteAttention}
 
 
-class GraniteModel(GranitePreTrainedModel):
+class GraniteModel(GraniteModelBase):
     decoder_class = GraniteDecoderLayer
     norm_class = GraniteRMSNorm
     rotary_class = GraniteRotaryEmbedding
@@ -165,7 +165,7 @@ class GraniteModel(GranitePreTrainedModel):
 
 
 
-class GraniteForCausalLM(GranitePreTrainedModel, GenerationMixin):
+class GraniteForCausalLM(GraniteModelBase, GenerationMixin):
     model_class = GraniteModel
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
@@ -195,4 +195,4 @@ class GraniteForCausalLM(GranitePreTrainedModel, GenerationMixin):
                                       hidden_states=result.hidden_states, attentions=result.attentions)
 
 
-__all__ = ["GraniteForCausalLM", "GraniteModel", "GranitePreTrainedModel"]
+__all__ = ["GraniteForCausalLM", "GraniteModel", "GraniteModelBase"]

@@ -14,7 +14,7 @@ from ..native.falcon_mamba.modeling_falcon_mamba import (
     FalconMambaBlock,
     FalconMambaForCausalLM,
     FalconMambaModel,
-    FalconMambaPreTrainedModel,
+    FalconMambaModelBase,
     FalconMambaRMSNorm,
     apply_mask_to_padding_states,
     causal_conv1d_forward,
@@ -104,7 +104,7 @@ class MambaBlock(GradientCheckpointingLayer):
         self.mixer = mixer(config, index)
 
 
-class MambaModel(FalconMambaPreTrainedModel):
+class MambaModel(FalconMambaModelBase):
     forward = FalconMambaModel.forward
     get_input_embeddings = FalconMambaModel.get_input_embeddings
     set_input_embeddings = FalconMambaModel.set_input_embeddings
@@ -140,7 +140,7 @@ class Mamba2Model(MambaModel):
     mixer = Mamba2Mixer
 
 
-class MambaForCausalLM(FalconMambaPreTrainedModel, GenerationMixin):
+class MambaForCausalLM(FalconMambaModelBase, GenerationMixin):
     forward = FalconMambaForCausalLM.forward
     get_input_embeddings = FalconMambaForCausalLM.get_input_embeddings
     set_input_embeddings = FalconMambaForCausalLM.set_input_embeddings

@@ -16,7 +16,7 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeAttention,
     Qwen3MoeForCausalLM,
     Qwen3MoeModel,
-    Qwen3MoePreTrainedModel,
+    Qwen3MoeModelBase,
     apply_rotary_pos_emb,
     eager_attention_forward,
 )
@@ -114,7 +114,7 @@ class DogeDecoderLayer(GradientCheckpointingLayer):
         return residual * self.post_attention_residual + self.dropout(branch)
 
 
-class DogeModel(Qwen3MoePreTrainedModel):
+class DogeModel(Qwen3MoeModelBase):
     _can_set_experts_implementation_cached_value = False
     config_class = DogeConfig
     _no_split_modules = ["DogeDecoderLayer"]
@@ -144,7 +144,7 @@ class DogeForCausalLM(Qwen3MoeForCausalLM):
     _supports_flash_attn = False
 
     def __init__(self, config):
-        Qwen3MoePreTrainedModel.__init__(self, config)
+        Qwen3MoeModelBase.__init__(self, config)
         self.model = DogeModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab

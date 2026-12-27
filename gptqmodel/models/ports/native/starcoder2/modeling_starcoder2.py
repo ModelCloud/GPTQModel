@@ -26,7 +26,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from .configuration_starcoder2 import Starcoder2Config
 
@@ -119,7 +119,7 @@ class Starcoder2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class Starcoder2PreTrainedModel(NativePreTrainedModel):
+class Starcoder2ModelBase(NativeModelBase):
     config_class = Starcoder2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -132,7 +132,7 @@ class Starcoder2PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Starcoder2DecoderLayer, "attentions": Starcoder2Attention}
 
 
-class Starcoder2Model(Starcoder2PreTrainedModel):
+class Starcoder2Model(Starcoder2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -184,7 +184,7 @@ class Starcoder2Model(Starcoder2PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Starcoder2ForCausalLM(SlicedCausalLMForward, Starcoder2PreTrainedModel, GenerationMixin):
+class Starcoder2ForCausalLM(SlicedCausalLMForward, Starcoder2ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -198,18 +198,18 @@ class Starcoder2ForCausalLM(SlicedCausalLMForward, Starcoder2PreTrainedModel, Ge
         self.post_init()
 
 
-class Starcoder2ForSequenceClassification(GenericForSequenceClassification, Starcoder2PreTrainedModel):
+class Starcoder2ForSequenceClassification(GenericForSequenceClassification, Starcoder2ModelBase):
     def __init__(self, config):
-        Starcoder2PreTrainedModel.__init__(self, config)
+        Starcoder2ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Starcoder2Model(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class Starcoder2ForTokenClassification(GenericForTokenClassification, Starcoder2PreTrainedModel):
+class Starcoder2ForTokenClassification(GenericForTokenClassification, Starcoder2ModelBase):
     def __init__(self, config):
-        Starcoder2PreTrainedModel.__init__(self, config)
+        Starcoder2ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Starcoder2Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -220,7 +220,7 @@ class Starcoder2ForTokenClassification(GenericForTokenClassification, Starcoder2
 __all__ = [
     "Starcoder2ForCausalLM",
     "Starcoder2Model",
-    "Starcoder2PreTrainedModel",
+    "Starcoder2ModelBase",
     "Starcoder2ForSequenceClassification",
     "Starcoder2ForTokenClassification",
 ]

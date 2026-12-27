@@ -7,7 +7,7 @@ from gptqmodel_torch.cpmant_layers import CpmAntAttention, CpmAntLayer, build_ba
 
 from ..configuration import ModelingConfig
 from ..inkling2_loop.conversion import CheckpointRename
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.llama.modeling_llama import LlamaForCausalLM
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -59,7 +59,7 @@ class CpmAntDecoderLayer(CpmAntLayer, GradientCheckpointingLayer):
     pass
 
 
-class CpmAntModel(NativePreTrainedModel):
+class CpmAntModel(NativeModelBase):
     config_class = CpmAntConfig
     base_model_prefix = "cpmant"
     _no_split_modules = ["CpmAntDecoderLayer"]
@@ -84,7 +84,7 @@ class CpmAntModel(NativePreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=hidden, cache=cache)
 
 
-class CpmAntForCausalLM(NativePreTrainedModel, GenerationMixin):
+class CpmAntForCausalLM(NativeModelBase, GenerationMixin):
     config_class = CpmAntConfig
     base_model_prefix = "cpmant"
     _no_split_modules = CpmAntModel._no_split_modules

@@ -45,7 +45,7 @@ from gptqmodel_torch.inkling2_layers import (
     run_inkling2_layers,
 )
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..runtime import (
     BaseModelOutputWithPooling,
@@ -53,9 +53,9 @@ from ..runtime import (
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
+    ModelBase,
     ModelOutput,
     MoeModelOutputWithPast,
-    PreTrainedModel,
     create_causal_mask,
     create_recurrent_attention_mask,
     create_sliding_window_causal_mask,
@@ -120,7 +120,7 @@ def get_relative_distance(
     return q_positions[:, None] - kv_positions[None, :]
 
 
-class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
+class Inkling2LoopModelBase(TypedModelBase):
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
     # The routed-expert container is decorated in experts.py; match the
@@ -172,7 +172,7 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
             load_config,
             include_scoped_submodules=False,
         )
-        return PreTrainedModel._load_checkpoint_weights(
+        return ModelBase._load_checkpoint_weights(
             self, state_dict, checkpoint_files, load_config,
         )
 
@@ -199,7 +199,7 @@ class Inkling2LoopPreTrainedModel(TypedPreTrainedModel):
                 init.zeros_(module._parameters["kv_query"])
 
 
-class Inkling2LoopTextModel(Inkling2LoopPreTrainedModel):
+class Inkling2LoopTextModel(Inkling2LoopModelBase):
     """The 24-layer looped decoder, without the language modeling head."""
 
     config_class = Inkling2LoopTextConfig
@@ -328,7 +328,7 @@ class Inkling2LoopCausalLMOutputWithPast(ModelOutput):
     image_outputs: Optional[Any] = None
 
 
-class Inkling2LoopForCausalLM(Inkling2LoopPreTrainedModel, GenerationMixin):
+class Inkling2LoopForCausalLM(Inkling2LoopModelBase, GenerationMixin):
     """Text-only head: ``embed`` and ``unembed`` are separate checkpoint tensors."""
 
     config_class = Inkling2LoopTextConfig
@@ -393,7 +393,7 @@ class Inkling2LoopModelOutputWithPast(ModelOutput):
     image_outputs: Optional[BaseModelOutputWithPooling] = None
 
 
-class Inkling2LoopModel(Inkling2LoopPreTrainedModel):
+class Inkling2LoopModel(Inkling2LoopModelBase):
     """Vision backbone plus language model, without the language modeling head."""
 
     config_class = Inkling2LoopConfig
@@ -485,7 +485,7 @@ class Inkling2LoopModel(Inkling2LoopPreTrainedModel):
         )
 
 
-class Inkling2LoopForConditionalGeneration(Inkling2LoopPreTrainedModel, GenerationMixin):
+class Inkling2LoopForConditionalGeneration(Inkling2LoopModelBase, GenerationMixin):
     """Image-text model with a language modeling head."""
 
     config_class = Inkling2LoopConfig
@@ -558,7 +558,7 @@ __all__ = [
     "Inkling2LoopForConditionalGeneration",
     "Inkling2LoopModel",
     "Inkling2LoopModelOutputWithPast",
-    "Inkling2LoopPreTrainedModel",
+    "Inkling2LoopModelBase",
     "Inkling2LoopShortConvolution",
     "Inkling2LoopTextModel",
     "get_relative_distance",

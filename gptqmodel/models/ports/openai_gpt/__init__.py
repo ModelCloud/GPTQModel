@@ -7,7 +7,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ..absolute_decoder import AbsoluteDecoder
 from ..native.gpt2.configuration_gpt2 import GPT2Config
-from ..native.gpt2.modeling_gpt2 import GPT2MLP, GPT2Attention, GPT2LMHeadModel, GPT2PreTrainedModel
+from ..native.gpt2.modeling_gpt2 import GPT2MLP, GPT2Attention, GPT2LMHeadModel, GPT2ModelBase
 from ..runtime import GenerationMixin, GradientCheckpointingLayer
 
 
@@ -37,7 +37,7 @@ class OpenAIGPTBlock(GradientCheckpointingLayer):
         return self.post_attention_layernorm(x + self.mlp(x))
 
 
-class OpenAIGPTModel(AbsoluteDecoder, GPT2PreTrainedModel):
+class OpenAIGPTModel(AbsoluteDecoder, GPT2ModelBase):
     config_class = OpenAIGPTConfig
     _no_split_modules = ["OpenAIGPTBlock"]
     _can_record_outputs = {"hidden_states": OpenAIGPTBlock, "attentions": GPT2Attention}
@@ -60,7 +60,7 @@ class OpenAIGPTModel(AbsoluteDecoder, GPT2PreTrainedModel):
         return self.positions_embed(ids)
 
 
-class OpenAIGPTLMHeadModel(GPT2PreTrainedModel, GenerationMixin):
+class OpenAIGPTLMHeadModel(GPT2ModelBase, GenerationMixin):
     config_class = OpenAIGPTConfig
     _no_split_modules = OpenAIGPTModel._no_split_modules
     _can_record_outputs = OpenAIGPTModel._can_record_outputs

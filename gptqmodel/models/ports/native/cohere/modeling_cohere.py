@@ -23,7 +23,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from .configuration_cohere import CohereConfig
@@ -130,7 +130,7 @@ class CohereDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + attended + self.mlp(normalized)
 
 
-class CoherePreTrainedModel(NativePreTrainedModel):
+class CohereModelBase(NativeModelBase):
     config_class = CohereConfig
     base_model_prefix = "model"
     _no_split_modules = ["CohereDecoderLayer"]
@@ -143,7 +143,7 @@ class CoherePreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": CohereDecoderLayer, "attentions": CohereAttention}
 
 
-class CohereModel(CoherePreTrainedModel):
+class CohereModel(CohereModelBase):
     decoder_class = CohereDecoderLayer
     norm_class = CohereLayerNorm
     rotary_class = CohereRotaryEmbedding
@@ -198,7 +198,7 @@ class CohereModel(CoherePreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class CohereForCausalLM(CoherePreTrainedModel, GenerationMixin):
+class CohereForCausalLM(CohereModelBase, GenerationMixin):
     decoder_model_class = CohereModel
     lm_output_class = CausalLMOutputWithPast
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -254,4 +254,4 @@ class CohereForCausalLM(CoherePreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["CohereForCausalLM", "CohereModel", "CoherePreTrainedModel"]
+__all__ = ["CohereForCausalLM", "CohereModel", "CohereModelBase"]

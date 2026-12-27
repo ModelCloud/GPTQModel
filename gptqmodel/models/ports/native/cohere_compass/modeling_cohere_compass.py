@@ -47,7 +47,7 @@ from ..cohere.modeling_cohere import (
     CohereLayerNorm,
     CohereMLP,
     CohereModel,
-    CoherePreTrainedModel,
+    CohereModelBase,
     eager_attention_forward,
 )
 from ..cohere2.modeling_cohere2 import Cohere2DecoderLayer
@@ -117,7 +117,7 @@ class CohereCompassDecoderLayer(Cohere2DecoderLayer):
         self.input_layernorm = CohereCompassLayerNorm(config.hidden_size, config.layer_norm_eps)
 
 
-class CohereCompassPreTrainedModel(CoherePreTrainedModel):
+class CohereCompassModelBase(CohereModelBase):
     config_class = CohereCompassConfig
     input_modalities = ("image", "video", "text")
     _no_split_modules = ["CohereCompassDecoderLayer", "CohereCompassVisionBlock"]
@@ -129,7 +129,7 @@ class CohereCompassPreTrainedModel(CoherePreTrainedModel):
             module.reset_frequencies()
 
 
-class CohereCompassTextModel(CohereModel, CohereCompassPreTrainedModel):
+class CohereCompassTextModel(CohereModel, CohereCompassModelBase):
     config_class = CohereCompassTextConfig
     input_modalities = ("text",)
     decoder_class = CohereCompassDecoderLayer
@@ -195,7 +195,7 @@ class CohereCompassTextModel(CohereModel, CohereCompassPreTrainedModel):
         return hidden_states
 
 
-class CohereCompassForCausalLM(CohereForCausalLM, CohereCompassPreTrainedModel):
+class CohereCompassForCausalLM(CohereForCausalLM, CohereCompassModelBase):
     config_class = CohereCompassTextConfig
     decoder_model_class = CohereCompassTextModel
 
@@ -315,7 +315,7 @@ class CohereCompassVisionBlock(GradientCheckpointingLayer):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
-class CohereCompassVisionModel(CohereCompassPreTrainedModel):
+class CohereCompassVisionModel(CohereCompassModelBase):
     config_class = CohereCompassVisionConfig
     input_modalities = ("image",)
     _can_record_outputs = {"hidden_states": CohereCompassVisionBlock, "attentions": CohereCompassVisionAttention}
@@ -365,7 +365,7 @@ class CohereCompassVisionModel(CohereCompassPreTrainedModel):
         )
 
 
-class CohereCompassModel(CohereCompassPreTrainedModel):
+class CohereCompassModel(CohereCompassModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.visual = CohereCompassVisionModel(config.vision_config)
@@ -531,7 +531,7 @@ class CohereCompassModel(CohereCompassPreTrainedModel):
         return MultimodalBaseModelOutputWithPast(**out, **encoders)
 
 
-class CohereCompassForConditionalGeneration(CohereCompassPreTrainedModel, GenerationMixin):
+class CohereCompassForConditionalGeneration(CohereCompassModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -631,7 +631,7 @@ class CohereCompassForConditionalGeneration(CohereCompassPreTrainedModel, Genera
         )
 
 
-class CohereCompassTextForSequenceClassification(CohereCompassPreTrainedModel):
+class CohereCompassTextForSequenceClassification(CohereCompassModelBase):
     config_class = CohereCompassTextConfig
 
     def __init__(self, config):
@@ -686,7 +686,7 @@ class CohereCompassTextForSequenceClassification(CohereCompassPreTrainedModel):
 
 
 __all__ = [
-    "CohereCompassPreTrainedModel",
+    "CohereCompassModelBase",
     "CohereCompassTextModel",
     "CohereCompassForCausalLM",
     "CohereCompassVisionModel",

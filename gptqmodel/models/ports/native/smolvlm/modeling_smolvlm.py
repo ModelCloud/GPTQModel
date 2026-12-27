@@ -15,7 +15,7 @@ from ..idefics2.modeling_idefics2 import (
     Idefics2EncoderLayer,
     Idefics2ForConditionalGeneration,
     Idefics2Model,
-    Idefics2PreTrainedModel,
+    Idefics2ModelBase,
     Idefics2VisionEmbeddings,
     Idefics2VisionTransformer,
 )
@@ -30,7 +30,7 @@ class SmolVLMCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
     pass
 
 
-class SmolVLMPreTrainedModel(Idefics2PreTrainedModel):
+class SmolVLMModelBase(Idefics2ModelBase):
     config_class = SmolVLMConfig
 
 
@@ -93,7 +93,7 @@ class SmolVLMConnector(nn.Module):
         return self.modality_projection(self.pixel_shuffle(image_hidden_states, self.scale_factor))
 
 
-class SmolVLMModel(Idefics2Model, SmolVLMPreTrainedModel):
+class SmolVLMModel(Idefics2Model, SmolVLMModelBase):
     config_class = SmolVLMConfig
     vision_type = SmolVLMVisionTransformer
     connector_type = SmolVLMConnector
@@ -117,10 +117,10 @@ class SmolVLMModel(Idefics2Model, SmolVLMPreTrainedModel):
         return inputs_embeds.masked_scatter(mask, values.to(inputs_embeds))
 
 
-class SmolVLMForConditionalGeneration(Idefics2ForConditionalGeneration, SmolVLMPreTrainedModel, GenerationMixin):
+class SmolVLMForConditionalGeneration(Idefics2ForConditionalGeneration, SmolVLMModelBase, GenerationMixin):
     config_class = SmolVLMConfig
     decoder_type = SmolVLMModel
     output_type = SmolVLMCausalLMOutputWithPast
 
 
-__all__ = ["SmolVLMModel", "SmolVLMPreTrainedModel", "SmolVLMVisionTransformer", "SmolVLMForConditionalGeneration"]
+__all__ = ["SmolVLMModel", "SmolVLMModelBase", "SmolVLMVisionTransformer", "SmolVLMForConditionalGeneration"]

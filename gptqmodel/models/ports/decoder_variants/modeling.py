@@ -27,7 +27,7 @@ from ..native.gemma2.modeling_gemma2 import (
     Gemma2ForCausalLM,
     Gemma2MLP,
     Gemma2Model,
-    Gemma2PreTrainedModel,
+    Gemma2ModelBase,
     Gemma2RMSNorm,
     Gemma2RotaryEmbedding,
     Gemma2TextScaledWordEmbedding,
@@ -38,7 +38,7 @@ from ..native.llama.modeling_llama import (
     LlamaForCausalLM,
     LlamaMLP,
     LlamaModel,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
@@ -151,7 +151,7 @@ class _HyperLayer(LlamaDecoderLayer):
         return x + self.multiplier * self.post_norm2(self.mlp(self.post_attention_layernorm(x)))
 
 
-class _Decoder(LlamaPreTrainedModel):
+class _Decoder(LlamaModelBase):
     layer = LlamaDecoderLayer
     rotary = LlamaRotaryEmbedding
     forward = LlamaModel.forward
@@ -237,7 +237,7 @@ class MinistralModel(_Decoder):
         self.has_sliding_layers = "sliding_attention" in config.layer_types
 
 
-class _Head(LlamaPreTrainedModel, GenerationMixin):
+class _Head(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
 
@@ -321,7 +321,7 @@ class _VaultLayer(GradientCheckpointingLayer):
         self.post_feedforward_layernorm = nn.Identity()
 
 
-class VaultGemmaModel(Gemma2PreTrainedModel):
+class VaultGemmaModel(Gemma2ModelBase):
     _no_split_modules = ["_VaultLayer"]
     _can_record_outputs = {"hidden_states": _VaultLayer, "attentions": Gemma2Attention}
     config_class = VaultGemmaConfig

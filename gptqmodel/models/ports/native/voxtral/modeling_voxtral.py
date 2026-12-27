@@ -17,7 +17,7 @@ from ...runtime import (
     capture_outputs,
     slice_logits_to_keep,
 )
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..whisper.modeling_whisper import WhisperEncoder
 from .configuration_voxtral import VoxtralConfig, VoxtralEncoderConfig
 
@@ -30,7 +30,7 @@ class VoxtralEncoder(WhisperEncoder):
         self.avg_pooler = nn.AvgPool1d(2)
 
     def _init_weights(self, module):
-        NativePreTrainedModel._init_weights(self, module)
+        NativeModelBase._init_weights(self, module)
 
     def _get_feat_extract_output_lengths(self, input_lengths):
         encoded = (input_lengths + 1) // 2
@@ -64,7 +64,7 @@ class VoxtralModelOutputWithPast(BaseModelOutputWithPast):
     audio_hidden_states: torch.Tensor | None = None
 
 
-class VoxtralPreTrainedModel(NativePreTrainedModel):
+class VoxtralModelBase(NativeModelBase):
     config_class = VoxtralConfig
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -72,7 +72,7 @@ class VoxtralPreTrainedModel(NativePreTrainedModel):
     supports_gradient_checkpointing = True
 
 
-class VoxtralModel(VoxtralPreTrainedModel):
+class VoxtralModel(VoxtralModelBase):
     encoder_class = VoxtralEncoder
     projector_class = VoxtralMultiModalProjector
     output_class = VoxtralModelOutputWithPast
@@ -126,7 +126,7 @@ class VoxtralModel(VoxtralPreTrainedModel):
         return self.output_class(**text, audio_hidden_states=features)
 
 
-class VoxtralForConditionalGeneration(VoxtralPreTrainedModel, GenerationMixin):
+class VoxtralForConditionalGeneration(VoxtralModelBase, GenerationMixin):
     model_class = VoxtralModel
     output_class = CausalLMOutputWithPast
 
@@ -155,4 +155,4 @@ class VoxtralForConditionalGeneration(VoxtralPreTrainedModel, GenerationMixin):
         return self.output_class(loss=loss, logits=logits, cache=out.cache, hidden_states=out.hidden_states, attentions=out.attentions, **extra)
 
 
-__all__ = ["VoxtralEncoder", "VoxtralPreTrainedModel", "VoxtralModel", "VoxtralForConditionalGeneration"]
+__all__ = ["VoxtralEncoder", "VoxtralModelBase", "VoxtralModel", "VoxtralForConditionalGeneration"]

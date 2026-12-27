@@ -143,7 +143,7 @@ class AfmoeDecoderLayer(mistral.GradientCheckpointingLayer):
         return x + self.post_mlp_layernorm(self.mlp(self.pre_mlp_layernorm(x)))
 
 
-class AfmoePreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class AfmoeModelBase(mla.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["expert_bias"]
 
     def _init_weights(self, module):
@@ -162,7 +162,7 @@ class AfmoePreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class AfmoeModel(AfmoePreTrainedModel, mla.DeepseekV3Model):
+class AfmoeModel(AfmoeModelBase, mla.DeepseekV3Model):
     layer_class = AfmoeDecoderLayer
     rotary_class = AfmoeRotaryEmbedding
     norm_class = AfmoeRMSNorm
@@ -210,5 +210,5 @@ class AfmoeModel(AfmoePreTrainedModel, mla.DeepseekV3Model):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class AfmoeForCausalLM(AfmoePreTrainedModel, mla.DeepseekV3ForCausalLM):
+class AfmoeForCausalLM(AfmoeModelBase, mla.DeepseekV3ForCausalLM):
     decoder_class = AfmoeModel

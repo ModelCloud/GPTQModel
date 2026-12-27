@@ -29,7 +29,7 @@ from ..lfm3_vl.modeling_lfm3_vl import (
     Lfm3VlForConditionalGeneration,
     Lfm3VlModel,
     Lfm3VlModelOutputWithPast,
-    Lfm3VlPreTrainedModel,
+    Lfm3VlModelBase,
 )
 from .configuration_muse_glimmer import MuseGlimmerConfig, MuseGlimmerTextConfig, MuseGlimmerVisionConfig
 from ...runtime import initialization as init
@@ -146,7 +146,7 @@ class MuseGlimmerTextDecoderLayer(nn.Module):
         return hidden_states + self.post_feedforward_layernorm(self.mlp(self.pre_feedforward_layernorm(hidden_states)))
 
 
-class MuseGlimmerPreTrainedModel(Lfm3VlPreTrainedModel):
+class MuseGlimmerModelBase(Lfm3VlModelBase):
     config_class = MuseGlimmerConfig
 
     def _init_weights(self, module):
@@ -160,7 +160,7 @@ class MuseGlimmerPreTrainedModel(Lfm3VlPreTrainedModel):
             init.constant_(module.weight, 1.0)
 
 
-class MuseGlimmerTextModel(MuseGlimmerPreTrainedModel):
+class MuseGlimmerTextModel(MuseGlimmerModelBase):
     config_class = MuseGlimmerTextConfig
     input_modalities = ("text",)
     _can_record_outputs = {"hidden_states": MuseGlimmerTextDecoderLayer, "attentions": MuseGlimmerTextAttention}
@@ -302,7 +302,7 @@ class MuseGlimmerVisionEncoderLayer(nn.Module):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
-class MuseGlimmerVisionModel(MuseGlimmerPreTrainedModel):
+class MuseGlimmerVisionModel(MuseGlimmerModelBase):
     config_class = MuseGlimmerVisionConfig
     _can_record_outputs = {"hidden_states": MuseGlimmerVisionEncoderLayer, "attentions": MuseGlimmerVisionAttention}
 
@@ -362,12 +362,12 @@ class MuseGlimmerCausalLMOutputWithPast(Lfm3VlCausalLMOutputWithPast):
     pass
 
 
-class MuseGlimmerModel(Lfm3VlModel, MuseGlimmerPreTrainedModel):
+class MuseGlimmerModel(Lfm3VlModel, MuseGlimmerModelBase):
     config_class = MuseGlimmerConfig
     output_class = MuseGlimmerModelOutputWithPast
 
     def __init__(self, config):
-        MuseGlimmerPreTrainedModel.__init__(self, config)
+        MuseGlimmerModelBase.__init__(self, config)
         self.vision_tower = MuseGlimmerVisionModel(config.vision_config)
         self.language_model = MuseGlimmerTextModel(config.text_config)
         self.vision_adapter = MuseGlimmerVisionAdapter(
@@ -393,14 +393,14 @@ class MuseGlimmerModel(Lfm3VlModel, MuseGlimmerPreTrainedModel):
         return out
 
 
-class MuseGlimmerForConditionalGeneration(Lfm3VlForConditionalGeneration, MuseGlimmerPreTrainedModel):
+class MuseGlimmerForConditionalGeneration(Lfm3VlForConditionalGeneration, MuseGlimmerModelBase):
     config_class = MuseGlimmerConfig
     model_class = MuseGlimmerModel
     output_class = MuseGlimmerCausalLMOutputWithPast
 
 
 __all__ = [
-    "MuseGlimmerPreTrainedModel",
+    "MuseGlimmerModelBase",
     "MuseGlimmerTextModel",
     "MuseGlimmerVisionModel",
     "MuseGlimmerModel",

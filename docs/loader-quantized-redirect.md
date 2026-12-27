@@ -112,3 +112,24 @@ flowchart TD
 
 The standard loader and Clover read generation settings from `config.json`
 when the generation file is absent. DiffusionGemma keeps its defaults.
+
+## Model classes
+
+Use `from gptqmodel import ModelBase` for type checks and custom model
+implementations. A model's training history and weight format do not determine
+its base class. Use `GPTQModel.load(path)` for both dense and packed checkpoints.
+The loader selects the weight reader from checkpoint metadata.
+
+Port authors use `TypedModelBase` for constructor config normalization and
+`NativeModelBase` for generated ports with native checkpoint mapping. Family
+bases use the `ModelBase` suffix. For example, `LlamaModelBase` is shared by
+the decoder and its task heads. Concrete task names stay the same.
+
+```mermaid
+flowchart TD
+    A[ModelBase] --> B[TypedModelBase]
+    B --> C[NativeModelBase]
+    C --> D[LlamaModelBase]
+    D --> E[LlamaModel]
+    D --> F[LlamaForCausalLM]
+```

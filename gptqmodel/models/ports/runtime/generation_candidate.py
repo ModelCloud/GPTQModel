@@ -34,7 +34,7 @@ from .model_output import ModelOutput
 
 
 if TYPE_CHECKING:
-    from .model_base import PreTrainedModel
+    from .model_base import ModelBase
     from .tokenization_base import PreTrainedTokenizerBase
 
 
@@ -85,7 +85,7 @@ class AssistedCandidateGenerator(CandidateGenerator):
     Args:
         input_ids (`torch.LongTensor` of shape `(batch_size, sequence_length)`):
             Indices of input sequence tokens in the vocabulary. [What are input IDs?](../glossary#input-ids)
-        assistant_model (`PreTrainedModel`):
+        assistant_model (`ModelBase`):
             The model to be used for generating candidates. This model should be smaller than the main model.
         generation_config (`~generation.GenerationConfig`, *optional*):
             The generation configuration to be used as base parametrization for the generation call.
@@ -102,7 +102,7 @@ class AssistedCandidateGenerator(CandidateGenerator):
     def __init__(
         self,
         input_ids: torch.LongTensor,
-        assistant_model: "PreTrainedModel",
+        assistant_model: "ModelBase",
         generation_config: "GenerationConfig",
         model_kwargs: dict,
         inputs_tensor: torch.Tensor | None = None,
@@ -368,7 +368,7 @@ class AssistedCandidateGeneratorDifferentTokenizers(AssistedCandidateGenerator):
     Args:
         input_ids (`torch.LongTensor` of shape `(batch_size, sequence_length)`):
             Indices of input sequence tokens in the vocabulary. [What are input IDs?](../glossary#input-ids)
-        assistant_model (`PreTrainedModel`):
+        assistant_model (`ModelBase`):
             The model to be used for generating candidates. This model should be smaller than the main model.
         target_tokenizer (`PreTrainedTokenizerBase`):
             The tokenizer used for the target model.
@@ -389,7 +389,7 @@ class AssistedCandidateGeneratorDifferentTokenizers(AssistedCandidateGenerator):
     def __init__(
         self,
         input_ids: torch.LongTensor,
-        assistant_model: "PreTrainedModel",
+        assistant_model: "ModelBase",
         target_tokenizer: "PreTrainedTokenizerBase",
         assistant_tokenizer: "PreTrainedTokenizerBase",
         generation_config: "GenerationConfig",
@@ -714,7 +714,7 @@ class AssistantToTargetTranslator:
             The tokenizer used by the assistant model.
         target_vocab_size (`int`):
             The size of the target model's vocabulary. If not provided, will be inferred from the target tokenizer.
-        assistant_model (Optional[PreTrainedModel], optional): The assistant model to be used. Defaults to None for backward compatibility.
+        assistant_model (Optional[ModelBase], optional): The assistant model to be used. Defaults to None for backward compatibility.
         assistant_prune_lm_head (bool): Whether to prune the assistant model's language model
             head to match the target vocabulary. This is only applicable if `assistant_model` is provided.
             Defaults to False for backward compatibility.
@@ -728,7 +728,7 @@ class AssistantToTargetTranslator:
         target_tokenizer: "PreTrainedTokenizerBase",
         assistant_tokenizer: "PreTrainedTokenizerBase",
         target_vocab_size: int,  # required since target_vocab_size can be different from the length of target_tokenizer.get_vocab()
-        assistant_model: Optional["PreTrainedModel"] = None,
+        assistant_model: Optional["ModelBase"] = None,
         assistant_prune_lm_head: bool = False,
     ):
         self._target_tokenizer: PreTrainedTokenizerBase = target_tokenizer
@@ -874,7 +874,7 @@ class AssistantVocabTranslatorCache:
         target_tokenizer: "PreTrainedTokenizerBase",
         assistant_tokenizer: "PreTrainedTokenizerBase",
         target_vocab_size: int,
-        assistant_model: Optional["PreTrainedModel"] = None,
+        assistant_model: Optional["ModelBase"] = None,
         assistant_prune_lm_head: bool = False,
     ) -> AssistantToTargetTranslator:
         assistant_dict = cls._cache.get(target_tokenizer)
@@ -923,7 +923,7 @@ class UniversalSpeculativeDecodingGenerator(AssistedCandidateGeneratorDifferentT
     def __init__(
         self,
         input_ids: torch.LongTensor,
-        assistant_model: "PreTrainedModel",
+        assistant_model: "ModelBase",
         target_tokenizer: "PreTrainedTokenizerBase",
         assistant_tokenizer: "PreTrainedTokenizerBase",
         generation_config: "GenerationConfig",
@@ -1190,7 +1190,7 @@ class EarlyExitCandidateGenerator(AssistedCandidateGenerator):
     Args:
         input_ids (`torch.LongTensor` of shape `(batch_size, sequence_length)`):
             Indices of input sequence tokens in the vocabulary. [What are input IDs?](../glossary#input-ids)
-        assistant_model (`PreTrainedModel`):
+        assistant_model (`ModelBase`):
             The original model. This model must support early exit (i.e. is trained to compute logits in earlier
             layers).
         generation_config (`~generation.GenerationConfig`, *optional*):
@@ -1208,7 +1208,7 @@ class EarlyExitCandidateGenerator(AssistedCandidateGenerator):
     def __init__(
         self,
         input_ids: torch.LongTensor,
-        assistant_model: "PreTrainedModel",
+        assistant_model: "ModelBase",
         generation_config: "GenerationConfig",
         model_kwargs: dict,
         inputs_tensor: torch.Tensor | None = None,
@@ -1265,7 +1265,7 @@ class SinglePositionMultiTokenCandidateGenerator(CandidateGenerator):
     *   **Use cross-attention** to allow Q from the assistant to attend to KV from the main model.
 
     Args:
-        assistant_model (`PreTrainedModel`):
+        assistant_model (`ModelBase`):
             The model to be used for generating candidates. This model should be smaller than the main model.
         target_model_input_embeddings (`torch.nn.Embedding`):
             The input embedding table from main model, used to get the embeddings from the last seen token.
@@ -1283,7 +1283,7 @@ class SinglePositionMultiTokenCandidateGenerator(CandidateGenerator):
 
     def __init__(
         self,
-        assistant_model: "PreTrainedModel",
+        assistant_model: "ModelBase",
         target_model_input_embeddings: nn.Embedding,
         generation_config: "GenerationConfig",
         **kwargs,
@@ -1402,7 +1402,7 @@ class MTPCandidateGenerator(CandidateGenerator):
 
     def __init__(
         self,
-        main_model: "PreTrainedModel",
+        main_model: "ModelBase",
         generation_config: "GenerationConfig",
         model_kwargs: dict[str, Any],
         logits_processor: Optional["LogitsProcessorList"] = None,
@@ -1546,7 +1546,7 @@ class DFlashTokenCandidateGenerator(CandidateGenerator):
     draft `config.block_size` new tokens at every iteration, similar to a diffusion window.
 
     Args:
-        assistant_model (`PreTrainedModel`):
+        assistant_model (`ModelBase`):
             The model to be used for generating candidates. This model should be smaller than the main model.
         main_model_input_embeddings (`torch.nn.Embedding`):
             The input embedding table from main model, used to get the embeddings from the last seen token.
@@ -1562,7 +1562,7 @@ class DFlashTokenCandidateGenerator(CandidateGenerator):
 
     def __init__(
         self,
-        assistant_model: "PreTrainedModel",
+        assistant_model: "ModelBase",
         main_model_input_embeddings: nn.Embedding,
         main_model_output_embeddings: nn.Linear,
         generation_config: "GenerationConfig",

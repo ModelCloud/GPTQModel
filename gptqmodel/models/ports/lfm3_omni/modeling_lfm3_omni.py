@@ -27,7 +27,7 @@ from torch import nn
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.lfm2.modeling_lfm2 import Lfm2Model
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -272,7 +272,7 @@ class Lfm3OmniDepthDecoder(nn.Module):
 
 
 @auto_docstring
-class Lfm3OmniPreTrainedModel(TypedPreTrainedModel):
+class Lfm3OmniModelBase(TypedModelBase):
     config: Lfm3OmniConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -468,7 +468,7 @@ class Lfm3OmniProjector(nn.Module):
 
 
 @auto_docstring
-class Lfm3OmniModel(Lfm3OmniPreTrainedModel):
+class Lfm3OmniModel(Lfm3OmniModelBase):
     def __init__(self, config: Lfm3OmniConfig):
         super().__init__(config)
         self.language_model = Lfm3Model(config.text_config)
@@ -727,7 +727,7 @@ class Lfm3OmniGenerationMode(str, Enum):
     through the LFM3-VL vision tower and writes speech as codebook frames through a depth decoder, alongside text.
     """
 )
-class Lfm3OmniForConditionalGeneration(Lfm3OmniPreTrainedModel, GenerationMixin):
+class Lfm3OmniForConditionalGeneration(Lfm3OmniModelBase, GenerationMixin):
     # Trainer counts text labels only; the joint loss also supervises speech frames.
     accepts_loss_kwargs = False
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
@@ -1771,7 +1771,7 @@ __all__ = [
     "Lfm3OmniLiveTranscriptionState",
     "Lfm3OmniLiveTranscriptionOutput",
     "Lfm3OmniModel",
-    "Lfm3OmniPreTrainedModel",
+    "Lfm3OmniModelBase",
     "Lfm3OmniForConditionalGeneration",
     "Lfm3OmniGenerateOutput",
     "Lfm3OmniStreamingOutput",

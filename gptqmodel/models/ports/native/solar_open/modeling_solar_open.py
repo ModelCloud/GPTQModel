@@ -59,7 +59,7 @@ class SolarOpenDecoderLayer(MistralDecoderLayer):
     norm_class = SolarOpenRMSNorm
 
 
-class SolarOpenPreTrainedModel(moe.DeepseekV3PreTrainedModel):
+class SolarOpenModelBase(moe.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     config_class = SolarOpenConfig
@@ -71,14 +71,14 @@ class SolarOpenPreTrainedModel(moe.DeepseekV3PreTrainedModel):
     }
 
 
-class SolarOpenModel(SolarOpenPreTrainedModel, moe.DeepseekV3Model):
+class SolarOpenModel(SolarOpenModelBase, moe.DeepseekV3Model):
     layer_class = SolarOpenDecoderLayer
     rotary_class = SolarOpenRotaryEmbedding
     norm_class = SolarOpenRMSNorm
 
 
-class SolarOpenForCausalLM(SolarOpenPreTrainedModel, moe.DeepseekV3ForCausalLM):
+class SolarOpenForCausalLM(SolarOpenModelBase, moe.DeepseekV3ForCausalLM):
     decoder_class = SolarOpenModel
 
 
-__all__ = ["SolarOpenPreTrainedModel", "SolarOpenModel", "SolarOpenForCausalLM"]
+__all__ = ["SolarOpenModelBase", "SolarOpenModel", "SolarOpenForCausalLM"]

@@ -32,7 +32,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from .._qwen_delta import OffsetRMSNorm
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..mistral import modeling_mistral as mistral
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
 from .configuration_minimax_m3_vl import MiniMaxM3VLConfig, MiniMaxM3VLTextConfig, MiniMaxM3VLVisionConfig
@@ -262,7 +262,7 @@ class MiniMaxM3VLDecoderLayer(mistral.MistralDecoderLayer):
         self.post_attention_layernorm = MiniMaxM3VLRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class MiniMaxM3VLPreTrainedModel(NativePreTrainedModel):
+class MiniMaxM3VLModelBase(NativeModelBase):
     config_class = MiniMaxM3VLConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -284,7 +284,7 @@ class MiniMaxM3VLPreTrainedModel(NativePreTrainedModel):
                 init.normal_(weight, std=self.config.get_text_config().initializer_range)
 
 
-class MiniMaxM3VLTextModel(MiniMaxM3VLPreTrainedModel, mistral.MistralModel):
+class MiniMaxM3VLTextModel(MiniMaxM3VLModelBase, mistral.MistralModel):
     config_class = MiniMaxM3VLTextConfig
     layer_class, rotary_class, norm_class = MiniMaxM3VLDecoderLayer, MiniMaxM3VLRotaryEmbedding, MiniMaxM3VLRMSNorm
 
@@ -331,7 +331,7 @@ class MiniMaxM3VLTextModel(MiniMaxM3VLPreTrainedModel, mistral.MistralModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class MiniMaxM3VLForCausalLM(MiniMaxM3VLPreTrainedModel, mistral.MistralForCausalLM):
+class MiniMaxM3VLForCausalLM(MiniMaxM3VLModelBase, mistral.MistralForCausalLM):
     config_class = MiniMaxM3VLTextConfig
     decoder_class = MiniMaxM3VLTextModel
 
@@ -496,7 +496,7 @@ class MiniMaxM3VLVisionEncoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class MiniMaxM3VLVisionModel(MiniMaxM3VLPreTrainedModel):
+class MiniMaxM3VLVisionModel(MiniMaxM3VLModelBase):
     config_class = MiniMaxM3VLVisionConfig
     _can_record_outputs = {"hidden_states": MiniMaxM3VLVisionEncoderLayer, "attentions": MiniMaxM3VLVisionAttention}
 
@@ -540,7 +540,7 @@ class MiniMaxM3VLMultiModalProjector(nn.Module):
         return self.merge_linear_2(self.merge_act(self.merge_linear_1(merged)))
 
 
-class MiniMaxM3VLModel(MiniMaxM3VLPreTrainedModel):
+class MiniMaxM3VLModel(MiniMaxM3VLModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = MiniMaxM3VLVisionModel(config.vision_config)
@@ -622,7 +622,7 @@ class MiniMaxM3VLModel(MiniMaxM3VLPreTrainedModel):
         )
 
 
-class MiniMaxM3SparseForConditionalGeneration(MiniMaxM3VLPreTrainedModel, GenerationMixin):
+class MiniMaxM3SparseForConditionalGeneration(MiniMaxM3VLModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):

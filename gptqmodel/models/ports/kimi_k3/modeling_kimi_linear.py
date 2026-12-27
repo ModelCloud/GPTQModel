@@ -37,7 +37,7 @@ from ....utils.leapquant import (
     LeapQuantLinearAttentionLayer,
     validate_leapquant_inputs,
 )
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.kimi_linear.modeling_kimi_linear import KimiLinearRMSNorm as KimiRMSNorm
 from ..native.kimi_linear.modeling_kimi_linear import eager_attention_forward
 from ..runtime import (
@@ -979,7 +979,7 @@ class KimiDecoderLayer(nn.Module):
         return prefix_sum, block_residual
 
 
-class KimiPreTrainedModel(KimiCheckpointMixin, TypedPreTrainedModel):
+class KimiModelBase(KimiCheckpointMixin, TypedModelBase):
     config_class = KimiLinearConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1019,7 +1019,7 @@ def _apply_attn_res(prefix_sum, block_residual, proj, norm):
     return hidden_states.to(v.dtype)
 
 
-class KimiLinearModel(KimiPreTrainedModel):
+class KimiLinearModel(KimiModelBase):
     @property
     def supports_state_quant(self) -> bool:
         return any(self.config.is_kda_layer(index) for index in range(self.config.layers_hidden))
@@ -1143,7 +1143,7 @@ class KimiLinearModel(KimiPreTrainedModel):
         ).view(batch_size, seq_len, hidden_size)
 
 
-class KimiLinearForCausalLM(KimiPreTrainedModel, GenerationMixin):
+class KimiLinearForCausalLM(KimiModelBase, GenerationMixin):
     @classmethod
     def _supports_default_dynamic_cache(cls) -> bool:
         return False

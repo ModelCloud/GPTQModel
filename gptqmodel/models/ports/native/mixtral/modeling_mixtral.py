@@ -95,7 +95,7 @@ class MixtralDecoderLayer(mistral.MistralDecoderLayer):
     norm_class = MixtralRMSNorm
 
 
-class MixtralPreTrainedModel(mistral.MistralPreTrainedModel):
+class MixtralModelBase(mistral.MistralModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = MixtralConfig
     _no_split_modules = ["MixtralDecoderLayer"]
@@ -113,7 +113,7 @@ class MixtralPreTrainedModel(mistral.MistralPreTrainedModel):
                 init.normal_(parameter, std=self.config.initializer_range)
 
 
-class MixtralModel(MixtralPreTrainedModel, mistral.MistralModel):
+class MixtralModel(MixtralModelBase, mistral.MistralModel):
     layer_class = MixtralDecoderLayer
     rotary_class = MixtralRotaryEmbedding
     norm_class = MixtralRMSNorm
@@ -145,7 +145,7 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
     return num_experts * ((routes / token_count) * (mass / token_count)).sum()
 
 
-class MixtralForCausalLM(MixtralPreTrainedModel, mistral.MistralForCausalLM):
+class MixtralForCausalLM(MixtralModelBase, mistral.MistralForCausalLM):
     decoder_class = MixtralModel
 
     @can_return_tuple
@@ -170,13 +170,13 @@ class MixtralForCausalLM(MixtralPreTrainedModel, mistral.MistralForCausalLM):
                                          router_logits=out.router_logits)
 
 
-class MixtralForTokenClassification(MixtralPreTrainedModel, mistral.MistralForTokenClassification):
+class MixtralForTokenClassification(MixtralModelBase, mistral.MistralForTokenClassification):
     decoder_class = MixtralModel
 
 
-class MixtralForSequenceClassification(MixtralPreTrainedModel, mistral.MistralForSequenceClassification):
+class MixtralForSequenceClassification(MixtralModelBase, mistral.MistralForSequenceClassification):
     decoder_class = MixtralModel
 
 
-class MixtralForQuestionAnswering(MixtralPreTrainedModel, mistral.MistralForQuestionAnswering):
+class MixtralForQuestionAnswering(MixtralModelBase, mistral.MistralForQuestionAnswering):
     decoder_class = MixtralModel

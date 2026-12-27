@@ -25,7 +25,7 @@ from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_c
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalTextModel
 from .._qwen2_vision import AxialRotaryEmbedding, VisionAttention, VisionBlock
 from ..decoder_rotary import default_rotary_frequencies
-from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel, Qwen2RotaryEmbedding
+from ..qwen2.modeling_qwen2 import Qwen2ModelBase, Qwen2RotaryEmbedding
 from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3MLP, Qwen3RMSNorm
 from .configuration_qwen3_vl import Qwen3VLConfig, Qwen3VLTextConfig, Qwen3VLVisionConfig
 
@@ -35,7 +35,7 @@ class BaseModelOutputWithDeepstackFeatures(BaseModelOutputWithPooling):
     deepstack_features: list[torch.Tensor] | None = None
 
 
-class Qwen3VLPreTrainedModel(Qwen2PreTrainedModel):
+class Qwen3VLModelBase(Qwen2ModelBase):
     config_class = Qwen3VLConfig
 
 
@@ -88,7 +88,7 @@ class Qwen3VLTextDecoderLayer(Qwen3DecoderLayer):
         return Qwen3MLP(config)
 
 
-class Qwen3VLTextModel(MultimodalTextModel, Qwen3VLPreTrainedModel):
+class Qwen3VLTextModel(MultimodalTextModel, Qwen3VLModelBase):
     config_class = Qwen3VLTextConfig
     layer_class = Qwen3VLTextDecoderLayer
     rotary_class = Qwen3VLTextRotaryEmbedding
@@ -116,7 +116,7 @@ class Qwen3VLVisionBlock(VisionBlock):
         self.mlp = self.mlp_class(config)
 
 
-class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
+class Qwen3VLVisionModel(Qwen3VLModelBase):
     vision_output_class = BaseModelOutputWithDeepstackFeatures
     patch_class = Qwen3VLVisionPatchEmbed
     rotary_class = Qwen3VLVisionRotaryEmbedding
@@ -173,7 +173,7 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         return self.vision_output_class(last_hidden_state=x, pooler_output=self.merger(x), **features)
 
 
-class Qwen3VLModel(CompositeModel, Qwen3VLPreTrainedModel):
+class Qwen3VLModel(CompositeModel, Qwen3VLModelBase):
     config_class = Qwen3VLConfig
     vision_class = Qwen3VLVisionModel
     text_class = Qwen3VLTextModel
@@ -193,7 +193,7 @@ class Qwen3VLModel(CompositeModel, Qwen3VLPreTrainedModel):
         return super().get_rope_index(input_ids, mm_token_type_ids, image_grid_thw, video_grid_thw, attention_mask)
 
 
-class Qwen3VLForConditionalGeneration(ConditionalGeneration, Qwen3VLPreTrainedModel):
+class Qwen3VLForConditionalGeneration(ConditionalGeneration, Qwen3VLModelBase):
     config_class = Qwen3VLConfig
     composite_class = Qwen3VLModel
 
@@ -201,7 +201,7 @@ class Qwen3VLForConditionalGeneration(ConditionalGeneration, Qwen3VLPreTrainedMo
 __all__ = [
     "Qwen3VLModel",
     "Qwen3VLForConditionalGeneration",
-    "Qwen3VLPreTrainedModel",
+    "Qwen3VLModelBase",
     "Qwen3VLVisionModel",
     "Qwen3VLTextModel",
 ]

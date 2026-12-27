@@ -29,7 +29,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.decoder_rotary import BatchedRotaryForward
 from ..native.qwen2.configuration_qwen2 import Qwen2Config
 from ..native.qwen2.modeling_qwen2 import Qwen2Model
@@ -963,7 +963,7 @@ class MiMoAudioEncoder(nn.Module):
 # ---------------------------------------------------------------------------
 
 
-class MiMoV2PreTrainedModel(TypedPreTrainedModel):
+class MiMoV2ModelBase(TypedModelBase):
     _no_split_modules = ["MiMoV2DecoderLayer"]
     _can_record_outputs = {
         "hidden_states": MiMoV2DecoderLayer,
@@ -990,7 +990,7 @@ class MiMoV2PreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.inv_freq, inv)
 
 
-class MiMoV2Model(MiMoV2PreTrainedModel):
+class MiMoV2Model(MiMoV2ModelBase):
     base_model_prefix = "model"
     _supports_sdpa = True
     config_class = MiMoV2Config
@@ -1093,7 +1093,7 @@ class MiMoV2Model(MiMoV2PreTrainedModel):
         )
 
 
-class MiMoV2ForCausalLM(MiMoV2PreTrainedModel, GenerationMixin):
+class MiMoV2ForCausalLM(MiMoV2ModelBase, GenerationMixin):
     base_model_prefix = "model"
     _supports_sdpa = True
     config_class = MiMoV2Config

@@ -15,7 +15,7 @@ from gptqmodel_torch.qwen4_ops import (
 from gptqmodel_torch.qwen4_ple import TorchNGramEmbedding, TorchPLELayer
 
 from ._qwen_delta import GatedDeltaNet
-from ._qwen_hybrid import HybridMoE, HybridMultimodalRotaryEmbedding, HybridPreTrainedModel
+from ._qwen_hybrid import HybridMoE, HybridMultimodalRotaryEmbedding, HybridModelBase
 from .qwen2.modeling_qwen2 import eager_attention_forward
 from .qwen2_moe.modeling_qwen2_moe import Qwen2MoeMLP
 from .qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
@@ -68,7 +68,7 @@ class Qwen4ExpTextPLELayer(TorchPLELayer):
     embedding_class = Qwen4ExpTextNGramEmbedding
 
 
-class Qwen4ExpPreTrainedModel(HybridPreTrainedModel):
+class Qwen4ExpModelBase(HybridModelBase):
     config_class = Qwen4ExpConfig
 
     def _init_weights(self, module):
@@ -77,7 +77,7 @@ class Qwen4ExpPreTrainedModel(HybridPreTrainedModel):
             init.zeros_(module.conv1d.weight)
 
 
-class Qwen4ExpVisionModel(Qwen3_5VisionModel, Qwen4ExpPreTrainedModel):
+class Qwen4ExpVisionModel(Qwen3_5VisionModel, Qwen4ExpModelBase):
     config_class = Qwen4ExpVisionConfig
 
     @classmethod
@@ -88,7 +88,7 @@ class Qwen4ExpVisionModel(Qwen3_5VisionModel, Qwen4ExpPreTrainedModel):
 
 __all__ = [
     "Qwen4ExpConfig",
-    "Qwen4ExpPreTrainedModel",
+    "Qwen4ExpModelBase",
     "Qwen4ExpTextExperts",
     "Qwen4ExpTextGatedDeltaNet",
     "Qwen4ExpTextGatedResidual",

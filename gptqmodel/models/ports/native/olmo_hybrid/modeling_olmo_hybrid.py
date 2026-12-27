@@ -56,13 +56,13 @@ class OlmoHybridLinearAttentionDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class OlmoHybridPreTrainedModel(olmo.Olmo2PreTrainedModel):
+class OlmoHybridModelBase(olmo.Olmo2ModelBase):
     config_class = OlmoHybridConfig
     _can_record_outputs = {"hidden_states": [OlmoHybridAttentionDecoderLayer, OlmoHybridLinearAttentionDecoderLayer],
                            "attentions": OlmoHybridAttention}
 
 
-class OlmoHybridModel(OlmoHybridPreTrainedModel):
+class OlmoHybridModel(OlmoHybridModelBase):
     forward = GraniteMoeHybridModel.forward
     output_class = BaseModelOutputWithPast
     # Both attention and linear-attention layers track cached tokens; the
@@ -90,7 +90,7 @@ class OlmoHybridModel(OlmoHybridPreTrainedModel):
         self.post_init()
 
 
-class OlmoHybridForCausalLM(OlmoHybridPreTrainedModel, GenerationMixin):
+class OlmoHybridForCausalLM(OlmoHybridModelBase, GenerationMixin):
     forward = olmo.Olmo2ForCausalLM.forward
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

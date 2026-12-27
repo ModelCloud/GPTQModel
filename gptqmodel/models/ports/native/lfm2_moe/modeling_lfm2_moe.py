@@ -14,7 +14,7 @@ from ..lfm2.modeling_lfm2 import (
     Lfm2ForCausalLM,
     Lfm2MLP,
     Lfm2Model,
-    Lfm2PreTrainedModel,
+    Lfm2ModelBase,
 )
 from .configuration_lfm2_moe import Lfm2MoeConfig
 from ...runtime import initialization as init
@@ -84,7 +84,7 @@ class Lfm2MoeDecoderLayer(Lfm2DecoderLayer):
         return Lfm2MLP(c) if index < c.dense_layers else Lfm2MoeSparseMoeBlock(c)
 
 
-class Lfm2MoePreTrainedModel(Lfm2PreTrainedModel):
+class Lfm2MoeModelBase(Lfm2ModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -105,13 +105,13 @@ class Lfm2MoePreTrainedModel(Lfm2PreTrainedModel):
             init.zeros_(module.expert_bias)
 
 
-class Lfm2MoeModel(Lfm2Model, Lfm2MoePreTrainedModel):
+class Lfm2MoeModel(Lfm2Model, Lfm2MoeModelBase):
     config_class = Lfm2MoeConfig
     layer_class = Lfm2MoeDecoderLayer
     output_class = MoeModelOutputWithPast
 
 
-class Lfm2MoeForCausalLM(Lfm2ForCausalLM, Lfm2MoePreTrainedModel):
+class Lfm2MoeForCausalLM(Lfm2ForCausalLM, Lfm2MoeModelBase):
     config_class = Lfm2MoeConfig
     model_class = Lfm2MoeModel
 
@@ -126,4 +126,4 @@ class Lfm2MoeForCausalLM(Lfm2ForCausalLM, Lfm2MoePreTrainedModel):
         )
 
 
-__all__ = ["Lfm2MoeForCausalLM", "Lfm2MoeModel", "Lfm2MoePreTrainedModel"]
+__all__ = ["Lfm2MoeForCausalLM", "Lfm2MoeModel", "Lfm2MoeModelBase"]

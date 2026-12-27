@@ -20,7 +20,7 @@ from ..native.minimax.modeling_minimax import (
     MiniMaxForCausalLM,
     MiniMaxLightningAttention,
     MiniMaxModel,
-    MiniMaxPreTrainedModel,
+    MiniMaxModelBase,
     MiniMaxRMSNorm,
     MiniMaxRotaryEmbedding,
 )
@@ -193,7 +193,7 @@ class MiniMaxText01DecoderLayer(MiniMaxDecoderLayer):
 
 class MiniMaxText01Model(MiniMaxModel):
     def __init__(self, config):
-        MiniMaxPreTrainedModel.__init__(self, config)
+        MiniMaxModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
@@ -252,7 +252,7 @@ class MiniMaxText01ForCausalLM(MiniMaxForCausalLM):
             implementation = config._attn_implementation
             config = MiniMaxText01Config(**config.to_dict())
             config._attn_implementation = implementation
-        MiniMaxPreTrainedModel.__init__(self, config)
+        MiniMaxModelBase.__init__(self, config)
         self.model = MiniMaxText01Model(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)

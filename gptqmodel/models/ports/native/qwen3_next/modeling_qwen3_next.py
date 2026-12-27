@@ -19,7 +19,7 @@ from .._qwen_hybrid import (
     HybridAttention,
     HybridDecoderLayer,
     HybridMoE,
-    HybridPreTrainedModel,
+    HybridModelBase,
     HybridRotaryEmbedding,
     HybridTextModel,
 )
@@ -75,12 +75,12 @@ class Qwen3NextDecoderLayer(HybridDecoderLayer):
     norm_class = Qwen3NextRMSNorm
 
 
-class Qwen3NextPreTrainedModel(HybridPreTrainedModel):
+class Qwen3NextModelBase(HybridModelBase):
     config_class = Qwen3NextConfig
     _no_split_modules = ["Qwen3NextDecoderLayer", "Qwen3NextVisionBlock"]
 
 
-class Qwen3NextModel(HybridTextModel, Qwen3NextPreTrainedModel):
+class Qwen3NextModel(HybridTextModel, Qwen3NextModelBase):
     config_class = Qwen3NextConfig
     norm_class = Qwen3NextRMSNorm
     layer_class = Qwen3NextDecoderLayer
@@ -90,11 +90,11 @@ class Qwen3NextModel(HybridTextModel, Qwen3NextPreTrainedModel):
     output_class = MoeModelOutputWithPast
 
 
-class Qwen3NextForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3NextPreTrainedModel):
+class Qwen3NextForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3NextModelBase):
     config_class = Qwen3NextConfig
 
     def __init__(self, config):
-        Qwen3NextPreTrainedModel.__init__(self, config)
+        Qwen3NextModelBase.__init__(self, config)
         self.model = Qwen3NextModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
@@ -104,22 +104,22 @@ class Qwen3NextForCausalLM(LeapQuantGenerationMixin, Qwen3MoeForCausalLM, Qwen3N
         self.post_init()
 
 
-class Qwen3NextForSequenceClassification(GenericForSequenceClassification, Qwen3NextPreTrainedModel):
+class Qwen3NextForSequenceClassification(GenericForSequenceClassification, Qwen3NextModelBase):
     config_class = Qwen3NextConfig
 
     def __init__(self, config):
-        Qwen3NextPreTrainedModel.__init__(self, config)
+        Qwen3NextModelBase.__init__(self, config)
         self.model = Qwen3NextModel(config)
         self.num_labels = config.labels
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class Qwen3NextForTokenClassification(GenericForTokenClassification, Qwen3NextPreTrainedModel):
+class Qwen3NextForTokenClassification(GenericForTokenClassification, Qwen3NextModelBase):
     config_class = Qwen3NextConfig
 
     def __init__(self, config):
-        Qwen3NextPreTrainedModel.__init__(self, config)
+        Qwen3NextModelBase.__init__(self, config)
         self.model = Qwen3NextModel(config)
         self.num_labels = config.labels
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -127,14 +127,14 @@ class Qwen3NextForTokenClassification(GenericForTokenClassification, Qwen3NextPr
         self.post_init()
 
 
-class Qwen3NextForQuestionAnswering(GenericForQuestionAnswering, Qwen3NextPreTrainedModel):
+class Qwen3NextForQuestionAnswering(GenericForQuestionAnswering, Qwen3NextModelBase):
     config_class = Qwen3NextConfig
 
     def __init__(self, config):
-        Qwen3NextPreTrainedModel.__init__(self, config)
+        Qwen3NextModelBase.__init__(self, config)
         self.model = Qwen3NextModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
 
 
-__all__ = ['Qwen3NextPreTrainedModel', 'Qwen3NextModel', 'Qwen3NextForCausalLM', 'Qwen3NextForSequenceClassification', 'Qwen3NextForTokenClassification', 'Qwen3NextForQuestionAnswering']
+__all__ = ['Qwen3NextModelBase', 'Qwen3NextModel', 'Qwen3NextForCausalLM', 'Qwen3NextForSequenceClassification', 'Qwen3NextForTokenClassification', 'Qwen3NextForQuestionAnswering']

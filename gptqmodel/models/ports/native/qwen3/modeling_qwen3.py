@@ -17,7 +17,7 @@ from gptqmodel_torch.nn import apply_rotary_pos_emb as apply_rotary_pos_emb
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import PreNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
@@ -77,7 +77,7 @@ class Qwen3DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         self.post_attention_layernorm = Qwen3RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class Qwen3PreTrainedModel(NativePreTrainedModel):
+class Qwen3ModelBase(NativeModelBase):
     config_class = Qwen3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -87,7 +87,7 @@ class Qwen3PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Qwen3DecoderLayer, "attentions": Qwen3Attention}
 
 
-class Qwen3Model(Qwen3PreTrainedModel):
+class Qwen3Model(Qwen3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -103,7 +103,7 @@ class Qwen3Model(Qwen3PreTrainedModel):
     forward = Qwen2Model.forward
 
 
-class Qwen3ForCausalLM(SlicedCausalLMForward528, Qwen3PreTrainedModel, GenerationMixin):
+class Qwen3ForCausalLM(SlicedCausalLMForward528, Qwen3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -117,18 +117,18 @@ class Qwen3ForCausalLM(SlicedCausalLMForward528, Qwen3PreTrainedModel, Generatio
         self.post_init()
 
 
-class Qwen3ForSequenceClassification(GenericForSequenceClassification, Qwen3PreTrainedModel):
+class Qwen3ForSequenceClassification(GenericForSequenceClassification, Qwen3ModelBase):
     def __init__(self, config):
-        Qwen3PreTrainedModel.__init__(self, config)
+        Qwen3ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Qwen3Model(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class Qwen3ForTokenClassification(GenericForTokenClassification, Qwen3PreTrainedModel):
+class Qwen3ForTokenClassification(GenericForTokenClassification, Qwen3ModelBase):
     def __init__(self, config):
-        Qwen3PreTrainedModel.__init__(self, config)
+        Qwen3ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Qwen3Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -136,15 +136,15 @@ class Qwen3ForTokenClassification(GenericForTokenClassification, Qwen3PreTrained
         self.post_init()
 
 
-class Qwen3ForQuestionAnswering(GenericForQuestionAnswering, Qwen3PreTrainedModel):
+class Qwen3ForQuestionAnswering(GenericForQuestionAnswering, Qwen3ModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        Qwen3PreTrainedModel.__init__(self, config)
+        Qwen3ModelBase.__init__(self, config)
         self.transformer = Qwen3Model(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
 
 
-__all__ = ["Qwen3Model", "Qwen3PreTrainedModel", "Qwen3ForCausalLM",
+__all__ = ["Qwen3Model", "Qwen3ModelBase", "Qwen3ForCausalLM",
            "Qwen3ForSequenceClassification", "Qwen3ForTokenClassification", "Qwen3ForQuestionAnswering"]

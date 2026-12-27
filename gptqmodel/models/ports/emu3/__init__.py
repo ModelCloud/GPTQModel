@@ -9,7 +9,7 @@ from ..native.llama.modeling_llama import (
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaModel,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
@@ -51,7 +51,7 @@ class Emu3TextModel(LlamaModel):
     _no_split_modules = ["Emu3DecoderLayer"]
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        LlamaModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, self.padding_idx)
@@ -67,7 +67,7 @@ class Emu3ForCausalLM(LlamaForCausalLM):
     _no_split_modules = Emu3TextModel._no_split_modules
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        LlamaModelBase.__init__(self, config)
         self.model = Emu3TextModel(config)
         self.vocab_size = config.vocab
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)

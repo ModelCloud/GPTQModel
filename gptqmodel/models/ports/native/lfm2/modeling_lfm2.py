@@ -22,7 +22,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb
 from ..liquid_config import normalize_liquid_decoder_config
 from .configuration_lfm2 import Lfm2Config
@@ -239,7 +239,7 @@ class Lfm2RotaryEmbedding(nn.Module):
         return (angles.cos() * scale).to(dtype), (angles.sin() * scale).to(dtype)
 
 
-class Lfm2PreTrainedModel(NativePreTrainedModel):
+class Lfm2ModelBase(NativeModelBase):
     config_class = Lfm2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -260,7 +260,7 @@ class Lfm2PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Lfm2DecoderLayer, "attentions": Lfm2Attention}
 
 
-class Lfm2Model(Lfm2PreTrainedModel):
+class Lfm2Model(Lfm2ModelBase):
     rotary_class = Lfm2RotaryEmbedding
     layer_class = Lfm2DecoderLayer
     output_class = BaseModelOutputWithPast
@@ -324,7 +324,7 @@ class Lfm2Model(Lfm2PreTrainedModel):
         return self.output_class(last_hidden_state=self.final_norm(x), cache=cache)
 
 
-class Lfm2ForCausalLM(Lfm2PreTrainedModel, GenerationMixin):
+class Lfm2ForCausalLM(Lfm2ModelBase, GenerationMixin):
     model_class = Lfm2Model
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
@@ -371,4 +371,4 @@ class Lfm2ForCausalLM(Lfm2PreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["Lfm2ForCausalLM", "Lfm2Model", "Lfm2PreTrainedModel"]
+__all__ = ["Lfm2ForCausalLM", "Lfm2Model", "Lfm2ModelBase"]

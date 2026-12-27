@@ -9,7 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from ..configuration import ModelingConfig
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.gemma4.configuration_gemma4 import Gemma4TextConfig
 from ..native.gemma4.modeling_gemma4 import Gemma4TextModel
 from ..native.gemma4_unified.configuration_gemma4_unified import Gemma4UnifiedTextConfig
@@ -70,7 +70,7 @@ class OrderedVocabulary(nn.Module):
         return logits.scatter(-1, tokens, scores)
 
 
-class Gemma4AssistantForCausalLM(TypedPreTrainedModel, GenerationMixin):
+class Gemma4AssistantForCausalLM(TypedModelBase, GenerationMixin):
     config_class = Gemma4AssistantConfig
     model_class = Gemma4TextModel
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}

@@ -11,7 +11,7 @@ from gptqmodel_torch.prophetnet_layers import ProphetNetDecoder, ProphetNetLayer
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..runtime import (
     Cache,
     DynamicCache,
@@ -71,7 +71,7 @@ class ProphetNetDecoderLayer(ProphetNetLayer, GradientCheckpointingLayer):
     pass
 
 
-class ProphetNetForCausalLM(NativePreTrainedModel, GenerationMixin):
+class ProphetNetForCausalLM(NativeModelBase, GenerationMixin):
     config_class = ProphetNetConfig
     base_model_prefix = "prophetnet"
     _no_split_modules = ["ProphetNetDecoderLayer"]

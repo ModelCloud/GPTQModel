@@ -28,7 +28,7 @@ from torch import nn
 
 from ..runtime import ModelOutput
 from .cache import cache_from_pairs, cache_pairs
-from .modeling_minicpmo import MiniCPMO, MiniCPMOPreTrainedModel, MultiModalProjector
+from .modeling_minicpmo import MiniCPMO, MiniCPMOModelBase, MultiModalProjector
 from .native import Qwen2ForCausalLM
 from .processing_minicpmo import MiniCPMOProcessor
 from .tts_26 import gen_logits
@@ -48,7 +48,7 @@ class OmniOutput(ModelOutput):
 
 class MiniCPMO26(MiniCPMO):
     def __init__(self, config):
-        MiniCPMOPreTrainedModel.__init__(self, config)
+        MiniCPMOModelBase.__init__(self, config)
         self.llm = Qwen2ForCausalLM(config.decoder_config())
 
         self.embed_dim = self.llm.config.hidden_size

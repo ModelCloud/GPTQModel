@@ -242,7 +242,7 @@ class DeepseekV3DecoderLayer(mistral.MistralDecoderLayer):
         self.post_attention_layernorm = self.norm_class(config.hidden_size, config.rms_norm_eps)
 
 
-class DeepseekV3PreTrainedModel(mistral.MistralPreTrainedModel):
+class DeepseekV3ModelBase(mistral.MistralModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     config_class = DeepseekV3Config
@@ -264,7 +264,7 @@ class DeepseekV3PreTrainedModel(mistral.MistralPreTrainedModel):
                 init.zeros_(module.e_score_correction_bias)
 
 
-class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
+class DeepseekV3Model(DeepseekV3ModelBase, mistral.MistralModel):
     layer_class = DeepseekV3DecoderLayer
     rotary_class = DeepseekV3RotaryEmbedding
     norm_class = DeepseekV3RMSNorm
@@ -311,7 +311,7 @@ class DeepseekV3Model(DeepseekV3PreTrainedModel, mistral.MistralModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class DeepseekV3ForCausalLM(DeepseekV3PreTrainedModel, mistral.MistralForCausalLM):
+class DeepseekV3ForCausalLM(DeepseekV3ModelBase, mistral.MistralForCausalLM):
     decoder_class = DeepseekV3Model
 
     @can_return_tuple

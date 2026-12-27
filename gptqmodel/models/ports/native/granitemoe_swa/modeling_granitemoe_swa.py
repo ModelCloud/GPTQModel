@@ -11,7 +11,7 @@ from ...runtime import FlashAttentionKwargs, MoeModelOutputWithPast, OutputRecor
 from ..granite_swa.modeling_granite_swa import (
     GraniteSWAAttention,
     GraniteSWAModel,
-    GraniteSWAPreTrainedModel,
+    GraniteSWAModelBase,
     GraniteSWARMSNorm,
     GraniteSWARotaryEmbedding,
     apply_rotary_pos_emb,
@@ -24,7 +24,7 @@ from ..granitemoe.modeling_granitemoe import (
     GraniteMoeExperts,
     GraniteMoeForCausalLM,
     GraniteMoeMoE,
-    GraniteMoePreTrainedModel,
+    GraniteMoeModelBase,
     GraniteMoeTopKRouter,
     load_balancing_loss_func,
 )
@@ -90,7 +90,7 @@ class GraniteMoeSWADecoderLayer(GraniteMoeDecoderLayer):
         return routed
 
 
-class GraniteMoeSWAPreTrainedModel(GraniteSWAPreTrainedModel, GraniteMoePreTrainedModel):
+class GraniteMoeSWAModelBase(GraniteSWAModelBase, GraniteMoeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -104,7 +104,7 @@ class GraniteMoeSWAPreTrainedModel(GraniteSWAPreTrainedModel, GraniteMoePreTrain
     }
 
 
-class GraniteMoeSWAModel(GraniteSWAModel, GraniteMoeSWAPreTrainedModel):
+class GraniteMoeSWAModel(GraniteSWAModel, GraniteMoeSWAModelBase):
     config_class = GraniteMoeSWAConfig
     decoder_class = GraniteMoeSWADecoderLayer
     norm_class = GraniteMoeSWARMSNorm
@@ -112,9 +112,9 @@ class GraniteMoeSWAModel(GraniteSWAModel, GraniteMoeSWAPreTrainedModel):
     output_class = MoeModelOutputWithPast
 
 
-class GraniteMoeSWAForCausalLM(GraniteMoeForCausalLM, GraniteMoeSWAPreTrainedModel):
+class GraniteMoeSWAForCausalLM(GraniteMoeForCausalLM, GraniteMoeSWAModelBase):
     config_class = GraniteMoeSWAConfig
     model_class = GraniteMoeSWAModel
 
 
-__all__ = ["GraniteMoeSWAForCausalLM", "GraniteMoeSWAModel", "GraniteMoeSWAPreTrainedModel"]
+__all__ = ["GraniteMoeSWAForCausalLM", "GraniteMoeSWAModel", "GraniteMoeSWAModelBase"]

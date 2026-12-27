@@ -25,7 +25,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRMSNorm
 from ..mamba_scan import mamba_steps, parallel_mamba_scan, should_parallel_mamba_scan
 from .configuration_falcon_mamba import FalconMambaConfig
@@ -113,7 +113,7 @@ def mamba_scan_forward(module, signal, dt, b, c, gate, cache=None):
 
 
 class FalconMambaTimeStepProj(nn.Linear):
-    """Time-step projection initialized by :class:`FalconMambaPreTrainedModel`."""
+    """Time-step projection initialized by :class:`FalconMambaModelBase`."""
 
 
 class FalconMambaMixer(nn.Module):
@@ -164,7 +164,7 @@ class FalconMambaBlock(GradientCheckpointingLayer):
         return residual + self.mixer(x, cache=cache, attention_mask=attention_mask)
 
 
-class FalconMambaPreTrainedModel(NativePreTrainedModel):
+class FalconMambaModelBase(NativeModelBase):
     config_class = FalconMambaConfig
     base_model_prefix = "backbone"
     supports_gradient_checkpointing = True
@@ -206,7 +206,7 @@ class FalconMambaPreTrainedModel(NativePreTrainedModel):
             init.ones_(module.weight)
 
 
-class FalconMambaModel(FalconMambaPreTrainedModel):
+class FalconMambaModel(FalconMambaModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
@@ -235,7 +235,7 @@ class FalconMambaModel(FalconMambaPreTrainedModel):
         return FalconMambaOutput(last_hidden_state=self.final_layernorm(hidden.to(self.final_layernorm.weight.dtype)), cache=cache)
 
 
-class FalconMambaForCausalLM(FalconMambaPreTrainedModel, GenerationMixin):
+class FalconMambaForCausalLM(FalconMambaModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "backbone.embeddings.weight"}
 
     def __init__(self, config):
@@ -297,4 +297,4 @@ class FalconMambaForCausalLM(FalconMambaPreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["FalconMambaForCausalLM", "FalconMambaModel", "FalconMambaPreTrainedModel"]
+__all__ = ["FalconMambaForCausalLM", "FalconMambaModel", "FalconMambaModelBase"]

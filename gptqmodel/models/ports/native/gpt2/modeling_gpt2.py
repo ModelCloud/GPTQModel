@@ -32,7 +32,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ...runtime import initialization as init
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_gpt2 import GPT2Config
 
 
@@ -139,7 +139,7 @@ class GPT2Block(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class GPT2PreTrainedModel(NativePreTrainedModel):
+class GPT2ModelBase(NativeModelBase):
     config_class = GPT2Config
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -162,7 +162,7 @@ class GPT2PreTrainedModel(NativePreTrainedModel):
             init.normal_(residual.weight, std=self.config.initializer_range / (2 * self.config.layers_hidden) ** 0.5)
 
 
-class GPT2Model(GPT2PreTrainedModel):
+class GPT2Model(GPT2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -226,7 +226,7 @@ class GPT2Model(GPT2PreTrainedModel):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=last, cache=cache)
 
 
-class GPT2LMHeadModel(GPT2PreTrainedModel, GenerationMixin):
+class GPT2LMHeadModel(GPT2ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -277,22 +277,22 @@ class GPT2LMHeadModel(GPT2PreTrainedModel, GenerationMixin):
         )
 
 
-class GPT2ForSequenceClassification(GenericForSequenceClassification, GPT2PreTrainedModel):
+class GPT2ForSequenceClassification(GenericForSequenceClassification, GPT2ModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPT2PreTrainedModel.__init__(self, config)
+        GPT2ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPT2Model(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2PreTrainedModel):
+class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2ModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPT2PreTrainedModel.__init__(self, config)
+        GPT2ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPT2Model(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
@@ -305,11 +305,11 @@ class GPT2ForQuestionAnswering(GenericForQuestionAnswering, GPT2PreTrainedModel)
         self.transformer.token_embedding = value
 
 
-class GPT2ForTokenClassification(GenericForTokenClassification, GPT2PreTrainedModel):
+class GPT2ForTokenClassification(GenericForTokenClassification, GPT2ModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        GPT2PreTrainedModel.__init__(self, config)
+        GPT2ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = GPT2Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -356,7 +356,7 @@ class GPT2SequenceSummary(nn.Module):
         return self.last_dropout(self.activation(self.summary(self.first_dropout(pooled))))
 
 
-class GPT2DoubleHeadsModel(GPT2PreTrainedModel, GenerationMixin):
+class GPT2DoubleHeadsModel(GPT2ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):
@@ -385,7 +385,7 @@ __all__ = [
     "GPT2DoubleHeadsModel",
     "GPT2LMHeadModel",
     "GPT2Model",
-    "GPT2PreTrainedModel",
+    "GPT2ModelBase",
     "GPT2ForQuestionAnswering",
     "GPT2ForSequenceClassification",
 ]

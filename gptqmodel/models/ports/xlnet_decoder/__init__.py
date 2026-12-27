@@ -9,7 +9,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.xlnet_state import xlnet_generation_inputs
 
 from ..configuration import ModelingConfig
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..runtime import GenerationMixin, GradientCheckpointingLayer, ModelOutput, can_return_tuple
 from ..runtime import initialization as init
 
@@ -142,7 +142,7 @@ class _Layer(GradientCheckpointingLayer):
         return hidden, query, (h_probs, g_probs) if query is not None else h_probs
 
 
-class XLNetLMHeadModel(NativePreTrainedModel, GenerationMixin):
+class XLNetLMHeadModel(NativeModelBase, GenerationMixin):
     config_class = XLNetConfig
     base_model_prefix = "transformer"
     _tied_weights_keys = {"lm_loss.weight": "transformer.word_embedding.weight"}

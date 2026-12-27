@@ -121,7 +121,7 @@ class FlintDecoderLayer(mixtral.MixtralDecoderLayer):
         self.post_attention_layernorm = FlintRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class FlintPreTrainedModel(mixtral.MixtralPreTrainedModel):
+class FlintModelBase(mixtral.MixtralModelBase):
     _keep_in_fp32_modules_strict = ["router.weight", "sinks"]
 
     config_class = FlintConfig
@@ -146,13 +146,13 @@ class FlintRotaryEmbedding(LlamaRotaryEmbedding):
     pass
 
 
-class FlintModel(FlintPreTrainedModel, GptOssModel):
+class FlintModel(FlintModelBase, GptOssModel):
     layer_class = FlintDecoderLayer
     rotary_class = FlintRotaryEmbedding
     norm_class = FlintRMSNorm
 
 
-class FlintForCausalLM(FlintPreTrainedModel, mixtral.MixtralForCausalLM):
+class FlintForCausalLM(FlintModelBase, mixtral.MixtralForCausalLM):
     decoder_class = FlintModel
 
     @deprecate_kwarg("past_key_values", "5.28", new_name="cache")
@@ -209,4 +209,4 @@ class FlintForCausalLM(FlintPreTrainedModel, mixtral.MixtralForCausalLM):
         )
 
 
-__all__ = ["FlintForCausalLM", "FlintModel", "FlintPreTrainedModel"]
+__all__ = ["FlintForCausalLM", "FlintModel", "FlintModelBase"]

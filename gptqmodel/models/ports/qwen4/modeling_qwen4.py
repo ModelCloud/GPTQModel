@@ -11,7 +11,7 @@ from gptqmodel_torch.qwen4_ops import Qwen4Indexer
 from gptqmodel_torch.qwen4_ple import recover_embedding_ids
 
 from ..native._qwen4_components import (
-    Qwen4ExpPreTrainedModel,
+    Qwen4ExpModelBase,
     Qwen4ExpTextGatedDeltaNet,
     Qwen4ExpTextGatedResidual,
     Qwen4ExpTextMLP,
@@ -212,7 +212,7 @@ class Qwen4DecoderLayer(GradientCheckpointingLayer):
         return self.inject(self.mlp(activations), streams, gains)
 
 
-class Qwen4TextModel(Qwen4ExpPreTrainedModel):
+class Qwen4TextModel(Qwen4ExpModelBase):
     config_class = Qwen4TextConfig
     layer_class = Qwen4DecoderLayer
     _no_split_modules = ["Qwen4DecoderLayer"]
@@ -305,7 +305,7 @@ class Qwen4Model(Qwen3_5Model):
     _no_split_modules = ["Qwen4DecoderLayer", "Qwen4ExpVisionBlock"]
 
     def __init__(self, config):
-        Qwen4ExpPreTrainedModel.__init__(self, config)
+        Qwen4ExpModelBase.__init__(self, config)
         self.visual = self.vision_model_class.build(config.vision_config)
         self.language_model = self.text_model_class.build(config.text_config)
         self.rope_deltas = None
@@ -352,7 +352,7 @@ class Qwen4GenerationOutput(MoeCausalLMOutputWithPast):
     video_outputs: object = None
 
 
-class Qwen4Head(Qwen4ExpPreTrainedModel):
+class Qwen4Head(Qwen4ExpModelBase):
     generation_output_class = Qwen4GenerationOutput
     _can_compile_fullgraph = False
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -360,7 +360,7 @@ class Qwen4Head(Qwen4ExpPreTrainedModel):
     accepts_loss_kwargs = False
 
     def __init__(self, config):
-        Qwen4ExpPreTrainedModel.__init__(self, config)
+        Qwen4ExpModelBase.__init__(self, config)
         self.model = self.model_class.build(config)
         text = config.get_text_config()
         self.lm_head = nn.Linear(text.hidden_size, text.vocab, bias=False)

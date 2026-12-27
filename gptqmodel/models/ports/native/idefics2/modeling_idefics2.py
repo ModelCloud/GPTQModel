@@ -20,7 +20,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ...runtime import initialization as init
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..clip.modeling_clip import CLIPAttention, CLIPEncoder, CLIPEncoderLayer
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
@@ -62,7 +62,7 @@ class Idefics2Encoder(CLIPEncoder):
         self.layers = nn.ModuleList(Idefics2EncoderLayer(config) for _ in range(config.layers_hidden))
 
 
-class Idefics2PreTrainedModel(NativePreTrainedModel):
+class Idefics2ModelBase(NativeModelBase):
     config_class = Idefics2Config
     base_model_prefix = "model"
     input_modalities = ("image", "text")
@@ -73,7 +73,7 @@ class Idefics2PreTrainedModel(NativePreTrainedModel):
     supports_gradient_checkpointing = True
 
 
-class Idefics2VisionTransformer(Idefics2PreTrainedModel):
+class Idefics2VisionTransformer(Idefics2ModelBase):
     config_class = Idefics2VisionConfig
     input_modalities = ("image",)
     _input_embed_layer = "patch_embedding"
@@ -176,7 +176,7 @@ class Idefics2PerceiverLayer(GradientCheckpointingLayer):
         return latents + self.mlp(self.post_attention_layernorm(latents))
 
 
-class Idefics2PerceiverResampler(Idefics2PreTrainedModel):
+class Idefics2PerceiverResampler(Idefics2ModelBase):
     config_class = Idefics2PerceiverConfig
 
     def __init__(self, config):
@@ -213,7 +213,7 @@ class Idefics2Connector(nn.Module):
         return self.perceiver_resampler(self.modality_projection(image_hidden_states), attention_mask)
 
 
-class Idefics2Model(Idefics2PreTrainedModel):
+class Idefics2Model(Idefics2ModelBase):
     vision_type = Idefics2VisionTransformer
     connector_type = Idefics2Connector
     output_type = Idefics2BaseModelOutputWithPast
@@ -327,7 +327,7 @@ class Idefics2Model(Idefics2PreTrainedModel):
         return self.output_type(**out, image_outputs=image)
 
 
-class Idefics2ForConditionalGeneration(ImageTokenGeneration, Idefics2PreTrainedModel, GenerationMixin):
+class Idefics2ForConditionalGeneration(ImageTokenGeneration, Idefics2ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.text_model.token_embedding.weight"}
     decoder_type = Idefics2Model
     output_type = Idefics2CausalLMOutputWithPast
@@ -366,4 +366,4 @@ class Idefics2ForConditionalGeneration(ImageTokenGeneration, Idefics2PreTrainedM
         )
 
 
-__all__ = ["Idefics2Model", "Idefics2ForConditionalGeneration", "Idefics2PreTrainedModel"]
+__all__ = ["Idefics2Model", "Idefics2ForConditionalGeneration", "Idefics2ModelBase"]

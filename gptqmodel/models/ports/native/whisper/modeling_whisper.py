@@ -31,7 +31,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..bart.modeling_bart import _eager_attention, shift_tokens_right
 from .configuration_whisper import WhisperConfig
 from .generation_whisper import WhisperGenerationMixin
@@ -148,7 +148,7 @@ class WhisperDecoderLayer(WhisperEncoderLayer):
         return self.feed_forward(state)
 
 
-class WhisperPreTrainedModel(NativePreTrainedModel):
+class WhisperModelBase(NativeModelBase):
     config_class = WhisperConfig
     base_model_prefix = "model"
     main_input_name = "input_features"
@@ -169,7 +169,7 @@ class WhisperPreTrainedModel(NativePreTrainedModel):
         return (input_lengths + 1) // 2
 
 
-class WhisperEncoder(WhisperPreTrainedModel):
+class WhisperEncoder(WhisperModelBase):
     _can_record_outputs = {"hidden_states": WhisperEncoderLayer, "attentions": WhisperAttention}
 
     def __init__(self, config):
@@ -201,7 +201,7 @@ class WhisperEncoder(WhisperPreTrainedModel):
         return BaseModelOutput(last_hidden_state=self.layer_norm(state))
 
 
-class WhisperDecoder(WhisperPreTrainedModel):
+class WhisperDecoder(WhisperModelBase):
     main_input_name = "input_ids"
     _can_record_outputs = {
         "hidden_states": WhisperDecoderLayer,
@@ -257,7 +257,7 @@ def _compute_mask_indices(shape, mask_prob, mask_length, attention_mask=None, mi
     return mask
 
 
-class WhisperModel(WhisperPreTrainedModel):
+class WhisperModel(WhisperModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.encoder = WhisperEncoder(config)
@@ -303,7 +303,7 @@ class WhisperModel(WhisperPreTrainedModel):
                                   encoder_hidden_states=encoder_outputs.hidden_states, encoder_attentions=encoder_outputs.attentions)
 
 
-class _WhisperLM(WhisperPreTrainedModel):
+class _WhisperLM(WhisperModelBase):
     _tied_weights_keys = {"proj_out.weight": "model.decoder.token_embedding.weight"}
 
     def get_input_embeddings(self):
@@ -354,7 +354,7 @@ class WhisperForConditionalGeneration(_WhisperLM, WhisperGenerationMixin):
         return Seq2SeqLMOutput(loss=loss, logits=logits, **fields)
 
 
-class WhisperDecoderWrapper(WhisperPreTrainedModel):
+class WhisperDecoderWrapper(WhisperModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.decoder = WhisperDecoder(config)
@@ -383,7 +383,7 @@ class WhisperForCausalLM(_WhisperLM, GenerationMixin):
         return CausalLMOutputWithCrossAttentions(loss=loss, logits=logits, **fields)
 
 
-class WhisperForAudioClassification(WhisperPreTrainedModel):
+class WhisperForAudioClassification(WhisperModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.encoder = WhisperEncoder(config)
@@ -421,5 +421,5 @@ class WhisperForAudioClassification(WhisperPreTrainedModel):
                                        attentions=encoder_outputs.attentions)
 
 
-__all__ = ["WhisperForCausalLM", "WhisperForConditionalGeneration", "WhisperModel", "WhisperPreTrainedModel",
+__all__ = ["WhisperForCausalLM", "WhisperForConditionalGeneration", "WhisperModel", "WhisperModelBase",
            "WhisperForAudioClassification"]

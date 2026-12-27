@@ -20,7 +20,7 @@ import torch.nn as nn
 
 from gptqmodel_torch.wav_tokenizer import wav_code_indices, wav_encoder_layers
 
-from ..runtime import ModelOutput, PreTrainedAudioTokenizerBase, auto_docstring, can_return_tuple
+from ..runtime import AudioTokenizerBase, ModelOutput, auto_docstring, can_return_tuple
 from ..runtime import initialization as init
 from .configuration_wavtokenizer import WavTokenizerConfig, WavTokenizerEncoderConfig
 
@@ -102,7 +102,7 @@ class WavTokenizerVectorQuantization(nn.Module):
 
 
 @auto_docstring
-class WavTokenizerPreTrainedModel(PreTrainedAudioTokenizerBase):
+class WavTokenizerModelBase(AudioTokenizerBase):
     config: WavTokenizerConfig
     base_model_prefix = "encoder_model"
     main_input_name = "input_values"
@@ -128,7 +128,7 @@ class WavTokenizerPreTrainedModel(PreTrainedAudioTokenizerBase):
     Encoder and quantizer of WavTokenizer for converting audio waveforms to discrete codes.
     """
 )
-class WavTokenizerEncoderModel(WavTokenizerPreTrainedModel):
+class WavTokenizerEncoderModel(WavTokenizerModelBase):
     config_class = WavTokenizerEncoderConfig
     config: WavTokenizerEncoderConfig
     _keys_to_ignore_on_load_unexpected = [

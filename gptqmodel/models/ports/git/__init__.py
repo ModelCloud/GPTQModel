@@ -7,7 +7,7 @@ from torch.nn import functional as F
 from ..native.clip.configuration_clip import CLIPVisionConfig
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.roberta.configuration_roberta import RobertaConfig
-from ..native.roberta.modeling_roberta import RobertaLayer, RobertaPreTrainedModel
+from ..native.roberta.modeling_roberta import RobertaLayer, RobertaModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
@@ -57,7 +57,7 @@ class _TextEmbeddings(nn.Module):
         return self.dropout(self.LayerNorm(embeddings + self.position_embeddings(position_ids)))
 
 
-class GitModel(RobertaPreTrainedModel):
+class GitModel(RobertaModelBase):
     config_class = GitConfig
     base_model_prefix = "git"
     _no_split_modules = ["RobertaLayer", "CLIPEncoderLayer"]
@@ -134,7 +134,7 @@ class GitModel(RobertaPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=hidden, cache=cache)
 
 
-class GitForCausalLM(RobertaPreTrainedModel, GenerationMixin):
+class GitForCausalLM(RobertaModelBase, GenerationMixin):
     config_class = GitConfig
     base_model_prefix = "git"
     _tied_weights_keys = {"output.weight": "git.embeddings.token_embedding.weight"}

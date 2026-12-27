@@ -16,8 +16,8 @@ from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
 from ..models.ports.runtime import (
     GenerationConfig,
+    ModelBase,
     PreTrainedConfig,
-    PreTrainedModel,
     PreTrainedTokenizerBase,
     TokenizersBackend,
 )
@@ -229,7 +229,7 @@ _KEEP_IN_FP32_ATTRS = ("_keep_in_fp32_modules", "_keep_in_fp32_modules_strict")
 def _iter_keep_in_fp32_declarations(model, attrs=_KEEP_IN_FP32_ATTRS):
     """Yield the keep-in-fp32 patterns a model declares on itself or a child.
 
-    ``PreTrainedModel.post_init`` already unions child declarations onto the
+    ``ModelBase.post_init`` already unions child declarations onto the
     top-level model, but walking submodules keeps the guard correct for models
     built without that step.
 
@@ -1507,7 +1507,7 @@ def _declares_generation_pad_token(path: str) -> bool:
     return isinstance(declared, dict) and "pad_token_id" in declared
 
 
-def align_generation_config_pad_token(model: PreTrainedModel, tokenizer) -> bool:
+def align_generation_config_pad_token(model: ModelBase, tokenizer) -> bool:
     """Make a caller-supplied tokenizer own the model's generation pad id.
 
     ``autofix_hf_model_config`` preserves a ``pad_token_id`` that the
@@ -1538,7 +1538,7 @@ def _is_standard_generation_config(value) -> bool:
     return type(value) is GenerationConfig
 
 
-def autofix_hf_model_config(model: PreTrainedModel, path: str = None):
+def autofix_hf_model_config(model: ModelBase, path: str = None):
     if model.can_generate():
         # Specialized generation implementations (for example DiffusionGemma)
         # attach a GenerationConfig subclass with structured, model-specific

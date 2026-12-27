@@ -4,12 +4,12 @@
 
 from torch import nn
 
-from ..native.laguna.modeling_laguna import LagunaModel, LagunaPreTrainedModel, LagunaRotaryEmbedding
+from ..native.laguna.modeling_laguna import LagunaModel, LagunaModelBase, LagunaRotaryEmbedding
 from ..native.qwen3_moe.configuration_qwen3_moe import Qwen3MoeConfig
 from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeDecoderLayer,
     Qwen3MoeForCausalLM,
-    Qwen3MoePreTrainedModel,
+    Qwen3MoeModelBase,
     Qwen3MoeRMSNorm,
 )
 
@@ -45,13 +45,13 @@ class MellumConfig(Qwen3MoeConfig):
         super().__post_init__(**kwargs)
 
 
-class MellumPreTrainedModel(Qwen3MoePreTrainedModel, LagunaPreTrainedModel):
+class MellumModelBase(Qwen3MoeModelBase, LagunaModelBase):
     """Initialize both the Qwen-style experts and per-window rotary buffers on meta reload."""
 
     config_class = MellumConfig
 
 
-class MellumModel(MellumPreTrainedModel):
+class MellumModel(MellumModelBase):
     config_class = MellumConfig
     forward = LagunaModel.forward
 
@@ -73,11 +73,11 @@ class MellumModel(MellumPreTrainedModel):
         self.post_init()
 
 
-class MellumForCausalLM(Qwen3MoeForCausalLM, MellumPreTrainedModel):
+class MellumForCausalLM(Qwen3MoeForCausalLM, MellumModelBase):
     config_class = MellumConfig
 
     def __init__(self, config):
-        MellumPreTrainedModel.__init__(self, config)
+        MellumModelBase.__init__(self, config)
         self.model = MellumModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab

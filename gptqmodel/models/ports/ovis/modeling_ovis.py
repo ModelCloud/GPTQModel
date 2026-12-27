@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.clip.modeling_clip import CLIPVisionModel
 from ..native.gemma2.modeling_gemma2 import Gemma2ForCausalLM
 from ..native.llama.modeling_llama import LlamaForCausalLM
@@ -141,7 +141,7 @@ class VisualTokenizer(nn.Module):
         return torch.cat((begin, tokens, end), dim=1)
 
 
-class Ovis(TypedPreTrainedModel, GenerationMixin):
+class Ovis(TypedModelBase, GenerationMixin):
     config_class = OvisConfig
     base_model_prefix = "ovis"
     main_input_name = "input_ids"

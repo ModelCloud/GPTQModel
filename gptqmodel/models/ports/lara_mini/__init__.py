@@ -17,7 +17,7 @@ from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeExperts,
     Qwen3MoeForCausalLM,
     Qwen3MoeMLP,
-    Qwen3MoePreTrainedModel,
+    Qwen3MoeModelBase,
     Qwen3MoeSparseMoeBlock,
     Qwen3MoeTopKRouter,
 )
@@ -155,7 +155,7 @@ class LaraMiniLayer(GradientCheckpointingLayer):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
-class LaraMiniModel(Qwen3MoePreTrainedModel):
+class LaraMiniModel(Qwen3MoeModelBase):
     _can_set_experts_implementation = Qwen3MoeForCausalLM._can_set_experts_implementation
     config_class = LaraMiniConfig
     _no_split_modules = ["LaraMiniLayer"]
@@ -231,7 +231,7 @@ class LaraMiniForCausalLM(Qwen3MoeForCausalLM):
     _can_record_outputs = LaraMiniModel._can_record_outputs
 
     def __init__(self, config):
-        Qwen3MoePreTrainedModel.__init__(self, config)
+        Qwen3MoeModelBase.__init__(self, config)
         self.model = LaraMiniModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab

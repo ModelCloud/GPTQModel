@@ -36,7 +36,7 @@ class HynYuanVLCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
     pass
 
 
-class HunYuanVLPreTrainedModel(core.HunYuanDenseV1PreTrainedModel):
+class HunYuanVLModelBase(core.HunYuanDenseV1ModelBase):
     config_class = HunYuanVLConfig
 
 
@@ -73,7 +73,7 @@ class HunYuanVLDenseV1DecoderLayer(core.HunYuanDenseV1DecoderLayer):
         self.self_attn.layer_type = "full_attention"
 
 
-class HunYuanVLTextModel(MultimodalTextModel, HunYuanVLPreTrainedModel):
+class HunYuanVLTextModel(MultimodalTextModel, HunYuanVLModelBase):
     config_class = HunYuanVLTextConfig
     layer_class = HunYuanVLDenseV1DecoderLayer
     rotary_class = HunYuanVLRotaryEmbedding
@@ -187,7 +187,7 @@ class HunYuanVLVisionPatchMerger(nn.Module):
         return self.after_rms(x)
 
 
-class HunYuanVLVisionTransformer(HunYuanVLPreTrainedModel):
+class HunYuanVLVisionTransformer(HunYuanVLModelBase):
     config_class = HunYuanVLVisionConfig
     _can_record_outputs = {"hidden_states": HunYuanVLVisionBlock, "attentions": HunYuanVLVisionAttention}
 
@@ -211,12 +211,12 @@ class HunYuanVLVisionTransformer(HunYuanVLPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=torch.cat(images, 1))
 
 
-class HunYuanVLModel(CompositeModel, HunYuanVLPreTrainedModel):
+class HunYuanVLModel(CompositeModel, HunYuanVLModelBase):
     config_class = HunYuanVLConfig
     output_class = HunYuanVLModelOutputWithPast
 
     def __init__(self, config):
-        HunYuanVLPreTrainedModel.__init__(self, config)
+        HunYuanVLModelBase.__init__(self, config)
         self.language_model = HunYuanVLTextModel.build(config.text_config)
         self.vision_tower = HunYuanVLVisionTransformer.build(config.vision_config)
         self.rope_deltas = None
@@ -277,7 +277,7 @@ class HunYuanVLModel(CompositeModel, HunYuanVLPreTrainedModel):
         return None
 
 
-class HunYuanVLForConditionalGeneration(ConditionalGeneration, HunYuanVLPreTrainedModel):
+class HunYuanVLForConditionalGeneration(ConditionalGeneration, HunYuanVLModelBase):
     config_class = HunYuanVLConfig
     composite_class = HunYuanVLModel
     output_class = HynYuanVLCausalLMOutputWithPast
@@ -294,7 +294,7 @@ class HunYuanVLForConditionalGeneration(ConditionalGeneration, HunYuanVLPreTrain
 
 
 __all__ = [
-    "HunYuanVLPreTrainedModel",
+    "HunYuanVLModelBase",
     "HunYuanVLModel",
     "HunYuanVLTextModel",
     "HunYuanVLVisionTransformer",

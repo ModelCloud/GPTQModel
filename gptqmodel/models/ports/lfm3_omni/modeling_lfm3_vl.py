@@ -24,7 +24,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import apply_vision_midpoint_rotary as apply_rotary_pos_emb_vision
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
@@ -301,7 +301,7 @@ class Lfm3VlVisionLayer(GradientCheckpointingLayer):
 
 
 @auto_docstring
-class Lfm3VlPreTrainedModel(TypedPreTrainedModel):
+class Lfm3VlModelBase(TypedModelBase):
     config: Lfm3VlVisionConfig
     base_model_prefix = "model"
     input_modalities = ("image", "video", "text")
@@ -339,7 +339,7 @@ def get_vision_frame_shapes(grid_thw: torch.Tensor) -> list[list[int]]:
     each image or video frame, embedded by a linear patchifier.
     """
 )
-class Lfm3VlVisionModel(Lfm3VlPreTrainedModel):
+class Lfm3VlVisionModel(Lfm3VlModelBase):
     config: Lfm3VlVisionConfig
     input_modalities = ("image", "video")
     _input_embed_layer = "patchifier"

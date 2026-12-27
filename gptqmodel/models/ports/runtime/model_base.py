@@ -116,7 +116,7 @@ class _ParallelPlanMixin:
         self._pp_plan = {} if plan is None else plan
 
 
-class PreTrainedModel(_ParallelPlanMixin, nn.Module):
+class ModelBase(_ParallelPlanMixin, nn.Module):
     """Minimal package-owned model base used by all ports."""
 
     config_class = None
@@ -170,15 +170,8 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
 
     @classmethod
     def can_generate(cls) -> bool:
-        """Whether the class exposes the generation mixin."""
-        if "GenerationMixin" in str(cls.__bases__):
-            return True
-        for base in cls.__bases__:
-            if not hasattr(base, "can_generate"):
-                continue
-            if "PreTrainedModel" not in str(base) and base.can_generate():
-                return True
-        return hasattr(cls, "prepare_inputs_for_generation")
+        """Detect inherited generation capabilities independently of the model name."""
+        return callable(getattr(cls, "generate", None)) or callable(getattr(cls, "prepare_inputs_for_generation", None))
 
     @classmethod
     def is_remote_code(cls) -> bool:
@@ -249,7 +242,7 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
 
         handled = {id(self.config)}
         for module in self.modules():
-            if module is self or not isinstance(module, PreTrainedModel):
+            if module is self or not isinstance(module, ModelBase):
                 continue
             config = module.config
             if id(config) in handled:
@@ -449,7 +442,7 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
         self._apply_initializers(self)
 
     def _apply_initializers(self, module: nn.Module) -> None:
-        owner = module if isinstance(module, PreTrainedModel) else self
+        owner = module if isinstance(module, ModelBase) else self
         for child in module.children():
             owner._apply_initializers(child)
         owner._initialize_weights(module)
@@ -560,7 +553,7 @@ class PreTrainedModel(_ParallelPlanMixin, nn.Module):
         if all_submodels:
             expanded = {}
             for prefix, submodule in self.named_modules(remove_duplicate=False):
-                if isinstance(submodule, PreTrainedModel):
+                if isinstance(submodule, ModelBase):
                     keys = submodule.get_expanded_tied_weights_keys(all_submodels=False)
                     if prefix:
                         keys = {f"{prefix}.{k}": f"{prefix}.{v}" for k, v in keys.items()}

@@ -22,7 +22,7 @@ from ..granite.modeling_granite import (
     GraniteAttention,
     GraniteForCausalLM,
     GraniteModel,
-    GranitePreTrainedModel,
+    GraniteModelBase,
     GraniteRMSNorm,
     GraniteRotaryEmbedding,
     apply_rotary_pos_emb,
@@ -125,7 +125,7 @@ class GraniteMoeDecoderLayer(GradientCheckpointingLayer):
         return residual + self.residual_multiplier * self._feed_forward(self.post_attention_layernorm(residual))
 
 
-class GraniteMoePreTrainedModel(GranitePreTrainedModel):
+class GraniteMoeModelBase(GraniteModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = GraniteMoeConfig
     _no_split_modules = ["GraniteMoeDecoderLayer"]
@@ -145,7 +145,7 @@ class GraniteMoePreTrainedModel(GranitePreTrainedModel):
             init.normal_(module.down, std=self.config.initializer_range)
 
 
-class GraniteMoeModel(GraniteModel, GraniteMoePreTrainedModel):
+class GraniteMoeModel(GraniteModel, GraniteMoeModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = GraniteMoeConfig
     decoder_class = GraniteMoeDecoderLayer
@@ -171,7 +171,7 @@ def load_balancing_loss_func(gate_logits, num_experts=None, top_k=2, attention_m
     return (frequency * mass).sum() * num_experts
 
 
-class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoePreTrainedModel):
+class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoeModelBase):
     _can_set_experts_implementation_cached_value = True
     config_class = GraniteMoeConfig
     model_class = GraniteMoeModel
@@ -206,4 +206,4 @@ class GraniteMoeForCausalLM(GraniteForCausalLM, GraniteMoePreTrainedModel):
                                          router_logits=result.router_logits)
 
 
-__all__ = ["GraniteMoeForCausalLM", "GraniteMoeModel", "GraniteMoePreTrainedModel"]
+__all__ = ["GraniteMoeForCausalLM", "GraniteMoeModel", "GraniteMoeModelBase"]

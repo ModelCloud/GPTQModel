@@ -9,7 +9,7 @@ from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.musicgen_inputs import MusicgenInputPreparation, musicgen_positions
 
 from ..configuration import ModelingConfig
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.bart.modeling_bart import BartAttention
 from ..runtime import (
     BaseModelOutputWithPastAndCrossAttentions,
@@ -103,7 +103,7 @@ class MusicgenDecoder(nn.Module):
 
 
 
-class MusicgenModel(NativePreTrainedModel):
+class MusicgenModel(NativeModelBase):
     config_class = MusicgenDecoderConfig
     base_model_prefix = "model"
     _no_split_modules = ["MusicgenDecoderLayer"]
@@ -159,7 +159,7 @@ class MusicgenMelodyModel(MusicgenModel):
     config_class = MusicgenMelodyDecoderConfig
 
 
-class MusicgenForCausalLM(MusicgenInputPreparation, NativePreTrainedModel, GenerationMixin):
+class MusicgenForCausalLM(MusicgenInputPreparation, NativeModelBase, GenerationMixin):
     config_class = MusicgenDecoderConfig
     base_model_prefix = "model"
     _no_split_modules = MusicgenModel._no_split_modules

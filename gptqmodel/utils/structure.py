@@ -1177,10 +1177,10 @@ def restore_init_owned_rotary_buffers(model: nn.Module) -> int:
     them when the owning module is materialized.
     """
 
-    from gptqmodel.models.ports.runtime import PreTrainedModel
+    from gptqmodel.models.ports.runtime import ModelBase
 
     uses_default_init_weights = (
-        getattr(type(model), "_init_weights", None) is PreTrainedModel._init_weights
+        getattr(type(model), "_init_weights", None) is ModelBase._init_weights
     )
     fallback_config = getattr(model, "config", None)
     restored = 0

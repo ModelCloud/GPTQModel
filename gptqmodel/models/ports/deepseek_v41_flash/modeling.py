@@ -20,7 +20,7 @@ from gptqmodel_torch.deepseek_v41.backbone import (
     _draft_config as _draft_config,
 )
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple, deprecate_kwarg
 from .configuration import DeepSeekV41FlashConfig
 
@@ -33,7 +33,7 @@ class V41CausalLMOutput(CausalLMOutputWithPast):
     mtp_features: torch.Tensor | None = None
 
 
-class DeepSeekV41FlashForCausalLM(V41Backbone, TypedPreTrainedModel, GenerationMixin):
+class DeepSeekV41FlashForCausalLM(V41Backbone, TypedModelBase, GenerationMixin):
     config_class = DeepSeekV41FlashConfig
     _no_split_modules = ["V41DecoderLayer", "V41DraftLayer", "V41VisionTower", "V41Aligner"]
     _is_stateful = True

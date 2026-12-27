@@ -12,7 +12,7 @@ from gptqmodel_torch.attention import eager_gqa
 
 from ..granite.modeling_granite import (
     GraniteAttention, GraniteDecoderLayer, GraniteForCausalLM, GraniteMLP, GraniteModel,
-    GranitePreTrainedModel, GraniteRMSNorm, GraniteRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half,
+    GraniteModelBase, GraniteRMSNorm, GraniteRotaryEmbedding, apply_rotary_pos_emb, repeat_kv, rotate_half,
 )
 from .configuration_granite_swa import GraniteSWAConfig
 
@@ -52,7 +52,7 @@ class GraniteSWADecoderLayer(GraniteDecoderLayer):
     norm_class = GraniteSWARMSNorm
 
 
-class GraniteSWAPreTrainedModel(GranitePreTrainedModel):
+class GraniteSWAModelBase(GraniteModelBase):
     config_class = GraniteSWAConfig
     _supports_sdpa = False
     _no_split_modules = ["GraniteSWADecoderLayer"]
@@ -65,7 +65,7 @@ class GraniteSWARotaryEmbedding(GraniteRotaryEmbedding):
     pass
 
 
-class GraniteSWAModel(GraniteModel, GraniteSWAPreTrainedModel):
+class GraniteSWAModel(GraniteModel, GraniteSWAModelBase):
     config_class = GraniteSWAConfig
     decoder_class = GraniteSWADecoderLayer
     norm_class = GraniteSWARMSNorm
@@ -90,9 +90,9 @@ class GraniteSWAModel(GraniteModel, GraniteSWAPreTrainedModel):
                 for kind, theta in zip(self.config.layer_types, self.config.layer_rope_theta)]
 
 
-class GraniteSWAForCausalLM(GraniteForCausalLM, GraniteSWAPreTrainedModel):
+class GraniteSWAForCausalLM(GraniteForCausalLM, GraniteSWAModelBase):
     config_class = GraniteSWAConfig
     model_class = GraniteSWAModel
 
 
-__all__ = ["GraniteSWAForCausalLM", "GraniteSWAModel", "GraniteSWAPreTrainedModel"]
+__all__ = ["GraniteSWAForCausalLM", "GraniteSWAModel", "GraniteSWAModelBase"]

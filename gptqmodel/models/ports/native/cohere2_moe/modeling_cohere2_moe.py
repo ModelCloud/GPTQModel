@@ -23,7 +23,7 @@ from ..cohere2.modeling_cohere2 import (
     Cohere2ForCausalLM,
     Cohere2LayerNorm,
     Cohere2Model,
-    Cohere2PreTrainedModel,
+    Cohere2ModelBase,
     Cohere2RotaryEmbedding,
 )
 from ..dense_mlp import ActivatedGatedMLP
@@ -143,7 +143,7 @@ class Cohere2MoeDecoderLayer(Cohere2DecoderLayer):
         self.input_layernorm = _norm(config)
 
 
-class Cohere2MoePreTrainedModel(Cohere2PreTrainedModel):
+class Cohere2MoeModelBase(Cohere2ModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         # Dense Cohere classes can cache a negative answer before this family loads.
@@ -164,7 +164,7 @@ class Cohere2MoePreTrainedModel(Cohere2PreTrainedModel):
                 init.normal_(param, std=self.config.initializer_range)
 
 
-class Cohere2MoeModel(Cohere2Model, Cohere2MoePreTrainedModel):
+class Cohere2MoeModel(Cohere2Model, Cohere2MoeModelBase):
     config_class = Cohere2MoeConfig
     decoder_class = Cohere2MoeDecoderLayer
     rotary_class = Cohere2MoeRotaryEmbedding
@@ -172,10 +172,10 @@ class Cohere2MoeModel(Cohere2Model, Cohere2MoePreTrainedModel):
     make_norm = staticmethod(_norm)
 
 
-class Cohere2MoeForCausalLM(Cohere2ForCausalLM, Cohere2MoePreTrainedModel):
+class Cohere2MoeForCausalLM(Cohere2ForCausalLM, Cohere2MoeModelBase):
     config_class = Cohere2MoeConfig
     decoder_model_class = Cohere2MoeModel
     lm_output_class = MoeCausalLMOutputWithPast
 
 
-__all__ = ["Cohere2MoeForCausalLM", "Cohere2MoeModel", "Cohere2MoePreTrainedModel"]
+__all__ = ["Cohere2MoeForCausalLM", "Cohere2MoeModel", "Cohere2MoeModelBase"]

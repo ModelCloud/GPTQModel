@@ -957,7 +957,7 @@ modality router names in the shared alias table.
 
 ```mermaid
 flowchart TD
-    L["Ernie4_5_VLMoePreTrainedModel._load_checkpoint_weights"] --> O["scope_text_router_conversion reads text-router owners"]
+    L["Ernie4_5_VLMoeModelBase._load_checkpoint_weights"] --> O["scope_text_router_conversion reads text-router owners"]
     O --> S["Scope the text-router transpose to those layers"]
     S --> N["canonical_checkpoint_load_config"]
     N --> D["Dense FFN gate assignment"]

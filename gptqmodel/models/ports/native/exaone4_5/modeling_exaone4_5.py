@@ -15,7 +15,7 @@ from ..exaone4.modeling_exaone4 import (
     Exaone4Attention,
     Exaone4DecoderLayer,
     Exaone4Model,
-    Exaone4PreTrainedModel,
+    Exaone4ModelBase,
     Exaone4RMSNorm,
     eager_attention_forward,
 )
@@ -116,18 +116,18 @@ class Exaone4_5_DecoderLayer(Exaone4DecoderLayer):
     pass
 
 
-class Exaone4_5_PreTrainedModel(Exaone4PreTrainedModel):
+class Exaone4_5_ModelBase(Exaone4ModelBase):
     config_class = Exaone4_5_Config
     input_modalities = ("image", "video", "text")
     _no_split_modules = ["Exaone4_5_VisionBlock", "Exaone4DecoderLayer"]
 
 
-class Exaone4_5_VisionModel(PackedVisionModel, Exaone4_5_PreTrainedModel):
+class Exaone4_5_VisionModel(PackedVisionModel, Exaone4_5_ModelBase):
     config_class = Exaone4_5_VisionConfig
     _can_record_outputs = {"hidden_states": Exaone4_5_VisionBlock, "attentions": Exaone4_5_VisionAttention}
 
     def __init__(self, config, *inputs, **kwargs):
-        Exaone4_5_PreTrainedModel.__init__(self, config, *inputs, **kwargs)
+        Exaone4_5_ModelBase.__init__(self, config, *inputs, **kwargs)
         self.windowed = True
         self.spatial_merge_size = config.spatial_merge_size
         self.patch_embed = Exaone4_5_PatchEmbed(
@@ -139,7 +139,7 @@ class Exaone4_5_VisionModel(PackedVisionModel, Exaone4_5_PreTrainedModel):
         self.post_init()
 
 
-class Exaone4_5_Model(CompositeModel, Exaone4_5_PreTrainedModel):
+class Exaone4_5_Model(CompositeModel, Exaone4_5_ModelBase):
     config_class = Exaone4_5_Config
     vision_class = Exaone4_5_VisionModel
     text_class = Exaone4Model
@@ -151,7 +151,7 @@ class Exaone4_5_Model(CompositeModel, Exaone4_5_PreTrainedModel):
         return (torch.arange(inputs_embeds.size(1), device=inputs_embeds.device) + start)[None, :]
 
 
-class Exaone4_5_ForConditionalGeneration(ConditionalGeneration, Exaone4_5_PreTrainedModel):
+class Exaone4_5_ForConditionalGeneration(ConditionalGeneration, Exaone4_5_ModelBase):
     config_class = Exaone4_5_Config
     composite_class = Exaone4_5_Model
     _prepare_position_ids_for_generation = GenerationMixin._prepare_position_ids_for_generation
@@ -160,6 +160,6 @@ class Exaone4_5_ForConditionalGeneration(ConditionalGeneration, Exaone4_5_PreTra
 __all__ = [
     "Exaone4_5_ForConditionalGeneration",
     "Exaone4_5_Model",
-    "Exaone4_5_PreTrainedModel",
+    "Exaone4_5_ModelBase",
     "Exaone4_5_VisionModel",
 ]

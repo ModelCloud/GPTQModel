@@ -25,7 +25,7 @@ from gptqmodel_torch.baichuan_layers import (
 )
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     Cache,
@@ -71,7 +71,7 @@ class DecoderLayer(nn.Module):
         return hidden_states, weights
 
 
-class BaichuanPreTrainedModel(TypedPreTrainedModel):
+class BaichuanModelBase(TypedModelBase):
     config_class = BaichuanConfig
     base_model_prefix = "model"
     _no_split_modules = ["DecoderLayer"]
@@ -85,7 +85,7 @@ class BaichuanPreTrainedModel(TypedPreTrainedModel):
                 init.copy_(module.inv_freq, module.frequencies(module.inv_freq.device))
 
 
-class BaichuanModel(BaichuanPreTrainedModel):
+class BaichuanModel(BaichuanModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -142,7 +142,7 @@ class BaichuanModel(BaichuanPreTrainedModel):
         return output if return_dict else output.to_tuple()
 
 
-class BaichuanForCausalLM(BaichuanPreTrainedModel, GenerationMixin):
+class BaichuanForCausalLM(BaichuanModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

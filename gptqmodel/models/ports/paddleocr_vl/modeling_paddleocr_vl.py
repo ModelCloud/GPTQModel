@@ -13,7 +13,7 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_module_node
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     Cache,
@@ -647,7 +647,7 @@ def _replace_image_tokens(
     return flat.view_as(embeddings)
 
 
-class PaddleOCRVLPreTrainedModel(TypedPreTrainedModel):
+class PaddleOCRVLModelBase(TypedModelBase):
     config_class = PaddleOCRVLConfig
     config: PaddleOCRVLConfig
     base_model_prefix = ""
@@ -661,7 +661,7 @@ class PaddleOCRVLPreTrainedModel(TypedPreTrainedModel):
     _supports_attention_backend = False
 
 
-class PaddleOCRVLForConditionalGeneration(PaddleOCRVLPreTrainedModel, GenerationMixin):
+class PaddleOCRVLForConditionalGeneration(PaddleOCRVLModelBase, GenerationMixin):
     _tied_weights_keys = {}
 
     def __init__(self, config: PaddleOCRVLConfig):

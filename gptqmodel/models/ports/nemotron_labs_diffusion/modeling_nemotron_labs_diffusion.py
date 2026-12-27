@@ -13,7 +13,7 @@ from torch.nn import CrossEntropyLoss
 from ..runtime import BaseModelOutput, Cache, ModelOutput, can_return_tuple, deprecate_kwarg
 from .configuration_nemotron_labs_diffusion import NemotronLabsDiffusionConfig
 from .generation import DiffusionGenerationMixin
-from .modeling_ministral import Ministral3Model, Ministral3PreTrainedModel
+from .modeling_ministral import Ministral3Model, Ministral3ModelBase
 
 
 @dataclass
@@ -26,7 +26,7 @@ class NemotronLabsDiffusionOutputWithPast(ModelOutput):
     attentions: tuple[torch.Tensor, ...] | None = None
 
 
-class NemotronLabsDiffusionModel(Ministral3PreTrainedModel, DiffusionGenerationMixin):
+class NemotronLabsDiffusionModel(Ministral3ModelBase, DiffusionGenerationMixin):
     _tied_weights_keys = {"diffusion_head.weight": "encoder.token_embedding.weight"}
 
     def __init__(self, config: NemotronLabsDiffusionConfig):

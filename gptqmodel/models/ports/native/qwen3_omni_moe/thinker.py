@@ -9,7 +9,7 @@ from .._qwen_omni_audio import OmniAudioEncoder
 from .._qwen_omni_thinker import OmniThinkerHead, OmniThinkerModel, OmniVisionRotaryAlias
 from ..qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionModel
 from ..qwen3_vl_moe.modeling_qwen3_vl_moe import Qwen3VLMoeTextModel
-from .base import Qwen3OmniMoePreTrainedModel, Qwen3OmniMoePreTrainedModelForConditionalGeneration
+from .base import Qwen3OmniMoeModelBase, Qwen3OmniMoeModelBaseForConditionalGeneration
 from .configuration_qwen3_omni_moe import (
     Qwen3OmniMoeAudioEncoderConfig,
     Qwen3OmniMoeTextConfig,
@@ -18,7 +18,7 @@ from .configuration_qwen3_omni_moe import (
 )
 
 
-class Qwen3OmniMoeVisionEncoder(OmniVisionRotaryAlias, Qwen3VLVisionModel, Qwen3OmniMoePreTrainedModel):
+class Qwen3OmniMoeVisionEncoder(OmniVisionRotaryAlias, Qwen3VLVisionModel, Qwen3OmniMoeModelBase):
     config_class = Qwen3OmniMoeVisionEncoderConfig
 
     merger_class = Qwen3OmniMoeVisionPatchMerger
@@ -29,15 +29,15 @@ class Qwen3OmniMoeVisionEncoder(OmniVisionRotaryAlias, Qwen3VLVisionModel, Qwen3
         self._modules = {"merger_list": self.merger_list, **self._modules}
 
 
-class Qwen3OmniMoeAudioEncoder(OmniAudioEncoder, Qwen3OmniMoePreTrainedModel):
+class Qwen3OmniMoeAudioEncoder(OmniAudioEncoder, Qwen3OmniMoeModelBase):
     config_class = Qwen3OmniMoeAudioEncoderConfig
 
 
-class Qwen3OmniMoeThinkerTextModel(Qwen3VLMoeTextModel, Qwen3OmniMoePreTrainedModel):
+class Qwen3OmniMoeThinkerTextModel(Qwen3VLMoeTextModel, Qwen3OmniMoeModelBase):
     config_class = Qwen3OmniMoeTextConfig
 
 
-class Qwen3OmniMoeThinkerModel(OmniThinkerModel, Qwen3OmniMoePreTrainedModelForConditionalGeneration):
+class Qwen3OmniMoeThinkerModel(OmniThinkerModel, Qwen3OmniMoeModelBaseForConditionalGeneration):
     config_class = Qwen3OmniMoeThinkerConfig
     text_class = Qwen3OmniMoeThinkerTextModel
     vision_class = Qwen3OmniMoeVisionEncoder
@@ -47,7 +47,7 @@ class Qwen3OmniMoeThinkerModel(OmniThinkerModel, Qwen3OmniMoePreTrainedModelForC
 
 
 class Qwen3OmniMoeThinkerForConditionalGeneration(
-    OmniThinkerHead, Qwen3OmniMoePreTrainedModelForConditionalGeneration
+    OmniThinkerHead, Qwen3OmniMoeModelBaseForConditionalGeneration
 ):
     config_class = Qwen3OmniMoeThinkerConfig
     composite_class = Qwen3OmniMoeThinkerModel

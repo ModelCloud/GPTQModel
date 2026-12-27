@@ -8,7 +8,7 @@ from ..runtime import can_return_tuple
 
 from ._qwen2_multimodal import CompositeModel, ConditionalGeneration
 from .configuration_omni_geometry import generation_spatial_merge_size
-from .qwen2.modeling_qwen2 import Qwen2PreTrainedModel
+from .qwen2.modeling_qwen2 import Qwen2ModelBase
 
 
 class OmniVisionRotaryAlias:
@@ -145,7 +145,7 @@ class OmniThinkerModel(OmniRotaryPositions, CompositeModel):
     newer = False
 
     def __init__(self, config):
-        Qwen2PreTrainedModel.__init__(self, config)
+        Qwen2ModelBase.__init__(self, config)
         self.audio_tower = self.audio_class.build(config.audio_config)
         self.visual = self.vision_class.build(config.vision_config)
         self.language_model = self.text_class.build(config.text_config)

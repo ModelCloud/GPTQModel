@@ -11,7 +11,7 @@ from gptqmodel_torch.ergo_ops import ErgoFP32Linear, ErgoResidualGate, ErgoRMSNo
 
 from ....quantization.dtype import decode_e8m0_scale
 from ..layer_rotary import LayerRotaryEmbedding
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.gptj.modeling_gptj import rotate_every_two
 from ..native.llama.modeling_llama import eager_attention_forward
 from ..runtime import (
@@ -19,10 +19,10 @@ from ..runtime import (
     DynamicCache,
     GenerationMixin,
     GradientCheckpointingLayer,
+    ModelBase,
     MoeCausalLMOutputWithPast,
     MoeModelOutputWithPast,
     OutputRecorder,
-    PreTrainedModel,
     can_return_tuple,
     capture_outputs,
     create_causal_mask,
@@ -220,7 +220,7 @@ class ErgoDecoderLayer(GradientCheckpointingLayer):
         return self.feedforward_residual_gate(self.post_feedforward_layernorm(feature.float()), state)
 
 
-class ErgoPreTrainedModel(TypedPreTrainedModel):
+class ErgoModelBase(TypedModelBase):
     config_class = ErgoConfig
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -243,7 +243,7 @@ class ErgoPreTrainedModel(TypedPreTrainedModel):
             init.normal_(module.down, std=self.config.initializer_range)
 
 
-class ErgoModel(ErgoPreTrainedModel):
+class ErgoModel(ErgoModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id, dtype=torch.float32)
@@ -281,7 +281,7 @@ class ErgoOutputProjection(ErgoFP32Linear):
         return super().forward(x.to(self.weight.dtype))
 
 
-class ErgoForCausalLM(ErgoPreTrainedModel, GenerationMixin):
+class ErgoForCausalLM(ErgoModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def save(self, *args, save_original_format=False, **kwargs):
@@ -289,7 +289,7 @@ class ErgoForCausalLM(ErgoPreTrainedModel, GenerationMixin):
 
     def _load_checkpoint_weights(self, state_dict, checkpoint_files, load_config):
         conversions = [*weight_mapping(self.config), *(load_config.weight_mapping or ())]
-        return PreTrainedModel._load_checkpoint_weights(
+        return ModelBase._load_checkpoint_weights(
             self, state_dict, checkpoint_files, replace(load_config, weight_mapping=conversions),
         )
 

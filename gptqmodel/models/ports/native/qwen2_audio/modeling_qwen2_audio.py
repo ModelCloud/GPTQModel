@@ -19,7 +19,7 @@ from ...runtime import (
     capture_outputs,
     create_bidirectional_mask,
 )
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..voxtral.modeling_voxtral import VoxtralEncoder
 from .configuration_qwen2_audio import Qwen2AudioConfig, Qwen2AudioEncoderConfig
 
@@ -59,14 +59,14 @@ class Qwen2AudioCausalLMOutputWithPast(CausalLMOutputWithPast):
     attention_mask: torch.Tensor | None = None
 
 
-class Qwen2AudioPreTrainedModel(NativePreTrainedModel):
+class Qwen2AudioModelBase(NativeModelBase):
     config_class = Qwen2AudioConfig
     base_model_prefix = "model"
     _supports_sdpa = True
     supports_gradient_checkpointing = True
 
 
-class Qwen2AudioModel(Qwen2AudioPreTrainedModel):
+class Qwen2AudioModel(Qwen2AudioModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.audio_tower = Qwen2AudioEncoder(config.audio_config)
@@ -162,7 +162,7 @@ class Qwen2AudioModel(Qwen2AudioPreTrainedModel):
         return Qwen2AudioModelOutputWithPast(**text, attention_mask=attention_mask, labels=labels)
 
 
-class Qwen2AudioForConditionalGeneration(Qwen2AudioPreTrainedModel, GenerationMixin):
+class Qwen2AudioForConditionalGeneration(Qwen2AudioModelBase, GenerationMixin):
     def __init__(self, config):
         super().__init__(config)
         self.model = Qwen2AudioModel(config)
@@ -189,4 +189,4 @@ class Qwen2AudioForConditionalGeneration(Qwen2AudioPreTrainedModel, GenerationMi
                                                attentions=result.attentions, attention_mask=result.attention_mask)
 
 
-__all__ = ["Qwen2AudioPreTrainedModel", "Qwen2AudioEncoder", "Qwen2AudioModel", "Qwen2AudioForConditionalGeneration"]
+__all__ = ["Qwen2AudioModelBase", "Qwen2AudioEncoder", "Qwen2AudioModel", "Qwen2AudioForConditionalGeneration"]

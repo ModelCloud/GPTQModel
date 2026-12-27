@@ -23,7 +23,7 @@ from gptqmodel_torch.qwen_delta import (
     torch_recurrent_gated_delta_rule,
 )
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rope_parameters import yarn_apply_mscale
 from ..rotary import RotaryEmbedding
 from ..runtime import (
@@ -885,7 +885,7 @@ def _mtp_ignore_patterns(config: GigaChat35Config) -> list[str]:
     return [rf"^model\.layers\.({indices})\."]
 
 
-class GigaChat35PreTrainedModel(TypedPreTrainedModel):
+class GigaChat35ModelBase(TypedModelBase):
     config_class = GigaChat35Config
     config: GigaChat35Config
     base_model_prefix = "model"
@@ -926,7 +926,7 @@ class GigaChat35PreTrainedModel(TypedPreTrainedModel):
             module.reset_frequencies()
 
 
-class GigaChat35Model(GigaChat35PreTrainedModel):
+class GigaChat35Model(GigaChat35ModelBase):
     def __init__(self, config: GigaChat35Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -1038,7 +1038,7 @@ class GigaChat35Model(GigaChat35PreTrainedModel):
         )
 
 
-class GigaChat35ForCausalLM(GigaChat35PreTrainedModel, GenerationMixin):
+class GigaChat35ForCausalLM(GigaChat35ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}

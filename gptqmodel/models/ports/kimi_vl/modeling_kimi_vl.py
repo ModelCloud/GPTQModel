@@ -16,11 +16,11 @@ from gptqmodel_torch.model_nodes import describe_multimodal_model, inherit_modul
 from gptqmodel_torch.nn import apply_rotary_prefix, rotate_pairs
 from gptqmodel_torch.vision_patches import patch_windows
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding, VisionRotaryEmbedding, default_rotary_frequencies
 from ..runtime import CausalLMOutputWithPast, DynamicCache, GenerationMixin
 from ..runtime import initialization as init
-from ..runtime.base import PreTrainedModel
+from ..runtime.base import ModelBase
 from .checkpoint import checkpoint_key_for_load, checkpoint_key_for_save, is_derived_rope_key
 from .configuration_kimi_vl import KimiVLConfig
 
@@ -468,7 +468,7 @@ class _Projector(nn.Module):
         return self.linear_2(F.gelu(self.linear_1(merged)))
 
 
-class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class KimiVLForConditionalGeneration(TypedModelBase, GenerationMixin):
     """Kimi-VL A3B-Instruct multimodal causal language model."""
 
     config_class = KimiVLConfig
@@ -673,7 +673,7 @@ class KimiVLForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
                 raise ValueError(
                     f"Missing Kimi-VL checkpoint tensors: {sorted(missing)}"
                 )
-        return PreTrainedModel._load_checkpoint_weights(
+        return ModelBase._load_checkpoint_weights(
             self, state_dict, checkpoint_files, load_config
         )
 

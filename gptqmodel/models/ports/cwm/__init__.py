@@ -9,7 +9,7 @@ from ..native.llama.modeling_llama import (
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaMLP,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
 )
@@ -64,7 +64,7 @@ class _CwmLayer(GradientCheckpointingLayer):
         self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class CwmModel(LlamaPreTrainedModel):
+class CwmModel(LlamaModelBase):
     config_class = CwmConfig
     forward = Qwen2Model.forward
     _no_split_modules = ["_CwmLayer"]
@@ -81,7 +81,7 @@ class CwmModel(LlamaPreTrainedModel):
         self.post_init()
 
 
-class CwmForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+class CwmForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     _tp_plan = LlamaForCausalLM._tp_plan

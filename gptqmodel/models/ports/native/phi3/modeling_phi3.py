@@ -26,7 +26,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from .configuration_phi3 import Phi3Config
 
@@ -121,7 +121,7 @@ class Phi3DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.resid_mlp_dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
 
 
-class Phi3PreTrainedModel(NativePreTrainedModel):
+class Phi3ModelBase(NativeModelBase):
     _version = "0.0.5"
     config_class = Phi3Config
     base_model_prefix = "model"
@@ -135,7 +135,7 @@ class Phi3PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Phi3DecoderLayer, "attentions": Phi3Attention}
 
 
-class Phi3Model(Phi3PreTrainedModel):
+class Phi3Model(Phi3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -186,7 +186,7 @@ class Phi3Model(Phi3PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Phi3ForCausalLM(SlicedCausalLMForward, Phi3PreTrainedModel, GenerationMixin):
+class Phi3ForCausalLM(SlicedCausalLMForward, Phi3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -227,18 +227,18 @@ class Phi3ForCausalLM(SlicedCausalLMForward, Phi3PreTrainedModel, GenerationMixi
         )
 
 
-class Phi3ForSequenceClassification(GenericForSequenceClassification, Phi3PreTrainedModel):
+class Phi3ForSequenceClassification(GenericForSequenceClassification, Phi3ModelBase):
     def __init__(self, config):
-        Phi3PreTrainedModel.__init__(self, config)
+        Phi3ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Phi3Model(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class Phi3ForTokenClassification(GenericForTokenClassification, Phi3PreTrainedModel):
+class Phi3ForTokenClassification(GenericForTokenClassification, Phi3ModelBase):
     def __init__(self, config):
-        Phi3PreTrainedModel.__init__(self, config)
+        Phi3ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Phi3Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -249,7 +249,7 @@ class Phi3ForTokenClassification(GenericForTokenClassification, Phi3PreTrainedMo
 __all__ = [
     "Phi3ForCausalLM",
     "Phi3Model",
-    "Phi3PreTrainedModel",
+    "Phi3ModelBase",
     "Phi3ForSequenceClassification",
     "Phi3ForTokenClassification",
 ]

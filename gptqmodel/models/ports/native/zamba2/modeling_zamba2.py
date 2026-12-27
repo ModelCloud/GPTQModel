@@ -203,13 +203,13 @@ class Zamba2HybridLayer(GradientCheckpointingLayer):
         )
 
 
-class Zamba2PreTrainedModel(zamba.ZambaPreTrainedModel):
+class Zamba2ModelBase(zamba.ZambaModelBase):
     config_class = Zamba2Config
     _no_split_modules = ["Zamba2MambaDecoderLayer", "Zamba2HybridLayer"]
     _can_record_outputs = {"hidden_states": Zamba2MambaDecoderLayer, "attentions": Zamba2Attention}
 
 
-class Zamba2Model(Zamba2PreTrainedModel, zamba.ZambaModel):
+class Zamba2Model(Zamba2ModelBase, zamba.ZambaModel):
     recurrent_class = Zamba2MambaDecoderLayer
     hybrid_class = Zamba2HybridLayer
     norm_class = Zamba2RMSNorm
@@ -217,9 +217,9 @@ class Zamba2Model(Zamba2PreTrainedModel, zamba.ZambaModel):
     shared_name = "shared_transformer"
 
 
-class Zamba2ForCausalLM(Zamba2PreTrainedModel, zamba.ZambaForCausalLM):
+class Zamba2ForCausalLM(Zamba2ModelBase, zamba.ZambaForCausalLM):
     decoder_class = Zamba2Model
 
 
-class Zamba2ForSequenceClassification(Zamba2PreTrainedModel, zamba.ZambaForSequenceClassification):
+class Zamba2ForSequenceClassification(Zamba2ModelBase, zamba.ZambaForSequenceClassification):
     decoder_class = Zamba2Model

@@ -14,7 +14,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rotary import RotaryEmbedding
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward
 from ..decoder_forward import LayerTypeMaskDecoderForward
 from ..dense_mlp import DenseDecoderMLP
@@ -96,7 +96,7 @@ class Exaone4DecoderLayer(GradientCheckpointingLayer):
         return residual + self.post_feedforward_layernorm(self.mlp(residual))
 
 
-class Exaone4PreTrainedModel(NativePreTrainedModel):
+class Exaone4ModelBase(NativeModelBase):
     config_class = Exaone4Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -106,7 +106,7 @@ class Exaone4PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Exaone4DecoderLayer, "attentions": Exaone4Attention}
 
 
-class Exaone4Model(Exaone4PreTrainedModel):
+class Exaone4Model(Exaone4ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -121,7 +121,7 @@ class Exaone4Model(Exaone4PreTrainedModel):
     forward = LayerTypeMaskDecoderForward.forward
 
 
-class Exaone4ForCausalLM(SlicedCausalLMForward, Exaone4PreTrainedModel, GenerationMixin):
+class Exaone4ForCausalLM(SlicedCausalLMForward, Exaone4ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -135,18 +135,18 @@ class Exaone4ForCausalLM(SlicedCausalLMForward, Exaone4PreTrainedModel, Generati
         self.post_init()
 
 
-class Exaone4ForSequenceClassification(GenericForSequenceClassification, Exaone4PreTrainedModel):
+class Exaone4ForSequenceClassification(GenericForSequenceClassification, Exaone4ModelBase):
     def __init__(self, config):
-        Exaone4PreTrainedModel.__init__(self, config)
+        Exaone4ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Exaone4Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class Exaone4ForTokenClassification(GenericForTokenClassification, Exaone4PreTrainedModel):
+class Exaone4ForTokenClassification(GenericForTokenClassification, Exaone4ModelBase):
     def __init__(self, config):
-        Exaone4PreTrainedModel.__init__(self, config)
+        Exaone4ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Exaone4Model(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -154,15 +154,15 @@ class Exaone4ForTokenClassification(GenericForTokenClassification, Exaone4PreTra
         self.post_init()
 
 
-class Exaone4ForQuestionAnswering(GenericForQuestionAnswering, Exaone4PreTrainedModel):
+class Exaone4ForQuestionAnswering(GenericForQuestionAnswering, Exaone4ModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        Exaone4PreTrainedModel.__init__(self, config)
+        Exaone4ModelBase.__init__(self, config)
         self.transformer = Exaone4Model(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
 
 
-__all__ = ["Exaone4PreTrainedModel", "Exaone4Model", "Exaone4ForCausalLM", "Exaone4ForSequenceClassification",
+__all__ = ["Exaone4ModelBase", "Exaone4Model", "Exaone4ForCausalLM", "Exaone4ForSequenceClassification",
            "Exaone4ForTokenClassification", "Exaone4ForQuestionAnswering"]

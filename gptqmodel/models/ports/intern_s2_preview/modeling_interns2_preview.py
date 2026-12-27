@@ -25,9 +25,9 @@ import torch.nn as nn
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3_5_moe.modeling_qwen3_5_moe import (
-    Qwen3_5MoePreTrainedModel,
+    Qwen3_5MoeModelBase,
     eager_attention_forward,
     load_balancing_loss_func,
     torch_chunk_gated_delta_rule,  # noqa: F401 - re-exported kernel reference
@@ -67,7 +67,7 @@ logger = logging.get_logger(__name__)
 # Adapted from transformers.models.glm.modular_glm.apply_rotary_pos_emb
 
 
-class InternS2PreviewPreTrainedModel(Qwen3_5MoePreTrainedModel):
+class InternS2PreviewModelBase(Qwen3_5MoeModelBase):
     """Native Qwen3.5-MoE init, hybrid-cache and output-capture contract plus the time-series encoder."""
 
     config: InternS2PreviewConfig
@@ -193,7 +193,7 @@ class InternS2PreviewTimeSeriesEncoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class InternS2PreviewTimeSeriesEncoder(TypedPreTrainedModel):
+class InternS2PreviewTimeSeriesEncoder(TypedModelBase):
     config: InternS2PreviewTimeSeriesConfig
     base_model_prefix = "model"
     main_input_name = "input_features"
@@ -452,7 +452,7 @@ class InternS2PreviewTimeSeriesProjector(nn.Module):
         return hidden_states
 
 
-class InternS2PreviewTimeSeriesModel(TypedPreTrainedModel):
+class InternS2PreviewTimeSeriesModel(TypedModelBase):
     main_input_name = "time_series_signals"
     config_class = InternS2PreviewTimeSeriesConfig
     _no_split_modules = ["InternS2PreviewTimeSeriesEncoderLayer"]
@@ -586,7 +586,7 @@ class InternS2PreviewCausalLMOutputWithPast(ModelOutput):
     aux_loss: torch.FloatTensor | None = None
 
 
-class InternS2PreviewModel(InternS2PreviewPreTrainedModel):
+class InternS2PreviewModel(InternS2PreviewModelBase):
     base_model_prefix = "model"
     _checkpoint_conversion_mapping = {}
     # Reference: fix gemma3 grad acc #37208
@@ -954,7 +954,7 @@ class InternS2PreviewModel(InternS2PreviewPreTrainedModel):
 # before the parent call. The full body is therefore written out explicitly.
 
 
-class InternS2PreviewForConditionalGeneration(InternS2PreviewPreTrainedModel, GenerationMixin):
+class InternS2PreviewForConditionalGeneration(InternS2PreviewModelBase, GenerationMixin):
     _checkpoint_conversion_mapping = {}
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     # Reference: fix gemma3 grad acc #37208
@@ -1347,5 +1347,5 @@ __all__ = [
     "InternS2PreviewTextModel",
     "InternS2PreviewModel",
     "InternS2PreviewForConditionalGeneration",
-    "InternS2PreviewPreTrainedModel",
+    "InternS2PreviewModelBase",
 ]

@@ -3,13 +3,13 @@
 """Public base classes for the Qwen2_5Omni models."""
 
 from .._qwen_omni_thinker import OmniRotaryPositions
-from ..qwen2.modeling_qwen2 import Qwen2PreTrainedModel
+from ..qwen2.modeling_qwen2 import Qwen2ModelBase
 from .configuration_qwen2_5_omni import Qwen2_5OmniConfig
 
 
-class Qwen2_5OmniPreTrainedModel(Qwen2PreTrainedModel):
+class Qwen2_5OmniModelBase(Qwen2ModelBase):
     config_class = Qwen2_5OmniConfig
 
 
-class Qwen2_5OmniPreTrainedModelForConditionalGeneration(OmniRotaryPositions, Qwen2_5OmniPreTrainedModel):
+class Qwen2_5OmniModelBaseForConditionalGeneration(OmniRotaryPositions, Qwen2_5OmniModelBase):
     newer = False

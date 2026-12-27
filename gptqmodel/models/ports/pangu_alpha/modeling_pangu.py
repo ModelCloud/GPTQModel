@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from gptqmodel_torch.activations import ACT2FN
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, DynamicCache, GenerationMixin, deprecate_kwarg
 from ..runtime import initialization as init
 from .configuration_pangu import GPTPanguConfig
@@ -132,7 +132,7 @@ class GPTPanguBlock(nn.Module):
         return (hidden_states,) + (attention[1:] if use_cache else attention[2:])
 
 
-class GPTPanguPreTrainedModel(TypedPreTrainedModel):
+class GPTPanguModelBase(TypedModelBase):
     config_class = GPTPanguConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["GPTPanguBlock"]
@@ -152,7 +152,7 @@ class GPTPanguPreTrainedModel(TypedPreTrainedModel):
             init.normal_(output.weight, std=std)
 
 
-class GPTPanguModel(GPTPanguPreTrainedModel):
+class GPTPanguModel(GPTPanguModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
@@ -268,7 +268,7 @@ class GPTPanguModel(GPTPanguPreTrainedModel):
         return output if return_dict else output.to_tuple()
 
 
-class GPTPanguForCausalLM(GPTPanguPreTrainedModel, GenerationMixin):
+class GPTPanguForCausalLM(GPTPanguModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     def __init__(self, config):

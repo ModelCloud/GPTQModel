@@ -33,7 +33,7 @@ from ..mixtral.modeling_mixtral import (
     MixtralForSequenceClassification,
     MixtralForTokenClassification,
     MixtralModel,
-    MixtralPreTrainedModel,
+    MixtralModelBase,
     MixtralSparseMoeBlock,
     MixtralTopKRouter,
 )
@@ -176,7 +176,7 @@ class MiniMaxDecoderLayer(GradientCheckpointingLayer):
         return state * self.mlp_alpha_factor + self.mlp(state) * self.mlp_beta_factor
 
 
-class MiniMaxPreTrainedModel(MixtralPreTrainedModel):
+class MiniMaxModelBase(MixtralModelBase):
     config_class = MiniMaxConfig
 
     @classmethod
@@ -199,7 +199,7 @@ class MiniMaxPreTrainedModel(MixtralPreTrainedModel):
     }
 
 
-class MiniMaxModel(MiniMaxPreTrainedModel, MixtralModel):
+class MiniMaxModel(MiniMaxModelBase, MixtralModel):
     layer_class = MiniMaxDecoderLayer
     rotary_class = MiniMaxRotaryEmbedding
 
@@ -240,7 +240,7 @@ class MiniMaxModel(MiniMaxPreTrainedModel, MixtralModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(state), cache=cache)
 
 
-class MiniMaxForCausalLM(MiniMaxPreTrainedModel, MixtralForCausalLM):
+class MiniMaxForCausalLM(MiniMaxModelBase, MixtralForCausalLM):
     decoder_class = MiniMaxModel
     forward = deprecate_kwarg("past_key_values", "5.40", new_name="cache")(MixtralForCausalLM.forward)
 
@@ -249,20 +249,20 @@ class MiniMaxForCausalLM(MiniMaxPreTrainedModel, MixtralForCausalLM):
         return False
 
 
-class MiniMaxForSequenceClassification(MiniMaxPreTrainedModel, MixtralForSequenceClassification):
+class MiniMaxForSequenceClassification(MiniMaxModelBase, MixtralForSequenceClassification):
     decoder_class = MiniMaxModel
 
 
-class MiniMaxForTokenClassification(MiniMaxPreTrainedModel, MixtralForTokenClassification):
+class MiniMaxForTokenClassification(MiniMaxModelBase, MixtralForTokenClassification):
     decoder_class = MiniMaxModel
 
 
-class MiniMaxForQuestionAnswering(MiniMaxPreTrainedModel, MixtralForQuestionAnswering):
+class MiniMaxForQuestionAnswering(MiniMaxModelBase, MixtralForQuestionAnswering):
     decoder_class = MiniMaxModel
 
 
 __all__ = [
-    "MiniMaxPreTrainedModel",
+    "MiniMaxModelBase",
     "MiniMaxModel",
     "MiniMaxForCausalLM",
     "MiniMaxForSequenceClassification",

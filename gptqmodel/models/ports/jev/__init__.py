@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
-from ..native.auto import NativeConfig, NativeModel, NativePreTrainedModel, NativeProcessor
+from ..native.auto import NativeConfig, NativeModel, NativeModelBase, NativeProcessor
 from ..runtime import (
     DecisionConfig,
     DecisionMixin,
@@ -123,7 +123,7 @@ def legacy_config(path, payload, selection):
     return None
 
 
-class JevForDecision(DecisionMixin, NativePreTrainedModel):
+class JevForDecision(DecisionMixin, NativeModelBase):
     config_class = JevConfig
     base_model_prefix = "model"
     _supports_sdpa = True

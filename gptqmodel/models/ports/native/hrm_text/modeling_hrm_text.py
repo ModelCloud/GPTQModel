@@ -18,7 +18,7 @@ from ...runtime import (
 )
 from ..llama.modeling_llama import (
     LlamaMLP,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRotaryEmbedding,
     apply_rotary_pos_emb,
     eager_attention_forward,
@@ -114,13 +114,13 @@ class HrmTextRotaryEmbedding(LlamaRotaryEmbedding):
     pass
 
 
-class HrmTextPreTrainedModel(LlamaPreTrainedModel):
+class HrmTextModelBase(LlamaModelBase):
     config_class = HrmTextConfig
     _no_split_modules = ["HrmTextDecoderLayer"]
     _can_record_outputs = {"hidden_states": HrmTextDecoderLayer, "attentions": HrmTextAttention}
 
 
-class HrmTextModel(HrmTextPreTrainedModel):
+class HrmTextModel(HrmTextModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -188,8 +188,8 @@ class HrmTextModel(HrmTextPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=high, cache=cache)
 
 
-class HrmTextForCausalLM(HrmTextPreTrainedModel, decoder.MistralForCausalLM):
+class HrmTextForCausalLM(HrmTextModelBase, decoder.MistralForCausalLM):
     decoder_class = HrmTextModel
 
 
-__all__ = ["HrmTextForCausalLM", "HrmTextModel", "HrmTextPreTrainedModel"]
+__all__ = ["HrmTextForCausalLM", "HrmTextModel", "HrmTextModelBase"]

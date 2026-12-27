@@ -8,13 +8,13 @@ from __future__ import annotations
 
 from gptqmodel_torch.inkling2_vision import Inkling2LoopVisionRotary, Inkling2VisionCore
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import BaseModelOutputWithPooling
 from ..runtime import initialization as init
 from .configuration import Inkling2LoopVisionConfig
 
 
-class Inkling2LoopVisionModel(TypedPreTrainedModel):
+class Inkling2LoopVisionModel(TypedModelBase):
     """Patch encoder that turns one image token's patch block into one embedding."""
 
     config_class = Inkling2LoopVisionConfig

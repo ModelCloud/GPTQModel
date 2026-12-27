@@ -15,7 +15,7 @@ from gptqmodel_torch.model_nodes import (
     inherit_module_node,
 )
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
     Cache,
@@ -900,7 +900,7 @@ def _init_text_module(module: nn.Module, std: float) -> None:
                 module.weight[module.padding_idx].zero_()
 
 
-class Step5Model(NativePreTrainedModel):
+class Step5Model(NativeModelBase):
     config_class = Step5TextConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1101,7 +1101,7 @@ def _select_logits_positions(tensor: torch.Tensor, logits_to_keep):
     raise ValueError("`logits_to_keep` must be zero, an integer, or a tensor")
 
 
-class Step5ForCausalLM(NativePreTrainedModel, GenerationMixin):
+class Step5ForCausalLM(NativeModelBase, GenerationMixin):
     config_class = Step5TextConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1460,7 +1460,7 @@ def _init_vision_module(module: nn.Module, config: Step5VisionConfig) -> None:
             init.normal_(module.position_embedding, mean=0.0, std=0.02)
 
 
-class Step5ForConditionalGeneration(NativePreTrainedModel, GenerationMixin):
+class Step5ForConditionalGeneration(NativeModelBase, GenerationMixin):
     config_class = Step5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True

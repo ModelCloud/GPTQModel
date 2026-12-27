@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llama.modeling_llama import LlamaModel
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -20,7 +20,7 @@ from .audio import OmniASRAudioModel
 from .configuration import OmniASRConfig, OmniASRCTCConfig
 
 
-class OmniASRCTCModel(TypedPreTrainedModel):
+class OmniASRCTCModel(TypedModelBase):
     config_class = OmniASRCTCConfig
     main_input_name = "input_values"
     _supports_sdpa = True
@@ -34,7 +34,7 @@ class OmniASRCTCModel(TypedPreTrainedModel):
         return self.audio_tower(input_values, padding_mask=padding_mask, **kwargs)
 
 
-class OmniASRForCTC(TypedPreTrainedModel):
+class OmniASRForCTC(TypedModelBase):
     config_class = OmniASRCTCConfig
     main_input_name = "input_values"
     _supports_sdpa = True
@@ -66,7 +66,7 @@ class SpeechDecoderOutput(BaseModelOutputWithPast):
     audio_features: torch.Tensor | None = None
 
 
-class OmniASRModel(TypedPreTrainedModel):
+class OmniASRModel(TypedModelBase):
     config_class = OmniASRConfig
     _supports_sdpa = True
 
@@ -112,7 +112,7 @@ class OmniASRModel(TypedPreTrainedModel):
         return SpeechDecoderOutput(**decoded, audio_features=audio.last_hidden_state if audio is not None else None)
 
 
-class OmniASRForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class OmniASRForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = OmniASRConfig
     _supports_sdpa = True
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

@@ -13,7 +13,7 @@ from gptqmodel_torch.rwkv_blocks import TimeMix as TimeMix
 from gptqmodel_torch.rwkv_blocks import shifted as shifted
 
 from ..configuration import ModelingConfig
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..runtime import GenerationMixin, ModelOutput
 
 
@@ -55,7 +55,7 @@ class RwkvCausalLMOutput(ModelOutput):
     attentions: tuple | None = None
 
 
-class RwkvModel(NativePreTrainedModel):
+class RwkvModel(NativeModelBase):
     config_class = RwkvConfig
     base_model_prefix = "rwkv"
     _no_split_modules = ["RwkvBlock"]
@@ -94,7 +94,7 @@ class RwkvModel(NativePreTrainedModel):
         return output if return_dict is not False else output.to_tuple()
 
 
-class RwkvForCausalLM(NativePreTrainedModel, GenerationMixin):
+class RwkvForCausalLM(NativeModelBase, GenerationMixin):
     config_class = RwkvConfig
     base_model_prefix = "rwkv"
     _no_split_modules = ["RwkvBlock"]

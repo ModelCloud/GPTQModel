@@ -13,7 +13,7 @@ from ..native.gpt_neox.modeling_gpt_neox import (
     GPTNeoXLayer,
     GPTNeoXMLP,
     GPTNeoXModel,
-    GPTNeoXPreTrainedModel,
+    GPTNeoXModelBase,
     GPTNeoXRotaryEmbedding,
 )
 from ..native.llama.modeling_llama import LlamaForCausalLM
@@ -78,7 +78,7 @@ class GPTNeoXJapaneseLayer(GradientCheckpointingLayer):
         self.post_mlp_dropout = nn.Dropout(config.hidden_dropout)
 
 
-class GPTNeoXJapaneseModel(GPTNeoXPreTrainedModel):
+class GPTNeoXJapaneseModel(GPTNeoXModelBase):
     config_class = GPTNeoXJapaneseConfig
     base_model_prefix = "gpt_neox_japanese"
     _no_split_modules = ["GPTNeoXJapaneseLayer"]
@@ -98,7 +98,7 @@ class GPTNeoXJapaneseModel(GPTNeoXPreTrainedModel):
         self.post_init()
 
 
-class GPTNeoXJapaneseForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
+class GPTNeoXJapaneseForCausalLM(GPTNeoXModelBase, GenerationMixin):
     config_class = GPTNeoXJapaneseConfig
     base_model_prefix = "gpt_neox_japanese"
     _no_split_modules = GPTNeoXJapaneseModel._no_split_modules

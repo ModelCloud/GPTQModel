@@ -35,7 +35,7 @@ import torch.nn.functional as F
 from gptqmodel_torch.activations import GELUTanh as PytorchGELUTanh
 
 from ..configuration import ModelingConfig
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llava.modeling_llava import LlavaCausalLMOutputWithPast
 from ..runtime import GenerationMixin, can_return_tuple, deprecate_kwarg
 from ..runtime import initialization as init
@@ -587,7 +587,7 @@ def tpool_patch_merger(
     return outputs
 
 
-class MoonViT3dPretrainedModel(TypedPreTrainedModel):
+class MoonViT3dModel(TypedModelBase):
     config_class = None
     model_type = "moonvit3d"
     _no_split_modules = ["MoonViTEncoderLayer"]
@@ -747,11 +747,11 @@ class PatchMergerMLPV2(nn.Module):
         return x
 
 
-class KimiK3PreTrainedModel(KimiCheckpointMixin, TypedPreTrainedModel):
+class KimiK3ModelBase(KimiCheckpointMixin, TypedModelBase):
     config_class = KimiK3Config
     base_model_prefix = "model"
     _no_split_modules = [
-        "MoonViT3dPretrainedModel",
+        "MoonViT3dModel",
         "MoonViTEncoderLayer",
         "KimiDecoderLayer",
         "PatchMergerMLP",
@@ -800,7 +800,7 @@ class ProjectorConfig:
 
 
 # ref https://github.com/huggingface/transformers/blob/78b2929c0554b79e0489b451ce4ece14d265ead2/src/transformers/models/llava/modeling_llava.py#L240
-class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
+class KimiK3ForConditionalGeneration(KimiK3ModelBase, GenerationMixin):
     _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     @classmethod
@@ -811,7 +811,7 @@ class KimiK3ForConditionalGeneration(KimiK3PreTrainedModel, GenerationMixin):
         super().__init__(config)
 
         vt_config = VisionTowerConfig(config.vision_config)
-        self.vision_tower = MoonViT3dPretrainedModel(vt_config)
+        self.vision_tower = MoonViT3dModel(vt_config)
 
         proj_config = ProjectorConfig(config.vision_config)
         if proj_config.mm_projector_type == "identity":

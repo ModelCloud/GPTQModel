@@ -5,7 +5,7 @@ from torch import nn
 
 from ..native.gpt_neox.modeling_gpt_neox import GPTNeoXMLP, GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from ..native.llama.configuration_llama import LlamaConfig
-from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaPreTrainedModel, eager_attention_forward
+from ..native.llama.modeling_llama import LlamaForCausalLM, LlamaModel, LlamaModelBase, eager_attention_forward
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GenerationMixin, GradientCheckpointingLayer
 
 
@@ -74,7 +74,7 @@ class PersimmonDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.dropout(self.mlp(self.post_attention_layernorm(hidden_states)))
 
 
-class PersimmonModel(LlamaPreTrainedModel):
+class PersimmonModel(LlamaModelBase):
     config_class = PersimmonConfig
     _no_split_modules = ["PersimmonDecoderLayer"]
     _can_record_outputs = {"hidden_states": PersimmonDecoderLayer, "attentions": PersimmonAttention}
@@ -94,7 +94,7 @@ class PersimmonModel(LlamaPreTrainedModel):
         self.post_init()
 
 
-class PersimmonForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+class PersimmonForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     _tp_plan = LlamaForCausalLM._tp_plan

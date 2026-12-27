@@ -156,7 +156,7 @@ class NemotronHBlock(GradientCheckpointingLayer):
         return residual + update
 
 
-class NemotronHPreTrainedModel(deepseek.DeepseekV3PreTrainedModel):
+class NemotronHModelBase(deepseek.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
     _keys_to_ignore_on_load_unexpected = [r"^mtp\."]
 
@@ -219,7 +219,7 @@ class NemotronHPreTrainedModel(deepseek.DeepseekV3PreTrainedModel):
                         init.copy_(parameter, parameter_new)
 
 
-class NemotronHModel(NemotronHPreTrainedModel):
+class NemotronHModel(NemotronHModelBase):
     _input_embed_layer = "embeddings"
     output_class = MoeModelOutputWithPast
     forward = GraniteMoeHybridModel.forward
@@ -240,6 +240,6 @@ class NemotronHModel(NemotronHPreTrainedModel):
         return self.final_layernorm
 
 
-class NemotronHForCausalLM(NemotronHPreTrainedModel, deepseek.DeepseekV3ForCausalLM):
+class NemotronHForCausalLM(NemotronHModelBase, deepseek.DeepseekV3ForCausalLM):
     decoder_class = NemotronHModel
     _tied_weights_keys = {"lm_head.weight": "model.embeddings.weight"}

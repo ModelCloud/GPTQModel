@@ -6,7 +6,7 @@ import torch
 from torch import nn
 
 from ..configuration import ModelingConfig
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import GenerationMixin, SubConfigSpec
 from . import MusicgenDecoderConfig, MusicgenForCausalLM, MusicgenMelodyDecoderConfig, MusicgenMelodyForCausalLM
 from .codec import MusicgenCodec
@@ -54,7 +54,7 @@ class MusicgenMelodyConfig(MusicgenConfig):
     num_chroma: int = 12
 
 
-class MusicgenForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class MusicgenForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = MusicgenConfig
     decoder_class = MusicgenForCausalLM
     melody = False

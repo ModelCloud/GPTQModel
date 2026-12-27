@@ -49,7 +49,7 @@ class Ernie4_5_VLMoeMoeExperts(core.Ernie4_5_MoeExperts):
     pass
 
 
-class Ernie4_5_VLMoePreTrainedModel(core.Ernie4_5_MoePreTrainedModel):
+class Ernie4_5_VLMoeModelBase(core.Ernie4_5_MoeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -60,7 +60,7 @@ class Ernie4_5_VLMoePreTrainedModel(core.Ernie4_5_MoePreTrainedModel):
         from .checkpoint import scope_text_router_conversion
 
         load_config = scope_text_router_conversion(self, load_config)
-        return core.Ernie4_5_MoePreTrainedModel._load_checkpoint_weights(
+        return core.Ernie4_5_MoeModelBase._load_checkpoint_weights(
             self, state_dict, checkpoint_files, load_config,
         )
 
@@ -82,7 +82,7 @@ class Ernie4_5_VLMoeVisionBlock(vision.VisionBlock):
         self.self_attn.config = config
 
 
-class Ernie4_5_VLMoeVisionTransformerPretrainedModel(Ernie4_5_VLMoePreTrainedModel):
+class Ernie4_5_VLMoeVisionTransformerModel(Ernie4_5_VLMoeModelBase):
     config_class = Ernie4_5_VLMoeVisionConfig
     _can_record_outputs = {"hidden_states": Ernie4_5_VLMoeVisionBlock, "attentions": vision.VisionAttention}
 
@@ -253,7 +253,7 @@ class Ernie4_5_VLMoeTextRotaryEmbedding(core.Ernie4_5_MoeRotaryEmbedding):
         return select(cos), select(sin)
 
 
-class Ernie4_5_VLMoeTextModel(MultimodalTextModel, Ernie4_5_VLMoePreTrainedModel):
+class Ernie4_5_VLMoeTextModel(MultimodalTextModel, Ernie4_5_VLMoeModelBase):
     config_class = Ernie4_5_VLMoeTextConfig
     norm_class = Ernie4_5_VLMoeRMSNorm
     layer_class = Ernie4_5_VLMoeDecoderLayer
@@ -266,15 +266,15 @@ class Ernie4_5_VLMoeTextModel(MultimodalTextModel, Ernie4_5_VLMoePreTrainedModel
     }
 
 
-class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
+class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoeModelBase):
     config_class = Ernie4_5_VLMoeConfig
     output_class = MultimodalMoeBaseModelOutputWithPast
 
     def __init__(self, config):
         normalize_video_timing(config.vision_config)
-        Ernie4_5_VLMoePreTrainedModel.__init__(self, config)
+        Ernie4_5_VLMoeModelBase.__init__(self, config)
         self.language_model = Ernie4_5_VLMoeTextModel.build(config.text_config)
-        self.vision_tower = Ernie4_5_VLMoeVisionTransformerPretrainedModel.build(config.vision_config)
+        self.vision_tower = Ernie4_5_VLMoeVisionTransformerModel.build(config.vision_config)
         self.resampler_model = Ernie4_5_VLMoeVariableResolutionResamplerModel(config)
         self.rope_deltas = None
         self.post_init()
@@ -312,7 +312,7 @@ class Ernie4_5_VLMoeModel(CompositeModel, Ernie4_5_VLMoePreTrainedModel):
         return output
 
 
-class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLMoePreTrainedModel):
+class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLMoeModelBase):
     config_class = Ernie4_5_VLMoeConfig
     composite_class = Ernie4_5_VLMoeModel
     output_class = MultimodalMoeCausalLMOutputWithPast
@@ -331,13 +331,11 @@ class Ernie4_5_VLMoeForConditionalGeneration(ConditionalGeneration, Ernie4_5_VLM
 
 
 Ernie4_5_VL_MoeModel = Ernie4_5_VLMoeModel
-Ernie4_5_VL_MoePreTrainedModel = Ernie4_5_VLMoePreTrainedModel
 Ernie4_5_VL_MoeTextModel = Ernie4_5_VLMoeTextModel
 Ernie4_5_VL_MoeForConditionalGeneration = Ernie4_5_VLMoeForConditionalGeneration
-Ernie4_5_VL_MoeVisionTransformerPretrainedModel = Ernie4_5_VLMoeVisionTransformerPretrainedModel
 Ernie4_5_VL_MoeVariableResolutionResamplerModel = Ernie4_5_VLMoeVariableResolutionResamplerModel
 __all__ = [
     name
     for name in globals()
-    if name.startswith(("Ernie4_5_VLMoe", "Ernie4_5_VL_Moe")) and name.endswith(("Model", "Generation"))
+    if name.startswith(("Ernie4_5_VLMoe", "Ernie4_5_VL_Moe")) and name.endswith(("Model", "ModelBase", "Generation"))
 ]

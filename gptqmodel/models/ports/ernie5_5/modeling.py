@@ -10,7 +10,7 @@ import torch
 
 from gptqmodel_torch.ernie5_5.model import ErnieBackbone
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, GenerationMixin, can_return_tuple, deprecate_kwarg
 from .configuration import Ernie5_5Config
 
@@ -23,7 +23,7 @@ class ErnieCausalLMOutput(CausalLMOutputWithPast):
     mtp_features: torch.Tensor | None = None
 
 
-class Ernie5_5ForCausalLM(ErnieBackbone, TypedPreTrainedModel, GenerationMixin):
+class Ernie5_5ForCausalLM(ErnieBackbone, TypedModelBase, GenerationMixin):
     config_class = Ernie5_5Config
     _no_split_modules = ["ErnieDecoderLayer", "ErnieDraftLayer"]
     _is_stateful = True

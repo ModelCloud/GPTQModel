@@ -8,9 +8,9 @@ import torch
 from torch import nn
 
 from ...runtime import OutputRecorder
-from ..qwen2.modeling_qwen2 import Qwen2Model, Qwen2PreTrainedModel, Qwen2RotaryEmbedding
+from ..qwen2.modeling_qwen2 import Qwen2Model, Qwen2ModelBase, Qwen2RotaryEmbedding
 from ..qwen3.modeling_qwen3 import Qwen3Attention, Qwen3DecoderLayer, Qwen3RMSNorm
-from .base import Qwen3OmniMoePreTrainedModel
+from .base import Qwen3OmniMoeModelBase
 from .configuration_qwen3_omni_moe import Qwen3OmniMoeCode2WavConfig
 from ...runtime import initialization as init
 
@@ -91,7 +91,7 @@ class Qwen3OmniMoeCode2WavTransformerLayer(Qwen3DecoderLayer):
         return x + self.mlp_layer_scale(self.mlp(self.post_attention_layernorm(x)))
 
 
-class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model, Qwen3OmniMoePreTrainedModel):
+class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model, Qwen3OmniMoeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True
@@ -103,7 +103,7 @@ class Qwen3OmniMoeCode2WavTransformerModel(Qwen2Model, Qwen3OmniMoePreTrainedMod
     }
 
     def __init__(self, config):
-        Qwen2PreTrainedModel.__init__(self, config)
+        Qwen2ModelBase.__init__(self, config)
         self.layers = nn.ModuleList(
             Qwen3OmniMoeCode2WavTransformerLayer(config, i) for i in range(config.layers_hidden)
         )
@@ -126,7 +126,7 @@ class Qwen3OmniMoeCode2WavDecoderResidualUnit(nn.Module):
         return hidden_state + self.conv2(self.act2(self.conv1(self.act1(hidden_state))))
 
 
-class Qwen3OmniMoeCode2WavDecoderBlock(Qwen3OmniMoePreTrainedModel):
+class Qwen3OmniMoeCode2WavDecoderBlock(Qwen3OmniMoeModelBase):
     config_class = Qwen3OmniMoeCode2WavConfig
 
     def __init__(self, config, layer_idx):
@@ -147,7 +147,7 @@ class Qwen3OmniMoeCode2WavDecoderBlock(Qwen3OmniMoePreTrainedModel):
         return hidden
 
 
-class Qwen3OmniMoeCode2Wav(Qwen3OmniMoePreTrainedModel):
+class Qwen3OmniMoeCode2Wav(Qwen3OmniMoeModelBase):
     @classmethod
     def _can_set_experts_implementation(cls):
         return True

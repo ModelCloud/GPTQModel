@@ -12,7 +12,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.ministral3.modeling_ministral3 import Ministral3MLP, Ministral3RMSNorm
 from ..rope_parameters import ROPE_INIT_FUNCTIONS, dynamic_rope_update
 from ..runtime import (
@@ -178,7 +178,7 @@ class Ministral3DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class Ministral3PreTrainedModel(TypedPreTrainedModel):
+class Ministral3ModelBase(TypedModelBase):
     config_class = NemotronLabsDiffusionConfig
     base_model_prefix = "encoder"
     supports_gradient_checkpointing = True
@@ -209,7 +209,7 @@ class Ministral3PreTrainedModel(TypedPreTrainedModel):
             init.copy_(module.original_inv_freq, inv_freq)
 
 
-class Ministral3Model(Ministral3PreTrainedModel):
+class Ministral3Model(Ministral3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding: nn.Module = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)

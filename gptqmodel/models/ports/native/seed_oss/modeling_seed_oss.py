@@ -8,7 +8,7 @@ from ...runtime import GenerationMixin
 from ...runtime import GenericForQuestionAnswering, GenericForSequenceClassification, GenericForTokenClassification, deprecate_kwarg
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import DenseDecoderForward
 from ..llama.modeling_llama import LlamaMLP as SeedOssMLP
@@ -95,7 +95,7 @@ class SeedOssDecoderLayer(GradientCheckpointingLayer):
         return residual + F.dropout(update, self.residual_dropout, self.training)
 
 
-class SeedOssPreTrainedModel(NativePreTrainedModel):
+class SeedOssModelBase(NativeModelBase):
     config_class = SeedOssConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -108,7 +108,7 @@ class SeedOssPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": SeedOssDecoderLayer, "attentions": SeedOssAttention}
 
 
-class SeedOssModel(DenseDecoderForward, SeedOssPreTrainedModel):
+class SeedOssModel(DenseDecoderForward, SeedOssModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -121,7 +121,7 @@ class SeedOssModel(DenseDecoderForward, SeedOssPreTrainedModel):
         self.post_init()
 
 
-class SeedOssForCausalLM(IndexedCausalLMForward, SeedOssPreTrainedModel, GenerationMixin):
+class SeedOssForCausalLM(IndexedCausalLMForward, SeedOssModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -135,28 +135,28 @@ class SeedOssForCausalLM(IndexedCausalLMForward, SeedOssPreTrainedModel, Generat
         self.post_init()
 
 
-class SeedOssForSequenceClassification(GenericForSequenceClassification, SeedOssPreTrainedModel):
+class SeedOssForSequenceClassification(GenericForSequenceClassification, SeedOssModelBase):
     def __init__(self, config):
-        SeedOssPreTrainedModel.__init__(self, config)
+        SeedOssModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = SeedOssModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-class SeedOssForQuestionAnswering(GenericForQuestionAnswering, SeedOssPreTrainedModel):
+class SeedOssForQuestionAnswering(GenericForQuestionAnswering, SeedOssModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        SeedOssPreTrainedModel.__init__(self, config)
+        SeedOssModelBase.__init__(self, config)
         self.transformer = SeedOssModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
         self.post_init()
 
 
-class SeedOssForTokenClassification(GenericForTokenClassification, SeedOssPreTrainedModel):
+class SeedOssForTokenClassification(GenericForTokenClassification, SeedOssModelBase):
     def __init__(self, config):
-        SeedOssPreTrainedModel.__init__(self, config)
+        SeedOssModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = SeedOssModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -168,7 +168,7 @@ class SeedOssForTokenClassification(GenericForTokenClassification, SeedOssPreTra
 
 __all__ = [
     "SeedOssModel",
-    "SeedOssPreTrainedModel",
+    "SeedOssModelBase",
     "SeedOssForCausalLM",
     "SeedOssForSequenceClassification",
     "SeedOssForQuestionAnswering",

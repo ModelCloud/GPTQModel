@@ -12,12 +12,12 @@ from ...runtime import get_vision_attention_seqlens, get_vision_position_ids
 from ...runtime import BaseModelOutputWithPooling, capture_outputs, merge_with_config_defaults
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import CompositeModel, ConditionalGeneration, MultimodalRotaryEmbedding, MultimodalTextModel
-from ..glm4.modeling_glm4 import Glm4Attention, Glm4DecoderLayer, Glm4MLP, Glm4PreTrainedModel, Glm4RMSNorm
+from ..glm4.modeling_glm4 import Glm4Attention, Glm4DecoderLayer, Glm4MLP, Glm4ModelBase, Glm4RMSNorm
 from ..glm5_next.modeling_glm5_next import Glm5NextVisionBlock, Glm5NextVisionPatchMerger
 from .configuration_glm4v import Glm4vConfig, Glm4vTextConfig, Glm4vVisionConfig
 
 
-class Glm4vPreTrainedModel(Glm4PreTrainedModel):
+class Glm4vModelBase(Glm4ModelBase):
     config_class = Glm4vConfig
 
 
@@ -54,7 +54,7 @@ class Glm4vVisionBlock(Glm5NextVisionBlock):
             layer.register_parameter("bias", None)
 
 
-class Glm4vVisionModel(Glm4vPreTrainedModel):
+class Glm4vVisionModel(Glm4vModelBase):
     config_class = Glm4vVisionConfig
     _can_record_outputs = {"hidden_states": Glm4vVisionBlock, "attentions": vision.VisionAttention}
 
@@ -107,15 +107,15 @@ class Glm4vTextModel(MultimodalTextModel):
     _can_record_outputs = {"hidden_states": Glm4vTextDecoderLayer, "attentions": Glm4Attention}
 
 
-class Glm4vModel(CompositeModel, Glm4vPreTrainedModel):
+class Glm4vModel(CompositeModel, Glm4vModelBase):
     config_class = Glm4vConfig
     vision_class = Glm4vVisionModel
     text_class = Glm4vTextModel
 
 
-class Glm4vForConditionalGeneration(ConditionalGeneration, Glm4vPreTrainedModel):
+class Glm4vForConditionalGeneration(ConditionalGeneration, Glm4vModelBase):
     config_class = Glm4vConfig
     composite_class = Glm4vModel
 
 
-__all__ = ["Glm4vModel", "Glm4vForConditionalGeneration", "Glm4vPreTrainedModel", "Glm4vTextModel", "Glm4vVisionModel"]
+__all__ = ["Glm4vModel", "Glm4vForConditionalGeneration", "Glm4vModelBase", "Glm4vTextModel", "Glm4vVisionModel"]

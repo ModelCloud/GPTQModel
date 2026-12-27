@@ -14,7 +14,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from .configuration_pixtral import PixtralVisionConfig
 from ...runtime import initialization as init
@@ -83,7 +83,7 @@ class PixtralTransformer(nn.Module):
         return BaseModelOutputWithPooling(last_hidden_state=inputs_embeds)
 
 
-class PixtralPreTrainedModel(NativePreTrainedModel):
+class PixtralModelBase(NativeModelBase):
     config_class = PixtralVisionConfig
     input_modalities = ("image",)
     base_model_prefix = "vision_encoder"
@@ -104,7 +104,7 @@ class PixtralPreTrainedModel(NativePreTrainedModel):
             super()._init_weights(module)
 
 
-class PixtralVisionModel(PixtralPreTrainedModel):
+class PixtralVisionModel(PixtralModelBase):
     main_input_name = "pixel_values"
 
     def __init__(self, config):
@@ -144,4 +144,4 @@ class PixtralVisionModel(PixtralPreTrainedModel):
         return self.transformer(hidden, mask, rotation, position_ids=offsets, **kwargs)
 
 
-__all__ = ["PixtralVisionModel", "PixtralPreTrainedModel"]
+__all__ = ["PixtralVisionModel", "PixtralModelBase"]

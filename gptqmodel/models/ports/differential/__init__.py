@@ -16,7 +16,7 @@ from ..native.llama.modeling_llama import (
     LlamaForCausalLM,
     LlamaMLP,
     LlamaModel,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRMSNorm,
     LlamaRotaryEmbedding,
     apply_rotary_pos_emb,
@@ -133,7 +133,7 @@ class DecoderBlock(GradientCheckpointingLayer):
         self.post_attention_layernorm = LlamaRMSNorm(config.hidden_size, config.rms_norm_eps)
 
 
-class DiffLlamaModel(LlamaPreTrainedModel):
+class DiffLlamaModel(LlamaModelBase):
     forward = LlamaModel.forward
     config_class = DiffLlamaConfig
     _supports_flash_attn = False
@@ -158,7 +158,7 @@ class BitNetModel(DiffLlamaModel):
     mlp = BitNetMLP
 
 
-class DiffLlamaForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+class DiffLlamaForCausalLM(LlamaModelBase, GenerationMixin):
     forward = LlamaForCausalLM.forward
     _tied_weights_keys = LlamaForCausalLM._tied_weights_keys
     _tp_plan = LlamaForCausalLM._tp_plan

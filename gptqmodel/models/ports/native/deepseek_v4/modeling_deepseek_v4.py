@@ -58,7 +58,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..mixtral.modeling_mixtral import load_balancing_loss_func
 from .configuration_deepseek_v4 import DeepseekV4Config
 from ...runtime import initialization as init
@@ -174,7 +174,7 @@ class DeepseekV4DecoderLayer(ops.V4LayerForward, GradientCheckpointingLayer):
         self.attn_hc = DeepseekV4HyperConnection(config)
         self.ffn_hc = DeepseekV4HyperConnection(config)
 
-class DeepseekV4PreTrainedModel(NativePreTrainedModel):
+class DeepseekV4ModelBase(NativeModelBase):
     _keep_in_fp32_modules = [
         "self_attn.compressor.kv_proj",
         "self_attn.compressor.gate",
@@ -223,7 +223,7 @@ class DeepseekV4PreTrainedModel(NativePreTrainedModel):
                     init.normal_(p, std=self.config.initializer_range)
 
 
-class DeepseekV4Model(DeepseekV4PreTrainedModel):
+class DeepseekV4Model(DeepseekV4ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, padding_idx=config.pad_token_id)
@@ -283,7 +283,7 @@ class DeepseekV4Model(DeepseekV4PreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(self.hc_head(streams)), cache=cache)
 
 
-class DeepseekV4ForCausalLM(DeepseekV4PreTrainedModel, GenerationMixin):
+class DeepseekV4ForCausalLM(DeepseekV4ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -342,4 +342,4 @@ class DeepseekV4ForCausalLM(DeepseekV4PreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["DeepseekV4Model", "DeepseekV4PreTrainedModel", "DeepseekV4ForCausalLM"]
+__all__ = ["DeepseekV4Model", "DeepseekV4ModelBase", "DeepseekV4ForCausalLM"]

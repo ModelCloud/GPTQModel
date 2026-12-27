@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def _probe(reverse):
-    from gptqmodel.models.ports.native.auto import NativePreTrainedModel
+    from gptqmodel.models.ports.native.auto import NativeModelBase
 
     native = Path(__file__).resolve().parents[1] / "gptqmodel/models/ports/native"
     paths = sorted(native.glob("*/modeling_*.py"), reverse=reverse)
@@ -19,7 +19,7 @@ def _probe(reverse):
         module = import_module(f"gptqmodel.models.ports.native.{path.parent.name}.{path.stem}")
         classes = sorted(vars(module).items(), reverse=reverse)
         for name, cls in classes:
-            if isinstance(cls, type) and cls.__module__ == module.__name__ and issubclass(cls, NativePreTrainedModel):
+            if isinstance(cls, type) and cls.__module__ == module.__name__ and issubclass(cls, NativeModelBase):
                 capabilities[f"{path.parent.name}.{name}"] = [
                     cls._can_set_attn_implementation(),
                     cls._can_set_experts_implementation(),

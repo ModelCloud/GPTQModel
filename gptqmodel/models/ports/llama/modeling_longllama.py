@@ -32,7 +32,7 @@ from gptqmodel_torch.llama_layers import Float32GainRMSNorm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     Cache,
@@ -508,7 +508,7 @@ def _save_dispatch_fot_cache(requests, cache):
         request.model_state["longllama"] = LongLlamaCache(layers)
 
 
-class LongLlamaPreTrainedModel(TypedPreTrainedModel):
+class LongLlamaModelBase(TypedModelBase):
     config_class = LongLlamaConfig
     _keep_in_fp32_modules_strict = ["rotary_emb.inv_freq"]
     base_model_prefix = "model"
@@ -572,7 +572,7 @@ def _fot_attention_mask(attention_mask, batch_size, query_length, inputs_embeds,
     return padding if mask is None else padding + mask
 
 
-class LongLlamaModel(LongLlamaPreTrainedModel):
+class LongLlamaModel(LongLlamaModelBase):
     def __init__(self, config: LongLlamaConfig):
         super().__init__(config)
         self.mem_layers = config.mem_layers
@@ -758,7 +758,7 @@ def _handle_long_input(
     )
 
 
-class LongLlamaForCausalLM(LongLlamaPreTrainedModel, GenerationMixin):
+class LongLlamaForCausalLM(LongLlamaModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     @classmethod

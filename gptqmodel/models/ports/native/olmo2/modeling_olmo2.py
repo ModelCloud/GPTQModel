@@ -16,7 +16,7 @@ from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...rope_parameters import dynamic_rope_update
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import CausalMaskDecoderForward528, PostNormDecoderForward
 from ..decoder_rotary import DecoderRotaryEmbedding
@@ -83,7 +83,7 @@ class Olmo2DecoderLayer(PostNormDecoderForward, GradientCheckpointingLayer):
         self.post_feedforward_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
 
 
-class Olmo2PreTrainedModel(NativePreTrainedModel):
+class Olmo2ModelBase(NativeModelBase):
     config_class = Olmo2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -93,7 +93,7 @@ class Olmo2PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Olmo2DecoderLayer, "attentions": Olmo2Attention}
 
 
-class Olmo2Model(CausalMaskDecoderForward528, Olmo2PreTrainedModel):
+class Olmo2Model(CausalMaskDecoderForward528, Olmo2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -106,7 +106,7 @@ class Olmo2Model(CausalMaskDecoderForward528, Olmo2PreTrainedModel):
         self.post_init()
 
 
-class Olmo2ForCausalLM(SlicedCausalLMForward528, Olmo2PreTrainedModel, GenerationMixin):
+class Olmo2ForCausalLM(SlicedCausalLMForward528, Olmo2ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -120,13 +120,13 @@ class Olmo2ForCausalLM(SlicedCausalLMForward528, Olmo2PreTrainedModel, Generatio
         self.post_init()
 
 
-class Olmo2ForSequenceClassification(GenericForSequenceClassification, Olmo2PreTrainedModel):
+class Olmo2ForSequenceClassification(GenericForSequenceClassification, Olmo2ModelBase):
     def __init__(self, config):
-        Olmo2PreTrainedModel.__init__(self, config)
+        Olmo2ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Olmo2Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-__all__ = ["Olmo2ForCausalLM", "Olmo2ForSequenceClassification", "Olmo2Model", "Olmo2PreTrainedModel"]
+__all__ = ["Olmo2ForCausalLM", "Olmo2ForSequenceClassification", "Olmo2Model", "Olmo2ModelBase"]

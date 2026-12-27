@@ -25,7 +25,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import PostNormDecoderForward
 from ..dense_attention import DenseGqaAttention
@@ -83,7 +83,7 @@ class Olmo3DecoderLayer(PostNormDecoderForward, GradientCheckpointingLayer):
         self.post_feedforward_layernorm = Olmo3RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class Olmo3PreTrainedModel(NativePreTrainedModel):
+class Olmo3ModelBase(NativeModelBase):
     config_class = Olmo3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -98,7 +98,7 @@ class Olmo3PreTrainedModel(NativePreTrainedModel):
             module.reset_frequencies()
 
 
-class Olmo3Model(Olmo3PreTrainedModel):
+class Olmo3Model(Olmo3ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -138,7 +138,7 @@ class Olmo3Model(Olmo3PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), cache=cache)
 
 
-class Olmo3ForCausalLM(SlicedCausalLMForward528, Olmo3PreTrainedModel, GenerationMixin):
+class Olmo3ForCausalLM(SlicedCausalLMForward528, Olmo3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -152,13 +152,13 @@ class Olmo3ForCausalLM(SlicedCausalLMForward528, Olmo3PreTrainedModel, Generatio
         self.post_init()
 
 
-class Olmo3ForSequenceClassification(GenericForSequenceClassification, Olmo3PreTrainedModel):
+class Olmo3ForSequenceClassification(GenericForSequenceClassification, Olmo3ModelBase):
     def __init__(self, config):
-        Olmo3PreTrainedModel.__init__(self, config)
+        Olmo3ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Olmo3Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
         self.post_init()
 
 
-__all__ = ["Olmo3ForCausalLM", "Olmo3ForSequenceClassification", "Olmo3Model", "Olmo3PreTrainedModel"]
+__all__ = ["Olmo3ForCausalLM", "Olmo3ForSequenceClassification", "Olmo3Model", "Olmo3ModelBase"]

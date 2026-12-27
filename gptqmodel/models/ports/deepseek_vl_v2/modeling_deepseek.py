@@ -32,7 +32,7 @@ from torch import nn
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.deepseek_v2.modeling_deepseek_v2 import DeepseekV2RMSNorm
 from ..native.llama.modeling_llama import eager_attention_forward, rotate_half
 from ..runtime import (
@@ -443,7 +443,7 @@ class DeepseekV2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states))
 
 
-class DeepseekV2PreTrainedModel(TypedPreTrainedModel):
+class DeepseekV2ModelBase(TypedModelBase):
     config_class = DeepseekV2Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -467,7 +467,7 @@ class DeepseekV2PreTrainedModel(TypedPreTrainedModel):
                 init.zeros_(module.e_score_correction_bias)
 
 
-class DeepseekV2Model(DeepseekV2PreTrainedModel):
+class DeepseekV2Model(DeepseekV2ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -520,7 +520,7 @@ class DeepseekV2Model(DeepseekV2PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=cache)
 
 
-class DeepseekV2ForCausalLM(DeepseekV2PreTrainedModel, GenerationMixin):
+class DeepseekV2ForCausalLM(DeepseekV2ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

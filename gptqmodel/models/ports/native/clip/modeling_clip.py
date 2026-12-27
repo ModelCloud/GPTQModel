@@ -24,7 +24,7 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_clip import CLIPConfig, CLIPTextConfig, CLIPVisionConfig
 
 
@@ -193,7 +193,7 @@ class CLIPEncoder(nn.Module):
         return BaseModelOutput(last_hidden_state=hidden)
 
 
-class CLIPPreTrainedModel(NativePreTrainedModel):
+class CLIPModelBase(NativeModelBase):
     config_class = CLIPConfig
     base_model_prefix = "clip"
     input_modalities = ("image", "text")
@@ -239,7 +239,7 @@ class CLIPPreTrainedModel(NativePreTrainedModel):
             init.zeros_(module.bias)
 
 
-class CLIPTextModel(CLIPPreTrainedModel):
+class CLIPTextModel(CLIPModelBase):
     config_class = CLIPTextConfig
     input_modalities = ("text",)
     _input_embed_layer = "token_embedding"
@@ -269,7 +269,7 @@ class CLIPTextModel(CLIPPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=pooled)
 
 
-class CLIPVisionModel(CLIPPreTrainedModel):
+class CLIPVisionModel(CLIPModelBase):
     config_class = CLIPVisionConfig
     input_modalities = ("image",)
     main_input_name = "pixel_values"
@@ -292,7 +292,7 @@ class CLIPVisionModel(CLIPPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=self.final_layernorm(hidden[:, 0]))
 
 
-class CLIPTextModelWithProjection(CLIPPreTrainedModel):
+class CLIPTextModelWithProjection(CLIPModelBase):
     config_class = CLIPTextConfig
     input_modalities = ("text",)
     base_model_prefix = "text_model"
@@ -317,7 +317,7 @@ class CLIPTextModelWithProjection(CLIPPreTrainedModel):
         )
 
 
-class CLIPVisionModelWithProjection(CLIPPreTrainedModel):
+class CLIPVisionModelWithProjection(CLIPModelBase):
     config_class = CLIPVisionConfig
     input_modalities = ("image",)
     base_model_prefix = "vision_model"
@@ -352,7 +352,7 @@ def _get_vector_norm(embeddings):
     return embeddings.square().sum(dim=-1, keepdim=True).sqrt()
 
 
-class CLIPModel(CLIPPreTrainedModel):
+class CLIPModel(CLIPModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.projection_dim = config.projection_dim
@@ -391,7 +391,7 @@ class CLIPModel(CLIPPreTrainedModel):
         )
 
 
-class CLIPForImageClassification(CLIPPreTrainedModel):
+class CLIPForImageClassification(CLIPModelBase):
     main_input_name = "pixel_values"
     input_modalities = ("image",)
 
@@ -413,6 +413,6 @@ class CLIPForImageClassification(CLIPPreTrainedModel):
 
 
 __all__ = [
-    "CLIPModel", "CLIPPreTrainedModel", "CLIPTextModel", "CLIPTextModelWithProjection",
+    "CLIPModel", "CLIPModelBase", "CLIPTextModel", "CLIPTextModelWithProjection",
     "CLIPVisionModel", "CLIPVisionModelWithProjection", "CLIPForImageClassification",
 ]

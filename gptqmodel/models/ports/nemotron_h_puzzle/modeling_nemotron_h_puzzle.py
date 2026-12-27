@@ -21,7 +21,7 @@ from gptqmodel_torch.attention import expanded_eager_attention as eager_attentio
 from ...dispatch import is_dispatch_cache
 from ..native.nemotron_h.modeling_nemotron_h import (
     NemotronHMamba2Mixer,
-    NemotronHPreTrainedModel,
+    NemotronHModelBase,
     NemotronHRMSNorm,
 )
 from ..runtime import (
@@ -216,7 +216,7 @@ class NemotronHPuzzleBlock(GradientCheckpointingLayer):
         return residual + hidden_states
 
 
-class NemotronHPuzzlePreTrainedModel(NemotronHPreTrainedModel):
+class NemotronHPuzzleModelBase(NemotronHModelBase):
     config_class = NemotronHPuzzleConfig
     _keep_in_fp32_modules_strict = ["e_score_correction_bias"]
     _no_split_modules = ["NemotronHPuzzleBlock"]
@@ -236,7 +236,7 @@ class NemotronHPuzzlePreTrainedModel(NemotronHPreTrainedModel):
             init.zeros_(module.e_score_correction_bias)
 
 
-class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
+class NemotronHPuzzleModel(NemotronHPuzzleModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = nn.Embedding(config.vocab, config.hidden_size)
@@ -282,7 +282,7 @@ class NemotronHPuzzleModel(NemotronHPuzzlePreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
-class NemotronHPuzzleForCausalLM(NemotronHPuzzlePreTrainedModel, GenerationMixin):
+class NemotronHPuzzleForCausalLM(NemotronHPuzzleModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.embeddings.weight"}
 
     def __init__(self, config):

@@ -9,7 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from gptqmodel.models.ports.model_entry import TypedPreTrainedModel
+from gptqmodel.models.ports.model_entry import TypedModelBase
 from gptqmodel.models.ports.ricursive.configuration_ricursive import RicursiveConfig
 from gptqmodel_torch.attention import expand_grouped_kv as repeat_kv
 from gptqmodel_torch.llama_layers import LlamaRMSNorm, clamped_glu
@@ -288,7 +288,7 @@ class RicursiveDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.post_feedforward_layernorm(ff_output)
 
 
-class RicursivePreTrainedModel(TypedPreTrainedModel):
+class RicursiveModelBase(TypedModelBase):
     config_class = RicursiveConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -298,7 +298,7 @@ class RicursivePreTrainedModel(TypedPreTrainedModel):
     _can_record_outputs = {"hidden_states": RicursiveDecoderLayer, "attentions": RicursiveAttention}
 
 
-class RicursiveModel(RicursivePreTrainedModel):
+class RicursiveModel(RicursiveModelBase):
     def __init__(self, config: RicursiveConfig):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
@@ -379,7 +379,7 @@ class RicursiveModel(RicursivePreTrainedModel):
         )
 
 
-class RicursiveForCausalLM(RicursivePreTrainedModel, GenerationMixin):
+class RicursiveForCausalLM(RicursiveModelBase, GenerationMixin):
     # Transformers 5 target-to-source tied-weight ownership.
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 

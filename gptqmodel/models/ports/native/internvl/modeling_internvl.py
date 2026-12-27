@@ -23,7 +23,7 @@ from ...runtime import (
 from ...runtime import initialization as init
 from ..auto import NativeModel
 from ..clip.modeling_clip import CLIPMLP
-from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
+from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLModelBase, ImageTokenDecoder, ImageTokenGeneration
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
 from .configuration_internvl import InternVLConfig, InternVLVisionConfig
 
@@ -152,7 +152,7 @@ class InternVLVisionEncoder(nn.Module):
         return BaseModelOutput(last_hidden_state=hidden_states)
 
 
-class InternVLVisionPreTrainedModel(DeepseekVLPreTrainedModel):
+class InternVLVisionModelBase(DeepseekVLModelBase):
     _supports_flex_attn = True
     _supports_attention_backend = True
     config_class = InternVLVisionConfig
@@ -172,7 +172,7 @@ class InternVLVisionPreTrainedModel(DeepseekVLPreTrainedModel):
                     init.zeros_(p)
 
 
-class InternVLVisionModel(InternVLVisionPreTrainedModel):
+class InternVLVisionModel(InternVLVisionModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.embeddings = InternVLVisionEmbeddings(config)
@@ -192,7 +192,7 @@ class InternVLVisionModel(InternVLVisionPreTrainedModel):
         return InternVLVisionModelOutputWithPooling(last_hidden_state=self.layernorm(hidden))
 
 
-class InternVLPreTrainedModel(DeepseekVLPreTrainedModel):
+class InternVLModelBase(DeepseekVLModelBase):
     _supports_flex_attn = True
     _supports_attention_backend = True
     config_class = InternVLConfig
@@ -212,7 +212,7 @@ class InternVLMultiModalProjector(nn.Module):
         return self.linear_2(self.act(self.linear_1(self.layer_norm(image_features))))
 
 
-class InternVLModel(ImageTokenDecoder, InternVLPreTrainedModel):
+class InternVLModel(ImageTokenDecoder, InternVLModelBase):
     output_type = InternVLModelOutputWithPast
 
     def __init__(self, config):
@@ -279,7 +279,7 @@ class InternVLModel(ImageTokenDecoder, InternVLPreTrainedModel):
         )
 
 
-class InternVLForConditionalGeneration(ImageTokenGeneration, InternVLPreTrainedModel, GenerationMixin):
+class InternVLForConditionalGeneration(ImageTokenGeneration, InternVLModelBase, GenerationMixin):
     decoder_type = InternVLModel
     output_type = InternVLCausalLMOutputWithPast
 
@@ -323,9 +323,9 @@ class InternVLForConditionalGeneration(ImageTokenGeneration, InternVLPreTrainedM
 
 
 __all__ = [
-    "InternVLPreTrainedModel",
+    "InternVLModelBase",
     "InternVLModel",
     "InternVLForConditionalGeneration",
     "InternVLVisionModel",
-    "InternVLVisionPreTrainedModel",
+    "InternVLVisionModelBase",
 ]

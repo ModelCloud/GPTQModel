@@ -22,9 +22,9 @@ import torch.nn.functional as F
 from torch import nn
 
 from ..runtime import (
+    AudioTokenizerBase,
     DynamicCache,
     ModelOutput,
-    PreTrainedAudioTokenizerBase,
     auto_docstring,
     can_return_tuple,
     is_tracing,
@@ -236,7 +236,7 @@ class LiquidCodecDecoder(nn.Module):
 @auto_docstring(
     custom_intro="The Liquid Codec neural audio codec: 24 kHz audio to 12 codebooks at 12.5 frames per second and back."
 )
-class LiquidCodecModel(PreTrainedAudioTokenizerBase):
+class LiquidCodecModel(AudioTokenizerBase):
     @classmethod
     def load(cls, *args, **kwargs):
         # Bundled legacy codec keys are renamed only for this load, without a global registry mutation.

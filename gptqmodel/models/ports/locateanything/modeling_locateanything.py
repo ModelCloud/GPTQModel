@@ -10,13 +10,13 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import CausalLMOutputWithPast, can_return_tuple, deprecate_kwarg
 from ..runtime import initialization as init
 from .configuration_locateanything import LocateAnythingConfig, normalize_attn_implementation
 from .generate_utils import handle_pattern, select_multi_position
 from .modeling_decoder import LocateAnythingQwen2ForCausalLM, LocateAnythingQwen3ForCausalLM
-from .modeling_vit import MoonViTPositionTable, MoonViTPreTrainedModel
+from .modeling_vit import MoonViTModelBase, MoonViTPositionTable
 
 
 _GENERATION_MODES = ("fast", "slow", "hybrid")
@@ -82,7 +82,7 @@ class _AdaptedModel(nn.Module):
         self.base_model.model.set_decoder(value)
 
 
-class LocateAnythingPreTrainedModel(TypedPreTrainedModel):
+class LocateAnythingModelBase(TypedModelBase):
     config_class = LocateAnythingConfig
     config: LocateAnythingConfig
     base_model_prefix = "model"
@@ -114,7 +114,7 @@ class LocateAnythingPreTrainedModel(TypedPreTrainedModel):
             super()._init_weights(module)
 
 
-class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
+class LocateAnythingForConditionalGeneration(LocateAnythingModelBase):
     _tied_weights_keys = {"language_model.lm_head.weight": "language_model.model.token_embedding.weight"}
 
     def __init__(self, config: LocateAnythingConfig):
@@ -128,7 +128,7 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
 
         vision_width = config.vision_config.hidden_size
         text_width = config.text_config.hidden_size
-        self.vision_model = MoonViTPreTrainedModel(config.vision_config)
+        self.vision_model = MoonViTModelBase(config.vision_config)
         self.mlp1 = nn.Sequential(
             nn.LayerNorm(4 * vision_width, eps=1e-5),
             nn.Linear(4 * vision_width, text_width),
@@ -375,4 +375,4 @@ class LocateAnythingForConditionalGeneration(LocateAnythingPreTrainedModel):
         return response
 
 
-__all__ = ["LocateAnythingForConditionalGeneration", "LocateAnythingPreTrainedModel"]
+__all__ = ["LocateAnythingForConditionalGeneration", "LocateAnythingModelBase"]

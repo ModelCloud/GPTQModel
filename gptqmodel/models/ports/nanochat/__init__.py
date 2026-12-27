@@ -11,7 +11,7 @@ from ..native.llama.modeling_llama import (
     LlamaDecoderLayer,
     LlamaForCausalLM,
     LlamaModel,
-    LlamaPreTrainedModel,
+    LlamaModelBase,
     LlamaRotaryEmbedding,
 )
 from ..native.qwen3.modeling_qwen3 import Qwen3Attention
@@ -71,7 +71,7 @@ class NanoChatRotaryEmbedding(LlamaRotaryEmbedding):
         return cos, -sin
 
 
-class NanoChatModel(LlamaPreTrainedModel):
+class NanoChatModel(LlamaModelBase):
     config_class = NanoChatConfig
     _no_split_modules = ["NanoChatDecoderLayer"]
     _can_record_outputs = {"hidden_states": NanoChatDecoderLayer, "attentions": Qwen3Attention}
@@ -99,7 +99,7 @@ class NanoChatForCausalLM(LlamaForCausalLM):
     forward = Gemma2ForCausalLM.forward
 
     def __init__(self, config):
-        LlamaPreTrainedModel.__init__(self, config)
+        LlamaModelBase.__init__(self, config)
         self.model = NanoChatModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab

@@ -23,7 +23,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ...runtime import initialization as init
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from .configuration_kimi_k25 import Kimi_K25Config, Kimi_K25VisionConfig
 
@@ -159,7 +159,7 @@ class Kimi_K25VisionEncoderLayer(GradientCheckpointingLayer):
         return state + self.mlp(self.post_attention_layernorm(state))
 
 
-class Kimi_K25PreTrainedModel(NativePreTrainedModel):
+class Kimi_K25ModelBase(NativeModelBase):
     config_class = Kimi_K25Config
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -175,7 +175,7 @@ class Kimi_K25PreTrainedModel(NativePreTrainedModel):
             init.copy_(module.original_inv_freq, module.inv_freq)
 
 
-class Kimi_K25VisionModel(Kimi_K25PreTrainedModel):
+class Kimi_K25VisionModel(Kimi_K25ModelBase):
     config_class = Kimi_K25VisionConfig
     _can_record_outputs = {"hidden_states": Kimi_K25VisionEncoderLayer, "attentions": Kimi_K25VisionAttention}
 
@@ -247,7 +247,7 @@ class Kimi_K25CausalLMOutputWithPast(MultimodalMoeCausalLMOutputWithPast):
     pass
 
 
-class Kimi_K25Model(Kimi_K25PreTrainedModel):
+class Kimi_K25Model(Kimi_K25ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Kimi_K25VisionModel(config.vision_config)
@@ -338,7 +338,7 @@ class Kimi_K25Model(Kimi_K25PreTrainedModel):
         )
 
 
-class Kimi_K25ForConditionalGeneration(Kimi_K25PreTrainedModel, GenerationMixin):
+class Kimi_K25ForConditionalGeneration(Kimi_K25ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -405,4 +405,4 @@ class Kimi_K25ForConditionalGeneration(Kimi_K25PreTrainedModel, GenerationMixin)
         )
 
 
-__all__ = ["Kimi_K25ForConditionalGeneration", "Kimi_K25Model", "Kimi_K25PreTrainedModel", "Kimi_K25VisionModel"]
+__all__ = ["Kimi_K25ForConditionalGeneration", "Kimi_K25Model", "Kimi_K25ModelBase", "Kimi_K25VisionModel"]

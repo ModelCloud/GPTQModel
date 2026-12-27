@@ -11,7 +11,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 
 from ...rotary import RotaryEmbedding
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import SlicedCausalLMForward528
 from ..decoder_forward import CausalMaskDecoderForward528, PreNormDecoderForward
 from ..dense_mlp import ActivatedGatedMLP
@@ -81,7 +81,7 @@ class Ernie4_5DecoderLayer(PreNormDecoderForward, GradientCheckpointingLayer):
         self.post_attention_layernorm = Ernie4_5RMSNorm(self.hidden_size, config.rms_norm_eps)
 
 
-class Ernie4_5PreTrainedModel(NativePreTrainedModel):
+class Ernie4_5ModelBase(NativeModelBase):
     config_class = Ernie4_5Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -91,7 +91,7 @@ class Ernie4_5PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": Ernie4_5DecoderLayer, "attentions": Ernie4_5Attention}
 
 
-class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5PreTrainedModel):
+class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -104,7 +104,7 @@ class Ernie4_5Model(CausalMaskDecoderForward528, Ernie4_5PreTrainedModel):
         self.post_init()
 
 
-class Ernie4_5ForCausalLM(SlicedCausalLMForward528, Ernie4_5PreTrainedModel, GenerationMixin):
+class Ernie4_5ForCausalLM(SlicedCausalLMForward528, Ernie4_5ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -118,4 +118,4 @@ class Ernie4_5ForCausalLM(SlicedCausalLMForward528, Ernie4_5PreTrainedModel, Gen
         self.post_init()
 
 
-__all__ = ["Ernie4_5ForCausalLM", "Ernie4_5Model", "Ernie4_5PreTrainedModel"]
+__all__ = ["Ernie4_5ForCausalLM", "Ernie4_5Model", "Ernie4_5ModelBase"]

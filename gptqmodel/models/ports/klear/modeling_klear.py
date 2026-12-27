@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.qwen3_moe.modeling_qwen3_moe import (
     Qwen3MoeAttention,
     Qwen3MoeMLP,
@@ -115,7 +115,7 @@ class KlearDecoderLayer(GradientCheckpointingLayer):
         return residual + output
 
 
-class KlearPreTrainedModel(TypedPreTrainedModel):
+class KlearModelBase(TypedModelBase):
     config_class = KlearConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -137,7 +137,7 @@ class KlearPreTrainedModel(TypedPreTrainedModel):
             init.zeros_(module.expert_bias)
 
 
-class KlearModel(KlearPreTrainedModel):
+class KlearModel(KlearModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -185,7 +185,7 @@ class KlearModel(KlearPreTrainedModel):
         )
 
 
-class KlearMoeForCausalLM(KlearPreTrainedModel, GenerationMixin):
+class KlearMoeForCausalLM(KlearModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):
@@ -218,4 +218,4 @@ class KlearMoeForCausalLM(KlearPreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["KlearMoeForCausalLM", "KlearModel", "KlearPreTrainedModel"]
+__all__ = ["KlearMoeForCausalLM", "KlearModel", "KlearModelBase"]

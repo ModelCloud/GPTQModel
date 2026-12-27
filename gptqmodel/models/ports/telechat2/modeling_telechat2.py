@@ -16,7 +16,7 @@ from gptqmodel_torch.nn import apply_rotary as _rotate
 from gptqmodel_torch.telechat import telechat_rotary
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     CausalLMOutputWithPast,
@@ -124,7 +124,7 @@ class TelechatBlock(GradientCheckpointingLayer):
         return self.mlp(normalized, residual)
 
 
-class TelechatPreTrainedModel(TypedPreTrainedModel):
+class TelechatModelBase(TypedModelBase):
     config_class = Telechat2Config
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -142,7 +142,7 @@ class TelechatPreTrainedModel(TypedPreTrainedModel):
             init.ones_(module.weight)
 
 
-class TelechatModel(TelechatPreTrainedModel):
+class TelechatModel(TelechatModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
@@ -192,7 +192,7 @@ class TelechatModel(TelechatPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=hidden_states, past_key_values=cache)
 
 
-class Telechat2ForCausalLM(TelechatPreTrainedModel, GenerationMixin):
+class Telechat2ForCausalLM(TelechatModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
 
     @classmethod

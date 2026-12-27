@@ -179,7 +179,7 @@ class GptOssDecoderLayer(mixtral.MixtralDecoderLayer):
         return x + update
 
 
-class GptOssPreTrainedModel(mixtral.MixtralPreTrainedModel):
+class GptOssModelBase(mixtral.MixtralModelBase):
     config_class = GptOssConfig
     _keep_in_fp32_modules = ["input_layernorm", "post_attention_layernorm", "norm"]
     _no_split_modules = ["GptOssDecoderLayer"]
@@ -204,7 +204,7 @@ class GptOssPreTrainedModel(mixtral.MixtralPreTrainedModel):
             init.normal_(module.sinks, std=self.config.initializer_range)
 
 
-class GptOssModel(GptOssPreTrainedModel, mixtral.MixtralModel):
+class GptOssModel(GptOssModelBase, mixtral.MixtralModel):
     layer_class = GptOssDecoderLayer
     norm_class = GptOssRMSNorm
     rotary_class = GptOssRotaryEmbedding
@@ -252,16 +252,16 @@ class GptOssModel(GptOssPreTrainedModel, mixtral.MixtralModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(x), cache=cache)
 
 
-class GptOssForCausalLM(GptOssPreTrainedModel, mixtral.MixtralForCausalLM):
+class GptOssForCausalLM(GptOssModelBase, mixtral.MixtralForCausalLM):
     decoder_class = GptOssModel
     forward = deprecate_kwarg("past_key_values", "5.28", new_name="cache")(mixtral.MixtralForCausalLM.forward)
 
 
-class GptOssForSequenceClassification(GptOssPreTrainedModel, mixtral.MixtralForSequenceClassification):
+class GptOssForSequenceClassification(GptOssModelBase, mixtral.MixtralForSequenceClassification):
     decoder_class = GptOssModel
 
 
-class GptOssForTokenClassification(GptOssPreTrainedModel, mixtral.MixtralForTokenClassification):
+class GptOssForTokenClassification(GptOssModelBase, mixtral.MixtralForTokenClassification):
     decoder_class = GptOssModel
 
 
@@ -270,5 +270,5 @@ __all__ = [
     "GptOssForSequenceClassification",
     "GptOssForTokenClassification",
     "GptOssModel",
-    "GptOssPreTrainedModel",
+    "GptOssModelBase",
 ]

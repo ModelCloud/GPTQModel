@@ -12,7 +12,7 @@ from gptqmodel_torch.activations import ACT2FN
 
 from ...dbrx_ops import eager_attention_forward
 from ...runtime import ALL_ATTENTION_FUNCTIONS
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_phi4_multimodal import Phi4MultimodalAudioConfig
 
 
@@ -185,7 +185,7 @@ class Phi4MultimodalAudioMeanVarianceNormLayer(nn.Module):
         return (x - self.global_mean) * self.global_invstd
 
 
-class Phi4MultimodalAudioPreTrainedModel(NativePreTrainedModel):
+class Phi4MultimodalAudioModelBase(NativeModelBase):
     config_class = Phi4MultimodalAudioConfig
     _supports_sdpa = True
     _supports_flash_attn = True
@@ -194,7 +194,7 @@ class Phi4MultimodalAudioPreTrainedModel(NativePreTrainedModel):
     supports_gradient_checkpointing = True
 
 
-class Phi4MultimodalAudioModel(Phi4MultimodalAudioPreTrainedModel):
+class Phi4MultimodalAudioModel(Phi4MultimodalAudioModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.encoder_embedding = Phi4MultimodalAudioMeanVarianceNormLayer(config)

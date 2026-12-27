@@ -9,7 +9,7 @@ from ...runtime import GenericForSequenceClassification, deprecate_kwarg
 from gptqmodel_torch.hunyuan_layers import hunyuan_position_qk
 
 from ...runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import IndexedCausalLMForward
 from ..decoder_forward import CacheAliasPreNormForward, DenseDecoderForward
 from ..dense_attention import DenseGqaAttention
@@ -75,7 +75,7 @@ class HunYuanDenseV1DecoderLayer(CacheAliasPreNormForward, GradientCheckpointing
         self.post_attention_layernorm = self.norm_class(self.hidden_size, config.rms_norm_eps)
 
 
-class HunYuanDenseV1PreTrainedModel(NativePreTrainedModel):
+class HunYuanDenseV1ModelBase(NativeModelBase):
     config_class = HunYuanDenseV1Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -88,7 +88,7 @@ class HunYuanDenseV1PreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": HunYuanDenseV1DecoderLayer, "attentions": HunYuanDenseV1Attention}
 
 
-class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1PreTrainedModel):
+class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -101,7 +101,7 @@ class HunYuanDenseV1Model(DenseDecoderForward, HunYuanDenseV1PreTrainedModel):
         self.post_init()
 
 
-class HunYuanDenseV1ForCausalLM(IndexedCausalLMForward, HunYuanDenseV1PreTrainedModel, GenerationMixin):
+class HunYuanDenseV1ForCausalLM(IndexedCausalLMForward, HunYuanDenseV1ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -115,9 +115,9 @@ class HunYuanDenseV1ForCausalLM(IndexedCausalLMForward, HunYuanDenseV1PreTrained
         self.post_init()
 
 
-class HunYuanDenseV1ForSequenceClassification(GenericForSequenceClassification, HunYuanDenseV1PreTrainedModel):
+class HunYuanDenseV1ForSequenceClassification(GenericForSequenceClassification, HunYuanDenseV1ModelBase):
     def __init__(self, config):
-        HunYuanDenseV1PreTrainedModel.__init__(self, config)
+        HunYuanDenseV1ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = HunYuanDenseV1Model(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
@@ -128,5 +128,5 @@ __all__ = [
     "HunYuanDenseV1Model",
     "HunYuanDenseV1ForCausalLM",
     "HunYuanDenseV1ForSequenceClassification",
-    "HunYuanDenseV1PreTrainedModel",
+    "HunYuanDenseV1ModelBase",
 ]

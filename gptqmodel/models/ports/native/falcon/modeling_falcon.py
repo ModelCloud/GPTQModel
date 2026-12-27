@@ -23,7 +23,7 @@ from ...runtime import (
     deprecate_kwarg,
     merge_with_config_defaults,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..causal_lm_forward import TransformerCausalLMForward
 from ..gpt_neox.modeling_gpt_neox import GPTNeoXRotaryEmbedding, apply_rotary_pos_emb
 from .configuration_falcon import FalconConfig
@@ -173,7 +173,7 @@ class FalconDecoderLayer(GradientCheckpointingLayer):
         return F.dropout(feed + attended, self.config.hidden_dropout, self.training) + hidden_states
 
 
-class FalconPreTrainedModel(NativePreTrainedModel):
+class FalconModelBase(NativeModelBase):
     config_class = FalconConfig
     base_model_prefix = "transformer"
     supports_gradient_checkpointing = True
@@ -182,7 +182,7 @@ class FalconPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": FalconDecoderLayer, "attentions": FalconAttention}
 
 
-class FalconModel(FalconPreTrainedModel):
+class FalconModel(FalconModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size)
@@ -238,7 +238,7 @@ class FalconModel(FalconPreTrainedModel):
         return BaseModelOutputWithPastAndCrossAttentions(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
-class FalconForCausalLM(TransformerCausalLMForward, FalconPreTrainedModel, GenerationMixin):
+class FalconForCausalLM(TransformerCausalLMForward, FalconModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "transformer.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -252,22 +252,22 @@ class FalconForCausalLM(TransformerCausalLMForward, FalconPreTrainedModel, Gener
         self.post_init()
 
 
-class FalconForSequenceClassification(GenericForSequenceClassification, FalconPreTrainedModel):
+class FalconForSequenceClassification(GenericForSequenceClassification, FalconModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        FalconPreTrainedModel.__init__(self, config)
+        FalconModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = FalconModel(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class FalconForTokenClassification(GenericForTokenClassification, FalconPreTrainedModel):
+class FalconForTokenClassification(GenericForTokenClassification, FalconModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        FalconPreTrainedModel.__init__(self, config)
+        FalconModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = FalconModel(config)
         self.dropout = nn.Dropout(config.classifier_dropout)
@@ -279,11 +279,11 @@ class FalconForTokenClassification(GenericForTokenClassification, FalconPreTrain
         return self.classifier
 
 
-class FalconForQuestionAnswering(GenericForQuestionAnswering, FalconPreTrainedModel):
+class FalconForQuestionAnswering(GenericForQuestionAnswering, FalconModelBase):
     base_model_prefix = "transformer"
 
     def __init__(self, config):
-        FalconPreTrainedModel.__init__(self, config)
+        FalconModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.transformer = FalconModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
@@ -300,7 +300,7 @@ __all__ = [
     "FalconForQuestionAnswering",
     "FalconForCausalLM",
     "FalconModel",
-    "FalconPreTrainedModel",
+    "FalconModelBase",
     "FalconForSequenceClassification",
     "FalconForTokenClassification",
 ]

@@ -127,7 +127,7 @@ class DeepseekV32DecoderLayer(mla.DeepseekV3DecoderLayer):
     norm_class = DeepseekV32RMSNorm
 
 
-class DeepseekV32PreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class DeepseekV32ModelBase(mla.DeepseekV3ModelBase):
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight"]
 
     config_class = DeepseekV32Config
@@ -139,7 +139,7 @@ class DeepseekV32PreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class DeepseekV32Model(DeepseekV32PreTrainedModel, mla.DeepseekV3Model):
+class DeepseekV32Model(DeepseekV32ModelBase, mla.DeepseekV3Model):
     @staticmethod
     def prepare_attention_mask(config, states, mask, cache, position_ids, *, cu_seq_lens_q=None):
         if cu_seq_lens_q is not None and cache is not None:
@@ -151,5 +151,5 @@ class DeepseekV32Model(DeepseekV32PreTrainedModel, mla.DeepseekV3Model):
     norm_class = DeepseekV32RMSNorm
 
 
-class DeepseekV32ForCausalLM(DeepseekV32PreTrainedModel, mla.DeepseekV3ForCausalLM):
+class DeepseekV32ForCausalLM(DeepseekV32ModelBase, mla.DeepseekV3ForCausalLM):
     decoder_class = DeepseekV32Model

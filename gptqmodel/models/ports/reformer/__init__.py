@@ -13,7 +13,7 @@ from gptqmodel_torch.reformer_layers import ReformerCache as ReformerCache
 
 from ..configuration import ModelingConfig
 from ..configuration_group import GroupedConfigMixin
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GenerationMixin
 
 
@@ -65,7 +65,7 @@ class ReformerCausalLMOutput(CausalLMOutputWithPast):
         return self.cache
 
 
-class ReformerModel(ReformerBackbone, NativePreTrainedModel):
+class ReformerModel(ReformerBackbone, NativeModelBase):
     config_class = ReformerConfig
     base_model_prefix = "reformer"
     _no_split_modules = ["ReformerLayer"]
@@ -92,7 +92,7 @@ class ReformerHead(nn.Module):
         return self.decoder(x)
 
 
-class ReformerModelWithLMHead(NativePreTrainedModel, GenerationMixin):
+class ReformerModelWithLMHead(NativeModelBase, GenerationMixin):
     config_class = ReformerConfig
     base_model_prefix = "reformer"
     _no_split_modules = ["ReformerLayer"]

@@ -26,7 +26,7 @@ from gptqmodel_torch.llama_layers import LlamaRMSNorm
 from gptqmodel_torch.nn import rotate_half as rotate_half
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rope_parameters import ROPE_INIT_FUNCTIONS
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -337,7 +337,7 @@ class DeciLMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class DeciLMPreTrainedModel(TypedPreTrainedModel):
+class DeciLMModelBase(TypedModelBase):
     config_class = DeciLMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -350,7 +350,7 @@ class DeciLMPreTrainedModel(TypedPreTrainedModel):
     # TF5's default _init_weights covers Linear, padded Embedding and DeciLMRMSNorm.
 
 
-class DeciLMModel(DeciLMPreTrainedModel):
+class DeciLMModel(DeciLMModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -390,7 +390,7 @@ class DeciLMModel(DeciLMPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=x, past_key_values=active_cache if use_cache else None)
 
 
-class DeciLMForCausalLM(DeciLMPreTrainedModel, GenerationMixin):
+class DeciLMForCausalLM(DeciLMModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

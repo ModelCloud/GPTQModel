@@ -15,7 +15,7 @@ import torch
 from torch import nn
 from transformers.modeling_utils import PreTrainedModel as FrameworkModel
 
-from gptqmodel.models.ports.runtime.model_base import PreTrainedModel as PackageModel
+from gptqmodel.models.ports.runtime.model_base import ModelBase as PackageModel
 
 
 class _RmsNorm(nn.Module):

@@ -9,7 +9,7 @@ from ...runtime import requires_backends
 from ...runtime import ModelOutput
 
 from ...runtime import ImageClassifierOutput, can_return_tuple
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_timm_wrapper import TimmWrapperConfig
 
 
@@ -21,7 +21,7 @@ class TimmWrapperModelOutput(ModelOutput):
     attentions: tuple[torch.Tensor, ...] | None = None
 
 
-class TimmWrapperPreTrainedModel(NativePreTrainedModel):
+class TimmWrapperModelBase(NativeModelBase):
     config_class = TimmWrapperConfig
     base_model_prefix = "timm_model"
     main_input_name = "pixel_values"
@@ -84,7 +84,7 @@ class TimmWrapperPreTrainedModel(NativePreTrainedModel):
         return self.timm_model.forward_intermediates(pixels, **kwargs)
 
 
-class TimmWrapperModel(TimmWrapperPreTrainedModel):
+class TimmWrapperModel(TimmWrapperModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.features_only = (config.model_args or {}).get("features_only", False)
@@ -111,7 +111,7 @@ class TimmWrapperModel(TimmWrapperPreTrainedModel):
         return result
 
 
-class TimmWrapperForImageClassification(TimmWrapperPreTrainedModel):
+class TimmWrapperForImageClassification(TimmWrapperModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.num_labels = config.labels
@@ -137,4 +137,4 @@ class TimmWrapperForImageClassification(TimmWrapperPreTrainedModel):
         return result
 
 
-__all__ = ["TimmWrapperPreTrainedModel", "TimmWrapperModel", "TimmWrapperForImageClassification"]
+__all__ = ["TimmWrapperModelBase", "TimmWrapperModel", "TimmWrapperForImageClassification"]

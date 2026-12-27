@@ -547,7 +547,7 @@ disk offload separately.
 
 ```mermaid
 flowchart TD
-    L["NativePreTrainedModel._load_checkpoint_weights"] --> C["canonical_checkpoint_load_config"]
+    L["NativeModelBase._load_checkpoint_weights"] --> C["canonical_checkpoint_load_config"]
     C --> S["Apply structural renamings to the checkpoint inventory"]
     C --> T["_canonical_converter_targets resolves expert bank destinations"]
     S --> M["native_checkpoint_key_mapping checks the runtime tree"]
@@ -640,7 +640,7 @@ half-precision loads.
 
 ```mermaid
 flowchart TD
-    L["BeamPreTrainedModel._load_checkpoint_weights"] --> C["WeightConverter matches released projection leaves"]
+    L["BeamModelBase._load_checkpoint_weights"] --> C["WeightConverter matches released projection leaves"]
     C --> O["Canonical packed expert banks"]
     O --> Q["Native forward or per-expert AWQ planning"]
 ```

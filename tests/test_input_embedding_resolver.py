@@ -6,11 +6,11 @@ import pytest
 import torch
 from torch import nn
 
-from gptqmodel.models.ports.native.auto import NativePreTrainedModel
+from gptqmodel.models.ports.native.auto import NativeModelBase
 from gptqmodel.models.ports.native.clip.configuration_clip import CLIPTextConfig
 from gptqmodel.models.ports.native.clip.modeling_clip import CLIPTextModel
 from gptqmodel.models.ports.nemotron_h_puzzle import NemotronHPuzzleConfig, NemotronHPuzzleForCausalLM
-from gptqmodel.models.ports.runtime import PreTrainedModel
+from gptqmodel.models.ports.runtime import ModelBase
 
 
 def _tiny_puzzle_config() -> NemotronHPuzzleConfig:
@@ -64,7 +64,7 @@ def test_native_legacy_embeddings_leaf_lookup_and_replacement():
 
 
 def test_native_direct_legacy_embeddings_leaf():
-    class LegacyNativeModel(NativePreTrainedModel):
+    class LegacyNativeModel(NativeModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.embeddings = nn.Embedding(8, 4)
@@ -100,12 +100,12 @@ def test_native_composite_embeddings_still_resolve_the_token_table():
 
 
 def test_runtime_legacy_embeddings_leaf_lookup_and_replacement():
-    class LeafModel(PreTrainedModel):
+    class LeafModel(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.embeddings = nn.Embedding(8, 4)
 
-    class WrapperModel(PreTrainedModel):
+    class WrapperModel(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.model = LeafModel()
@@ -127,7 +127,7 @@ def test_runtime_composite_embeddings_still_resolve_the_token_table():
             super().__init__()
             self.token_embedding = nn.Embedding(8, 4)
 
-    class CompositeModel(PreTrainedModel):
+    class CompositeModel(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.embeddings = CompositeEmbeddings()
@@ -147,7 +147,7 @@ def test_native_buffer_only_legacy_embeddings_leaf():
             super().__init__()
             self.register_buffer("codes", torch.zeros(8, 2, dtype=torch.uint8))
 
-    class LegacyNativeModel(NativePreTrainedModel):
+    class LegacyNativeModel(NativeModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.embeddings = QuantizedEmbeddingLeaf()
@@ -168,7 +168,7 @@ def test_runtime_plain_module_owner_legacy_embeddings():
             super().__init__()
             self.embeddings = nn.Embedding(8, 4)
 
-    class WrapperModel(PreTrainedModel):
+    class WrapperModel(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.model = PlainOwner()
@@ -189,7 +189,7 @@ def test_runtime_buffer_only_legacy_embeddings_leaf():
             super().__init__()
             self.register_buffer("codes", torch.zeros(8, 2, dtype=torch.uint8))
 
-    class Model(PreTrainedModel):
+    class Model(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.embeddings = QuantizedEmbeddingLeaf()
@@ -210,7 +210,7 @@ def test_runtime_composite_embeddings_without_token_table_is_rejected():
             super().__init__()
             self.position_embedding = nn.Embedding(8, 4)
 
-    class CompositeModel(PreTrainedModel):
+    class CompositeModel(ModelBase):
         def __init__(self):
             nn.Module.__init__(self)
             self.embeddings = CompositeEmbeddings()

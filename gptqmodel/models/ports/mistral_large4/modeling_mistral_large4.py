@@ -16,7 +16,7 @@ from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model
 from gptqmodel_torch.pixtral_layers import PixtralMLP, PixtralVisionRotaryEmbedding
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.auto.checkpoint import canonical_checkpoint_load_config
 from ..rope_parameters import yarn_apply_mscale
 from ..rotary import SPLIT_HALF, RotaryEmbedding
@@ -1216,7 +1216,7 @@ class MistralLarge4DecoderLayer(GradientCheckpointingLayer):
         return hidden_states, kv_state, index_state
 
 
-class MistralLarge4PreTrainedModel(NativePreTrainedModel):
+class MistralLarge4ModelBase(NativeModelBase):
     config_class = MistralLarge4Config
     base_model_prefix = "model"
     input_modalities = ("image", "text")
@@ -1322,7 +1322,7 @@ class MistralLarge4PreTrainedModel(NativePreTrainedModel):
         )
 
 
-class MistralLarge4TextModel(MistralLarge4PreTrainedModel):
+class MistralLarge4TextModel(MistralLarge4ModelBase):
     config_class = MistralLarge4TextConfig
     base_model_prefix = "model"
     input_modalities = ("text",)
@@ -1554,7 +1554,7 @@ class MistralLarge4VisionLayer(GradientCheckpointingLayer):
         return hidden_states, weights
 
 
-class MistralLarge4VisionModel(MistralLarge4PreTrainedModel):
+class MistralLarge4VisionModel(MistralLarge4ModelBase):
     config_class = MistralLarge4VisionConfig
     base_model_prefix = "vision_tower"
     input_modalities = ("image",)
@@ -1837,7 +1837,7 @@ def _normalize_feature_list(pooler) -> list[torch.Tensor]:
     return features
 
 
-class MistralLarge4Model(MistralLarge4PreTrainedModel):
+class MistralLarge4Model(MistralLarge4ModelBase):
     config_class = MistralLarge4Config
     base_model_prefix = "model"
     input_modalities = ("image", "text")
@@ -2038,7 +2038,7 @@ class MistralLarge4Model(MistralLarge4PreTrainedModel):
 
 
 class MistralLarge4ForConditionalGeneration(
-    MistralLarge4PreTrainedModel, GenerationMixin
+    MistralLarge4ModelBase, GenerationMixin
 ):
     config_class = MistralLarge4Config
     base_model_prefix = "model"
@@ -2188,7 +2188,7 @@ class MistralLarge4ForConditionalGeneration(
         )
 
 
-class MistralLarge4ForCausalLM(MistralLarge4PreTrainedModel, GenerationMixin):
+class MistralLarge4ForCausalLM(MistralLarge4ModelBase, GenerationMixin):
     config_class = MistralLarge4TextConfig
     base_model_prefix = "model"
     _tied_weights_keys = {}

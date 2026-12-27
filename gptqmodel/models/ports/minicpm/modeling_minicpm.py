@@ -26,7 +26,7 @@ from gptqmodel_torch.minicpm_layers import (
 )
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
@@ -111,7 +111,7 @@ class MiniCPMDecoderLayer(GradientCheckpointingLayer):
         return hidden_states + self.mlp(self.post_attention_layernorm(hidden_states)) * self.residual_scale
 
 
-class MiniCPMPreTrainedModel(TypedPreTrainedModel):
+class MiniCPMModelBase(TypedModelBase):
     config_class = MiniCPMConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -136,7 +136,7 @@ class MiniCPMPreTrainedModel(TypedPreTrainedModel):
             init.ones_(module.weight)
 
 
-class MiniCPMModel(MiniCPMPreTrainedModel):
+class MiniCPMModel(MiniCPMModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -196,7 +196,7 @@ class MiniCPMModel(MiniCPMPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden_states), past_key_values=cache)
 
 
-class MiniCPMForCausalLM(MiniCPMPreTrainedModel, GenerationMixin):
+class MiniCPMForCausalLM(MiniCPMModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
 
     def __init__(self, config):

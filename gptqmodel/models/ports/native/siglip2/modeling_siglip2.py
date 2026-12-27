@@ -17,7 +17,7 @@ from ..siglip.modeling_siglip import (
     SiglipModel,
     SiglipMultiheadAttentionPoolingHead,
     SiglipOutput,
-    SiglipPreTrainedModel,
+    SiglipModelBase,
     SiglipTextEmbeddings,
     SiglipTextModel,
     SiglipTextModelOutput,
@@ -67,19 +67,19 @@ class Siglip2MultiheadAttentionPoolingHead(SiglipMultiheadAttentionPoolingHead):
     mlp_type = Siglip2MLP
 
 
-class Siglip2PreTrainedModel(SiglipPreTrainedModel):
+class Siglip2ModelBase(SiglipModelBase):
     config_class = Siglip2Config
     base_model_prefix = "siglip2"
     _no_split_modules = ["Siglip2EncoderLayer", "Siglip2TextEmbeddings", "Siglip2VisionEmbeddings"]
 
 
-class Siglip2TextModel(SiglipTextModel, Siglip2PreTrainedModel):
+class Siglip2TextModel(SiglipTextModel, Siglip2ModelBase):
     config_class = Siglip2TextConfig
     embeddings_type = Siglip2TextEmbeddings
     encoder_type = Siglip2Encoder
 
 
-class Siglip2VisionModel(SiglipVisionModel, Siglip2PreTrainedModel):
+class Siglip2VisionModel(SiglipVisionModel, Siglip2ModelBase):
     config_class = Siglip2VisionConfig
     embeddings_type = Siglip2VisionEmbeddings
     encoder_type = Siglip2Encoder
@@ -90,7 +90,7 @@ class Siglip2VisionModel(SiglipVisionModel, Siglip2PreTrainedModel):
         return self._encode_patches(self.embeddings(pixel_values, spatial_shapes), pixel_attention_mask, **kwargs)
 
 
-class Siglip2Model(SiglipModel, Siglip2PreTrainedModel):
+class Siglip2Model(SiglipModel, Siglip2ModelBase):
     config_class = Siglip2Config
     text_model_type = Siglip2TextModel
     vision_model_type = Siglip2VisionModel
@@ -108,7 +108,7 @@ class Siglip2Model(SiglipModel, Siglip2PreTrainedModel):
         return self._score(text, vision, return_loss)
 
 
-class Siglip2ForImageClassification(SiglipForImageClassification, Siglip2PreTrainedModel):
+class Siglip2ForImageClassification(SiglipForImageClassification, Siglip2ModelBase):
     config_class = Siglip2Config
     vision_model_type = Siglip2VisionModel
 
@@ -120,4 +120,4 @@ class Siglip2ForImageClassification(SiglipForImageClassification, Siglip2PreTrai
         return self._classify(features, (hidden * weights).sum(1) / weights.sum(1), labels)
 
 
-__all__ = ["Siglip2Model", "Siglip2PreTrainedModel", "Siglip2TextModel", "Siglip2VisionModel", "Siglip2ForImageClassification"]
+__all__ = ["Siglip2Model", "Siglip2ModelBase", "Siglip2TextModel", "Siglip2VisionModel", "Siglip2ForImageClassification"]

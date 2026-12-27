@@ -87,3 +87,16 @@ def test_generation_settings_follow_checkpoint_subfolder(tmp_path, filename):
         port.configure_generation(model, None, str(tmp_path), download_kwargs=options)
         uses_default = port is DiffusionGemmaGenerationMixin and filename == "config.json"
         assert model.generation_config.eos_token_id == (23 if uses_default else 37)
+
+
+def test_model_base_detects_inherited_generation_capabilities():
+    from gptqmodel import ModelBase
+    from gptqmodel.models.ports.native.llama.modeling_llama import LlamaForCausalLM, LlamaModel
+
+    class Decoder(LlamaForCausalLM):
+        pass
+
+    assert issubclass(LlamaModel, ModelBase)
+    assert issubclass(Decoder, ModelBase)
+    assert not LlamaModel.can_generate()
+    assert Decoder.can_generate()

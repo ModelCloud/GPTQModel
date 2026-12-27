@@ -128,7 +128,7 @@ class LongcatFlashDecoderLayer(mistral.MistralDecoderLayer):
         return hidden_states + routed
 
 
-class LongcatFlashPreTrainedModel(mla.DeepseekV3PreTrainedModel):
+class LongcatFlashModelBase(mla.DeepseekV3ModelBase):
     config_class = LongcatFlashConfig
     _no_split_modules = ["LongcatFlashDecoderLayer"]
     _can_record_outputs = {
@@ -138,13 +138,13 @@ class LongcatFlashPreTrainedModel(mla.DeepseekV3PreTrainedModel):
     }
 
 
-class LongcatFlashModel(LongcatFlashPreTrainedModel, mla.DeepseekV3Model):
+class LongcatFlashModel(LongcatFlashModelBase, mla.DeepseekV3Model):
     layer_class = LongcatFlashDecoderLayer
     rotary_class = LongcatFlashRotaryEmbedding
     norm_class = LongcatFlashRMSNorm
 
     def __init__(self, config):
-        LongcatFlashPreTrainedModel.__init__(self, config)
+        LongcatFlashModelBase.__init__(self, config)
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -155,5 +155,5 @@ class LongcatFlashModel(LongcatFlashPreTrainedModel, mla.DeepseekV3Model):
         self.post_init()
 
 
-class LongcatFlashForCausalLM(LongcatFlashPreTrainedModel, mla.DeepseekV3ForCausalLM):
+class LongcatFlashForCausalLM(LongcatFlashModelBase, mla.DeepseekV3ForCausalLM):
     decoder_class = LongcatFlashModel

@@ -30,7 +30,7 @@ from torch.nn.utils.parametrizations import weight_norm
 from tqdm import tqdm
 
 from ..configuration import ModelingConfig
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llama.configuration_llama import LlamaConfig
 from ..runtime import (
     BaseModelOutputWithPast,
@@ -474,10 +474,10 @@ class MultiModalProjector(nn.Module):
         return hidden_states
 
 
-class ConditionalChatTTS(TypedPreTrainedModel):
+class ConditionalChatTTS(TypedModelBase):
     """A conditional text-to-speech model that can generate speech from text with speaker conditioning.
 
-    This model extends PreTrainedModel to provide text-to-speech capabilities with:
+    This model extends ModelBase to provide text-to-speech capabilities with:
     - LLM hidden state conditioning
     - Streaming generation
 

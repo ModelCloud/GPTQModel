@@ -41,9 +41,9 @@ from tqdm import tqdm
 
 from gptqmodel_torch.activations import ACT2FN
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.llama.configuration_llama import LlamaConfig
-from ..native.qwen3.modeling_qwen3 import Qwen3PreTrainedModel
+from ..native.qwen3.modeling_qwen3 import Qwen3ModelBase
 from ..native.whisper.configuration_whisper import WhisperConfig
 from ..native.whisper.modeling_whisper import WhisperAttention, WhisperEncoder
 from ..runtime import (
@@ -93,7 +93,7 @@ def _temporary_wav(audio, sample_rate=16000):
         yield path
 
 
-class MiniCPMOPreTrainedModel(Qwen3PreTrainedModel):
+class MiniCPMOModelBase(Qwen3ModelBase):
     config_class = MiniCPMOConfig
     base_model_prefix = ""
     _no_split_modules = ["Qwen3DecoderLayer", "SiglipEncoderLayer", "MiniCPMWhisperEncoderLayer"]
@@ -104,7 +104,7 @@ class MiniCPMOPreTrainedModel(Qwen3PreTrainedModel):
             module._pos_cache_ready = False
 
 
-class MiniCPMO(MiniCPMOPreTrainedModel):
+class MiniCPMO(MiniCPMOModelBase):
     def __new__(cls, config, *args, **kwargs):
         if cls is MiniCPMO and config.version == "2.6":
             from .modeling_minicpmo_26 import MiniCPMO26
@@ -4076,7 +4076,7 @@ def make_streaming_chunk_mask_inference(
     return causal_mask
 
 
-class MiniCPMTTS(TypedPreTrainedModel):
+class MiniCPMTTS(TypedModelBase):
     config_class = MiniCPMTTSConfig
 
     def __init__(self, config: MiniCPMTTSConfig, audio_tokenizer: None):

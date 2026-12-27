@@ -34,7 +34,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ..deepseek_v3.modeling_deepseek_v3 import DeepseekV3Experts
-from ..llama.modeling_llama import LlamaPreTrainedModel, LlamaRMSNorm, repeat_kv
+from ..llama.modeling_llama import LlamaModelBase, LlamaRMSNorm, repeat_kv
 from ..qwen3_moe.modeling_qwen3_moe import Qwen3MoeMLP
 from .configuration_inkling import InklingAudioConfig, InklingConfig, InklingTextConfig, InklingVisionConfig
 from ...runtime import initialization as init
@@ -207,7 +207,7 @@ class InklingNormedEmbedding(nn.Embedding):
         return self.embed_norm(super().forward(input_ids))
 
 
-class InklingPreTrainedModel(LlamaPreTrainedModel):
+class InklingModelBase(LlamaModelBase):
     _keep_in_fp32_modules_strict = [
         "attn_sconv",
         "mlp_sconv",
@@ -240,7 +240,7 @@ class InklingPreTrainedModel(LlamaPreTrainedModel):
             )
 
 
-class InklingTextModel(InklingPreTrainedModel):
+class InklingTextModel(InklingModelBase):
     config_class = InklingTextConfig
 
     def __init__(self, config):
@@ -301,7 +301,7 @@ class InklingAudioModelEmbeddings(nn.Module):
         return self.embed_audio_tokens(input_ids + self.audio_tokens_offsets).sum(-2)
 
 
-class InklingAudioModel(InklingPreTrainedModel):
+class InklingAudioModel(InklingModelBase):
     config_class = InklingAudioConfig
 
     def __init__(self, config):
@@ -316,7 +316,7 @@ class InklingAudioModel(InklingPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=x, pooler_output=x)
 
 
-class InklingVisionModel(InklingPreTrainedModel):
+class InklingVisionModel(InklingModelBase):
     config_class = InklingVisionConfig
 
     def __init__(self, config):
@@ -333,7 +333,7 @@ class InklingVisionModel(InklingPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=hidden, pooler_output=hidden)
 
 
-class InklingModel(InklingPreTrainedModel):
+class InklingModel(InklingModelBase):
     config_class = InklingConfig
     input_modalities = ("image", "text", "audio")
 
@@ -412,7 +412,7 @@ class InklingModel(InklingPreTrainedModel):
         return InklingModelOutputWithPast(**out, image_outputs=media.get("image"))
 
 
-class InklingForCausalLM(InklingPreTrainedModel, GenerationMixin):
+class InklingForCausalLM(InklingModelBase, GenerationMixin):
     config_class = InklingTextConfig
     model_class = InklingTextModel
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
@@ -552,7 +552,7 @@ class InklingForConditionalGeneration(InklingForCausalLM):
 
 
 __all__ = [
-    "InklingPreTrainedModel",
+    "InklingModelBase",
     "InklingTextModel",
     "InklingForCausalLM",
     "InklingAudioModel",

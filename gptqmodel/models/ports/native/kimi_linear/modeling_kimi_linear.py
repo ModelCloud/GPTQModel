@@ -24,7 +24,7 @@ from ..deepseek_v3.modeling_deepseek_v3 import (
     DeepseekV3Attention,
     DeepseekV3Experts,
     DeepseekV3MLP,
-    DeepseekV3PreTrainedModel,
+    DeepseekV3ModelBase,
     DeepseekV3TopkRouter,
 )
 from ..deepseek_v3.modeling_deepseek_v3 import (
@@ -222,7 +222,7 @@ class KimiLinearDecoderLayer(GradientCheckpointingLayer):
         return state + self.mlp(self.post_attention_layernorm(state))
 
 
-class KimiLinearPreTrainedModel(DeepseekV3PreTrainedModel):
+class KimiLinearModelBase(DeepseekV3ModelBase):
     config_class = KimiLinearConfig
     _keep_in_fp32_modules_strict = ["e_score_correction_bias", "router.weight", "dt_bias"]
 
@@ -245,7 +245,7 @@ class KimiLinearPreTrainedModel(DeepseekV3PreTrainedModel):
                 init.copy_(module.dt_bias, dt + torch.log(-torch.expm1(-dt)))
 
 
-class KimiLinearModel(KimiLinearPreTrainedModel):
+class KimiLinearModel(KimiLinearModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.token_embedding = nn.Embedding(config.vocab, config.hidden_size, config.pad_token_id)
@@ -286,8 +286,8 @@ class KimiLinearModel(KimiLinearPreTrainedModel):
         return MoeModelOutputWithPast(last_hidden_state=self.norm(state), cache=cache)
 
 
-class KimiLinearForCausalLM(KimiLinearPreTrainedModel, MixtralForCausalLM):
+class KimiLinearForCausalLM(KimiLinearModelBase, MixtralForCausalLM):
     decoder_class = KimiLinearModel
 
 
-__all__ = ["KimiLinearPreTrainedModel", "KimiLinearModel", "KimiLinearForCausalLM"]
+__all__ = ["KimiLinearModelBase", "KimiLinearModel", "KimiLinearForCausalLM"]

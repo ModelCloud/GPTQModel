@@ -31,7 +31,7 @@ from ...runtime import (
     slice_logits_to_keep,
 )
 from ...runtime import initialization as init
-from ..auto import NativeModel, NativePreTrainedModel
+from ..auto import NativeModel, NativeModelBase
 from ..dense_attention import DenseGqaAttention
 from ..dense_mlp import ActivatedGatedMLP
 from ..gemma2.modeling_gemma2 import Gemma2DecoderLayer, Gemma2ForCausalLM
@@ -106,7 +106,7 @@ class Gemma3DecoderLayer(GradientCheckpointingLayer):
     forward = Gemma2DecoderLayer.forward
 
 
-class Gemma3PreTrainedModel(NativePreTrainedModel):
+class Gemma3ModelBase(NativeModelBase):
     config_class = Gemma3Config
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -131,7 +131,7 @@ class Gemma3PreTrainedModel(NativePreTrainedModel):
             init.constant_(module.embed_scale, module.scalar_embed_scale)
 
 
-class Gemma3TextModel(Gemma3PreTrainedModel):
+class Gemma3TextModel(Gemma3ModelBase):
     config_class = Gemma3TextConfig
     input_modalities = ("text",)
 
@@ -173,7 +173,7 @@ class Gemma3TextModel(Gemma3PreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.norm(states), cache=cache)
 
 
-class Gemma3ForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
+class Gemma3ForCausalLM(Gemma3ModelBase, GenerationMixin):
     config_class = Gemma3TextConfig
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
@@ -190,12 +190,12 @@ class Gemma3ForCausalLM(Gemma3PreTrainedModel, GenerationMixin):
     forward = Gemma2ForCausalLM.forward
 
 
-class Gemma3TextForSequenceClassification(GenericForSequenceClassification, Gemma3PreTrainedModel):
+class Gemma3TextForSequenceClassification(GenericForSequenceClassification, Gemma3ModelBase):
     config_class = Gemma3TextConfig
     input_modalities = ("text",)
 
     def __init__(self, config):
-        Gemma3PreTrainedModel.__init__(self, config)
+        Gemma3ModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.model = Gemma3TextModel(config)
         self.score = nn.Linear(config.hidden_size, self.num_labels, bias=False)
@@ -244,7 +244,7 @@ def create_masks_for_vision_model(config, inputs_embeds, attention_mask, cache, 
                                      block_sequence_ids=block_sequence_ids)
 
 
-class Gemma3Model(Gemma3PreTrainedModel):
+class Gemma3Model(Gemma3ModelBase):
     accepts_loss_kwargs = False
     _supports_flash_attn = False
 
@@ -300,7 +300,7 @@ class Gemma3Model(Gemma3PreTrainedModel):
         return Gemma3ModelOutputWithPast(**out, image_outputs=image_output)
 
 
-class Gemma3ForConditionalGeneration(Gemma3PreTrainedModel, GenerationMixin):
+class Gemma3ForConditionalGeneration(Gemma3ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _supports_flash_attn = False
@@ -344,9 +344,9 @@ class Gemma3ForConditionalGeneration(Gemma3PreTrainedModel, GenerationMixin):
         return create_masks_for_vision_model(config.text_config, inputs_embeds, attention_mask, cache, position_ids, groups)
 
 
-class Gemma3ForSequenceClassification(GenericForSequenceClassification, Gemma3PreTrainedModel):
+class Gemma3ForSequenceClassification(GenericForSequenceClassification, Gemma3ModelBase):
     def __init__(self, config):
-        Gemma3PreTrainedModel.__init__(self, config)
+        Gemma3ModelBase.__init__(self, config)
         self.model = Gemma3Model(config)
         self.num_labels = config.labels
         self.score = nn.Linear(config.text_config.hidden_size, self.num_labels, bias=False)
@@ -359,5 +359,5 @@ class Gemma3ForSequenceClassification(GenericForSequenceClassification, Gemma3Pr
                                token_type_ids=token_type_ids, **kwargs)
 
 
-__all__ = ["Gemma3PreTrainedModel", "Gemma3TextModel", "Gemma3ForCausalLM", "Gemma3ForConditionalGeneration",
+__all__ = ["Gemma3ModelBase", "Gemma3TextModel", "Gemma3ForCausalLM", "Gemma3ForConditionalGeneration",
            "Gemma3Model", "Gemma3ForSequenceClassification", "Gemma3TextForSequenceClassification"]

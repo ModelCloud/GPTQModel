@@ -5,10 +5,10 @@
 from functools import wraps
 
 from .configuration import ModelingConfig
-from .runtime import PreTrainedConfig, PreTrainedModel
+from .runtime import ModelBase, PreTrainedConfig
 
 
-class TypedPreTrainedModel(PreTrainedModel):
+class TypedModelBase(ModelBase):
     # Canonical input embedding module name (see MODELING_VOCABULARY.md).
     _input_embed_layer = "token_embedding"
 

@@ -6,7 +6,7 @@ from torch import nn
 
 from .. import _qwen2_vision as vision
 from .._qwen2_multimodal import ConditionalGeneration
-from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vPreTrainedModel, Glm4vTextModel
+from ..glm4v.modeling_glm4v import Glm4vModel, Glm4vModelBase, Glm4vTextModel
 from ..glm5_next.modeling_glm5_next import (
     Glm5NextRMSNorm,
     Glm5NextVisionAttention,
@@ -17,7 +17,7 @@ from ..glm5_next.modeling_glm5_next import (
 from .configuration_glm_ocr import GlmOcrConfig, GlmOcrTextConfig, GlmOcrVisionConfig
 
 
-class GlmOcrPreTrainedModel(Glm4vPreTrainedModel):
+class GlmOcrModelBase(Glm4vModelBase):
     config_class = GlmOcrConfig
 
 
@@ -50,13 +50,13 @@ class GlmOcrTextModel(Glm4vTextModel):
     config_class = GlmOcrTextConfig
 
 
-class GlmOcrModel(Glm4vModel, GlmOcrPreTrainedModel):
+class GlmOcrModel(Glm4vModel, GlmOcrModelBase):
     config_class = GlmOcrConfig
     text_class = GlmOcrTextModel
     vision_class = GlmOcrVisionModel
 
 
-class GlmOcrForConditionalGeneration(ConditionalGeneration, GlmOcrPreTrainedModel):
+class GlmOcrForConditionalGeneration(ConditionalGeneration, GlmOcrModelBase):
     config_class = GlmOcrConfig
     composite_class = GlmOcrModel
 
@@ -65,6 +65,6 @@ __all__ = [
     "GlmOcrTextModel",
     "GlmOcrVisionModel",
     "GlmOcrModel",
-    "GlmOcrPreTrainedModel",
+    "GlmOcrModelBase",
     "GlmOcrForConditionalGeneration",
 ]

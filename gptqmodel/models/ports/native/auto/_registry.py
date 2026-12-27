@@ -1570,7 +1570,7 @@ MODEL = {
     ],
     "qwen2_5_vl_vision": [
         "gptqmodel.models.ports.native.qwen2_5_vl.modeling_qwen2_5_vl",
-        "Qwen2_5_VisionTransformerPretrainedModel"
+        "Qwen2_5_VisionTransformerModel"
     ],
     "qwen2_audio": [
         "gptqmodel.models.ports.native.qwen2_audio.modeling_qwen2_audio",

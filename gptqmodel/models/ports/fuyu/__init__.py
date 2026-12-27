@@ -4,7 +4,7 @@ import torch
 from torch import nn
 
 from ..configuration import ModelingConfig
-from ..native.llama.modeling_llama import LlamaPreTrainedModel
+from ..native.llama.modeling_llama import LlamaModelBase
 from ..persimmon import PersimmonConfig, PersimmonModel
 from ..runtime import BaseModelOutputWithPooling, CausalLMOutputWithPast, GenerationMixin, can_return_tuple
 
@@ -31,7 +31,7 @@ class FuyuConfig(ModelingConfig):
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)
 
 
-class FuyuModel(LlamaPreTrainedModel):
+class FuyuModel(LlamaModelBase):
     config_class = FuyuConfig
     _no_split_modules = PersimmonModel._no_split_modules
     _can_record_outputs = PersimmonModel._can_record_outputs
@@ -75,7 +75,7 @@ class FuyuModel(LlamaPreTrainedModel):
         return self.language_model(inputs_embeds=inputs_embeds, **kwargs)
 
 
-class FuyuForCausalLM(LlamaPreTrainedModel, GenerationMixin):
+class FuyuForCausalLM(LlamaModelBase, GenerationMixin):
     config_class = FuyuConfig
     _no_split_modules = PersimmonModel._no_split_modules
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}

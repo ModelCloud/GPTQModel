@@ -6,7 +6,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.gemma.modeling_gemma import GemmaAttention, GemmaMLP, GemmaModel, GemmaRotaryEmbedding
 from ..native.siglip.modeling_siglip import SiglipVisionModel
 from ..runtime import BaseModelOutputWithPast, CausalLMOutputWithPast, GradientCheckpointingLayer, can_return_tuple
@@ -67,7 +67,7 @@ class PI05VisionLanguage(nn.Module):
         self.multi_modal_projector.linear = nn.Linear(config.vision_config.hidden_size, config.projection_dim)
 
 
-class PI05PreTrainedModel(NativePreTrainedModel):
+class PI05ModelBase(NativeModelBase):
     config_class = PI05Config
     base_model_prefix = "model"
     _supports_sdpa = True
@@ -81,7 +81,7 @@ class PI05PreTrainedModel(NativePreTrainedModel):
             init.zeros_(module.dense.bias)
 
 
-class PI05Model(PI05PreTrainedModel):
+class PI05Model(PI05ModelBase):
     def __init__(self, config):
         super().__init__(config)
         config.dit_config._attn_implementation = config.dit_config._attn_implementation or config._attn_implementation
@@ -175,7 +175,7 @@ class PI05ActionTimeEmbedding(nn.Module):
         return self.action_in_proj(noise.to(self.action_in_proj.weight.dtype)), time
 
 
-class PI05ForConditionalGeneration(PI05PreTrainedModel):
+class PI05ForConditionalGeneration(PI05ModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.model = PI05Model(config)

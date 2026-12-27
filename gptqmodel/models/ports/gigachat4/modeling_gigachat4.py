@@ -24,7 +24,7 @@ from gptqmodel_torch.qwen_delta import (
     torch_recurrent_gated_delta_rule,
 )
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rope_parameters import yarn_apply_mscale
 from ..rotary import RotaryEmbedding
 from ..runtime import (
@@ -1037,7 +1037,7 @@ def _mtp_ignore_patterns(config: GigaChat4Config) -> list[str]:
     return [rf"^model\.layers\.({indices})\."]
 
 
-class GigaChat4PreTrainedModel(TypedPreTrainedModel):
+class GigaChat4ModelBase(TypedModelBase):
     config_class = GigaChat4Config
     config: GigaChat4Config
     base_model_prefix = "model"
@@ -1074,7 +1074,7 @@ class GigaChat4PreTrainedModel(TypedPreTrainedModel):
 
 
 
-class GigaChat4Model(GigaChat4PreTrainedModel):
+class GigaChat4Model(GigaChat4ModelBase):
     def __init__(self, config: GigaChat4Config):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -1175,7 +1175,7 @@ class GigaChat4Model(GigaChat4PreTrainedModel):
         )
 
 
-class GigaChat4ForCausalLM(GigaChat4PreTrainedModel, GenerationMixin):
+class GigaChat4ForCausalLM(GigaChat4ModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -1372,7 +1372,7 @@ __all__ = [
     "GigaChat4GatedNorm",
     "GigaChat4MTPLayer",
     "GigaChat4Model",
-    "GigaChat4PreTrainedModel",
+    "GigaChat4ModelBase",
     "GigaChat4RotaryEmbedding",
     "GigaChat4RMSNorm",
     "GigaChat4TopkRouter",

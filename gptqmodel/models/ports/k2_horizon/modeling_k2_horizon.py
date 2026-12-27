@@ -27,7 +27,7 @@ from gptqmodel_torch.nn import rms_norm
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half
 from gptqmodel_torch.router_loss import masked_load_balancing_loss as load_balancing_loss_func
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import RotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -706,7 +706,7 @@ class K2HorizonRotaryEmbedding(RotaryEmbedding):
         return inv_freq, attention_factor
 
 
-class K2HorizonPreTrainedModel(TypedPreTrainedModel):
+class K2HorizonModelBase(TypedModelBase):
     config_class = K2HorizonConfig
     config: K2HorizonConfig
     base_model_prefix = "model"
@@ -732,7 +732,7 @@ class K2HorizonPreTrainedModel(TypedPreTrainedModel):
             super()._init_weights(module)
 
 
-class K2HorizonModel(K2HorizonPreTrainedModel):
+class K2HorizonModel(K2HorizonModelBase):
     def __init__(self, config: K2HorizonConfig):
         super().__init__(config)
         # self.padding_idx = config.pad_token_id
@@ -817,7 +817,7 @@ class K2HorizonModel(K2HorizonPreTrainedModel):
         )
 
 
-class K2HorizonForCausalLM(K2HorizonPreTrainedModel, GenerationMixin):
+class K2HorizonForCausalLM(K2HorizonModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     # _tp_plan = {"lm_head": "colwise_rep"}
     # _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -919,15 +919,15 @@ class K2HorizonForCausalLM(K2HorizonPreTrainedModel, GenerationMixin):
         )
 
 
-class K2HorizonForSequenceClassification(GenericForSequenceClassification, K2HorizonPreTrainedModel):
+class K2HorizonForSequenceClassification(GenericForSequenceClassification, K2HorizonModelBase):
     base_model_class = K2HorizonModel
 
 
-class K2HorizonForTokenClassification(GenericForTokenClassification, K2HorizonPreTrainedModel):
+class K2HorizonForTokenClassification(GenericForTokenClassification, K2HorizonModelBase):
     base_model_class = K2HorizonModel
 
 
-class K2HorizonForQuestionAnswering(GenericForQuestionAnswering, K2HorizonPreTrainedModel):
+class K2HorizonForQuestionAnswering(GenericForQuestionAnswering, K2HorizonModelBase):
     base_model_prefix = "transformer"  # For BC, where `transformer` was used instead of `model`
     base_model_class = K2HorizonModel
 
@@ -936,7 +936,7 @@ __all__ = [
     "K2HorizonForCausalLM",
     "K2HorizonForQuestionAnswering",
     "K2HorizonModel",
-    "K2HorizonPreTrainedModel",
+    "K2HorizonModelBase",
     "K2HorizonForSequenceClassification",
     "K2HorizonForTokenClassification",
 ]

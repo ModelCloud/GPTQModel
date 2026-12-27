@@ -16,7 +16,7 @@ from ..native.llama.modeling_llama import (
     apply_rotary_pos_emb,
     eager_attention_forward,
 )
-from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeModel, Qwen3MoePreTrainedModel
+from ..native.qwen3_moe.modeling_qwen3_moe import Qwen3MoeForCausalLM, Qwen3MoeModel, Qwen3MoeModelBase
 from ..runtime import ALL_ATTENTION_FUNCTIONS, GradientCheckpointingLayer, OutputRecorder, capture_outputs
 from ..runtime import initialization as init
 
@@ -155,7 +155,7 @@ class JetMoeDecoderLayer(GradientCheckpointingLayer):
         return x + self.mlp(self.post_attention_layernorm(x))
 
 
-class JetMoeModel(Qwen3MoePreTrainedModel):
+class JetMoeModel(Qwen3MoeModelBase):
     _can_set_experts_implementation_cached_value = False
     config_class = JetMoeConfig
     _no_split_modules = ["JetMoeDecoderLayer"]
@@ -188,7 +188,7 @@ class JetMoeForCausalLM(Qwen3MoeForCausalLM):
     _can_record_outputs = JetMoeModel._can_record_outputs
 
     def __init__(self, config):
-        Qwen3MoePreTrainedModel.__init__(self, config)
+        Qwen3MoeModelBase.__init__(self, config)
         self.model = JetMoeModel(config)
         self.lm_head = nn.Linear(config.hidden_size, config.vocab, bias=False)
         self.vocab_size = config.vocab

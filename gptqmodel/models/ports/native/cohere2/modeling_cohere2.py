@@ -19,7 +19,7 @@ from ..cohere.modeling_cohere import (
     CohereLayerNorm,
     CohereMLP,
     CohereModel,
-    CoherePreTrainedModel,
+    CohereModelBase,
     CohereRotaryEmbedding,
     apply_rotary_pos_emb,
     eager_attention_forward,
@@ -75,13 +75,13 @@ class Cohere2DecoderLayer(GradientCheckpointingLayer):
         return hidden_states + attention + self.mlp(x)
 
 
-class Cohere2PreTrainedModel(CoherePreTrainedModel):
+class Cohere2ModelBase(CohereModelBase):
     config_class = Cohere2Config
     _no_split_modules = ["Cohere2DecoderLayer"]
     _can_record_outputs = {"hidden_states": Cohere2DecoderLayer, "attentions": Cohere2Attention}
 
 
-class Cohere2Model(CohereModel, Cohere2PreTrainedModel):
+class Cohere2Model(CohereModel, Cohere2ModelBase):
     config_class = Cohere2Config
     decoder_class = Cohere2DecoderLayer
     norm_class = Cohere2LayerNorm
@@ -131,9 +131,9 @@ class Cohere2Model(CohereModel, Cohere2PreTrainedModel):
         return self.output_class(last_hidden_state=self.norm(x), cache=cache)
 
 
-class Cohere2ForCausalLM(CohereForCausalLM, Cohere2PreTrainedModel):
+class Cohere2ForCausalLM(CohereForCausalLM, Cohere2ModelBase):
     config_class = Cohere2Config
     decoder_model_class = Cohere2Model
 
 
-__all__ = ["Cohere2ForCausalLM", "Cohere2Model", "Cohere2PreTrainedModel"]
+__all__ = ["Cohere2ForCausalLM", "Cohere2Model", "Cohere2ModelBase"]

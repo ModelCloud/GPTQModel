@@ -9,7 +9,7 @@ import torch
 from safetensors.torch import save_file
 from torch import nn
 
-from gptqmodel.models.ports.runtime import PreTrainedConfig, PreTrainedModel
+from gptqmodel.models.ports.runtime import ModelBase, PreTrainedConfig
 from gptqmodel.models.ports.runtime.checkpoint_io import (
     _log_loading_report,
     _move_missing_keys_from_meta_to_device,
@@ -88,7 +88,7 @@ class _InitOwnedBuffers(nn.Module):
         )
 
 
-class _NonPersistentBufferModel(PreTrainedModel):
+class _NonPersistentBufferModel(ModelBase):
     config_class = _BufferConfig
 
     def __init__(self, config):
@@ -172,7 +172,7 @@ class _AliasedBuffers(nn.Module):
         self.register_buffer("position_ids_alias", values, persistent=False)
 
 
-class _AliasedBufferModel(PreTrainedModel):
+class _AliasedBufferModel(ModelBase):
     config_class = _BufferConfig
 
     def __init__(self, config):
@@ -248,7 +248,7 @@ class _ContainerOnlyModule(nn.Module):
         self.initialized = False
 
 
-class _ContainerInitModel(PreTrainedModel):
+class _ContainerInitModel(ModelBase):
     config_class = _BufferConfig
 
     def __init__(self, config):
@@ -274,7 +274,7 @@ class _NoTemplateBuffers(nn.Module):
         self.register_buffer("probe", torch.arange(4), persistent=False)
 
 
-class _NoTemplateModel(PreTrainedModel):
+class _NoTemplateModel(ModelBase):
     config_class = _BufferConfig
 
     def __init__(self, config):

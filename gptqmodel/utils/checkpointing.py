@@ -82,7 +82,7 @@ def disable_activation_checkpointing(model) -> None:
 
 def enable_input_require_grads(model) -> None:
     """Let gradients flow back to the input embeddings under adapters or checkpointing."""
-    from gptqmodel.models.ports.runtime.model_base import PreTrainedModel
+    from gptqmodel.models.ports.runtime.model_base import ModelBase
 
     def make_inputs_require_grads(module, inputs, output):
         output.requires_grad_(True)
@@ -90,7 +90,7 @@ def enable_input_require_grads(model) -> None:
     hooks = []
     seen = set()
     for module in model.modules():
-        if not isinstance(module, PreTrainedModel):
+        if not isinstance(module, ModelBase):
             continue
         try:
             embeddings = module.get_input_embeddings()

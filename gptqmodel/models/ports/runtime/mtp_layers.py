@@ -32,7 +32,7 @@ from .checkpoint_io import (
 from .conversion_mapping import get_model_conversion_mapping
 from .decorators import deprecate_kwarg
 from .masking import LAYER_PATTERN_TO_MASK_FUNCTION_MAPPING, create_causal_mask
-from .model_base import PreTrainedModel
+from .model_base import ModelBase
 
 
 if TYPE_CHECKING:
@@ -139,7 +139,7 @@ class MtpLayer(nn.Module):
         return hidden_states
 
 
-class MtpModel(PreTrainedModel):
+class MtpModel(ModelBase):
     # These act as dummy values, properly set on the upstream model (without it, instantiating this model would
     # fail on an existing model's config where the attn is already set to a custom value).
     _supports_sdpa = True
@@ -155,7 +155,7 @@ class MtpModel(PreTrainedModel):
     def is_custom_code(cls) -> bool:
         return False
 
-    def __init__(self, main_model: PreTrainedModel, num_mtp_layers: int):
+    def __init__(self, main_model: ModelBase, num_mtp_layers: int):
         super().__init__(main_model.config.get_mtp_config())
         # Make sure we have the correct loss type in case of training.
         self.loss_type = "ForCausalLM"
@@ -205,7 +205,7 @@ class MtpModel(PreTrainedModel):
 
         self.post_init()
 
-    def tie_with_main_model(self, main_model: PreTrainedModel):
+    def tie_with_main_model(self, main_model: ModelBase):
         """Tie the embedding/head/rotary layer with the main model."""
         # The embeddings and head are shared between main model and MTP layers.
         self.embed_tokens = main_model.get_input_embeddings()
@@ -410,7 +410,7 @@ class MtpModel(PreTrainedModel):
         return last_hidden_states
 
     @staticmethod
-    def get_mtp_weights_regex(main_model: PreTrainedModel):
+    def get_mtp_weights_regex(main_model: ModelBase):
         """Regex matching the checkpoint keys of the mtp weights of `main_model`."""
         num_hidden_layers = main_model.config.get_text_config().num_hidden_layers
         # Heuristic: the main model should have the mtp layer patterns under `_keys_to_ignore_on_load_unexpected` to avoid
@@ -430,7 +430,7 @@ class MtpModel(PreTrainedModel):
         final_mtp_patterns.extend(getattr(main_model, "_keys_shared_with_mtp", []))
         return pcre.compile("|".join(rf"({pattern})" for pattern in final_mtp_patterns))
 
-    def get_weight_conversions(self, main_model: PreTrainedModel) -> list:
+    def get_weight_conversions(self, main_model: ModelBase) -> list:
         """The weight conversions which map the mtp weights of `main_model`'s checkpoint onto this model."""
         num_hidden_layers = main_model.config.get_text_config().num_hidden_layers
         # For the correct conversions, we need first the mtp-specific renamings, then the main_model conversions
@@ -452,7 +452,7 @@ class MtpModel(PreTrainedModel):
         return weight_conversions
 
     @classmethod
-    def load(cls, main_model: PreTrainedModel, device_map=None, **kwargs) -> "MtpModel":
+    def load(cls, main_model: ModelBase, device_map=None, **kwargs) -> "MtpModel":
         pretrained_model_name_or_path = main_model.config.name_or_path
         mtp_regex = cls.get_mtp_weights_regex(main_model)
 

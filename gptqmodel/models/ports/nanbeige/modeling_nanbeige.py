@@ -23,7 +23,7 @@ from gptqmodel_torch.nn import apply_midpoint_rotary_pos_emb as apply_rotary_pos
 from gptqmodel_torch.nn import rotate_at_midpoint as rotate_half  # noqa: F401
 
 from ...dispatch import is_dispatch_cache
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..native.dense_mlp import BiasedDecoderMLP
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -1063,7 +1063,7 @@ class NanbeigeDecoderLayer(GradientCheckpointingLayer):
         return hidden_states
 
 
-class NanbeigePreTrainedModel(TypedPreTrainedModel):
+class NanbeigeModelBase(TypedModelBase):
     config_class = NanbeigeConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -1105,7 +1105,7 @@ class NanbeigePreTrainedModel(TypedPreTrainedModel):
             module._init_dynamic_zero()
 
 
-class NanbeigeModel(NanbeigePreTrainedModel):
+class NanbeigeModel(NanbeigeModelBase):
     def __init__(self, config: NanbeigeConfig):
         super().__init__(config)
         self.padding_idx = config.pad_token_id
@@ -1344,7 +1344,7 @@ class NanbeigeModel(NanbeigePreTrainedModel):
         )
 
 
-class NanbeigeForCausalLM(NanbeigePreTrainedModel, GenerationMixin):
+class NanbeigeForCausalLM(NanbeigeModelBase, GenerationMixin):
     _tied_weights_keys = {
         "lm_head.weight": "model.token_embedding.weight",
         "model.ngram_embeddings.token_embedding.weight": "model.token_embedding.weight",

@@ -25,7 +25,7 @@ from .modeling import (
     Inkling2LoopForCausalLM,
     Inkling2LoopForConditionalGeneration,
     Inkling2LoopModel,
-    Inkling2LoopPreTrainedModel,
+    Inkling2LoopModelBase,
     Inkling2LoopTextModel,
 )
 from .tenstorrent_nf12 import install_inkling2_nf12
@@ -41,7 +41,7 @@ __all__ = [
     "Inkling2LoopForConditionalGeneration",
     "Inkling2LoopModel",
     "Inkling2LoopPackedExperts",
-    "Inkling2LoopPreTrainedModel",
+    "Inkling2LoopModelBase",
     "Inkling2LoopTextConfig",
     "Inkling2LoopTextModel",
     "Inkling2LoopVisionConfig",

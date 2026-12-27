@@ -20,8 +20,8 @@ from torch import nn
 
 from gptqmodel_torch.apertus_image import ApertusImageTokenizer, image_codes
 
-from ..model_entry import TypedPreTrainedModel
-from ..native.apertus.modeling_apertus import ApertusModel, ApertusPreTrainedModel
+from ..model_entry import TypedModelBase
+from ..native.apertus.modeling_apertus import ApertusModel, ApertusModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
@@ -96,7 +96,7 @@ class Apertus1p5AudioTokenizerModelOutput(BaseModelOutputWithPooling):
 
 
 @auto_docstring
-class Apertus1p5VisionTokenizerPreTrainedModel(TypedPreTrainedModel):
+class Apertus1p5VisionTokenizerModelBase(TypedModelBase):
     config: Apertus1p5VisionTokenizerConfig
     config_class = Apertus1p5VisionTokenizerConfig
     base_model_prefix = "vision_tokenizer"
@@ -121,7 +121,7 @@ class Apertus1p5VisionTokenizerPreTrainedModel(TypedPreTrainedModel):
     `float32` for stable code assignment (Apertus 1.5 does this automatically).
     """
 )
-class Apertus1p5VisionTokenizerModel(Apertus1p5VisionTokenizerPreTrainedModel):
+class Apertus1p5VisionTokenizerModel(Apertus1p5VisionTokenizerModelBase):
     main_input_name = "pixel_values"
 
     def __init__(self, config: Apertus1p5VisionTokenizerConfig):
@@ -144,7 +144,7 @@ class Apertus1p5VisionTokenizerModel(Apertus1p5VisionTokenizerPreTrainedModel):
 
 
 @auto_docstring
-class Apertus1p5PreTrainedModel(TypedPreTrainedModel):
+class Apertus1p5ModelBase(TypedModelBase):
     config: Apertus1p5Config
     config_class = Apertus1p5Config
     base_model_prefix = "model"
@@ -166,7 +166,7 @@ class Apertus1p5PreTrainedModel(TypedPreTrainedModel):
 
 # The text backbone is the native Transformers Apertus decoder (same math and state-dict keys); only
 # the extended-vocabulary config type differs.
-class Apertus1p5TextPreTrainedModel(ApertusPreTrainedModel):
+class Apertus1p5TextModelBase(ApertusModelBase):
     config: Apertus1p5TextConfig
     config_class = Apertus1p5TextConfig
 
@@ -177,7 +177,7 @@ class Apertus1p5TextModel(ApertusModel):
 
 
 @auto_docstring
-class Apertus1p5TextForCausalLM(Apertus1p5TextPreTrainedModel, GenerationMixin):
+class Apertus1p5TextForCausalLM(Apertus1p5TextModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -252,7 +252,7 @@ class Apertus1p5TextForCausalLM(Apertus1p5TextPreTrainedModel, GenerationMixin):
 
 
 @auto_docstring
-class Apertus1p5Model(Apertus1p5PreTrainedModel):
+class Apertus1p5Model(Apertus1p5ModelBase):
     # code assignment is an argmax over codebook logits: half precision flips ~10% of image codes (bf16, 131k
     # codebook), so both tokenizers are kept in fp32 even when the model is loaded in fp16/bf16
     _keep_in_fp32_modules_strict = ["vision_tokenizer", "audio_tokenizer"]
@@ -507,7 +507,7 @@ class Apertus1p5Model(Apertus1p5PreTrainedModel):
 
 
 @auto_docstring
-class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMixin):
+class Apertus1p5ForConditionalGeneration(Apertus1p5ModelBase, GenerationMixin):
     output_modalities = ("text",)
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
@@ -697,11 +697,11 @@ class Apertus1p5ForConditionalGeneration(Apertus1p5PreTrainedModel, GenerationMi
 
 __all__ = [
     "Apertus1p5ForConditionalGeneration",
-    "Apertus1p5PreTrainedModel",
+    "Apertus1p5ModelBase",
     "Apertus1p5TextForCausalLM",
     "Apertus1p5TextModel",
-    "Apertus1p5TextPreTrainedModel",
+    "Apertus1p5TextModelBase",
     "Apertus1p5VisionTokenizerModel",
-    "Apertus1p5VisionTokenizerPreTrainedModel",
+    "Apertus1p5VisionTokenizerModelBase",
     "Apertus1p5Model",
 ]

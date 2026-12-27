@@ -20,7 +20,7 @@ from ...runtime import (
     deprecate_kwarg,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..gemma3.modeling_gemma3 import apply_rotary_pos_emb, eager_attention_forward
 from ..lfm2.modeling_lfm2 import Lfm2MLP, Lfm2RMSNorm
 from ..lfm3.modeling_lfm3 import Lfm3Model
@@ -132,7 +132,7 @@ class Lfm3VlVisionLayer(nn.Module):
         return x + self.mlp(self.ffn_norm(x))
 
 
-class Lfm3VlPreTrainedModel(NativePreTrainedModel):
+class Lfm3VlModelBase(NativeModelBase):
     config_class = Lfm3VlConfig
     base_model_prefix = "model"
     _supports_sdpa = _supports_flash_attn = _supports_flex_attn = True
@@ -147,7 +147,7 @@ class Lfm3VlPreTrainedModel(NativePreTrainedModel):
             super()._init_weights(module)
 
 
-class Lfm3VlVisionModel(Lfm3VlPreTrainedModel):
+class Lfm3VlVisionModel(Lfm3VlModelBase):
     config_class = Lfm3VlVisionConfig
     input_modalities = ("image", "video")
     _can_record_outputs = {"hidden_states": Lfm3VlVisionLayer, "attentions": Lfm3VlVisionAttention}
@@ -205,7 +205,7 @@ class Lfm3VlCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
     video_hidden_states = Lfm3VlModelOutputWithPast.video_hidden_states
 
 
-class Lfm3VlModel(Lfm3VlPreTrainedModel):
+class Lfm3VlModel(Lfm3VlModelBase):
     output_class = Lfm3VlModelOutputWithPast
 
     def __init__(self, config):
@@ -298,7 +298,7 @@ class Lfm3VlModel(Lfm3VlPreTrainedModel):
         return self.output_class(**text, image_outputs=outputs.get("image"), video_outputs=outputs.get("video"))
 
 
-class Lfm3VlForConditionalGeneration(Lfm3VlPreTrainedModel, GenerationMixin):
+class Lfm3VlForConditionalGeneration(Lfm3VlModelBase, GenerationMixin):
     model_class = Lfm3VlModel
     output_class = Lfm3VlCausalLMOutputWithPast
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
@@ -369,4 +369,4 @@ class Lfm3VlForConditionalGeneration(Lfm3VlPreTrainedModel, GenerationMixin):
         )
 
 
-__all__ = ["Lfm3VlForConditionalGeneration", "Lfm3VlModel", "Lfm3VlPreTrainedModel", "Lfm3VlVisionModel"]
+__all__ = ["Lfm3VlForConditionalGeneration", "Lfm3VlModel", "Lfm3VlModelBase", "Lfm3VlVisionModel"]

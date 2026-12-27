@@ -52,7 +52,7 @@ from gptqmodel_torch.raon1_mini_ops import (
     torch_recurrent_rda as torch_recurrent_rda,
 )
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     Cache,
@@ -208,7 +208,7 @@ class Raon1MiniDynamicCache(Cache):
 # ---------------------------------------------------------------------------------------------
 # models
 # ---------------------------------------------------------------------------------------------
-class Raon1MiniPreTrainedModel(TypedPreTrainedModel):
+class Raon1MiniModelBase(TypedModelBase):
     config: Raon1MiniConfig
     config_class = Raon1MiniConfig
     base_model_prefix = "model"
@@ -269,7 +269,7 @@ class Raon1MiniPreTrainedModel(TypedPreTrainedModel):
             init.zeros_(module.b_post)
 
 
-class Raon1MiniModel(Raon1MiniPreTrainedModel):
+class Raon1MiniModel(Raon1MiniModelBase):
     """Embedding -> 4-stream expansion -> decoder layers -> mean reduction -> final norm."""
 
     def __init__(self, config: Raon1MiniConfig) -> None:
@@ -364,7 +364,7 @@ class Raon1MiniPresencePenaltyLogitsProcessor:
         return scores - self.penalty * seen.to(scores.dtype)
 
 
-class Raon1MiniForCausalLM(Raon1MiniPreTrainedModel, GenerationMixin):
+class Raon1MiniForCausalLM(Raon1MiniModelBase, GenerationMixin):
     """raon-1-mini causal language model with the untied ``lm_head``."""
 
     _tied_weights_keys = None
@@ -462,6 +462,6 @@ __all__ = [
     "Raon1MiniMLA",
     "Raon1MiniMoE",
     "Raon1MiniModel",
-    "Raon1MiniPreTrainedModel",
+    "Raon1MiniModelBase",
     "torch_recurrent_rda",
 ]

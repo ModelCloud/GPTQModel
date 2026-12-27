@@ -12,7 +12,7 @@ layers read and write a ``DynamicCache`` in Transformers' batch/head/sequence ax
 import torch
 from torch import nn
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..runtime import (
     BaseModelOutputWithPast,
     Cache,
@@ -29,7 +29,7 @@ from . import core, core_glm4
 from .configuration_chatglm import ChatGLMConfig
 
 
-class ChatGLMPreTrainedModel(TypedPreTrainedModel):
+class ChatGLMModelBase(TypedModelBase):
     config_class = ChatGLMConfig
     base_model_prefix = "transformer"
     _no_split_modules = ["GLMBlock"]
@@ -69,7 +69,7 @@ class Embedding(nn.Module):
         return hidden.float() if self.fp32_residual_connection else hidden
 
 
-class ChatGLMModel(ChatGLMPreTrainedModel):
+class ChatGLMModel(ChatGLMModelBase):
     def __init__(self, config, device=None, empty_init=False):
         super().__init__(config)
         # HF's no-init/meta context owns empty loading; skip_init would leave
@@ -181,7 +181,7 @@ class ChatGLMModel(ChatGLMPreTrainedModel):
         )
 
 
-class ChatGLMForConditionalGeneration(ChatGLMPreTrainedModel, GenerationMixin):
+class ChatGLMForConditionalGeneration(ChatGLMModelBase, GenerationMixin):
     _tied_weights_keys = {"transformer.output_layer.weight": "transformer.embedding.token_embedding.weight"}
 
     def __init__(self, config, empty_init=False, device=None):

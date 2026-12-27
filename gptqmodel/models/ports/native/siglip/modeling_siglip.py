@@ -16,7 +16,7 @@ from ...runtime import (
     can_return_tuple,
     capture_outputs,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from ..clip.modeling_clip import (
     CLIPMLP,
     CLIPAttention,
@@ -133,7 +133,7 @@ class SiglipMultiheadAttentionPoolingHead(nn.Module):
         return (pooled + self.mlp(self.layernorm(pooled)))[:, 0]
 
 
-class SiglipPreTrainedModel(NativePreTrainedModel):
+class SiglipModelBase(NativeModelBase):
     config_class = SiglipConfig
     base_model_prefix = "siglip"
     input_modalities = ("image", "text")
@@ -172,7 +172,7 @@ class SiglipPreTrainedModel(NativePreTrainedModel):
             init.normal_(module.weight, std=module.embedding_dim ** -0.5)
 
 
-class SiglipTextModel(SiglipPreTrainedModel):
+class SiglipTextModel(SiglipModelBase):
     config_class = SiglipTextConfig
     input_modalities = ("text",)
     _input_embed_layer = "token_embedding"
@@ -197,7 +197,7 @@ class SiglipTextModel(SiglipPreTrainedModel):
         return BaseModelOutputWithPooling(last_hidden_state=tokens, pooler_output=self.head(tokens[:, -1]))
 
 
-class SiglipVisionModel(SiglipPreTrainedModel):
+class SiglipVisionModel(SiglipModelBase):
     config_class = SiglipVisionConfig
     input_modalities = ("image",)
     main_input_name = "pixel_values"
@@ -227,7 +227,7 @@ class SiglipVisionModel(SiglipPreTrainedModel):
         return self._encode_patches(self.embeddings(pixel_values, interpolate_pos_encoding), None, **kwargs)
 
 
-class SiglipModel(SiglipPreTrainedModel):
+class SiglipModel(SiglipModelBase):
     text_model_type = SiglipTextModel
     vision_model_type = SiglipVisionModel
     output_type = SiglipOutput
@@ -267,7 +267,7 @@ class SiglipModel(SiglipPreTrainedModel):
         return self._score(text, vision, return_loss)
 
 
-class SiglipForImageClassification(SiglipPreTrainedModel):
+class SiglipForImageClassification(SiglipModelBase):
     vision_model_type = SiglipVisionModel
     main_input_name = "pixel_values"
     input_modalities = ("image",)
@@ -290,4 +290,4 @@ class SiglipForImageClassification(SiglipPreTrainedModel):
         return self._classify(features, features.last_hidden_state.mean(1), labels)
 
 
-__all__ = ["SiglipModel", "SiglipPreTrainedModel", "SiglipTextModel", "SiglipVisionModel", "SiglipForImageClassification"]
+__all__ = ["SiglipModel", "SiglipModelBase", "SiglipTextModel", "SiglipVisionModel", "SiglipForImageClassification"]

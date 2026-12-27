@@ -18,7 +18,7 @@ from gptqmodel_torch.attention import eager_gqa_forward
 from gptqmodel_torch.model_nodes import describe_multimodal_model, describe_text_model, inherit_module_node
 from gptqmodel_torch.nn import apply_partial_rotary_pos_emb
 
-from ..model_entry import TypedPreTrainedModel
+from ..model_entry import TypedModelBase
 from ..rotary import PatternRotaryEmbedding
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -421,7 +421,7 @@ class Step3p7DecoderLayer(GradientCheckpointingLayer):
         return residual + self.mlp(hidden_states)
 
 
-class Step3p7TextPreTrainedModel(TypedPreTrainedModel):
+class Step3p7TextModelBase(TypedModelBase):
     config_class = Step3p7TextConfig
     base_model_prefix = "model"
     supports_gradient_checkpointing = True
@@ -452,7 +452,7 @@ class Step3p7TextPreTrainedModel(TypedPreTrainedModel):
             init.zeros_(module.router_bias)
 
 
-class Step3p7TextModel(Step3p7TextPreTrainedModel):
+class Step3p7TextModel(Step3p7TextModelBase):
     def __init__(self, config: Step3p7TextConfig):
         super().__init__(config)
         if config.layer_types is None:
@@ -702,7 +702,7 @@ class Step3p7VisionBlock(GradientCheckpointingLayer):
         )
 
 
-class Step3p7VisionPreTrainedModel(TypedPreTrainedModel):
+class Step3p7VisionModelBase(TypedModelBase):
     config_class = Step3p7VisionConfig
     base_model_prefix = "vision_model"
     supports_gradient_checkpointing = True
@@ -714,7 +714,7 @@ class Step3p7VisionPreTrainedModel(TypedPreTrainedModel):
             init.constant_(module.gamma, self.config.layer_scale_init_value)
 
 
-class Step3p7VisionModel(Step3p7VisionPreTrainedModel):
+class Step3p7VisionModel(Step3p7VisionModelBase):
     def __init__(self, config: Step3p7VisionConfig):
         super().__init__(config)
         if config.hidden_act != "quick_gelu":
@@ -830,7 +830,7 @@ class Step3p7VisionModel(Step3p7VisionPreTrainedModel):
         return hidden_states.flatten(2).transpose(1, 2)
 
 
-class Step3p7Model(TypedPreTrainedModel):
+class Step3p7Model(TypedModelBase):
     config_class = Step3p7Config
     base_model_prefix = "model"
     _no_split_modules = ["Step3p7DecoderLayer", "Step3p7VisionBlock"]
@@ -1023,7 +1023,7 @@ class Step3p7Model(TypedPreTrainedModel):
         )
 
 
-class Step3p7ForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
+class Step3p7ForConditionalGeneration(TypedModelBase, GenerationMixin):
     config_class = Step3p7Config
     base_model_prefix = "model"
     _tied_weights_keys = {

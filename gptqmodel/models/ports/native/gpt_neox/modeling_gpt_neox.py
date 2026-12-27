@@ -28,7 +28,7 @@ from ...runtime import (
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import NativePreTrainedModel
+from ..auto import NativeModelBase
 from .configuration_gpt_neox import GPTNeoXConfig
 
 
@@ -106,7 +106,7 @@ class GPTNeoXLayer(GradientCheckpointingLayer):
         return self.post_mlp_dropout(self.mlp(self.post_attention_layernorm(hidden_states))) + hidden_states
 
 
-class GPTNeoXPreTrainedModel(NativePreTrainedModel):
+class GPTNeoXModelBase(NativeModelBase):
     config_class = GPTNeoXConfig
     base_model_prefix = "gpt_neox"
     supports_gradient_checkpointing = True
@@ -119,7 +119,7 @@ class GPTNeoXPreTrainedModel(NativePreTrainedModel):
     _can_record_outputs = {"hidden_states": GPTNeoXLayer, "attentions": GPTNeoXAttention}
 
 
-class GPTNeoXModel(GPTNeoXPreTrainedModel):
+class GPTNeoXModel(GPTNeoXModelBase):
     def __init__(self, config):
         super().__init__(config)
         self.vocab_size = config.vocab
@@ -176,7 +176,7 @@ class GPTNeoXModel(GPTNeoXPreTrainedModel):
         return BaseModelOutputWithPast(last_hidden_state=self.final_layernorm(hidden), cache=cache)
 
 
-class GPTNeoXForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
+class GPTNeoXForCausalLM(GPTNeoXModelBase, GenerationMixin):
     _tied_weights_keys = {"lm_head.weight": "gpt_neox.token_embedding.weight"}
     _tp_plan = {"lm_head": "colwise_gather_output"}
     _pp_plan = {"lm_head": (["hidden_states"], ["logits"])}
@@ -225,22 +225,22 @@ class GPTNeoXForCausalLM(GPTNeoXPreTrainedModel, GenerationMixin):
         )
 
 
-class GPTNeoXForSequenceClassification(GenericForSequenceClassification, GPTNeoXPreTrainedModel):
+class GPTNeoXForSequenceClassification(GenericForSequenceClassification, GPTNeoXModelBase):
     base_model_prefix = "gpt_neox"
 
     def __init__(self, config):
-        GPTNeoXPreTrainedModel.__init__(self, config)
+        GPTNeoXModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.gpt_neox = GPTNeoXModel(config)
         self.score = nn.Linear(config.hidden_size, config.labels, bias=False)
         self.post_init()
 
 
-class GPTNeoXForTokenClassification(GenericForTokenClassification, GPTNeoXPreTrainedModel):
+class GPTNeoXForTokenClassification(GenericForTokenClassification, GPTNeoXModelBase):
     base_model_prefix = "gpt_neox"
 
     def __init__(self, config):
-        GPTNeoXPreTrainedModel.__init__(self, config)
+        GPTNeoXModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.gpt_neox = GPTNeoXModel(config)
         probability = config.classifier_dropout
@@ -256,11 +256,11 @@ class GPTNeoXForTokenClassification(GenericForTokenClassification, GPTNeoXPreTra
         return self.classifier
 
 
-class GPTNeoXForQuestionAnswering(GenericForQuestionAnswering, GPTNeoXPreTrainedModel):
+class GPTNeoXForQuestionAnswering(GenericForQuestionAnswering, GPTNeoXModelBase):
     base_model_prefix = "gpt_neox"
 
     def __init__(self, config):
-        GPTNeoXPreTrainedModel.__init__(self, config)
+        GPTNeoXModelBase.__init__(self, config)
         self.num_labels = config.labels
         self.gpt_neox = GPTNeoXModel(config)
         self.qa_outputs = nn.Linear(config.hidden_size, 2)
@@ -278,7 +278,7 @@ __all__ = [
     "GPTNeoXForQuestionAnswering",
     "GPTNeoXForCausalLM",
     "GPTNeoXModel",
-    "GPTNeoXPreTrainedModel",
+    "GPTNeoXModelBase",
     "GPTNeoXForSequenceClassification",
     "GPTNeoXForTokenClassification",
 ]

@@ -90,10 +90,10 @@ SpecificProcessorType = TypeVar("SpecificProcessorType", bound="ProcessorMixin")
 
 def _is_audio_tokenizer(value) -> bool:
     try:
-        from .base import PreTrainedAudioTokenizerBase
+        from .base import AudioTokenizerBase
     except ImportError:
         return False
-    return isinstance(value, PreTrainedAudioTokenizerBase)
+    return isinstance(value, AudioTokenizerBase)
 
 
 def _is_tokenizer(value) -> bool:

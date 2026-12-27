@@ -19,7 +19,7 @@ from ...runtime import (
     merge_with_config_defaults,
 )
 from ..auto import NativeModel
-from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
+from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLModelBase, ImageTokenDecoder, ImageTokenGeneration
 from .configuration_got_ocr2 import GotOcr2Config, GotOcr2VisionConfig
 
 
@@ -174,7 +174,7 @@ class GotOcr2VisionNeck(nn.Module):
         return self.post_attention_layernorm(self.conv2(x))
 
 
-class GotOcr2PreTrainedModel(DeepseekVLPreTrainedModel):
+class GotOcr2ModelBase(DeepseekVLModelBase):
     @classmethod
     def _can_set_attn_implementation(cls):
         return False
@@ -182,7 +182,7 @@ class GotOcr2PreTrainedModel(DeepseekVLPreTrainedModel):
     config_class = GotOcr2Config
 
 
-class GotOcr2VisionEncoder(GotOcr2PreTrainedModel):
+class GotOcr2VisionEncoder(GotOcr2ModelBase):
     position_antialias = False
     config_class = GotOcr2VisionConfig
     input_modalities = ("image",)
@@ -242,7 +242,7 @@ class GotOcr2MultiModalProjector(nn.Module):
         return self.multimodal_projector(x.flatten(2).transpose(1, 2))
 
 
-class GotOcr2Model(ImageTokenDecoder, GotOcr2PreTrainedModel):
+class GotOcr2Model(ImageTokenDecoder, GotOcr2ModelBase):
     output_type = GotOcr2ModelOutputWithPast
 
     def __init__(self, config):
@@ -260,7 +260,7 @@ class GotOcr2Model(ImageTokenDecoder, GotOcr2PreTrainedModel):
 
 
 
-class GotOcr2ForConditionalGeneration(ImageTokenGeneration, GotOcr2PreTrainedModel, GenerationMixin):
+class GotOcr2ForConditionalGeneration(ImageTokenGeneration, GotOcr2ModelBase, GenerationMixin):
     decoder_type = GotOcr2Model
     output_type = GotOcr2CausalLMOutputWithPast
 
@@ -268,4 +268,4 @@ class GotOcr2ForConditionalGeneration(ImageTokenGeneration, GotOcr2PreTrainedMod
         return self.model.get_image_features(pixel_values, **kwargs)
 
 
-__all__ = ["GotOcr2Model", "GotOcr2ForConditionalGeneration", "GotOcr2PreTrainedModel"]
+__all__ = ["GotOcr2Model", "GotOcr2ForConditionalGeneration", "GotOcr2ModelBase"]

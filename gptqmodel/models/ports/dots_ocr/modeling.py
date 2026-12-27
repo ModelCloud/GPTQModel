@@ -13,10 +13,10 @@ from torch.nn import functional as F
 
 from gptqmodel_torch.attention import eager_attention
 
-from ..native.auto import NativePreTrainedModel
+from ..native.auto import NativeModelBase
 from ..native.qwen2.modeling_qwen2 import (
     Qwen2Model,
-    Qwen2PreTrainedModel,
+    Qwen2ModelBase,
     Qwen2RMSNorm,
     rotate_half,
 )
@@ -153,7 +153,7 @@ class DotsVisionMerger(nn.Module):
         return self.mlp(merged)
 
 
-class DotsVisionTower(NativePreTrainedModel):
+class DotsVisionTower(NativeModelBase):
     config_class = DotsVisionConfig
     base_model_prefix = "vision_tower"
     _supports_sdpa = True
@@ -274,7 +274,7 @@ class DotsOCRTextModel(Qwen2Model):
     config_class = DotsOCRConfig
 
 
-class DotsOCRForCausalLM(Qwen2PreTrainedModel, GenerationMixin):
+class DotsOCRForCausalLM(Qwen2ModelBase, GenerationMixin):
     config_class = DotsOCRConfig
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.token_embedding.weight"}
