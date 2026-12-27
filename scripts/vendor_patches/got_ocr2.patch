@@ -1,19 +1,15 @@
 --- a/got_ocr2/configuration_got_ocr2.py
 +++ b/got_ocr2/configuration_got_ocr2.py
-@@ -17,15 +17,17 @@
+@@ -17,14 +17,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="facebook/sam-vit-huge")
@@ -23,7 +19,7 @@
      r"""
      output_channels (`int`, *optional*, defaults to 256):
          Dimensionality of the output channels in the Patch Encoder.
-@@ -65,7 +67,7 @@
+@@ -64,7 +64,7 @@
  
  @auto_docstring(checkpoint="facebook/sam-vit-huge")
  @strict
@@ -32,7 +28,7 @@
      r"""
      Example:
  
-@@ -86,7 +88,7 @@
+@@ -85,7 +85,7 @@
      attribute_map = {"image_token_id": "image_token_index"}
      sub_configs_defaults = {
          "text_config": SubConfigSpec(

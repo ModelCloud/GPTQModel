@@ -27,7 +27,6 @@ from gptqmodel_torch.tokenization._tokenizer_classes import (
 from ...model_entry import TypedPreTrainedModel
 from ...owned_serialized_providers import OWNED_PROVIDERS as _OWNED_PROVIDERS
 from ...runtime import PreTrainedConfig, config_format_version
-from ...runtime import SubConfigSpec as _FrameworkSubConfigSpec
 from ...runtime.framework import known_tokenizer_class_names, resolve_framework_class
 from . import _local_registry as _local
 from . import _registry
@@ -199,13 +198,6 @@ class _LazyMapping(dict):
 CONFIG_MAPPING = _LazyMapping(_local.CONFIG, "config")
 MODEL_MAPPING = _LazyMapping(_local.MODEL, "base model")
 MODEL_FOR_CAUSAL_LM_MAPPING = _LazyMapping(_local.CAUSAL_LM, "causal LM")
-
-
-class SubConfigSpec(_FrameworkSubConfigSpec):
-    """Resolve dynamic sub-configs through the package-local registry."""
-
-    def get_config_class(self, model_type=None):
-        return CONFIG_MAPPING[model_type]
 
 
 # ---------------------------------------------------------------------------
@@ -949,7 +941,6 @@ __all__ = [
     "CONFIG_MAPPING",
     "MODEL_FOR_CAUSAL_LM_MAPPING",
     "MODEL_MAPPING",
-    "SubConfigSpec",
     "causal_lm_class_name",
     "get_tokenizer_config",
 ]

@@ -1,19 +1,15 @@
 --- a/llava/configuration_llava.py
 +++ b/llava/configuration_llava.py
-@@ -18,15 +18,17 @@
+@@ -18,14 +18,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="llava-hf/llava-1.5-7b-hf")
@@ -23,7 +19,7 @@
      r"""
      Example:
  
-@@ -54,7 +56,7 @@
+@@ -53,7 +53,7 @@
  
      sub_configs_defaults = {
          "vision_config": SubConfigSpec(
@@ -32,7 +28,7 @@
              model_type="clip_vision_model",
              init_kwargs={
                  "intermediate_size": 4096,
-@@ -67,7 +69,7 @@
+@@ -66,7 +66,7 @@
                  "projection_dim": 768,
              },
          ),

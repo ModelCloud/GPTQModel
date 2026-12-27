@@ -1,19 +1,15 @@
 --- a/glm46v/configuration_glm46v.py
 +++ b/glm46v/configuration_glm46v.py
-@@ -16,15 +16,17 @@
+@@ -16,14 +16,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="zai-org/GLM-4.1V-9B-Thinking")
@@ -23,7 +19,7 @@
      r"""
      image_start_token_id (`int`, *optional*, defaults to 151339):
          The image start token index to encode the start of image.
-@@ -50,8 +52,8 @@
+@@ -49,8 +49,8 @@
  
      model_type = "glm46v"
      sub_configs_defaults = {

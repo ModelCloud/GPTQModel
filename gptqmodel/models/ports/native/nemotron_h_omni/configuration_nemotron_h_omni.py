@@ -17,10 +17,7 @@ from huggingface_hub.dataclasses import strict
 
 from ...configuration import ModelingConfig
 from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
-from ..auto import (
-    NativeConfig,
-    SubConfigSpec,  # package-local registry
-)
+from ..auto import NativeConfig
 
 
 __all__ = ["NemotronH_Omni_Reasoning_V3_Config"]

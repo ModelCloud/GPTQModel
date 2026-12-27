@@ -1,19 +1,15 @@
 --- a/lfm3_vl/configuration_lfm3_vl.py
 +++ b/lfm3_vl/configuration_lfm3_vl.py
-@@ -15,15 +15,18 @@
+@@ -15,14 +15,15 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
 +from ..liquid_config import LiquidFeedForwardConfig
  
  
@@ -24,7 +20,7 @@
      r"""
      conv_kernel_size (`int`, *optional*, defaults to 3):
          Kernel size of the depthwise convolution over the patch grid of each frame.
-@@ -35,6 +38,7 @@
+@@ -34,6 +35,7 @@
  
      hidden_size: int = 1024
      intermediate_size: int = 2560
@@ -32,7 +28,7 @@
      in_channels: int = 3
      patch_size: int | list[int] | tuple[int, int] = 16
      spatial_merge_size: int = 2
-@@ -57,11 +61,11 @@
+@@ -56,11 +58,11 @@
  
  @auto_docstring(checkpoint="LiquidAI/LFM3-VL-2B")
  @strict

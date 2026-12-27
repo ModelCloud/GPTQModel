@@ -1,23 +1,19 @@
 --- a/smolvlm/configuration_smolvlm.py
 +++ b/smolvlm/configuration_smolvlm.py
-@@ -18,10 +18,12 @@
+@@ -18,9 +18,9 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring, logging
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  logger = logging.get_logger(__name__)
-@@ -29,7 +31,7 @@
+@@ -28,7 +28,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
  @strict
@@ -26,7 +22,7 @@
      r"""
      Example:
  
-@@ -65,7 +67,7 @@
+@@ -64,7 +64,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceTB/SmolVLM2-2.2B-Instruct")
  @strict
@@ -35,7 +31,7 @@
      r"""
      scale_factor (`int`, *optional*, defaults to 2):
          The scale factor for the image encoder.
-@@ -83,7 +85,7 @@
+@@ -82,7 +82,7 @@
  
      model_type = "smolvlm"
      sub_configs_defaults = {

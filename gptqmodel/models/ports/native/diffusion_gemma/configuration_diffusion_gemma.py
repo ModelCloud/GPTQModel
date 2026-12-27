@@ -22,11 +22,8 @@ from huggingface_hub.dataclasses import strict
 from gptqmodel_torch.diffusion_gemma_config import self_conditioning_width
 
 from ...configuration import ModelingConfig
-from ...runtime import PreTrainedConfig, auto_docstring, logging
-from ..auto import (
-    NativeConfig,
-    SubConfigSpec,  # package-local registry
-)
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ..auto import NativeConfig
 
 
 logger = logging.get_logger(__name__)

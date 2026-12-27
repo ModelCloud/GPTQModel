@@ -1,22 +1,18 @@
 --- a/exaone4_5/configuration_exaone4_5.py
 +++ b/exaone4_5/configuration_exaone4_5.py
-@@ -16,15 +16,21 @@
+@@ -16,14 +16,18 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
 +
 +from ...configuration import ModelingConfig
 +from ...configuration_group import GroupedConfigMixin
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
 +from ..configuration_vision_geometry import AxialVisionConfig
  
  
@@ -27,7 +23,7 @@
      r"""
      window_size (`int`, *optional*, defaults to 11):
          Size of windows.
-@@ -34,6 +40,8 @@
+@@ -33,6 +37,8 @@
          Indices of layers with full attention
      """
  
@@ -36,7 +32,7 @@
      model_type = "exaone4_5_vision"
      base_config_key = "vision_config"
      default_rope_type = "axial"
-@@ -48,9 +56,9 @@
+@@ -47,9 +53,9 @@
      patch_size: int | list[int] | tuple[int, int] = 14
      spatial_merge_size: int = 2
      temporal_patch_size: int | list[int] | tuple[int, int] = 2
@@ -48,7 +44,7 @@
      initializer_range: float = 0.02
      rope_parameters: dict | None = None
      num_key_value_heads: int = 8
-@@ -58,11 +66,12 @@
+@@ -57,11 +63,12 @@
  
  @auto_docstring(checkpoint="LGAI-EXAONE/EXAONE-4.5-33B")
  @strict
@@ -63,7 +59,7 @@
      }
  
      text_config: dict | PreTrainedConfig | None = None
-@@ -71,12 +80,6 @@
+@@ -70,12 +77,6 @@
      video_token_id: int = 68
      tie_word_embeddings: bool = False
  

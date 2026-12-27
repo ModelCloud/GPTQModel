@@ -10,8 +10,16 @@ from torch.nn import functional as F
 
 from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
-from ..native.auto import NativeConfig, NativeModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
-from ..runtime import DecisionConfig, DecisionMixin, ModelOutput, PreTrainedConfig, Question, can_return_tuple
+from ..native.auto import NativeConfig, NativeModel, NativePreTrainedModel, NativeProcessor
+from ..runtime import (
+    DecisionConfig,
+    DecisionMixin,
+    ModelOutput,
+    PreTrainedConfig,
+    Question,
+    SubConfigSpec,
+    can_return_tuple,
+)
 from ..runtime.checkpoint_io import CheckpointSidecar
 from .templates import bare_template, readout_template
 

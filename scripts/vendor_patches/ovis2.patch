@@ -1,19 +1,15 @@
 --- a/ovis2/configuration_ovis2.py
 +++ b/ovis2/configuration_ovis2.py
-@@ -17,15 +17,17 @@
+@@ -17,14 +17,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="thisisiron/Ovis2-1B-hf")
@@ -23,7 +19,7 @@
      r"""
      hidden_stride (`int`, *optional*, defaults to 1):
          The stride of the hidden layer in the Vision Transformer.
-@@ -59,7 +61,7 @@
+@@ -58,7 +58,7 @@
  
  @auto_docstring(checkpoint="thisisiron/Ovis2-1B-hf")
  @strict
@@ -32,7 +28,7 @@
      r"""
      visual_indicator_token_ids (`List[int]`, *optional*, defaults to `[151666, 151667, 151668, 151669, 151670]`):
          The visual indicator token ids to encode the image prompt.
-@@ -80,7 +82,7 @@
+@@ -79,7 +79,7 @@
  
      model_type = "ovis2"
      sub_configs_defaults = {

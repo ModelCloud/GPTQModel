@@ -1,19 +1,15 @@
 --- a/lfm2_vl/configuration_lfm2_vl.py
 +++ b/lfm2_vl/configuration_lfm2_vl.py
-@@ -17,15 +17,17 @@
+@@ -17,14 +17,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="LiquidAI/LFM2-VL-1.6B")
@@ -23,7 +19,7 @@
      r"""
      projector_use_layernorm (`bool`, *optional*, defaults to `True`):
          Whether to use layernorm in the multimodal projector.
-@@ -35,8 +37,8 @@
+@@ -34,8 +34,8 @@
  
      model_type = "lfm2_vl"
      sub_configs_defaults = {

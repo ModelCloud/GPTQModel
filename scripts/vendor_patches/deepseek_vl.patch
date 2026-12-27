@@ -1,19 +1,15 @@
 --- a/deepseek_vl/configuration_deepseek_vl.py
 +++ b/deepseek_vl/configuration_deepseek_vl.py
-@@ -17,15 +17,17 @@
+@@ -17,14 +17,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="deepseek-community/deepseek-vl-1.3b-chat")
@@ -23,7 +19,7 @@
      r"""
      Example:
  
-@@ -44,8 +46,8 @@
+@@ -43,8 +43,8 @@
  
      model_type = "deepseek_vl"
      sub_configs_defaults = {

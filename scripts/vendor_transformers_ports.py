@@ -643,14 +643,6 @@ def rewrite(text):
     # Model ports and the standalone runtime share the same activation registry.
     text = pcre.sub(r"^([ \t]*)from transformers\.activations import ", r"\1from gptqmodel_torch.activations import ", text, flags=pcre.M)
     text = AUTO.sub("from ..auto import", text)
-    if "SubConfigSpec" in text and "from ..auto import" in text:
-        # SubConfigSpec resolves model types through a registry; use the package-local one.
-        text = pcre.sub(
-            r"(\nfrom \.\.auto import [^\n]*\n|\nfrom \.\.auto import \([^)]*\)\n)",
-            lambda m: m.group(1) + "from ..auto import SubConfigSpec  # package-local registry\n",
-            text,
-            count=1,
-        )
     text = INITIALIZATION_IMPORT.sub(_rewrite_initialization_import, text)
     text = _move_runtime_imports(text)
     return text

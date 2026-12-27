@@ -1,23 +1,19 @@
 --- a/idefics2/configuration_idefics2.py
 +++ b/idefics2/configuration_idefics2.py
-@@ -16,10 +16,12 @@
+@@ -16,9 +16,9 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring, logging
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  logger = logging.get_logger(__name__)
-@@ -27,7 +29,7 @@
+@@ -26,7 +26,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
@@ -26,7 +22,7 @@
      r"""
      Example:
  
-@@ -63,7 +65,7 @@
+@@ -62,7 +62,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
@@ -35,7 +31,7 @@
      r"""
      resampler_n_latents (`int`, *optional*, defaults to 64):
          Number of latent embeddings to resample ("compress") the input sequence to (usually < 128).
-@@ -99,7 +101,7 @@
+@@ -98,7 +98,7 @@
  
  @auto_docstring(checkpoint="HuggingFaceM4/idefics2-8b")
  @strict
@@ -44,7 +40,7 @@
      r"""
      perceiver_config (`IdeficsPerceiverConfig` or `dict`, *optional*):
          Custom perceiver config or dict
-@@ -118,7 +120,7 @@
+@@ -117,7 +117,7 @@
      model_type = "idefics2"
      sub_configs_defaults = {
          "text_config": SubConfigSpec(

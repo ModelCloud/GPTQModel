@@ -1,19 +1,15 @@
 --- a/internvl/configuration_internvl.py
 +++ b/internvl/configuration_internvl.py
-@@ -17,15 +17,17 @@
+@@ -17,14 +17,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
@@ -23,7 +19,7 @@
      r"""
      projection_dropout (`float`, *optional*, defaults to 0.0):
          Dropout probability for the projection layer.
-@@ -88,7 +90,7 @@
+@@ -87,7 +87,7 @@
  
  @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
  @strict
@@ -32,7 +28,7 @@
      r"""
      downsample_ratio (`float`, *optional*, defaults to 0.5):
          Factor by which to downsample the image.
-@@ -110,7 +112,7 @@
+@@ -109,7 +109,7 @@
  
      model_type = "internvl"
      sub_configs_defaults = {

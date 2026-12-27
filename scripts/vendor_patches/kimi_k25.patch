@@ -1,19 +1,15 @@
 --- a/kimi_k25/configuration_kimi_k25.py
 +++ b/kimi_k25/configuration_kimi_k25.py
-@@ -15,15 +15,17 @@
+@@ -15,14 +15,14 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
@@ -23,7 +19,7 @@
      r"""
      pos_emb_height (`int`, *optional*):
          Initial position embedding height.
-@@ -53,7 +55,7 @@
+@@ -52,7 +52,7 @@
  
  @auto_docstring(checkpoint="moonshotai/Kimi-K2.6")
  @strict
@@ -32,7 +28,7 @@
      r"""
      projection_hidden_size (`int`, *optional*, defaults to `1152`):
          The output hidden size for multimodal projector.
-@@ -62,8 +64,9 @@
+@@ -61,8 +61,9 @@
      """
  
      model_type = "kimi_k25"
@@ -43,7 +39,7 @@
          "vision_config": Kimi_K25VisionConfig,
      }
  
-@@ -77,11 +80,6 @@
+@@ -76,11 +77,6 @@
      vision_end_token_id: int = 163604
      tie_word_embeddings: bool = True
  

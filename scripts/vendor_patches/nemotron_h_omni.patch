@@ -1,23 +1,19 @@
 --- a/nemotron_h_omni/configuration_nemotron_h_omni.py
 +++ b/nemotron_h_omni/configuration_nemotron_h_omni.py
-@@ -15,10 +15,12 @@
+@@ -15,9 +15,9 @@
  # limitations under the License.
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring, logging
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  __all__ = ["NemotronH_Omni_Reasoning_V3_Config"]
-@@ -28,7 +30,7 @@
+@@ -27,7 +27,7 @@
  
  @auto_docstring(checkpoint="nvidia/Nemotron-3-Nano-Omni-30B-A3B-Reasoning-BF16")
  @strict
@@ -26,7 +22,7 @@
      r"""
      vision_config (`dict` or `RadioConfig`, *optional*):
          Configuration for the RADIO vision encoder. Defaults to a default [`RadioConfig`].
-@@ -59,11 +61,11 @@
+@@ -58,11 +58,11 @@
      model_type = "nemotron_h_omni"
      sub_configs_defaults = {
          "vision_config": SubConfigSpec(

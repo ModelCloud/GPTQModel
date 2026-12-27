@@ -1,19 +1,15 @@
 --- a/mistral3/configuration_mistral3.py
 +++ b/mistral3/configuration_mistral3.py
-@@ -18,15 +18,17 @@
+@@ -18,14 +18,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="mistralai/Mistral-Small-3.1-24B-Instruct-2503")
@@ -23,7 +19,7 @@
      r"""
      Example:
  
-@@ -53,7 +55,7 @@
+@@ -52,7 +52,7 @@
      attribute_map = {"image_token_id": "image_token_index"}
      sub_configs_defaults = {
          "text_config": SubConfigSpec(
@@ -32,7 +28,7 @@
              model_type="mistral",
              init_kwargs={
                  "attention_dropout": 0.0,
-@@ -75,7 +77,7 @@
+@@ -74,7 +74,7 @@
              },
          ),
          "vision_config": SubConfigSpec(

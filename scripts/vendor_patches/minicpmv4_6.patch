@@ -1,19 +1,15 @@
 --- a/minicpmv4_6/configuration_minicpmv4_6.py
 +++ b/minicpmv4_6/configuration_minicpmv4_6.py
-@@ -17,15 +17,17 @@
+@@ -17,14 +17,14 @@
  
  from huggingface_hub.dataclasses import strict
  
 -from ...runtime import PreTrainedConfig, SubConfigSpec
 -from ...runtime import auto_docstring
 -from ..auto import AutoConfig
--from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
 +from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
-+from ..auto import (
-+    NativeConfig,
-+    SubConfigSpec,  # package-local registry
-+)
++from ..auto import NativeConfig
  
  
  @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
@@ -23,7 +19,7 @@
      r"""
      insert_layer_id (`int`, *optional*, defaults to 6):
          Vision encoder layer index after which the window-attention merger is applied.
-@@ -60,7 +62,7 @@
+@@ -59,7 +59,7 @@
  
  @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
  @strict
@@ -32,7 +28,7 @@
      r"""
      insert_layer_id (`int`, *optional*, defaults to 6):
          Vision encoder layer index after which the window-attention merger is applied.
-@@ -82,7 +84,7 @@
+@@ -81,7 +81,7 @@
  
      model_type = "minicpmv4_6"
      sub_configs_defaults = {
