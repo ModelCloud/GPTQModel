@@ -124,8 +124,8 @@ class MBartForConditionalGeneration(TypedModelBase, GenerationMixin):
         vocab = embeddings.num_embeddings
         bias = self.final_logits_bias
         if vocab != bias.size(1):
-            self.config.vocab_size = self.config.decoder_vocab_size = vocab
-            self.model.encoder.config.vocab_size = self.model.decoder.config.vocab_size = vocab
+            self.config.vocab = self.config.decoder_vocab_size = vocab
+            self.model.encoder.config.vocab = self.model.decoder.config.vocab = vocab
             self.final_logits_bias = F.pad(bias[:, :vocab], (0, max(0, vocab - bias.size(1))))
         return embeddings
 
