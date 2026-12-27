@@ -26,10 +26,10 @@ from typing import Any, List, Optional, Tuple, Union
 from weakref import WeakValueDictionary
 
 from ._framework import (
-    AutoTokenizer,
     PreTrainedTokenizerBase,
     TokenizersBackend,
     get_class_from_dynamic_module,
+    load_tokenizer,
     tokenizer_class_from_name,
 )
 
@@ -310,7 +310,7 @@ class Tokenicer():
             # Keep the package AutoTokenizer path first so standard checkpoints behave unchanged.
             return Tokenicer._resolve_serialized_tokenizer(
                 pretrained_model_name_or_path,
-                AutoTokenizer.load(pretrained_model_name_or_path, **load_kwargs),
+                load_tokenizer(pretrained_model_name_or_path, **load_kwargs),
                 load_kwargs,
                 prefer_serialized_tokenizer=prefer_serialized_tokenizer,
             )

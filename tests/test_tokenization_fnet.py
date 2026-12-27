@@ -163,7 +163,7 @@ def test_fnet_loads_without_transformers(tmp_path):
 
         path = sys.argv[1]
         for tokenizer in (
-            NativeTokenizer.from_pretrained(path),
+            NativeTokenizer.load(path),
             load_hf_tokenizer(path, local_files_only=True),
         ):
             assert type(tokenizer) is cls

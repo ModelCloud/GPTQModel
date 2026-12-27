@@ -16,7 +16,7 @@
   "status": "patched"
  },
  "auto/_registry.py": {
-  "sha256": "fc78abcac503ff8e6735c910a076d8b535ce675a79197c284f23a09ad381def3",
+  "sha256": "3037c1570170d1e4392b8ef3f04e12a82a4a94639da2a1f53bbe2b8bcad951d9",
   "status": "generated"
  },
  "axk2/__init__.py": {
@@ -216,7 +216,7 @@
   "status": "verbatim"
  },
  "deepseek_vl/configuration_deepseek_vl.py": {
-  "sha256": "33c303ba091c59d7e69877452d6ca714b9c85b795678959a96cccf9589783900",
+  "sha256": "7543fc50df816ca14b66f38bb3209c6da8cf7b17c4b1c06aa7cb1cd0ad367c00",
   "status": "patched"
  },
  "deepseek_vl/image_processing_deepseek_vl.py": {
@@ -236,7 +236,7 @@
   "status": "verbatim"
  },
  "diffusion_gemma/configuration_diffusion_gemma.py": {
-  "sha256": "47835444b6ea03d35c58f91c89d70dc34be7abd01ea63f3d82942eb62e7ca814",
+  "sha256": "b3f5ff1a1cc85e3e94fa162e9110d70de6e0a1de7d3e306fb39e92cdec35e016",
   "status": "patched"
  },
  "diffusion_gemma/generation_diffusion_gemma.py": {
@@ -320,7 +320,7 @@
   "status": "verbatim"
  },
  "exaone4_5/configuration_exaone4_5.py": {
-  "sha256": "00f88bb59bf73e251e63eb1844408a17fa0ebe1c33328840fa00c59c91f3d9fa",
+  "sha256": "efe88fb0f56f3a6a2fd5eba4105bd3b69556368b6a3404da01a8c18e116d88ee",
   "status": "patched"
  },
  "exaone4_5/processing_exaone4_5.py": {
@@ -380,7 +380,7 @@
   "status": "verbatim"
  },
  "gemma3/configuration_gemma3.py": {
-  "sha256": "578886a32049f465a0c42eb12fa91608a27acaa5348e13f4016fba901779d4b1",
+  "sha256": "e75e4288a80406d89db6388bccca2dd72ea833afe3779f29791218d071369a70",
   "status": "patched"
  },
  "gemma3/image_processing_gemma3.py": {
@@ -484,7 +484,7 @@
   "status": "verbatim"
  },
  "glm46v/configuration_glm46v.py": {
-  "sha256": "6988952190e4865fae57da88b6f6825ed5c224774d14077effc531fa5b6e7e56",
+  "sha256": "73c7f38c839b1443960b26b9a3bf58119e21a0c18ac90697d92152c6a386a6f8",
   "status": "patched"
  },
  "glm46v/image_processing_glm46v.py": {
@@ -596,7 +596,7 @@
   "status": "verbatim"
  },
  "glmasr/configuration_glmasr.py": {
-  "sha256": "671a1636733d83ae21697e0806f43ac12b108e667a3cbcfa2478424cc5b83cf0",
+  "sha256": "04069a6969313445c26bebbf551a1cff2a4ae4e55e75ba40dae5143d5d0dc0fd",
   "status": "patched"
  },
  "glmasr/processing_glmasr.py": {
@@ -608,7 +608,7 @@
   "status": "verbatim"
  },
  "got_ocr2/configuration_got_ocr2.py": {
-  "sha256": "bd4645de71614904f1b8378e3e1c51d02a6e231ea721f17f10b58b411846c97f",
+  "sha256": "7214ef4c3f09f8840be9eeea8763a07e45a5bccbfab9c0bf00c7df8a8e1dd946",
   "status": "patched"
  },
  "got_ocr2/image_processing_got_ocr2.py": {
@@ -780,7 +780,7 @@
   "status": "verbatim"
  },
  "idefics2/configuration_idefics2.py": {
-  "sha256": "fef8b15bba7888bc59c34e0e23d5bacf5e24ac86c61009cd891d8fb07ebeda79",
+  "sha256": "2b184ae42cce38e711a80ffc2141addcce1450c9e87d8363adda4f2e07c4c72b",
   "status": "patched"
  },
  "idefics2/image_processing_idefics2.py": {
@@ -820,7 +820,7 @@
   "status": "verbatim"
  },
  "internvl/configuration_internvl.py": {
-  "sha256": "855973ceeb779f939bc9ade2ffd3d16dc831c408b842644970cb73f08aa97b94",
+  "sha256": "c73dc0f19a82e5084e398b9675751885a792bb7b01198ba98c658d4875a8e4bf",
   "status": "patched"
  },
  "internvl/processing_internvl.py": {
@@ -844,7 +844,7 @@
   "status": "verbatim"
  },
  "kimi_k25/configuration_kimi_k25.py": {
-  "sha256": "5fe23531c8d3e1aae30873a6205a3e07d7102a5885c2ede14e4d252497d3c9ae",
+  "sha256": "aa58bc4828c7be499f6fce97dedad473269291ac1a593e9a15ee2fbf709b05c5",
   "status": "patched"
  },
  "kimi_k25/image_processing_kimi_k25.py": {
@@ -896,7 +896,7 @@
   "status": "verbatim"
  },
  "lfm2_vl/configuration_lfm2_vl.py": {
-  "sha256": "1dfb63929c68f0e560fcf198bbfb2d2a51a34b83c48de6597382d9b86c57ea87",
+  "sha256": "0b981a6d311d481e452d76ce8654dac468ffccaf1fd7a9114c4ad0ad301e2719",
   "status": "patched"
  },
  "lfm2_vl/image_processing_lfm2_vl.py": {
@@ -920,7 +920,7 @@
   "status": "verbatim"
  },
  "lfm3_vl/configuration_lfm3_vl.py": {
-  "sha256": "7ec740fec26dd7faa0c783be1fe154c83a94145ccc8d1baee38dfa1caae00298",
+  "sha256": "c2c536c4307d7b78f9b6c44a54bcd9d22a80e372dc5d1f6fd7f32432737aeee1",
   "status": "patched"
  },
  "lfm3_vl/processing_lfm3_vl.py": {
@@ -956,7 +956,7 @@
   "status": "verbatim"
  },
  "llava/configuration_llava.py": {
-  "sha256": "9a7038f2fd31719a4ec58934fac2d71316428cd9facb984ce069d80ce6da2f52",
+  "sha256": "f72890ab1ac6d67dff6bf33e3a7fd14382a87da2a2a829922fa4d8d317e78c88",
   "status": "patched"
  },
  "llava/image_processing_llava.py": {
@@ -1000,7 +1000,7 @@
   "status": "verbatim"
  },
  "minicpmv4_6/configuration_minicpmv4_6.py": {
-  "sha256": "bf909516af62397c2ea5c6fed13989abfabf9bf1090d2c5ab59b98ef944e5934",
+  "sha256": "4cadcc1b918e4c8804ada5f7a7216dafe241b87817bfeeac228728a250c01465",
   "status": "patched"
  },
  "minicpmv4_6/image_processing_minicpmv4_6.py": {
@@ -1076,7 +1076,7 @@
   "status": "verbatim"
  },
  "mistral3/configuration_mistral3.py": {
-  "sha256": "9ccbff4cd7b254dd3b2d85555fab0d7fea866ec821bbac11e3a6e73b58558ae6",
+  "sha256": "163d017fe43076384218bbaacd4071fbea75527ec1c2c20ed309fdb33be9f27f",
   "status": "patched"
  },
  "mixtral/__init__.py": {
@@ -1148,7 +1148,7 @@
   "status": "verbatim"
  },
  "nemotron_h_omni/configuration_nemotron_h_omni.py": {
-  "sha256": "a4d83f6a992bc68143577b04c8d93616f515690c01b8561135a0a427b38f3044",
+  "sha256": "178ce849269b62b88fb9c8d6cc6c3350aba409f1427b1afd1e166693f7b098bb",
   "status": "patched"
  },
  "nemotron_h_omni/image_processing_nemotron_h_omni.py": {
@@ -1216,7 +1216,7 @@
   "status": "verbatim"
  },
  "ovis2/configuration_ovis2.py": {
-  "sha256": "25a01260df3eb362fa4574658dc589407a09607b54d15013c379ba79055ec284",
+  "sha256": "4947e85910489ad9a0a07bf467af8ca84fb1932600c720bb97ac7c4fcf7d2aaa",
   "status": "patched"
  },
  "ovis2/image_processing_ovis2.py": {
@@ -1360,7 +1360,7 @@
   "status": "verbatim"
  },
  "qwen2_audio/configuration_qwen2_audio.py": {
-  "sha256": "278230a71856ad1e2cbb7fdad9defce281baf6831b9510e0867de2147b1ff483",
+  "sha256": "30edc2b1a3595786ec57dcd41972b3f830ca7ab00b902077b720e74ae324b185",
   "status": "patched"
  },
  "qwen2_audio/processing_qwen2_audio.py": {
@@ -1572,7 +1572,7 @@
   "status": "verbatim"
  },
  "smolvlm/configuration_smolvlm.py": {
-  "sha256": "233888e4f5923e8be38b201d8f93f09a77b0327742c63073c3ad0916358af249",
+  "sha256": "a4032b12a96442c425095256a92594b9813be1af917b0ef04ac35642bde3382a",
   "status": "patched"
  },
  "smolvlm/image_processing_pil_smolvlm.py": {
@@ -1652,7 +1652,7 @@
   "status": "verbatim"
  },
  "voxtral/configuration_voxtral.py": {
-  "sha256": "f41279c319f624b2d0014ab0cdfd73fe8a216d7000b57858fa69eec4500b39d3",
+  "sha256": "e5e85077c075088d29c61834a1095d65507297ea43cd73490e329e8158865f0f",
   "status": "patched"
  },
  "voxtral/processing_voxtral.py": {

@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 import torch
-from transformers import PreTrainedTokenizerFast
 
 # Transformers' own Qwen2-VL is used only as the numerical oracle.
 from transformers.models.qwen2_vl import modeling_qwen2_vl as oracle_modeling
@@ -19,12 +18,13 @@ from transformers.models.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor as
 from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.models.definitions.qwen2_vl import Qwen2VLQModel
 from gptqmodel.models.ports import qwen2_vl
-from gptqmodel.models.ports.native.auto import AutoModel, AutoModelForCausalLM, NativeForImageTextToText
+from gptqmodel.models.ports.native.auto import NativeForCausalLM, NativeForImageTextToText, NativeModel
 from gptqmodel.models.ports.native.qwen2_vl.configuration_qwen2_vl import Qwen2VLConfig, Qwen2VLTextConfig
 from gptqmodel.models.ports.native.qwen2_vl.image_processing_qwen2_vl import Qwen2VLImageProcessor
 from gptqmodel.models.ports.native.qwen2_vl.modeling_qwen2_vl import Qwen2VLForConditionalGeneration, Qwen2VLTextModel
 from gptqmodel.models.ports.native.qwen2_vl.processing_qwen2_vl import Qwen2VLProcessor
 from gptqmodel.models.ports.native.qwen2_vl.video_processing_qwen2_vl import Qwen2VLVideoProcessor
+from gptqmodel.models.ports.runtime import TokenizersBackend
 from gptqmodel.utils.hf import load_model_config
 from tests.port_assets import read_port_asset, read_port_json
 
@@ -79,7 +79,7 @@ def native_model(config):
     return model_class.build(config, attn_implementation="eager").eval()
 
 
-def _tiny_tokenizer(chat_template: str) -> PreTrainedTokenizerFast:
+def _tiny_tokenizer(chat_template: str) -> TokenizersBackend:
     """Write a 64-token byte-level BPE that keeps the fixture's token ids.
 
     #6386 rejects a checkpoint whose tokenizer cannot encode text. The old
@@ -108,7 +108,7 @@ def _tiny_tokenizer(chat_template: str) -> PreTrainedTokenizerFast:
     backend.add_special_tokens(
         ["<|image_pad|>", "<|video_pad|>", "<|vision_start|>", "<|vision_end|>"]
     )
-    tokenizer = PreTrainedTokenizerFast(
+    tokenizer = TokenizersBackend(
         tokenizer_object=backend,
         pad_token="<pad>",
         bos_token="<s>",
@@ -140,7 +140,7 @@ def save_fixture(path, text=False, hostile=False, legacy=False):
         save_file(payload, path / "model.safetensors", metadata={"format": "pt"})
     template = "{% for message in messages %}{% for content in message['content'] %}{% if content['type'] == 'image' %} <|vision_start|><|image_pad|><|vision_end|> {% else %}{{ content['text'] }}{% endif %}{% endfor %}{% endfor %} t9 t12 t6 t8"
     tokenizer = _tiny_tokenizer(template)
-    tokenizer.save_pretrained(path)
+    tokenizer.save(path)
     if not text:
         Qwen2VLProcessor(
             image_processor=Qwen2VLImageProcessor(
@@ -197,8 +197,8 @@ def output_tensor(model, ids, **kwargs):
 
 def test_native_task_mapping_is_not_a_causal_alias():
     cfg = tiny_config(True)
-    assert type(AutoModel.build(cfg)) is Qwen2VLTextModel
-    for build in (AutoModelForCausalLM.build, NativeForImageTextToText.build):
+    assert type(NativeModel.build(cfg)) is Qwen2VLTextModel
+    for build in (NativeForCausalLM.build, NativeForImageTextToText.build):
         with pytest.raises(ValueError, match="no vendored"):
             build(cfg)
     assert type(Qwen2VLQModel.loader.build(cfg)) is Qwen2VLTextModel

@@ -7,13 +7,12 @@ from math import isqrt
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import GenerationMixin
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
@@ -21,7 +20,8 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..auto import AutoModel
+from ...runtime import initialization as init
+from ..auto import NativeModel
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
 from ..llama.modeling_llama import LlamaMLP, LlamaRMSNorm, eager_attention_forward
 from .configuration_ovis2 import Ovis2Config, Ovis2VisionConfig
@@ -189,7 +189,7 @@ class Ovis2Model(ImageTokenDecoder, Ovis2PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Ovis2VisionModel(config.vision_config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.visual_embeddings_table = Ovis2VisualEmbeddingTable(
             config.vision_config.vocab, config.text_config.hidden_size
         )

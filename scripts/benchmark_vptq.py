@@ -29,7 +29,7 @@ from gptqmodel import CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import FORMAT, GPTQConfig, VPTQConfig
 from gptqmodel.utils.backend import BACKEND
 from gptqmodel.utils.dataset_loader import load_dataset
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
@@ -246,7 +246,7 @@ def main() -> None:
     torch.cuda.set_device(args.device)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.load(args.model)
+    tokenizer = load_tokenizer(args.model)
     calibration = _load_calibration(tokenizer, args.calibration_rows, args.calibration_concat_size)
     eval_tokens = _load_eval_tokens(tokenizer, args.eval_tokens)
     if len(calibration) != args.calibration_rows:

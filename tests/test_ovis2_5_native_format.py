@@ -8,7 +8,7 @@ from transformers import Ovis2_5Config as ReferenceConfig
 from transformers import Ovis2_5ForConditionalGeneration as ReferenceModel
 
 from gptqmodel.models.definitions.ovis2_5 import Ovis2_5QModel
-from gptqmodel.models.ports.native.auto import AutoModel, NativeForImageTextToText
+from gptqmodel.models.ports.native.auto import NativeForImageTextToText, NativeModel
 
 
 @pytest.fixture
@@ -38,12 +38,15 @@ def test_native_checkpoint_forward_and_generation(source, tmp_path, kind):
     marker, begin, end = (64, 66, 67) if kind == "image" else (65, 68, 69)
     ids = torch.tensor([[1, begin, marker, end, 5, begin, marker, marker, marker, marker, end, 3]])
     media = {"pixel_values" if kind == "image" else "pixel_values_videos": patches, f"{kind}_grid_thw": grid}
-    base = AutoModel.load(tmp_path)
+    base = NativeModel.load(tmp_path)
     native = NativeForImageTextToText.load(tmp_path)
     original_layout = Ovis2_5QModel.loader.load(tmp_path)
-    assert set(source.state_dict()) == set(native.state_dict())
+    from tests.test_standalone_llama import released_state_dict
+
+    released = released_state_dict(source, native.state_dict())
+    assert set(source.state_dict()) == set(released)
     for name, weights in source.state_dict().items():
-        torch.testing.assert_close(native.state_dict()[name], weights, atol=0, rtol=0)
+        torch.testing.assert_close(released[name], weights, atol=0, rtol=0)
     with torch.inference_mode():
         expected = source(ids, **media)
         expected_tokens = source.generate(ids, max_new_tokens=3, do_sample=False, **media)
@@ -55,14 +58,16 @@ def test_native_checkpoint_forward_and_generation(source, tmp_path, kind):
 
 
 def test_vision_only_registry_and_window_attention_outputs(source):
-    from gptqmodel.models.ports.native.auto import AutoConfig
+    from gptqmodel.models.ports.native.auto import NativeConfig
 
-    config = AutoConfig.for_model("ovis2_5_vision", **{
+    config = NativeConfig.build("ovis2_5_vision", **{
         k: v for k, v in source.config.vision_config.to_dict().items() if k != "model_type"
     })
     reference = source.model.vision_tower
-    local = AutoModel.build(config).eval()
-    local.load_state_dict(reference.state_dict(), strict=True)
+    local = NativeModel.build(config).eval()
+    from tests.test_native_port_parity import _translate_oracle_tensors
+
+    local.load_state_dict(_translate_oracle_tensors(reference.state_dict(), local.state_dict()), strict=True)
     grids = torch.tensor([[1, 4, 4], [1, 2, 2]])
     pixels = torch.arange(20 * 12, dtype=torch.float32).reshape(20, 12) / 240
     with torch.inference_mode():
@@ -98,7 +103,11 @@ def test_native_patch_processing_and_boundaries_match_public_processor():
     tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="[UNK]")),
                                         unk_token="[UNK]", model_specific_special_tokens=special)
     options = {"size": {"shortest_edge": 32 * 32, "longest_edge": 64 * 64}}
-    local = Ovis2_5Processor(Ovis2_5ImageProcessor(**options), tokenizer, Ovis2_5VideoProcessor(**options))
+    from gptqmodel.models.ports.runtime import TokenizersBackend
+
+    native_tokenizer = TokenizersBackend(tokenizer_object=Tokenizer(models.WordLevel(vocab, unk_token="[UNK]")),
+                                         unk_token="[UNK]", model_specific_special_tokens=special)
+    local = Ovis2_5Processor(Ovis2_5ImageProcessor(**options), native_tokenizer, Ovis2_5VideoProcessor(**options))
     reference = RefProcessor(RefImage(**options), tokenizer, RefVideo(**options))
     image = Image.fromarray(np.random.default_rng(30).integers(0, 255, (37, 47, 3), dtype=np.uint8))
     for kind, media in (("image", [image]), ("video", [[image, image, image]])):

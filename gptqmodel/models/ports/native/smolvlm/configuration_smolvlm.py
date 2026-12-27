@@ -18,12 +18,12 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
-from ...runtime import logging
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ..auto import (
+    NativeConfig,
+    SubConfigSpec,  # package-local registry
+)
 
 
 logger = logging.get_logger(__name__)
@@ -85,7 +85,7 @@ class SmolVLMConfig(ModelingConfig):
 
     model_type = "smolvlm"
     sub_configs_defaults = {
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="llama", init_kwargs={"rms_norm_eps": 1e-5}),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama", init_kwargs={"rms_norm_eps": 1e-5}),
         "vision_config": SmolVLMVisionConfig,
     }
 

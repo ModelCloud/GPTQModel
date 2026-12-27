@@ -162,23 +162,23 @@ def main(argv: list) -> int:
     import torch
 
     from gptqmodel import GPTQModel
-    from gptqmodel.models.ports.native.auto import AutoConfig
+    from gptqmodel.models.ports.native.auto import NativeConfig
     from gptqmodel.utils.tt_blockfloat_quant import (
         build_blockfloat_model,
         quantize_model_blockfloat,
         resolve_blockfloat_dtype,
         save_blockfloat_model,
     )
-    from gptqmodel_torch.tokenization._framework import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
     # 'auto' follows the source checkpoint's declared precision, like
     # from_pretrained and the CUDA/ROCm GPTQ path. Loading a bf16 model as
     # float32 doubled its resident size and slowed the calibration replay
     # without changing the solve: the Hessian is float32 either way.
     dtype = resolve_blockfloat_dtype(
-        args.dtype, AutoConfig.load(args.model)
+        args.dtype, NativeConfig.load(args.model)
     )
-    tokenizer = AutoTokenizer.load(args.model)
+    tokenizer = load_tokenizer(args.model)
     model = GPTQModel.load(args.model, device="cpu", dtype=dtype).model
     print(f"[Q] source dtype: {dtype}", flush=True)
 

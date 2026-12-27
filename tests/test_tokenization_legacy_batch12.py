@@ -456,7 +456,7 @@ def test_batch12_tokenizers_load_without_transformers(tmp_path):
         }
         for key, path in paths.items():
             for tokenizer in (
-                NativeTokenizer.from_pretrained(path),
+                NativeTokenizer.load(path),
                 load_hf_tokenizer(path, local_files_only=True),
             ):
                 assert type(tokenizer).__name__ == expected[key], (

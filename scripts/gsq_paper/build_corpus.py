@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 from datashoal.hf_compat import load_dataset
 
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 SEQUENCE_LENGTH = 4096
@@ -62,7 +62,7 @@ def shuffled(rows, seed, size):
 def build(*, model, out, seed=42, shuffle_buffer=100_000, source='HuggingFaceFW/fineweb-edu',
           subset='sample-10BT', progress_every=2000):
     total = TRAIN_SEQUENCES + VALIDATION_SEQUENCES + GPTQ_SEQUENCES
-    tokenizer = AutoTokenizer.load(model)
+    tokenizer = load_tokenizer(model)
     stream = load_dataset(source, subset, local_only=False, split='train', streaming=True)
     stream = shuffled(stream, seed, shuffle_buffer)
 

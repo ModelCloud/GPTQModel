@@ -17,11 +17,12 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import (
+    NativeConfig,
+    SubConfigSpec,  # package-local registry
+)
 
 
 @auto_docstring(checkpoint="OpenGVLab/InternVL3-1B-hf")
@@ -111,7 +112,7 @@ class InternVLConfig(ModelingConfig):
 
     model_type = "internvl"
     sub_configs_defaults = {
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="qwen2"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="qwen2"),
         "vision_config": InternVLVisionConfig,
     }
 

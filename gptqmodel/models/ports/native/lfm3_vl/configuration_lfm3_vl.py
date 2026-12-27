@@ -15,12 +15,12 @@
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
-
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import (
+    NativeConfig,
+    SubConfigSpec,  # package-local registry
+)
 from ..liquid_config import LiquidFeedForwardConfig
 
 
@@ -65,7 +65,7 @@ class Lfm3VlConfig(ModelingConfig):
     model_type = "lfm3_vl"
     sub_configs_defaults = {
         "vision_config": Lfm3VlVisionConfig,
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="lfm3"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="lfm3"),
     }
 
     vision_config: dict | PreTrainedConfig | None = None

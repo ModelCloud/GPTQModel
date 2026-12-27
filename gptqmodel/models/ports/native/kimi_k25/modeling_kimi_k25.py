@@ -8,14 +8,13 @@ from dataclasses import dataclass
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPooling,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MultimodalMoeBaseModelOutputWithPast,
     MultimodalMoeCausalLMOutputWithPast,
@@ -23,7 +22,8 @@ from ...runtime import (
     capture_outputs,
     slice_logits_to_keep,
 )
-from ..auto import AutoModel, NativePreTrainedModel
+from ...runtime import initialization as init
+from ..auto import NativeModel, NativePreTrainedModel
 from ..llama.modeling_llama import apply_rotary_pos_emb, eager_attention_forward
 from .configuration_kimi_k25 import Kimi_K25Config, Kimi_K25VisionConfig
 
@@ -251,7 +251,7 @@ class Kimi_K25Model(Kimi_K25PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = Kimi_K25VisionModel(config.vision_config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.mm_projector = Kimi_K25MultimodalProjection(config)
         self.post_init()
 

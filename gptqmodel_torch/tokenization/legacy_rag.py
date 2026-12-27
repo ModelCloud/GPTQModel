@@ -6,7 +6,7 @@
 
 import os
 
-from ._framework import AutoTokenizer
+from ._framework import load_tokenizer
 from .util import _namespace_config_from_dict, _tokenizer_metadata
 
 
@@ -91,13 +91,13 @@ class RagTokenizer:
             )
 
         prefix = f"{root_subfolder.strip('/')}/" if root_subfolder else ""
-        question_encoder = AutoTokenizer.load(
+        question_encoder = load_tokenizer(
             pretrained_model_name_or_path,
             config=question_encoder_config,
             subfolder=f"{prefix}question_encoder_tokenizer",
             **selection,
         )
-        generator = AutoTokenizer.load(
+        generator = load_tokenizer(
             pretrained_model_name_or_path,
             config=generator_config,
             subfolder=f"{prefix}generator_tokenizer",

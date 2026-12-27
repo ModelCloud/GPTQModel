@@ -1,12 +1,19 @@
 --- a/minicpmv4_6/configuration_minicpmv4_6.py
 +++ b/minicpmv4_6/configuration_minicpmv4_6.py
-@@ -19,13 +19,14 @@
+@@ -17,15 +17,17 @@
  
- from ...runtime import PreTrainedConfig, SubConfigSpec
- from ...runtime import auto_docstring
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
+-from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
- from ..auto import AutoConfig
- from ..auto import SubConfigSpec  # package-local registry
++from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ..auto import (
++    NativeConfig,
++    SubConfigSpec,  # package-local registry
++)
  
  
  @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
@@ -16,7 +23,7 @@
      r"""
      insert_layer_id (`int`, *optional*, defaults to 6):
          Vision encoder layer index after which the window-attention merger is applied.
-@@ -60,7 +61,7 @@
+@@ -60,7 +62,7 @@
  
  @auto_docstring(checkpoint="openbmb/MiniCPM-V-4.6")
  @strict
@@ -25,6 +32,15 @@
      r"""
      insert_layer_id (`int`, *optional*, defaults to 6):
          Vision encoder layer index after which the window-attention merger is applied.
+@@ -82,7 +84,7 @@
+ 
+     model_type = "minicpmv4_6"
+     sub_configs_defaults = {
+-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="qwen3_5_text"),
++        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="qwen3_5_text"),
+         "vision_config": MiniCPMV4_6VisionConfig,
+     }
+ 
 --- a/minicpmv4_6/image_processing_minicpmv4_6.py
 +++ b/minicpmv4_6/image_processing_minicpmv4_6.py
 @@ -21,9 +21,14 @@

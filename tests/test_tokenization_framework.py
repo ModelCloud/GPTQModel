@@ -31,13 +31,11 @@ def test_framework_seam_preserves_framework_identities():
     assert tokenizer_class_from_name("MissingTokenizer") is None
 
 
-def test_framework_seam_routes_auto_classes_through_package():
-    from transformers import AutoTokenizer as FrameworkAutoTokenizer
+def test_registered_config_loader_resolves_native_type(tmp_path):
+    from gptqmodel.models.ports.native.llama.configuration_llama import LlamaConfig
 
-    from gptqmodel.models.ports.native.auto import AutoConfig as PackageAutoConfig
-
-    assert _framework.AutoTokenizer is not FrameworkAutoTokenizer
-    assert _framework.AutoConfig is PackageAutoConfig
+    LlamaConfig().save(tmp_path)
+    assert type(_framework.load_config(tmp_path)) is LlamaConfig
 
 
 def test_tokenizer_register_for_auto_class_validates_package_auto_classes():
@@ -125,7 +123,7 @@ def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch)
 
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", classmethod(fail))
     path = _write_tokenizer_checkpoint(tmp_path / "qwen2", "qwen2", "Qwen2Tokenizer")
-    tokenizer = _framework.AutoTokenizer.load(str(path))
+    tokenizer = _framework.load_tokenizer(str(path))
     assert type(tokenizer).__module__.startswith("gptqmodel.models.ports.")
     assert tokenizer("a b")["input_ids"] == [4, 5]
 
@@ -133,7 +131,7 @@ def test_package_auto_tokenizer_loads_package_owned_class(tmp_path, monkeypatch)
 def test_package_auto_tokenizer_rejects_unported_class_and_options(tmp_path):
     path = _write_tokenizer_checkpoint(tmp_path / "unported", "bert", "UnportedTokenizer")
     with pytest.raises(ValueError, match="not package-owned") as excinfo:
-        _framework.AutoTokenizer.load(str(path))
+        _framework.load_tokenizer(str(path))
     message = str(excinfo.value)
     assert "UnportedTokenizer" in message
     assert "trust_remote_code" in message
@@ -141,11 +139,11 @@ def test_package_auto_tokenizer_rejects_unported_class_and_options(tmp_path):
 
     qwen = _write_tokenizer_checkpoint(tmp_path / "qwen2", "qwen2", "Qwen2Tokenizer")
     with pytest.raises(ValueError, match="tokenizer_type"):
-        _framework.AutoTokenizer.load(str(qwen), tokenizer_type="bert")
+        _framework.load_tokenizer(str(qwen), tokenizer_type="bert")
     with pytest.raises(ValueError, match="mistral_format"):
-        _framework.AutoTokenizer.load(str(qwen), mistral_format="tekken")
+        _framework.load_tokenizer(str(qwen), mistral_format="tekken")
     with pytest.raises(ValueError, match="positional initializer arguments"):
-        _framework.AutoTokenizer.load(str(qwen), "positional")
+        _framework.load_tokenizer(str(qwen), "positional")
 
 
 def test_tokenization_package_imports_transformers_only_through_the_seam():

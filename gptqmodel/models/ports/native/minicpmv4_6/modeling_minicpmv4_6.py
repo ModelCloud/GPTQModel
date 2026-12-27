@@ -6,20 +6,20 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.nn.modules.utils import _pair
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
     BaseModelOutput,
     BaseModelOutputWithPooling,
+    GenerationMixin,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     slice_logits_to_keep,
     torch_compilable_check,
 )
-from ..auto import AutoModel, NativePreTrainedModel
+from ..auto import NativeModel, NativePreTrainedModel
 from ..deepseek_vl.modeling_deepseek_vl import ImageTokenGeneration
 from ..siglip.modeling_siglip import SiglipAttention, SiglipEncoderLayer, SiglipMLP
 from .configuration_minicpmv4_6 import MiniCPMV4_6Config, MiniCPMV4_6VisionConfig
@@ -215,7 +215,7 @@ class MiniCPMV4_6Model(MiniCPMV4_6PreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = MiniCPMV4_6VisionModel(config.vision_config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.merger = MiniCPMV4_6Merger(config)
         self.post_init()
 

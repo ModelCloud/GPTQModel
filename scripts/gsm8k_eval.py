@@ -180,9 +180,9 @@ def run_eval(
     import torch
 
     from gptqmodel import GPTQModel
-    from gptqmodel_torch.tokenization._framework import AutoTokenizer
+    from gptqmodel_torch.tokenization._framework import load_tokenizer
 
-    tok = AutoTokenizer.load(model_id)
+    tok = load_tokenizer(model_id)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     model = GPTQModel.load(model_id, device="cpu", dtype=torch.float32).model

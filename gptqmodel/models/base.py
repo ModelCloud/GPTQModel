@@ -1883,29 +1883,17 @@ def _load_norm_teacher(path, *, dtype: torch.dtype, trust_remote_code: bool) -> 
         return loader.load(path, config=config, dtype=dtype, trust_remote_code=teacher_trust)
 
 
-class _UnavailableAutoLoader:
-    """Package-owned stand-in for an unsupported model type's auto loader.
+class _UnsupportedModelLoader:
+    """Reject model definitions that lack a package-owned loader."""
 
-    GPT-QModel loads only model types with a package-owned port. The object
-    keeps the module-level attributes patchable while failing with an
-    actionable error instead of importing Transformers.
-    """
+    @staticmethod
+    def load(*args, **kwargs):
+        raise ImportError(_UNSUPPORTED_MODEL_MESSAGE)
 
-    def __init__(self, message: str):
-        self._message = message
+    @staticmethod
+    def build(*args, **kwargs):
+        raise ImportError(_UNSUPPORTED_MODEL_MESSAGE)
 
-    def load(self, *args, **kwargs):
-        raise ImportError(self._message)
-
-    def build(self, *args, **kwargs):
-        raise ImportError(self._message)
-
-    def load_processor(self, *args, **kwargs):
-        raise ImportError(self._message)
-
-
-AutoModelForCausalLM = _UnavailableAutoLoader(_UNSUPPORTED_MODEL_MESSAGE)
-AutoProcessor = _UnavailableAutoLoader(_UNSUPPORTED_PROCESSOR_MESSAGE)
 
 
 class BaseQModel(nn.Module):
@@ -2051,7 +2039,7 @@ class BaseQModel(nn.Module):
     # Only a model type with no MODEL_MAP definition reaches this default;
     # unsupported model types fail with a clear error instead of falling back
     # to Transformers.
-    loader = AutoModelForCausalLM
+    loader = _UnsupportedModelLoader
 
     # monkey patch api for trust_remote_code=True models that have broken transformer compat
     require_monkeypatch = False

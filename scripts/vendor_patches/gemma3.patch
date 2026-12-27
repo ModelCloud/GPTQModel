@@ -1,12 +1,19 @@
 --- a/gemma3/configuration_gemma3.py
 +++ b/gemma3/configuration_gemma3.py
-@@ -20,13 +20,14 @@
+@@ -18,15 +18,17 @@
  
- from ...runtime import PreTrainedConfig, SubConfigSpec
- from ...runtime import auto_docstring
+ from huggingface_hub.dataclasses import strict
+ 
+-from ...runtime import PreTrainedConfig, SubConfigSpec
+-from ...runtime import auto_docstring
+-from ..auto import AutoConfig
+-from ..auto import SubConfigSpec  # package-local registry
 +from ...configuration import ModelingConfig
- from ..auto import AutoConfig
- from ..auto import SubConfigSpec  # package-local registry
++from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
++from ..auto import (
++    NativeConfig,
++    SubConfigSpec,  # package-local registry
++)
  
  
  @auto_docstring(checkpoint="google/gemma-3-4b-it")
@@ -16,7 +23,7 @@
      r"""
      query_pre_attn_scalar (`float`, *optional*, defaults to 256):
          scaling factor used on the attention scores
-@@ -51,18 +52,18 @@
+@@ -51,18 +53,18 @@
  
      model_type = "gemma3_text"
      base_model_tp_plan = {
@@ -43,7 +50,7 @@
          "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
          "norm": (["hidden_states"], ["hidden_states"]),
      }
-@@ -158,7 +159,7 @@
+@@ -158,7 +160,7 @@
  
  @auto_docstring(checkpoint="google/gemma-3-4b-it")
  @strict
@@ -52,6 +59,15 @@
      r"""
      mm_tokens_per_image (`int`, *optional*, defaults to 256):
          The number of tokens per image embedding.
+@@ -196,7 +198,7 @@
+     }
+     sub_configs_defaults = {
+         "text_config": Gemma3TextConfig,
+-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="siglip_vision_model"),
++        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip_vision_model"),
+     }
+ 
+     text_config: PreTrainedConfig | dict[str, Any] | None = None
 --- a/gemma3/image_processing_gemma3.py
 +++ b/gemma3/image_processing_gemma3.py
 @@ -24,9 +24,13 @@

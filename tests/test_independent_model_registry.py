@@ -31,7 +31,7 @@ def test_independent_audio_checkpoint_dispatch(tmp_path, monkeypatch):
     assert type(auto.NativeConfig.load(tmp_path)) is WavTokenizerConfig
     waveform = torch.linspace(-1, 1, 41).reshape(1, 1, -1)
     with torch.inference_mode():
-        for loader in (auto.AutoModel, auto.NativeForAudioTokenization):
+        for loader in (auto.NativeModel, auto.NativeForAudioTokenization):
             actual = loader.load(tmp_path, trust_remote_code=True)
             assert type(actual) is WavTokenizerModel
             torch.testing.assert_close(actual(waveform).audio_values, expected(waveform).audio_values)
@@ -62,7 +62,7 @@ def test_processor_resolves_audio_only_and_text_only_checkpoints(tmp_path):
     assert type(auto.NativeProcessor.load(audio_path)) is WavTokenizerFeatureExtractor
 
     text_path = tmp_path / "text"
-    auto.AutoConfig.for_model("qwen3_5_text").save(text_path)
+    auto.NativeConfig.build("qwen3_5_text").save(text_path)
     tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(models.WordLevel({"hello": 0})))
     tokenizer.save_pretrained(text_path)
     local = auto.NativeProcessor.load(text_path)

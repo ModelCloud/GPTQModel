@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from ....utils.hub import cached_file
 from ..configuration import ModelingConfig
-from ..native.auto import AutoConfig, AutoModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
+from ..native.auto import NativeConfig, NativeModel, NativePreTrainedModel, NativeProcessor, SubConfigSpec
 from ..runtime import DecisionConfig, DecisionMixin, ModelOutput, PreTrainedConfig, Question, can_return_tuple
 from ..runtime.checkpoint_io import CheckpointSidecar
 from .templates import bare_template, readout_template
@@ -24,7 +24,7 @@ _READOUT_HEAD = CheckpointSidecar("readout.safetensors", (("weight", "proj.weigh
 
 class JevConfig(ModelingConfig):
     model_type = "jev"
-    sub_configs = {"text_config": SubConfigSpec(AutoConfig, model_type="qwen3_5_text")}
+    sub_configs = {"text_config": SubConfigSpec(NativeConfig, model_type="qwen3_5_text")}
     extra_config_files = ("judge_config.json", "calibration.json", "decision_config.json")
 
     def __init__(self, text_config=None, hidden_size=4096, num_verbalizers=24, softcap=None,
@@ -33,7 +33,7 @@ class JevConfig(ModelingConfig):
         if isinstance(text_config, dict) or text_config is None:
             data = dict(text_config or {})
             kind = data.pop("model_type", "qwen3_5_text")
-            text_config = AutoConfig.for_model(kind, **data)
+            text_config = NativeConfig.build(kind, **data)
         if judge_config:
             slots = judge_config["slots"]
             hidden_size = judge_config["hidden_size"]
@@ -122,7 +122,7 @@ class JevForDecision(DecisionMixin, NativePreTrainedModel):
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = AutoModel.build(config.text_config)
+        self.model = NativeModel.build(config.text_config)
         self.proj = nn.Linear(config.hidden_size, config.verbalizers)
         self.post_init()
 

@@ -14,7 +14,7 @@ from gptqmodel_torch.attention import eager_attention as eager_attention_forward
 from gptqmodel_torch.nn import rotate_adjacent_pairs as rotate_half
 
 from ..model_entry import TypedPreTrainedModel
-from ..native.auto import AutoModel
+from ..native.auto import NativeModel
 from ..native.siglip.modeling_siglip import SiglipMLP
 from ..runtime import (
     ALL_ATTENTION_FUNCTIONS,
@@ -881,7 +881,7 @@ class MageVLModel(MageVLPreTrainedModel):
     def __init__(self, config: MageVLConfig):
         super().__init__(config)
         self.visual = MageVLVisionPretrainedModel.build(config.vision_config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.streammind_gate = None
         self._streammind_model_path: str | None = None
 

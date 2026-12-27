@@ -18,7 +18,7 @@ DEVICES = [
 @pytest.fixture(scope="module", params=[("granite_swa", None), ("granitemoe_swa", 64), ("granitemoe_swa", 0)])
 def granite_swa_source(request, tmp_path_factory):
     from gptqmodel.models.local import local_model_loader
-    from gptqmodel.models.ports.native.auto import AutoConfig
+    from gptqmodel.models.ports.native.auto import NativeConfig
     from tests.test_llama_local_port import save_tokenizer
 
     family, shared = request.param
@@ -45,7 +45,7 @@ def granite_swa_source(request, tmp_path_factory):
     if shared is not None:
         settings.update(num_local_experts=4, num_experts_per_tok=2, shared_intermediate_size=shared)
     torch.manual_seed(320)
-    model = local_model_loader(family).from_config(AutoConfig.for_model(family, **settings)).half().eval()
+    model = local_model_loader(family).build(NativeConfig.build(family, **settings)).half().eval()
     with torch.no_grad():
         for layer in model.model.layers:
             layer.self_attn.sinks.copy_(torch.tensor([-3, -1, 1, 3]))

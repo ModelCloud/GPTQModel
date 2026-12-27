@@ -25,7 +25,7 @@ from datashoal.hf_compat import load_dataset
 
 from gptqmodel import BACKEND, CalibrationConfig, GPTQModel
 from gptqmodel.quantization.config import G2PTQConfig, GPTQConfig
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 def token_chunks(tokenizer, split, seqlen, limit):
@@ -83,7 +83,7 @@ def main():
     device = args.device
     cuda = _is_cuda(device)
     torch.manual_seed(0)
-    tokenizer = AutoTokenizer.load(args.model)
+    tokenizer = load_tokenizer(args.model)
     calibration = calibration_texts(tokenizer, args.calib_seqlen, args.calib_samples)
     eval_chunks = token_chunks(tokenizer, "test", args.eval_seqlen, args.eval_chunks)
     print(

@@ -7,11 +7,6 @@ from dataclasses import dataclass
 
 import torch
 from torch import nn
-from torch.nn import functional as F
-from ...runtime import initialization as init
-from ...runtime import DynamicCache, KVSharingDict
-from ...runtime import GenerationMixin
-from ...runtime import create_causal_mask, create_sliding_window_causal_mask
 
 from gptqmodel_torch.activations import ACT2FN
 from gptqmodel_torch.gemma3n_layers import (
@@ -56,16 +51,22 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutputWithPast,
     BaseModelOutputWithPooling,
+    DynamicCache,
+    GenerationMixin,
     GradientCheckpointingLayer,
+    KVSharingDict,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
     can_return_tuple,
     capture_outputs,
+    create_causal_mask,
+    create_sliding_window_causal_mask,
     deprecate_kwarg,
     merge_with_config_defaults,
     slice_logits_to_keep,
 )
-from ..auto import AutoModel, NativePreTrainedModel
+from ...runtime import initialization as init
+from ..auto import NativeModel, NativePreTrainedModel
 from ..gemma3.modeling_gemma3 import (
     Gemma3ForCausalLM,
     Gemma3RotaryEmbedding,
@@ -391,7 +392,7 @@ class Gemma3nCausalLMOutputWithPast(MultimodalCausalLMOutputWithPast):
 class Gemma3nModel(MediaInputs, Gemma3nPreTrainedModel):
     def __init__(self, config):
         super().__init__(config)
-        self.vision_tower = AutoModel.build(config.vision_config)
+        self.vision_tower = NativeModel.build(config.vision_config)
         self.language_model = Gemma3nTextModel(config.text_config)
         self.audio_tower = Gemma3nAudioEncoder(config.audio_config)
         self.embed_vision = Gemma3nMultimodalEmbedder(config.vision_config, config.text_config)

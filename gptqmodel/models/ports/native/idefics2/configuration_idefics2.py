@@ -16,12 +16,12 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
-from ...runtime import logging
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring, logging
+from ..auto import (
+    NativeConfig,
+    SubConfigSpec,  # package-local registry
+)
 
 
 logger = logging.get_logger(__name__)
@@ -120,7 +120,7 @@ class Idefics2Config(ModelingConfig):
     model_type = "idefics2"
     sub_configs_defaults = {
         "text_config": SubConfigSpec(
-            config_class=AutoConfig,
+            config_class=NativeConfig,
             model_type="mistral",
             init_kwargs={
                 "max_position_embeddings": 4096 * 8,

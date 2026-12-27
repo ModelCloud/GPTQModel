@@ -24,7 +24,6 @@ from gptqmodel_torch.tokenization._tokenizer_classes import (
     register_tokenizer_class_resolver as _register_tokenizer_class_resolver,
 )
 
-from ...configuration import ModelingConfig
 from ...model_entry import TypedPreTrainedModel
 from ...owned_serialized_providers import OWNED_PROVIDERS as _OWNED_PROVIDERS
 from ...runtime import PreTrainedConfig, config_format_version
@@ -209,41 +208,6 @@ class SubConfigSpec(_FrameworkSubConfigSpec):
         return CONFIG_MAPPING[model_type]
 
 
-class AutoConfig:
-    @staticmethod
-    def load(model_id_or_path, **kwargs):
-        return NativeConfig.load(model_id_or_path, **kwargs)
-
-    @staticmethod
-    def for_model(model_type, *args, **kwargs):
-        return CONFIG_MAPPING[model_type](*args, **kwargs)
-
-
-def _model_from_config(mapping, config, **kwargs):
-    if not isinstance(config, PreTrainedConfig):
-        raise TypeError(f"expected a config instance, got {type(config).__name__}")
-    if not isinstance(config, ModelingConfig):
-        config = CONFIG_MAPPING[config.model_type].from_framework_config(config)
-    model_class = mapping[config.model_type]
-    return model_class.build(config, **kwargs)
-
-
-class AutoModel:
-    @staticmethod
-    def load(model_id_or_path, **kwargs):
-        return NativeModel.load(model_id_or_path, **kwargs)
-
-    @staticmethod
-    def build(config, **kwargs):
-        return _model_from_config(MODEL_MAPPING, config, **kwargs)
-
-
-class AutoModelForCausalLM:
-    @staticmethod
-    def build(config, **kwargs):
-        return _model_from_config(MODEL_FOR_CAUSAL_LM_MAPPING, config, **kwargs)
-
-
 # ---------------------------------------------------------------------------
 # Definition loaders. A definition binds one of these through LocalModelLoader;
 # each resolves the checkpoint's model_type to a vendored class only.
@@ -398,6 +362,10 @@ def _require_vendored_config(config):
 class NativeConfig:
     """Load the checkpoint config with the vendored config class for its model_type."""
 
+    @staticmethod
+    def build(model_type, *args, **kwargs):
+        return CONFIG_MAPPING[model_type](*args, **kwargs)
+
     @classmethod
     def load(cls, model_id_or_path, **kwargs):
         source_model_type = _checkpoint_model_type(model_id_or_path, **kwargs)
@@ -515,6 +483,62 @@ _GENERIC_TOKENIZER_NAMES = frozenset({"TokenizersBackend", "PythonBackend", "Pre
 # definition; the full multimodal aliases are routed through the owned Qwen2
 # provider.
 _UNQUALIFIED_QWEN_MULTIMODAL_ALIASES = frozenset({"qwen2_vl_text", "qwen2_5_vl_text"})
+
+
+# Checkpoints with incorrect tokenizer metadata and repositories that require
+# the serialized tokenizer graph. These decisions belong to the native loader.
+_TOKENIZER_HUB_CLASS_OVERRIDES = {
+    "arctic",
+    "chatlm",
+    "cohere_asr",
+    "ernie4_5",
+    "ernie4_5_moe",
+    "fuyu",
+    "h2ovl_chat",
+    "hyperclovax",
+    "hyperclovax_vision_v2",
+    "hyperclovax_vlm",
+    "internlm2",
+    "internlm3",
+    "iquestcoder",
+    "jamba",
+    "llava",
+    "llava_next",
+    "minicpm3",
+    "minicpmv",
+    "minimax_m2",
+    "modernbert",
+    "modernbert-decoder",
+    "molmo",
+    "molmo2",
+    "nemotron",
+    "nvfp4",
+    "opencua",
+    "openvla",
+    "phi3",
+    "phi3_v",
+    "phimoe",
+    "qwen2",
+    "qwen3_5",
+    "qwen3_5_moe",
+    "qwen3_5_moe_text",
+    "qwen4_exp",
+    "siglip2",
+    "smolvlm",
+    "step3_vl",
+    "vipllava"
+}
+_TOKENIZER_BACKEND_MODEL_IDS = (
+    "stepfun-ai/step-3.7-*",
+    "deepseek-ai/deepseek-r1-distill-llama-*",
+    "deepseek-ai/deepseek-coder-*",
+    "allenai/dolma2-tokenizer",
+    "google/umt5-small",
+    "naver-clova-ix/donut-*",
+    "salesforce/blip2-opt-*",
+    "salesforce/blip2-flan-t5-*",
+    "salesforce/instructblip-flan-t5-*",
+)
 
 
 def _select_owned_tokenizer_provider(provider, options, model_type):
@@ -646,11 +670,11 @@ class NativeTokenizer:
         tokenizer_config = _checkpoint_json(model_id_or_path, "tokenizer_config.json", **selection)
         model_type = _tokenizer_model_type(model_id_or_path, model_type, config, selection)
         model_name = getattr(config, "model_name", None)
-        overridden = model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES or model_name in _registry.TOKENIZER_HUB_CLASS_OVERRIDES
+        overridden = model_type in _TOKENIZER_HUB_CLASS_OVERRIDES or model_name in _TOKENIZER_HUB_CLASS_OVERRIDES
         entry = _local.TOKENIZER.get(model_type)
         registered_name = entry[1] if entry is not None else None
         registered = _resolve(_local.TOKENIZER, model_type, "tokenizer") if entry is not None else None
-        if registered_name is None and model_type in _registry.TOKENIZER_HUB_CLASS_OVERRIDES:
+        if registered_name is None and model_type in _TOKENIZER_HUB_CLASS_OVERRIDES:
             # 5.23 maps known-wrong-hub model types without an entry to the backend.
             registered_name, registered = "TokenizersBackend", TokenizersBackend
         if registered is not None and registered.__name__ in _GENERIC_TOKENIZER_NAMES:
@@ -659,7 +683,7 @@ class NativeTokenizer:
 
         name_or_path = getattr(config, "_name_or_path", None)
         name_or_path = name_or_path.lower() if isinstance(name_or_path, str) else ""
-        if any(fnmatch.fnmatch(name_or_path, pattern) for pattern in _registry.TOKENIZER_BACKEND_MODEL_IDS):
+        if any(fnmatch.fnmatch(name_or_path, pattern) for pattern in _TOKENIZER_BACKEND_MODEL_IDS):
             return TokenizersBackend
 
         declared = tokenizer_config.get("tokenizer_class")
@@ -925,16 +949,13 @@ __all__ = [
     "CONFIG_MAPPING",
     "MODEL_FOR_CAUSAL_LM_MAPPING",
     "MODEL_MAPPING",
-    "AutoConfig",
-    "AutoModel",
-    "AutoModelForCausalLM",
     "SubConfigSpec",
     "causal_lm_class_name",
     "get_tokenizer_config",
 ]
 
 _register_auto_classes(
-    auto_config=AutoConfig,
+    auto_config=NativeConfig,
     native_tokenizer=NativeTokenizer,
     auto_classes=tuple(__all__),
 )

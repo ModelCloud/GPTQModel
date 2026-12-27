@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Lazy seam for the package-owned tokenizer primitives this package uses.
 
-``AutoConfig`` and ``AutoTokenizer`` route through package-owned code. The
+``load_config`` and ``load_tokenizer`` route through package-owned code. The
 integrated package registers its native auto classes when it is imported; the
 standalone leaf keeps working with its own package tokenizer registry.
-``AutoTokenizer`` never imports Transformers: checkpoints whose tokenizer class
+``load_tokenizer`` never imports Transformers: checkpoints whose tokenizer class
 is not package-owned, framework-only options such as ``tokenizer_type`` or
 ``mistral_format``, and positional initializer arguments raise a clear error
 telling the caller to port the tokenizer class or load it through
@@ -87,18 +87,17 @@ def auto_class_is_registered(name: str) -> bool:
     return name in _AUTO_CLASS_NAMES
 
 
-class _LeafAutoConfig:
-    """Minimal standalone config loader; the integrated package registers its own."""
+def load_config(model_id_or_path, **kwargs):
+    """Read metadata in standalone mode or resolve a registered model config."""
+    if _AUTO_CONFIG is not None:
+        return _AUTO_CONFIG.load(model_id_or_path, **kwargs)
+    from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
 
-    @staticmethod
-    def load(model_id_or_path, **kwargs):
-        from gptqmodel_torch.checkpoint_metadata import read_model_config_metadata
-
-        selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
-        payload = read_model_config_metadata(model_id_or_path, **selection)
-        if not isinstance(payload, dict):
-            raise ValueError(f"No package-owned config found for `{model_id_or_path}`.")
-        return SimpleNamespace(**payload)
+    selection = {key: kwargs[key] for key in _SELECTION_KEYS if key in kwargs}
+    payload = read_model_config_metadata(model_id_or_path, **selection)
+    if not isinstance(payload, dict):
+        raise ValueError(f"No package-owned config found for `{model_id_or_path}`.")
+    return SimpleNamespace(**payload)
 
 
 def _package_owns_tokenizer_class(name):
@@ -182,40 +181,28 @@ def _load_leaf_tokenizer(path, kwargs):
     return load_provider(tokenizer_class, path, **kwargs)
 
 
-class _PackageAutoTokenizer:
-    """Package-owned ``AutoTokenizer`` that only resolves package-owned classes."""
-
-    @classmethod
-    def load(cls, pretrained_model_name_or_path, *inputs, **kwargs):
-        if inputs:
-            raise ValueError(
-                "Tokenizer.load does not accept positional initializer arguments: "
-                "tokenizer classes are package-owned. Port the tokenizer class into "
-                "`gptqmodel_torch.tokenization` or load it through `trust_remote_code=True` / "
-                "`get_class_from_dynamic_module`."
-            )
-        reason = _unsupported_checkpoint_reason(pretrained_model_name_or_path, kwargs)
-        if reason is not None:
-            raise ValueError(
-                f"Cannot load tokenizer for `{pretrained_model_name_or_path}`: {reason}. "
-                "Port the tokenizer class into `gptqmodel_torch.tokenization` or load it through "
-                "`trust_remote_code=True` / `get_class_from_dynamic_module`."
-            )
-        if _NATIVE_TOKENIZER is not None:
-            return _NATIVE_TOKENIZER.load(pretrained_model_name_or_path, **kwargs)
-        return _load_leaf_tokenizer(pretrained_model_name_or_path, kwargs)
-
-
-AutoTokenizer = _PackageAutoTokenizer
+def load_tokenizer(pretrained_model_name_or_path, *inputs, **kwargs):
+    """Resolve a package-owned tokenizer from checkpoint metadata."""
+    if inputs:
+        raise ValueError(
+            "Tokenizer.load does not accept positional initializer arguments: "
+            "tokenizer classes are package-owned. Port the tokenizer class into "
+            "`gptqmodel_torch.tokenization` or load it through `trust_remote_code=True` / "
+            "`get_class_from_dynamic_module`."
+        )
+    reason = _unsupported_checkpoint_reason(pretrained_model_name_or_path, kwargs)
+    if reason is not None:
+        raise ValueError(
+            f"Cannot load tokenizer for `{pretrained_model_name_or_path}`: {reason}. "
+            "Port the tokenizer class into `gptqmodel_torch.tokenization` or load it through "
+            "`trust_remote_code=True` / `get_class_from_dynamic_module`."
+        )
+    if _NATIVE_TOKENIZER is not None:
+        return _NATIVE_TOKENIZER.load(pretrained_model_name_or_path, **kwargs)
+    return _load_leaf_tokenizer(pretrained_model_name_or_path, kwargs)
 
 
 def __getattr__(name):
-    if name == "AutoConfig":
-        if _AUTO_CONFIG is None:
-            return _LeafAutoConfig
-        value = _AUTO_CONFIG
-        globals()[name] = value
-        return value
     try:
         module_name, attribute = _EXPORTS[name]
     except KeyError:
@@ -226,8 +213,8 @@ def __getattr__(name):
 
 
 __all__ = sorted(_EXPORTS) + [
-    "AutoConfig",
-    "AutoTokenizer",
+    "load_config",
+    "load_tokenizer",
     "TOKENIZER_MAPPING_NAMES",
     "tokenizer_class_from_name",
 ]

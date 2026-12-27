@@ -43,7 +43,7 @@ from gptqmodel.quantization.config import (
     RTNConfig,
 )
 from gptqmodel.utils.backend import BACKEND
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 WIKITEXT_DATASET = "Salesforce/wikitext"
@@ -193,7 +193,7 @@ def main() -> None:
     torch.cuda.set_device(args.device)
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    tokenizer = AutoTokenizer.load(args.model, local_files_only=args.local_files_only)
+    tokenizer = load_tokenizer(args.model, local_files_only=args.local_files_only)
     calibration_ids = _load_windows(
         tokenizer,
         "train",

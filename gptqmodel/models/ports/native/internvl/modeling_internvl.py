@@ -5,8 +5,6 @@ from math import isqrt
 
 import torch
 from torch import nn
-from ...runtime import initialization as init
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
@@ -14,6 +12,7 @@ from ...runtime import (
     ALL_ATTENTION_FUNCTIONS,
     BaseModelOutput,
     BaseModelOutputWithPooling,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
@@ -21,7 +20,8 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..auto import AutoModel
+from ...runtime import initialization as init
+from ..auto import NativeModel
 from ..clip.modeling_clip import CLIPMLP
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
 from ..llama.modeling_llama import LlamaRMSNorm, eager_attention_forward
@@ -219,7 +219,7 @@ class InternVLModel(ImageTokenDecoder, InternVLPreTrainedModel):
         super().__init__(config)
         self.vision_tower = InternVLVisionModel(config.vision_config)
         self.multi_modal_projector = InternVLMultiModalProjector(config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
     def pixel_shuffle(self, vision_features, scale_factor=0.5):

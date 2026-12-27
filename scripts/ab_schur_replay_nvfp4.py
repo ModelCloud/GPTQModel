@@ -38,7 +38,7 @@ import torch.nn as nn
 from gptqmodel import GPTQModel
 from gptqmodel.quantization.nvfp4 import gptq_nvfp4_quantize
 from gptqmodel.utils.dataset_loader import load_dataset
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 _LAYER_PATTERN = pcre.compile(r"(?:^|\.)layers\.(\d+)\.")
@@ -245,7 +245,7 @@ def main() -> int:
             raise ValueError(f"Unknown selector {selector!r}.")
 
     print(f"Loading tokenizer/model from {args.model}", flush=True)
-    tokenizer = AutoTokenizer.load(args.model)
+    tokenizer = load_tokenizer(args.model)
     model = GPTQModel.load(args.model, device=device).model
     model.eval()
     model.config.use_cache = False

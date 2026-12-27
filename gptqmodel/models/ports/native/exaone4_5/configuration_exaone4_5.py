@@ -15,15 +15,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from huggingface_hub.dataclasses import strict
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 
 from gptqmodel_torch.qwen_vision_window import VisionWindowConfig
 
 from ...configuration import ModelingConfig
 from ...configuration_group import GroupedConfigMixin
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
 from ..auto import (
-    AutoConfig,
+    NativeConfig,
     SubConfigSpec,  # package-local registry
 )
 from ..configuration_vision_geometry import AxialVisionConfig
@@ -72,7 +71,7 @@ class Exaone4_5_Config(ModelingConfig):
     _subconfig_type_aliases = {"text_config": {"exaone4_5_text": "exaone4"}}
     sub_configs_defaults = {
         "vision_config": Exaone4_5_VisionConfig,
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="exaone4"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="exaone4"),
     }
 
     text_config: dict | PreTrainedConfig | None = None

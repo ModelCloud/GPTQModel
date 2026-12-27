@@ -16,11 +16,12 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import (
+    NativeConfig,
+    SubConfigSpec,  # package-local registry
+)
 
 
 @auto_docstring(checkpoint="Qwen/Qwen2-Audio-7B")
@@ -96,9 +97,9 @@ class Qwen2AudioConfig(ModelingConfig):
     model_type = "qwen2_audio"
     attribute_map = {"audio_token_id": "audio_token_index"}
     sub_configs_defaults = {
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="qwen2"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="qwen2"),
         "audio_config": SubConfigSpec(
-            config_class=AutoConfig,
+            config_class=NativeConfig,
             model_type="qwen2_audio_encoder",
             init_kwargs={
                 "d_model": 1280,

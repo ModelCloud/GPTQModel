@@ -20,7 +20,7 @@ import torch
 
 from gptqmodel import GPTQModel
 from gptqmodel.quantization import RTNConfig, SINQConfig
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import load_tokenizer
 
 
 def parse_args() -> argparse.Namespace:
@@ -82,7 +82,7 @@ def bench(model: GPTQModel, tokenizer, args: argparse.Namespace) -> float:
 def main() -> None:
     args = parse_args()
     dtype = getattr(torch, args.dtype)
-    tokenizer = AutoTokenizer.load(args.model)
+    tokenizer = load_tokenizer(args.model)
 
     sinq = build(
         args.model,

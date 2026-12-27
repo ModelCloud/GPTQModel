@@ -972,17 +972,9 @@ _LEAF_OWNED_TOKENIZERS = {
 
 
 def tokenizer_selection(families):
-    """Data Transformers 5.26 ``AutoTokenizer`` selects classes with, for NativeTokenizer.
-
-    ``TOKENIZER_CLASSES``: every vendored tokenizer class name -> module (a
-    checkpoint may declare any of them, not only the ones a model_type maps to).
-    ``TOKENIZER_HUB_CLASS_OVERRIDES`` / ``TOKENIZER_BACKEND_MODEL_IDS``: the
-    model types whose hub-declared class is known wrong and the model-id
-    patterns forced onto ``TokenizersBackend``.
-    """
+    """Index declared tokenizer classes independently of checkpoint selection policy."""
 
     import ast
-    from importlib import import_module
 
     classes = {}
     for family in families:
@@ -995,12 +987,7 @@ def tokenizer_selection(families):
     # hand-written compatibility shims that keep the historical class paths.
     for name, family in _LEAF_OWNED_TOKENIZERS.items():
         classes.setdefault(name, f"gptqmodel.models.ports.native.{family}.tokenization_{family}")
-    auto = import_module("transformers.models.auto.tokenization_auto")
-    return {
-        "TOKENIZER_CLASSES": dict(sorted(classes.items())),
-        "TOKENIZER_HUB_CLASS_OVERRIDES": sorted(auto.MODELS_WITH_INCORRECT_HUB_TOKENIZER_CLASS),
-        "TOKENIZER_BACKEND_MODEL_IDS": list(auto.MODEL_IDS_TO_TOKENIZERS_BACKEND),
-    }
+    return {"TOKENIZER_CLASSES": dict(sorted(classes.items()))}
 
 
 def vendored_families():

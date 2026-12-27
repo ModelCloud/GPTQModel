@@ -516,7 +516,7 @@ def normalize_model_id_or_path_for_hf_gguf(
 def _detect_native_model_port_causallm_support(model_id_or_path: str, **config_selection_kwargs) -> tuple[bool, Optional[str], Optional[str]]:
     """Probe whether a checkpoint config maps to a package-owned causal LM port."""
 
-    from ..models.ports.native.auto import AutoConfig, _by_name, causal_lm_class_name
+    from ..models.ports.native.auto import NativeConfig, _by_name, causal_lm_class_name
 
     # Qwen-Drive's legacy top-level config may be registered by the optional
     # official package when no package-owned loader exists.
@@ -533,7 +533,7 @@ def _detect_native_model_port_causallm_support(model_id_or_path: str, **config_s
     selected = {**get_config_selection_kwargs(config_selection_kwargs), **get_hf_gguf_load_kwargs(config_load_kwargs)}
     _validate_selected_gguf(normalized_model_id_or_path, selected)
     try:
-        config = AutoConfig.load(
+        config = NativeConfig.load(
             normalized_model_id_or_path,
             trust_remote_code=False,
             **selected,
@@ -760,10 +760,10 @@ def has_native_model_port_support(model_id_or_path, loader, **config_load_kwargs
         return True
     if loader is None or not hasattr(loader, "_model_mapping"):
         return False
-    from ..models.ports.native.auto import AutoConfig
+    from ..models.ports.native.auto import NativeConfig
 
     try:
-        config = AutoConfig.load(model_id_or_path, trust_remote_code=False, **config_load_kwargs)
+        config = NativeConfig.load(model_id_or_path, trust_remote_code=False, **config_load_kwargs)
         return local_model_loader_for_config(config.to_dict()) is not None
     except (AttributeError, KeyError, TypeError, ValueError, OSError, ImportError):
         return False

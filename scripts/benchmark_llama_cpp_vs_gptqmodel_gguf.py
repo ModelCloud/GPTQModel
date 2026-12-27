@@ -17,7 +17,7 @@ from llama_cpp import Llama
 from llama_cpp import llama_cpp as llama_low
 
 from gptqmodel import BACKEND, GGUFConfig, GPTQModel
-from gptqmodel_torch.tokenization._framework import AutoTokenizer
+from gptqmodel_torch.tokenization._framework import PreTrainedTokenizerBase, load_tokenizer
 
 
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
@@ -137,7 +137,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
     output_dir.mkdir(parents=True, exist_ok=True)
     offload_dir.mkdir(parents=True, exist_ok=True)
 
-    tokenizer = AutoTokenizer.load(str(source_model), use_fast=True)
+    tokenizer = load_tokenizer(str(source_model), use_fast=True)
     qconfig = GGUFConfig(
         bits=4,
         format="q_k_m",
@@ -163,7 +163,7 @@ def _prepare_gptqmodel_quantized(source_model: Path, output_dir: Path, offload_d
         torch.cuda.empty_cache()
 
 
-def _build_prompt(tokenizer: AutoTokenizer, target_tokens: int) -> tuple[str, int]:
+def _build_prompt(tokenizer: PreTrainedTokenizerBase, target_tokens: int) -> tuple[str, int]:
     sentence = (
         "Summarize the scientific, historical, and economic significance of the Atlantic Ocean "
         "for intercontinental trade, climate, and biodiversity. "
@@ -185,7 +185,7 @@ def _load_gptqmodel(model_dir: Path, *, device: str):
         dtype=dtype,
         trust_remote_code=False,
     )
-    tokenizer = AutoTokenizer.load(str(model_dir), use_fast=True)
+    tokenizer = load_tokenizer(str(model_dir), use_fast=True)
     return model, tokenizer
 
 
@@ -347,7 +347,7 @@ def main() -> None:
             _prepare_llama_cpp_monolithic(source_model, llama_f16_path, llama_q4_path, args.threads)
             _prepare_gptqmodel_quantized(source_model, gptq_dir, offload_dir)
 
-        tokenizer = AutoTokenizer.load(str(source_model), use_fast=True)
+        tokenizer = load_tokenizer(str(source_model), use_fast=True)
         prompt, hf_token_count = _build_prompt(tokenizer, args.prompt_tokens)
         n_ctx = hf_token_count + args.decode_tokens + 64
         n_batch = max(hf_token_count + 8, 512)

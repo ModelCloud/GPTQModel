@@ -17,11 +17,12 @@
 
 from huggingface_hub.dataclasses import strict
 
-from ...runtime import PreTrainedConfig, SubConfigSpec
-from ...runtime import auto_docstring
 from ...configuration import ModelingConfig
-from ..auto import AutoConfig
-from ..auto import SubConfigSpec  # package-local registry
+from ...runtime import PreTrainedConfig, SubConfigSpec, auto_docstring
+from ..auto import (
+    NativeConfig,
+    SubConfigSpec,  # package-local registry
+)
 
 
 @auto_docstring(checkpoint="deepseek-community/deepseek-vl-1.3b-chat")
@@ -45,8 +46,8 @@ class DeepseekVLConfig(ModelingConfig):
 
     model_type = "deepseek_vl"
     sub_configs_defaults = {
-        "vision_config": SubConfigSpec(config_class=AutoConfig, model_type="siglip_vision_model"),
-        "text_config": SubConfigSpec(config_class=AutoConfig, model_type="llama"),
+        "vision_config": SubConfigSpec(config_class=NativeConfig, model_type="siglip_vision_model"),
+        "text_config": SubConfigSpec(config_class=NativeConfig, model_type="llama"),
     }
 
     text_config: dict | PreTrainedConfig | None = None

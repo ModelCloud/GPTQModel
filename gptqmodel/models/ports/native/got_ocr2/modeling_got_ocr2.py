@@ -5,12 +5,12 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from ...runtime import GenerationMixin
 
 from gptqmodel_torch.activations import ACT2FN
 
 from ...runtime import (
     BaseModelOutputWithPooling,
+    GenerationMixin,
     GradientCheckpointingLayer,
     MultimodalBaseModelOutputWithPast,
     MultimodalCausalLMOutputWithPast,
@@ -18,7 +18,7 @@ from ...runtime import (
     capture_outputs,
     merge_with_config_defaults,
 )
-from ..auto import AutoModel
+from ..auto import NativeModel
 from ..deepseek_vl.modeling_deepseek_vl import DeepseekVLPreTrainedModel, ImageTokenDecoder, ImageTokenGeneration
 from .configuration_got_ocr2 import GotOcr2Config, GotOcr2VisionConfig
 
@@ -249,7 +249,7 @@ class GotOcr2Model(ImageTokenDecoder, GotOcr2PreTrainedModel):
         super().__init__(config)
         self.vision_tower = GotOcr2VisionEncoder(config.vision_config)
         self.multi_modal_projector = GotOcr2MultiModalProjector(config)
-        self.language_model = AutoModel.build(config.text_config)
+        self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
     @can_return_tuple

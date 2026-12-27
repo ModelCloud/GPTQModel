@@ -344,7 +344,7 @@ def test_multilingual_tokenizers_load_without_transformers(tmp_path):
 
         from gptqmodel.models.ports.native.auto import _tokenizer_by_name
         from gptqmodel_torch.tokenization import legacy
-        from gptqmodel_torch.tokenization._framework import AutoTokenizer
+        from gptqmodel_torch.tokenization._framework import load_tokenizer
         from gptqmodel_torch.tokenization._tokenizer_classes import (
             package_tokenizer_class_from_name,
         )
@@ -362,7 +362,7 @@ def test_multilingual_tokenizers_load_without_transformers(tmp_path):
             tokenizer = legacy.load_legacy_tokenizer(path)
             assert type(tokenizer) is cls
             assert tokenizer.encode("hello world")
-            auto = AutoTokenizer.from_pretrained(path)
+            auto = load_tokenizer(path)
             assert type(auto) is cls
             assert auto.encode("hello world") == tokenizer.encode("hello world")
         assert not any(
