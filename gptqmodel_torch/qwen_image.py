@@ -21,16 +21,16 @@ class QwenVLImageProcessor:
     """Process Pillow images or uint8 RGB CHW tensors into standalone Qwen-VL inputs."""
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        model = checkpoint_config(directory)
+    def load(cls, src):
+        model = checkpoint_config(src)
         if model.get("model_type") not in _MODELS or not isinstance(model.get("vision_config"), dict):
             raise ValueError("Expected a supported Qwen-VL or SenseNova Loop vision-language checkpoint")
-        config = checkpoint_config(directory, "processor_config.json", optional=True) or {}
+        config = checkpoint_config(src, "processor_config.json", optional=True) or {}
         image = config.get("image_processor")
         if image is None:
-            image = checkpoint_config(directory, "preprocessor_config.json")
+            image = checkpoint_config(src, "preprocessor_config.json")
         image_token_id = model["image_token_id"]
-        tokenizer = _load_qwen_marker_tokenizer(directory, _IMAGE_MARKER, image_token_id)
+        tokenizer = _load_qwen_marker_tokenizer(src, _IMAGE_MARKER, image_token_id)
         return cls(tokenizer, image_token_id, model["vision_config"], image)
 
     def __init__(self, tokenizer, image_token_id, vision_config, image_config):

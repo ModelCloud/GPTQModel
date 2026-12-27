@@ -13,6 +13,13 @@ from tests.test_standalone_llama import _worker
 
 
 def _published_key(name):
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.checkpoint_keys import default_checkpoint_leaf
+
+    name = default_checkpoint_leaf(default_checkpoint_attention_key(name))
+    if name.startswith("model.audio_tower."):
+        name = (name.replace(".o_proj.", ".out_proj.").replace(".final_layernorm.", ".final_layer_norm.")
+                .replace(".up_proj.", ".fc1.").replace(".down_proj.", ".fc2."))
     aliases = (
         ("model.audio_tower.", "model.whisper_encoder."),
         ("model.multi_modal_projector.linear_1.", "model.vq_adaptor.layers.0."),
@@ -130,7 +137,7 @@ def test_moss_waveform_chunk_and_padding_masks(tmp_path):
         "sampling_rate": 16000, "hop_length": 160, "n_fft": 400, "n_samples": 480000, "nb_max_frames": 3000,
     }
     (tmp_path / "preprocessor_config.json").write_text(json.dumps(metadata))
-    prepare = MossTranscribeDiarizeWaveformProcessor.from_checkpoint(tmp_path)
+    prepare = MossTranscribeDiarizeWaveformProcessor.load(src=tmp_path)
     reference = MossTranscribeDiarizeFeatureExtractor(**metadata)
     waveforms = [0.17 * (torch.arange(n) * (frequency * 2 * torch.pi / 16000)).sin()
                  for n, frequency in ((1601, 410), (480137, 631))]
@@ -154,7 +161,7 @@ def test_moss_transcribe_diarize_released_header():
     with torch.device("meta"):
         model = decoder_class(config)(config)
     shapes, projections = _source_shapes(model)
-    assert checkpoint_tied_keys(model) == ("model.language_model.embed_tokens.weight", "lm_head.weight")
+    assert checkpoint_tied_keys(model) == ("model.language_model.token_embedding.weight", "lm_head.weight")
     assert len(projections) == 28 * 7
     published = {_published_key(name): shape for name, shape in shapes.items() if name != "lm_head.weight"}
     assert len(published) == 683

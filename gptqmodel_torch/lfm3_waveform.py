@@ -45,8 +45,8 @@ class Lfm3OmniWaveformProcessor:
         self.filters = _filters(self.fft, self.bins, self.sampling_rate)
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        config = checkpoint_config(directory, "processor_config.json").get("feature_extractor")
+    def load(cls, src):
+        config = checkpoint_config(src, "processor_config.json").get("feature_extractor")
         if not isinstance(config, dict):
             raise ValueError("Checkpoint has no LFM3-Omni feature_extractor configuration")
         return cls(config)

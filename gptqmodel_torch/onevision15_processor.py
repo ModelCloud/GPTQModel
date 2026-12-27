@@ -7,9 +7,9 @@ import math
 import torch
 
 from . import load_tokenizer
-from .dimensions import model_dimensions
 from .checkpoint_metadata import checkpoint_config, source_file
 from .clip_image import _RESAMPLE_MODES, _normalize_rgb, _resize_rgb, _rgb_normalization, _rgb_tensor
+from .dimensions import model_dimensions
 from .llava_onevision15 import _media_token_ids, _vision_settings
 from .model_config import _positive_int
 from .vision_patches import aligned_image_size, frame_patch_rows
@@ -55,19 +55,19 @@ class OneVision15Processor:
     """Process one rendered prompt, including ordered images and decoded uint8 video frames."""
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        config = model_dimensions(checkpoint_config(directory))
+    def load(cls, src):
+        config = model_dimensions(checkpoint_config(src))
         text, vision = config.get("text_config"), config.get("vision_config")
         if config.get("model_type") != "llava_onevision1_5" or not isinstance(text, dict) or not isinstance(vision, dict):
             raise ValueError("Expected a OneVision checkpoint with text and vision settings")
-        metadata = checkpoint_config(directory, "processor_config.json", optional=True) or {}
+        metadata = checkpoint_config(src, "processor_config.json", optional=True) or {}
         image = metadata.get("image_processor")
         if image is None:
-            image = checkpoint_config(directory, "preprocessor_config.json")
+            image = checkpoint_config(src, "preprocessor_config.json")
         video = metadata.get("video_processor")
         if video is None:
-            video = checkpoint_config(directory, "video_preprocessor_config.json", optional=True) or image
-        tokenizer = load_tokenizer(source_file(directory, "tokenizer.json"))
+            video = checkpoint_config(src, "video_preprocessor_config.json", optional=True) or image
+        tokenizer = load_tokenizer(source_file(src, "tokenizer.json"))
         settings = _vision_settings(vision, _positive_int(text.get("hidden_size"), "text_config.hidden_size"))
         return cls(tokenizer, _media_token_ids(config), _FramePatches(image, settings), _FramePatches(video, settings))
 

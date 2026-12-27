@@ -86,11 +86,11 @@ class WhisperWaveformProcessor:
         self.filters = _filters(self.n_fft, bins, self.sampling_rate)
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        processor = checkpoint_config(directory, "processor_config.json", optional=True) or {}
+    def load(cls, src):
+        processor = checkpoint_config(src, "processor_config.json", optional=True) or {}
         config = processor.get("feature_extractor")
         if config is None:
-            config = checkpoint_config(directory, "preprocessor_config.json")
+            config = checkpoint_config(src, "preprocessor_config.json")
         if not isinstance(config, dict):
             raise ValueError("Expected a Whisper feature extractor configuration object")
         return cls(config)

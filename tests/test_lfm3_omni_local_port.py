@@ -81,7 +81,8 @@ def tiny_tokenizer():
     from tokenizers import Tokenizer
     from tokenizers.models import WordLevel
     from tokenizers.pre_tokenizers import WhitespaceSplit
-    from transformers import PreTrainedTokenizerFast
+
+    from gptqmodel.models.ports.runtime import TokenizersBackend
 
     vocab = {f"token{i}": i for i in range(64)}
     for index, token in {0: "<pad>", 1: "<s>", 2: "</s>", 3: "<unk>", 50: "<|audio|>",
@@ -92,7 +93,7 @@ def tiny_tokenizer():
         vocab[token] = index
     backend = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
     backend.pre_tokenizer = WhitespaceSplit()
-    return PreTrainedTokenizerFast(
+    return TokenizersBackend(
         tokenizer_object=backend, pad_token="<pad>", bos_token="<s>", eos_token="</s>",
         unk_token="<unk>", additional_special_tokens=[token for token in vocab if token.startswith("<|")],
     )

@@ -11,12 +11,20 @@ from datashoal import SafeTensors
 from gptqmodel_torch.liquid_codec import LiquidCodec
 
 
+def _published_key(name):
+    from gptqmodel_torch.attention_keys import default_checkpoint_attention_key
+    from gptqmodel_torch.lfm2 import export_lfm_mlp_key
+
+    name = export_lfm_mlp_key(default_checkpoint_attention_key(name))
+    return name.replace(".mlp.", ".feed_forward.").replace(".self_attn.g_proj.", ".self_attn.gate_proj.")
+
+
 def test_codec_released_tensor_inventory():
     fixture = Path(__file__).parent / "fixtures/ports/lfm3_omni/codec-config.json"
     with torch.device("meta"):
         model = LiquidCodec(json.loads(fixture.read_text(encoding="utf-8")))
     specs = {
-        name.replace(".self_attn.g_proj.", ".self_attn.gate_proj."): list(tensor.shape)
+        _published_key(name): list(tensor.shape)
         for name, tensor in model.state_dict().items()
     }
     digest = hashlib.sha256(json.dumps(specs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -40,12 +48,11 @@ def test_codec_checkpoint_and_interleaved_streams(tmp_path):
     settings = {**config.to_dict(), "auto_map": {"AutoModel": "unexpected.Model"}}
     (tmp_path / "config.json").write_text(json.dumps(settings), encoding="utf-8")
     weights = {
-        name.replace("frontend.", "_frontend.", 1).replace("quantizer.project_", "quantizer.fsq.project_")
-        .replace(".self_attn.g_proj.", ".self_attn.gate_proj."): tensor.contiguous()
+        _published_key(name).replace("frontend.", "_frontend.", 1).replace("quantizer.project_", "quantizer.fsq.project_"): tensor.contiguous()
         for name, tensor in reference.state_dict().items()
     }
     SafeTensors.save(tmp_path / "model.safetensors", weights)
-    candidate = LiquidCodec.from_checkpoint(tmp_path)
+    candidate = LiquidCodec.load(src=tmp_path)
 
     time = torch.arange(61).float()
     signal = torch.stack((torch.sin(time * 0.27), torch.cos(time * 0.42))) * 0.1

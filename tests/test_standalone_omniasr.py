@@ -72,7 +72,7 @@ def test_omniasr_waveform_packed_dispatch(packed_omniasr, format_, device):
             oracle.get_submodule(name).weight.copy_(weights)
     assert model.lm_head.weight is not model.get_input_embeddings().weight
 
-    prepare = OmniAsrWaveformProcessor.from_checkpoint(paths[format_])
+    prepare = OmniAsrWaveformProcessor.load(src=paths[format_])
     reference_prepare = OmniASRFeatureExtractor()
     g = torch.Generator().manual_seed(383)
     waveforms = [torch.randn(n, generator=g) for n in (19, 31)]

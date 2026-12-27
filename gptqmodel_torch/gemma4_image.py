@@ -28,18 +28,18 @@ class Gemma4ImageProcessor:
     """Convert Pillow images or uint8 RGB CHW tensors to standalone Gemma 4 inputs."""
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        model = checkpoint_config(directory)
+    def load(cls, src):
+        model = checkpoint_config(src)
         if model.get("model_type") == "jev":
             model = model.get("text_config")
         if not isinstance(model, dict) or model.get("model_type") != "gemma4":
             raise ValueError("Expected a Gemma 4 checkpoint with a patch vision tower")
-        processor = checkpoint_config(directory, "processor_config.json", optional=True) or {}
+        processor = checkpoint_config(src, "processor_config.json", optional=True) or {}
         image = processor.get("image_processor")
         if image is None:
-            image = checkpoint_config(directory, "preprocessor_config.json")
-        declarations = checkpoint_config(directory, "tokenizer_config.json", optional=True) or {}
-        tokenizer = load_tokenizer(source_file(directory, "tokenizer.json"))
+            image = checkpoint_config(src, "preprocessor_config.json")
+        declarations = checkpoint_config(src, "tokenizer_config.json", optional=True) or {}
+        tokenizer = load_tokenizer(source_file(src, "tokenizer.json"))
         return cls(tokenizer, model, image, declarations)
 
     def __init__(self, tokenizer, model_config, image_config, token_config=None):

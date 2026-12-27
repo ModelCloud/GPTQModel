@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 ModelCloud.ai
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 import pcre
 import pytest
 import torch
@@ -18,6 +20,18 @@ class _Tokenizer:
         for part in pcre.findall(r"<\|image_[a-z]+\|>|[a-z]+", text):
             tokens.append(self.marker_ids.get(part, 2))
         return tokens
+
+
+def test_load_reads_vision_config(tmp_path, monkeypatch):
+    (tmp_path / "config.json").write_text(json.dumps({
+        "model_type": "nemotron_labs_diffusion_vlm",
+        "vision_config": {"patch_size": 4},
+        "spatial_merge_size": 3,
+    }))
+    monkeypatch.setattr("gptqmodel_torch.nemotron_labs_diffusion_processor.load_tokenizer", lambda path: _Tokenizer())
+    processor = NemotronLabsDiffusionVLMProcessor.load(src=tmp_path, max_image_size=48)
+    assert processor.tile_size == 12
+    assert processor.max_image_size == 48
 
 
 def test_processor_preserves_multiple_image_markers_and_pads_heterogeneous_grids():

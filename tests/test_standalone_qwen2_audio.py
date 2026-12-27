@@ -90,7 +90,7 @@ def _worker(mode, root, device):
 def test_processor_audio_packed_parity(tmp_path, device):
     import numpy as np
     from safetensors.torch import load_file, save_file
-    from transformers import Qwen2AudioProcessor
+    from transformers import Qwen2AudioProcessor as ReferenceProcessor
 
     from tests.test_qwen2_audio_support import _build_tiny_fixture, _synthetic_audio
 
@@ -98,7 +98,7 @@ def test_processor_audio_packed_parity(tmp_path, device):
     source.config.tie_word_embeddings = device == "cpu"
     source.config.pad_token_id = 0
     source.config.save_pretrained(tmp_path / "source")
-    processor = Qwen2AudioProcessor.load(tmp_path / "source")
+    processor = ReferenceProcessor.from_pretrained(tmp_path / "source")
     audio = _synthetic_audio()
     for i, wave in enumerate((audio, np.cos(np.arange(5200, dtype=np.float32) * 0.3))):
         inputs = processor(text=["tok5 <|AUDIO|> tok10"], audio=[wave], sampling_rate=16000, return_tensors="pt")
@@ -125,7 +125,7 @@ def test_processor_audio_packed_parity(tmp_path, device):
 
 @torch.inference_mode()
 def test_audio_prefill_accepts_zero_and_one_audio_slots(tmp_path):
-    from transformers import Qwen2AudioProcessor
+    from transformers import Qwen2AudioProcessor as ReferenceProcessor
 
     from gptqmodel_torch import load_checkpoint
     from gptqmodel_torch.checkpoint import quantize_checkpoint
@@ -133,7 +133,7 @@ def test_audio_prefill_accepts_zero_and_one_audio_slots(tmp_path):
 
     source = tmp_path / "source"
     _build_tiny_fixture(source)
-    prepare = Qwen2AudioProcessor.load(source)
+    prepare = ReferenceProcessor.from_pretrained(source)
     model = load_checkpoint(quantize_checkpoint(source, tmp_path / "packed", group_size=16), dtype=torch.float32)
     cases = ((320, f"tok5 {AUDIO_TOKEN} tok10", 0), (321, AUDIO_TOKEN, 1))
     requests = []
@@ -177,7 +177,7 @@ def test_qwen2_audio_raw_pcm_matches_reference_after_conversion(tmp_path):
     _build_tiny_fixture(source)
     reference = ReferenceProcessor.from_pretrained(source)
     packed = quantize_checkpoint(source, tmp_path / "packed", group_size=16)
-    prepare = Qwen2AudioProcessor.from_checkpoint(packed)
+    prepare = Qwen2AudioProcessor.load(src=packed)
     short = torch.arange(320, dtype=torch.int16) * 7
     long = torch.arange(34000).float().div(31).cos()
     prompt = f"tok5 {AUDIO_TOKEN} tok10 {AUDIO_TOKEN} tok13"

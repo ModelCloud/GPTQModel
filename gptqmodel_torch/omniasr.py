@@ -56,8 +56,8 @@ class OmniAsrWaveformProcessor:
         self.geometry = _conv_geometry(processor)
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        return cls(checkpoint_config(directory, "processor_config.json"))
+    def load(cls, src):
+        return cls(checkpoint_config(src, "processor_config.json"))
 
     @torch.inference_mode()
     def __call__(self, waveform, *, sampling_rate):
