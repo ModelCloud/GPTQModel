@@ -38,14 +38,14 @@ class Qwen2AudioProcessor:
         self.audio_token = audio_token
 
     @classmethod
-    def from_checkpoint(cls, directory):
-        config = qwen2_audio_config(checkpoint_config(directory))
+    def load(cls, src):
+        config = qwen2_audio_config(checkpoint_config(src))
         token_id = config["audio_token_index"]
-        waveform = WhisperWaveformProcessor.from_checkpoint(directory)
+        waveform = WhisperWaveformProcessor.load(src=src)
         audio = config["audio_config"]
         if waveform.frames != 2 * audio["max_source_positions"] or waveform.filters.size(1) != audio["mel_bins"]:
             raise ValueError("Qwen2-Audio feature extractor dimensions must match the audio encoder")
-        tokenizer = _load_qwen_marker_tokenizer(directory, _AUDIO_MARKER, token_id)
+        tokenizer = _load_qwen_marker_tokenizer(src, _AUDIO_MARKER, token_id)
         return cls(tokenizer, waveform, token_id)
 
     def __call__(self, text, *, audio=None, sampling_rate=None, add_special_tokens=True):

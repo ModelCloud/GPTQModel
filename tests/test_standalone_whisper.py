@@ -117,7 +117,7 @@ def _run(mode, root, device):
     if mode == "standalone" and not causal:
         from gptqmodel_torch.whisper_audio import WhisperWaveformProcessor
 
-        processor = WhisperWaveformProcessor.from_checkpoint(root / "packed")
+        processor = WhisperWaveformProcessor.load(src=root / "packed")
         for i, reference in enumerate(sources):
             pcm = load_file(root / f"pcm{i}.safetensors", device=device)["pcm"]
             source = processor(pcm, sampling_rate=16000)

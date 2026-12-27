@@ -9,10 +9,9 @@ import pytest
 import torch
 from safetensors.torch import load_file, save_file
 
-from gptqmodel import ShardConfig
-
 
 def _create_source(root):
+    from gptqmodel import ShardConfig
     from gptqmodel.models.ports.lfm3_omni.configuration_liquid_codec import LiquidCodecConfig
     from gptqmodel.models.ports.lfm3_omni.modeling_liquid_codec import LiquidCodecModel
     from tests.test_lfm3_omni_local_port import tiny_model, tiny_processor
@@ -62,7 +61,7 @@ def _worker(root, device, mode):
         from gptqmodel_torch.liquid_codec import LiquidCodec
 
         model = load_checkpoint(packed, device=device, dtype=torch.float16)
-        codec = LiquidCodec.from_checkpoint(packed, device=device)
+        codec = LiquidCodec.load(src=packed, device=device)
         audio = codec.decode(torch.tensor([[[1, 2], [2, 1]]], device=device))
         assert audio.numel() > 0 and audio.isfinite().all()
         out = model(**prompt, use_cache=True)
@@ -153,14 +152,17 @@ def test_omni_checkpoint_inventory():
     assert digest == "f5a9ed3546b0a226305b5ba99b3779ca7a00dc3429246187a29fa7cec3a823a7"
 
 
-def test_omni_log_mel_batch_and_chunked_equivalence():
+def test_omni_log_mel_batch_and_chunked_equivalence(tmp_path):
     from gptqmodel.models.ports.lfm3_omni.feature_extraction_lfm3_omni import Lfm3OmniFeatureExtractor
     from gptqmodel_torch.lfm3_waveform import Lfm3OmniWaveformProcessor
 
     wav = torch.sin(torch.arange(1247) * 0.03) * 0.25
     reference = Lfm3OmniFeatureExtractor()
     ref = reference([wav, wav[:171]], sampling_rate=16000, return_tensors="pt")
-    standalone = Lfm3OmniWaveformProcessor({"feature_extractor_type": "Lfm3OmniFeatureExtractor"})
+    (tmp_path / "processor_config.json").write_text(json.dumps({
+        "feature_extractor": {"feature_extractor_type": "Lfm3OmniFeatureExtractor"},
+    }))
+    standalone = Lfm3OmniWaveformProcessor.load(src=tmp_path)
     dense = standalone([wav, wav[:171]], sampling_rate=16000)
     torch.testing.assert_close(dense["input_features"], ref["input_features"], atol=2e-6, rtol=2e-6)
     torch.testing.assert_close(dense["feature_attention_mask"], ref["feature_attention_mask"])

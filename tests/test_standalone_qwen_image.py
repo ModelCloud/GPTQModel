@@ -53,7 +53,7 @@ def test_qwen_raw_image_processor_matches_reference(tmp_path, family, patch, mea
     metadata = processor if family == "qwen2_vl" else {"image_processor": processor}
     filename = "preprocessor_config.json" if family == "qwen2_vl" else "processor_config.json"
     (tmp_path / filename).write_text(json.dumps(metadata))
-    raw = QwenVLImageProcessor.from_checkpoint(tmp_path)
+    raw = QwenVLImageProcessor.load(src=tmp_path)
     images = _images()
     if family == "qwen3_5":
         images[-1] = torch.full((3, 65, 65), 37, dtype=torch.uint8)
@@ -93,10 +93,10 @@ def test_qwen_raw_image_packed_decode_and_dispatch(tmp_path, device):
     metadata = {"patch_size": 2, "merge_size": 2, "temporal_patch_size": 2,
                 "size": {"shortest_edge": 64, "longest_edge": 192}}
     (source / "preprocessor_config.json").write_text(json.dumps(metadata))
-    prepare = QwenVLImageProcessor.from_checkpoint(source)
+    prepare = QwenVLImageProcessor.load(src=source)
     rows = [prepare(_PROMPT, images=items) for items in (_images(), list(reversed(_images())))]
     target = quantize_checkpoint(source, tmp_path / "packed", checkpoint_format="gptq_v2", group_size=16)
-    reloaded = QwenVLImageProcessor.from_checkpoint(target)(_PROMPT, images=_images())
+    reloaded = QwenVLImageProcessor.load(src=target)(_PROMPT, images=_images())
     assert all(torch.equal(value, reloaded[key]) for key, value in rows[0].items())
     model = load_checkpoint(target, device=device, dtype=torch.float32)
     oracle = Qwen2VLImageProcessor(**metadata)

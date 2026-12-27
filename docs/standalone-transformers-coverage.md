@@ -170,7 +170,7 @@ The optional self-speculation adapter remains outside this route.
 
 The standalone `nemotron_labs_diffusion_vlm` route converts the released 8B decoder to weight-only INT4 AWQ GEMM or GPTQ v2 and keeps the Pixtral vision tower and projector in floating point. Pass normalized `pixel_values`, integer `image_sizes` in height-width order, and token IDs with the expanded image placeholders (ID 19). The number of placeholder tokens per image is the product of its height and width in merged 28-pixel patches. The runtime consumes prepared tensors. The publisher documents image resizing, pixel normalization and prompt construction. [Pinned VLM release](https://huggingface.co/nvidia/Nemotron-Labs-Diffusion-VLM-8B/tree/adca93d16471c1e07d594ae444d23e1876f6b365)
 
-Use `NemotronLabsDiffusionVLMProcessor.from_checkpoint(path)` from `gptqmodel_torch.nemotron_labs_diffusion_processor` to prepare images with the in-tree tokenizer. Pass Pillow images or RGB uint8 CHW tensors in the rendered prompt's `<|image_start|>` order. Use `processor.process_messages(messages, images=images, add_generation_prompt=True)` to render the local chat template in the same call. The processor returns CPU tensors and preserves each image's own height and width when batching different sizes.
+Use `NemotronLabsDiffusionVLMProcessor.load(src=path)` from `gptqmodel_torch.nemotron_labs_diffusion_processor` to prepare images with the in-tree tokenizer. Pass Pillow images or RGB uint8 CHW tensors in the rendered prompt's `<|image_start|>` order. Use `processor.process_messages(messages, images=images, add_generation_prompt=True)` to render the local chat template in the same call. The processor returns CPU tensors and preserves each image's own height and width when batching different sizes.
 
 Use `model.generate(ids, max_new_tokens=32, steps=32, block_length=8, shift_logits=False, pixel_values=pixels, image_sizes=sizes)` for direct diffusion generation. Continuous dispatch accepts `pixel_values` and `image_sizes` as tensors in each request's `processor_inputs`. The vision tower runs once during prefill. Drafts and finalized blocks read that request's own paged KV. Text-only requests on the same checkpoint can reuse exact text prefills.
 
@@ -305,12 +305,12 @@ flowchart LR
 
 ## Prepare images for LLaVA checkpoints using CLIP
 
-`ClipImagePreprocessor.from_checkpoint(directory)` reads CLIP settings from the local processor sidecar and returns the batched NCHW `pixel_values` accepted by standalone LLaVA. It accepts uint8 RGB PyTorch tensors in CHW or NCHW order. Install Pillow if you want to pass a Pillow image. Pass expanded token IDs alongside the pixels, or use the prompt processor below.
+`ClipImagePreprocessor.load(src=directory)` reads CLIP settings from the local processor sidecar and returns the batched NCHW `pixel_values` accepted by standalone LLaVA. It accepts uint8 RGB PyTorch tensors in CHW or NCHW order. Install Pillow if you want to pass a Pillow image. Pass expanded token IDs alongside the pixels, or use the prompt processor below.
 
 ```python
 from gptqmodel_torch.clip_image import ClipImagePreprocessor
 
-preprocess = ClipImagePreprocessor.from_checkpoint("/path/to/packed")
+preprocess = ClipImagePreprocessor.load(src="/path/to/packed")
 pixel_values = preprocess(rgb_image)
 logits = model(input_ids=input_ids, pixel_values=pixel_values).logits
 ```
@@ -320,7 +320,7 @@ To assemble one rendered chat prompt, install the optional `tokenizers` package.
 ```python
 from gptqmodel_torch.llava_prompt import LlavaPromptProcessor
 
-prepare = LlavaPromptProcessor.from_checkpoint("/path/to/packed")
+prepare = LlavaPromptProcessor.load(src="/path/to/packed")
 inputs = prepare("USER: <image>\nDescribe the image. ASSISTANT:", images=rgb_image)
 logits = model(**inputs).logits
 ```
@@ -423,7 +423,7 @@ The decoder attends to the entire prompt and the most recent 128 generated posit
 ```python
 from gptqmodel_torch.qwen_image import QwenVLImageProcessor
 
-prepare = QwenVLImageProcessor.from_checkpoint(checkpoint_directory)
+prepare = QwenVLImageProcessor.load(src=checkpoint_directory)
 inputs = prepare(rendered_prompt, images=images)
 result = model(**{name: value.to(model.device) for name, value in inputs.items()})
 ```
@@ -566,7 +566,7 @@ Standalone `gemma4` consumes flattened RGB patches with two-axis positions for i
 ```python
 from gptqmodel_torch.gemma4_image import Gemma4ImageProcessor
 
-prepare = Gemma4ImageProcessor.from_checkpoint(checkpoint_dir)
+prepare = Gemma4ImageProcessor.load(src=checkpoint_dir)
 inputs = prepare("Describe <|image|>.", images=image)
 output = model(**inputs)
 ```
@@ -795,7 +795,7 @@ from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.whisper_audio import WhisperWaveformProcessor
 
 model = load_checkpoint("/path/to/packed", device="cuda")
-processor = WhisperWaveformProcessor.from_checkpoint("/path/to/packed")
+processor = WhisperWaveformProcessor.load(src="/path/to/packed")
 source = processor(mono_pcm, sampling_rate=16000)
 engine = model.continuous_dispatch()
 engine.submit(0, decoder_prefix_ids, processor_inputs=source, max_new_tokens=32, eos_token_ids=[eos_id])
@@ -819,7 +819,7 @@ from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.qwen2_audio import Qwen2AudioProcessor
 
 checkpoint = "/path/to/packed-qwen2-audio"
-prepare = Qwen2AudioProcessor.from_checkpoint(checkpoint)
+prepare = Qwen2AudioProcessor.load(src=checkpoint)
 row = prepare(rendered_prompt, audio=pcm, sampling_rate=16000)
 model = load_checkpoint(checkpoint, device="cpu")
 dispatch = model.continuous_dispatch()
@@ -835,7 +835,7 @@ Dispatch keeps each request's acoustic inputs private. The first forward replace
 ```python
 from gptqmodel_torch.minicpmo_audio import MiniCPMOWaveformProcessor
 
-processor = MiniCPMOWaveformProcessor.from_checkpoint("/path/to/packed-minicpmo")
+processor = MiniCPMOWaveformProcessor.load(src="/path/to/packed-minicpmo")
 audio = processor([first_recording, second_recording], sampling_rate=16000)
 media_inputs = {**audio, "audio_bounds": audio_bounds}
 ```
@@ -930,7 +930,7 @@ timestamp markers from the prompt.
 ```python
 from gptqmodel_torch.moss_transcribe_diarize import MossTranscribeDiarizeWaveformProcessor
 
-prepare = MossTranscribeDiarizeWaveformProcessor.from_checkpoint(checkpoint)
+prepare = MossTranscribeDiarizeWaveformProcessor.load(src=checkpoint)
 media = prepare(waveform, sampling_rate=16000)
 dispatcher = model.continuous_dispatch(page_size=16)
 dispatcher.submit("recording", prompt_ids, max_new_tokens=128, processor_inputs=media)
@@ -961,7 +961,7 @@ projected rows.
 ```python
 from gptqmodel_torch.omniasr import OmniAsrWaveformProcessor
 
-prepare = OmniAsrWaveformProcessor.from_checkpoint(checkpoint)
+prepare = OmniAsrWaveformProcessor.load(src=checkpoint)
 media = prepare(waveform, sampling_rate=16000)
 audio_slots = prepare.audio_token_counts(media["padding_mask"])
 dispatcher = model.continuous_dispatch(page_size=16)
@@ -2377,7 +2377,7 @@ Weight-only INT4 conversion packs the 142 language projections, leaving the visi
 
 LFM3-Omni uses the same vision tower and a shared LFM3 text decoder with its own rotary layout. Weight-only INT4 AWQ GEMM and GPTQ v2 quantize the 142 language projections. The encoder, speech depth decoder, codebooks, and media projectors retain floating-point weights. The converter preserves the published checkpoint names and copies the bundled `audio_tokenizer` weights and config when present. The 665-tensor main inventory has SHA-256 `f228494247acc3ca3454009d999608b11ed782caad83bf08a5c8b3fe20059e1d`. [Pinned LFM3-Omni-2B release](https://huggingface.co/LiquidAI/LFM3-Omni-2B/tree/8a1db8d1217a2d50931d2b2e65038c9b362e2a83)
 
-Pass expanded prompt IDs with prepared image and video tensors as in LFM3-VL. `Lfm3OmniWaveformProcessor.from_checkpoint(path)` accepts mono 16 kHz PCM and returns `input_features` and `feature_attention_mask` for audio placeholders. Each group of up to eight valid spectrogram frames consumes one audio placeholder. To replay generated speech as part of a prompt, pass `audio_out_codes` with one row per output-speech placeholder and one column per codebook.
+Pass expanded prompt IDs with prepared image and video tensors as in LFM3-VL. `Lfm3OmniWaveformProcessor.load(src=path)` accepts mono 16 kHz PCM and returns `input_features` and `feature_attention_mask` for audio placeholders. Each group of up to eight valid spectrogram frames consumes one audio placeholder. To replay generated speech as part of a prompt, pass `audio_out_codes` with one row per output-speech placeholder and one column per codebook.
 
 ```mermaid
 flowchart LR
@@ -2391,7 +2391,7 @@ flowchart LR
 
 Continuous dispatch accepts `generation_mode="text"`, `"audio"`, `"interleaved"`, or `"auto"`. Text events carry integer token IDs. Speech events carry an `OmniAudioFrame` with codebook IDs in checkpoint order and an `is_eos` flag. Each request retains its own speech state and KV pages. Text-only prompts can reuse radix prefixes. Conditioned requests keep their prefill state private to the request. Speech defaults to greedy scoring with deterministic codebook reveal order. Set `audio_seed` for request-local randomized reveal order or use `audio_temperature` to sample codes.
 
-Load speech synthesis with `LiquidCodec.from_checkpoint(path, device=device)`. Pass integer codebooks as `[batch, codebooks, frames]` to `decode`, excluding terminal speech frames. Use a separate `codec.new_stream()` for each live output and set `finalize=True` on its final chunk. The codec emits float32 PCM at its configured 24 kHz rate. Use `dtype=torch.float32` for inference that needs closer cross-runtime agreement near scalar quantizer thresholds.
+Load speech synthesis with `LiquidCodec.load(src=path, device=device)`. Pass integer codebooks as `[batch, codebooks, frames]` to `decode`, excluding terminal speech frames. Use a separate `codec.new_stream()` for each live output and set `finalize=True` on its final chunk. The codec emits float32 PCM at its configured 24 kHz rate. Use `dtype=torch.float32` for inference that needs closer cross-runtime agreement near scalar quantizer thresholds.
 
 DeciLM and Nemotron-NAS use the key and value head count, projection groups, and residual blocks declared for each layer. The standalone cache handles windowed layers and distinguishes retained sink tokens from the sliding window. Dynamic NTK prefill processes the full prompt for each request so it uses the intended rotary base from the first token. Jamba retains Mamba-v1 state for recurrent layers and KV pages for attention layers.
 
@@ -2899,13 +2899,13 @@ flowchart LR
     D --> F[Paged KV and continuous dispatch]
 ```
 
-`OneVision15Processor.from_checkpoint(path)` reads the local processor sidecars and the local serialized tokenizer asset. It accepts one rendered prompt with a `<|image_pad|>` or `<|video_pad|>` marker per media item. Pass RGB images as uint8 CHW tensors or Pillow images. Pass each decoded video as a uint8 `[frames, 3, height, width]` tensor. It resizes and normalizes the media, expands each marker, and returns CPU tensors. Render the chat template and select video frames before calling the processor.
+`OneVision15Processor.load(src=path)` reads the local processor sidecars and the local serialized tokenizer asset. It accepts one rendered prompt with a `<|image_pad|>` or `<|video_pad|>` marker per media item. Pass RGB images as uint8 CHW tensors or Pillow images. Pass each decoded video as a uint8 `[frames, 3, height, width]` tensor. It resizes and normalizes the media, expands each marker, and returns CPU tensors. Render the chat template and select video frames before calling the processor.
 
 ```python
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.onevision15_processor import OneVision15Processor
 
-processor = OneVision15Processor.from_checkpoint(packed_path)
+processor = OneVision15Processor.load(src=packed_path)
 row = processor(rendered_prompt, images=[image], videos=[frames])
 model = load_checkpoint(packed_path, device="cuda")
 dispatch = model.continuous_dispatch()
@@ -3075,7 +3075,7 @@ The 62 pinned shard headers contain 76,108 physical entries. The target runs wit
 from gptqmodel_torch import load_checkpoint
 from gptqmodel_torch.qwen_video import QwenVLVideoProcessor
 
-processor = QwenVLVideoProcessor.from_checkpoint(checkpoint)
+processor = QwenVLVideoProcessor.load(src=checkpoint)
 prepared = processor(rendered_prompt, videos=frames, source_fps=30.0)
 model = load_checkpoint(checkpoint, device="cpu")
 dispatch = model.continuous_dispatch()

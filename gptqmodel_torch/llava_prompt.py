@@ -14,17 +14,17 @@ class LlavaPromptProcessor:
     """Encode one rendered prompt. Images follow placeholder order and share an output geometry."""
 
     @classmethod
-    def from_checkpoint(cls, directory):
+    def load(cls, src):
         """Load local LLaVA processor settings and a Rust Tokenizers backend."""
         from tokenizers import Tokenizer
         from tokenizers.models import BPE
 
-        model = read_config(directory)
-        processor = checkpoint_config(directory, "processor_config.json")
+        model = read_config(src)
+        processor = checkpoint_config(src, "processor_config.json")
         if model.model_type != "llava" or processor.get("processor_class") != "LlavaProcessor":
             raise ValueError("Expected a LLaVA checkpoint with serialized LlavaProcessor settings")
-        metadata = checkpoint_config(directory, "tokenizer_config.json")
-        tokenizer = Tokenizer.from_file(str(source_file(directory, "tokenizer.json")))
+        metadata = checkpoint_config(src, "tokenizer_config.json")
+        tokenizer = Tokenizer.from_file(str(source_file(src, "tokenizer.json")))
         tokenizer.no_padding()
         tokenizer.no_truncation()
         kind = metadata.get("tokenizer_class")
@@ -50,7 +50,7 @@ class LlavaPromptProcessor:
             if tokenizer.encode("a").ids != bos + plain + eos:
                 raise ValueError("Serialized tokenizer postprocessor disagrees with checkpoint BOS/EOS settings")
         return cls(
-            tokenizer, ClipImagePreprocessor._from_processor_config(directory, processor), model.config, processor
+            tokenizer, ClipImagePreprocessor._from_processor_config(src, processor), model.config, processor
         )
 
     def __init__(self, tokenizer, images, config, processor):
