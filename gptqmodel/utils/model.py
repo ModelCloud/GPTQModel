@@ -774,9 +774,9 @@ def make_quant(
     quant_result: Dict[str, Dict[str, Any]],
     backend: BACKEND,
     lm_head_name: str,
+    *,
     pack: bool = False,
     device: DEVICE = None,
-    from_quantized: bool = False,
     dtype: Optional[torch.dtype] = None,
     bias_dtype: Optional[torch.dtype] = None,
     is_sharded: bool = False,
@@ -3026,7 +3026,7 @@ def hf_gptqmodel_post_init(model, use_act_order: bool, quantize_config: Quantize
     # reads the `desc_act` the final module was actually built with.
     _repair_bridge_missing_g_idx(model, use_act_order)
     _materialize_hf_sym_qzeros(model)
-    model = gptqmodel_post_init(model, use_act_order, quantize_config, max_input_length)
+    model = gptqmodel_post_init(model, quant=quantize_config, max_input_length=max_input_length)
     # Transformers' quantizers call this bridge after the packed weights are
     # loaded. Attach the guard here so only bridge-loaded instances are marked:
     # GPT-QModel's own loader keeps ``model.save_pretrained`` untouched for
@@ -3660,9 +3660,13 @@ def _normalize_sym_qzeros_to_midpoint(model) -> None:
         )
 
 
-def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeConfig = None,
-                        max_input_length: Optional[int] = None,
-                        awq_batch_size: Optional[int] = None):
+def gptqmodel_post_init(
+    model,
+    *,
+    quant: Optional[QuantizeConfig] = None,
+    max_input_length: Optional[int] = None,
+    awq_batch_size: Optional[int] = None,
+):
     """
     Initialize model-persistent backend scratch buffers after quantized weights are loaded.
 
@@ -3707,8 +3711,8 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
     # interchangeable, and a 3-bit module is only planar when its constructor
     # received `format=gptq_p`. Fail loudly if any construction site dropped
     # the format instead of silently decoding the wrong layout.
-    if quantize_config is not None:
-        expect_planar3 = resolve_quant_format(quantize_config.format, quantize_config.method) == FORMAT.GPTQ_P
+    if quant is not None:
+        expect_planar3 = resolve_quant_format(quant.format, quant.method) == FORMAT.GPTQ_P
         for name, submodule in model.named_modules():
             if (
                 isinstance(submodule, GPTQQuantLinear)
@@ -3717,7 +3721,7 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
             ):
                 raise ValueError(
                     f"`{name}`: 3-bit quant module was constructed with planar={submodule.planar} "
-                    f"but the checkpoint format is `{quantize_config.format}`; the continuous and "
+                    f"but the checkpoint format is `{quant.format}`; the continuous and "
                     f"planar 3-bit layouts are not interchangeable. Pass `format=` when "
                     "constructing the module."
                 )
@@ -3733,20 +3737,20 @@ def gptqmodel_post_init(model, use_act_order: bool, quantize_config: QuantizeCon
         else:
             _post_init_offloaded(submodule)
 
-    if quantize_config is not None and quantize_config.activation_mode in {"w4afp8", "w4a_nvfp4"}:
+    if quant is not None and quant.activation_mode in {"w4afp8", "w4a_nvfp4"}:
         from ..nn_modules.qlinear.w4a_llama_stream import install_w4a_llama_stream
 
         install_w4a_llama_stream(
-            model, quantize_config.activation_mode, quantize_config.activation_recipe,
-            global_scales=quantize_config.activation_global_scales,
-            attention_mode=quantize_config.activation_attention_mode,
-            attention_recipe=quantize_config.activation_attention_recipe,
-            mlp_fp8_layers=quantize_config.activation_mlp_fp8_layers,
-            fused_norms=bool(resolve_model_rotation(quantize_config)),
+            model, quant.activation_mode, quant.activation_recipe,
+            global_scales=quant.activation_global_scales,
+            attention_mode=quant.activation_attention_mode,
+            attention_recipe=quant.activation_attention_recipe,
+            mlp_fp8_layers=quant.activation_mlp_fp8_layers,
+            fused_norms=bool(resolve_model_rotation(quant)),
         )
 
-    if quantize_config is not None:
-        apply_dense_module_adapters(model, getattr(quantize_config, "adapter", None))
+    if quant is not None:
+        apply_dense_module_adapters(model, getattr(quant, "adapter", None))
 
     torch_empty_cache()
 
@@ -3864,11 +3868,8 @@ def get_checkpoints(src: str, extensions: List[str], possible_model_basenames: L
     return False, resolved_archive_file, true_model_basename
 
 
-# return the most stable tensor dtype for quantization while minimizing vram
-def auto_dtype(config: ConfigBase,
-               device: DEVICE,
-               quant_inference: bool = False) -> torch.dtype:
-
+def auto_dtype(config: ConfigBase, device: DEVICE) -> torch.dtype:
+    """Choose the compute dtype from the device and model configuration."""
     assert isinstance(device, DEVICE)
 
     # TODO: both MPS and XPU are locked to float16
@@ -3890,17 +3891,6 @@ def auto_dtype(config: ConfigBase,
         log.info("Loader: Auto dtype (CPU + Torch Fused): `torch.bfloat16`")
         return torch.bfloat16
 
-    # Update: latest kernel accuracies have shown, with multiple ranges of shapes
-    # There are no accuracy issues with bf16 vs fp16. The Marlin reduce-accumulation
-    # path can use fp16, but it is disabled by default via
-    # KernelConfig.marlin_fp32=True.
-    # # for inference, always use FP16 for max accuracy
-    # # check test_kernel_outputs for validation between fp16 and b16 in terms of kernel accuracy
-    # if quant_inference:
-    #     log.info("Loader: Auto dtype: `torch.float16` due to inference mode. If you wish to use `bfloat16`, please pass in `dtype` arg to `loader()`.")
-    #     return torch.float16
-
-    # get dtype from config
     dtype = get_hf_config_dtype(config)
     if dtype and not isinstance(dtype, torch.dtype):
         raise ValueError(f"dtype in config must be a torch.dtype, but got {dtype}")

@@ -506,7 +506,7 @@ def test_exllamav2_retains_no_dense_weight_scratch(backend, rows):
     # The model-level path owns the scratch allocation, so let it call
     # post_init exactly once: the AWQ post_init re-packs qweight and is not
     # idempotent.
-    gptqmodel_post_init(model, use_act_order=False)
+    gptqmodel_post_init(model)
 
     dense_bytes = in_features * out_features * 2
     retained = [t for t in state_tensors(vars(model)) if t.numel() * t.element_size() >= dense_bytes]

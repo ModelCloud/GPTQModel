@@ -312,7 +312,7 @@ def test_gptqmodel_post_init_applies_dense_adapter(tmp_path):
     base = root.lm_head(x).detach().clone()
     quantize_config = QuantizeConfig(bits=4, group_size=32, adapter=Lora(rank=2, path=str(tmp_path)))
 
-    gptqmodel_post_init(root, use_act_order=False, quantize_config=quantize_config)
+    gptqmodel_post_init(root, quant=quantize_config)
 
     assert root.lm_head._gptqmodel_dense_adapter is not None
     assert not torch.allclose(root.lm_head(x), base)

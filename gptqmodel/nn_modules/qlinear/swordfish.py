@@ -158,7 +158,7 @@ class SwordfishLinear(GPTQQuantLinear):
         )
 
         # Pre-allocate checkpoint-compatible GPTQ buffer shapes so that
-        # `from_quantized` loading and manual `pack` both write to the same
+        # checkpoint loading and manual `pack` both write to the same
         # fields.  post_init() repacks qweight into the Swordfish ABI.
         self.register_parameter(
             "qweight",

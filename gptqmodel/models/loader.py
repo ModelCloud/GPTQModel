@@ -3451,11 +3451,7 @@ def ModelLoader(cls):
                 # a CPU reload resolves a different one (bf16), breaking an
                 # exact dtype-preserving round trip.
                 dtype_device = selector_device_family(normalize_device(quantize_config.device))
-            dtype = auto_dtype(
-                config=config,
-                device=dtype_device,
-                quant_inference=False,
-            )
+            dtype = auto_dtype(config=config, device=dtype_device)
 
         # Resolve fp16-only AWQ kernels (the GEMV layouts) before the shell
         # model is materialized, so every module -- including the non-quantized
@@ -4072,11 +4068,7 @@ def ModelLoader(cls):
 
         if dtype is None or dtype == "auto" or not isinstance(dtype, torch.dtype) :
             # TODO FIX ME for `dynamic`, non-quantized modules should be in native type
-            dtype = auto_dtype(
-                config=config,
-                device=selector_device_family(device),
-                quant_inference=True,
-            )
+            dtype = auto_dtype(config=config, device=selector_device_family(device))
 
         if isinstance(dtype, torch.dtype) and get_hf_config_dtype(config) != dtype:
             # Ensure flash attention kernels see an explicit dtype instead of relying on defaults.
@@ -4677,7 +4669,7 @@ def ModelLoader(cls):
 
         if format_code != FORMAT.EXL3:
             # Any post-initialization that require device information, for example buffers initialization on device.
-            model = gptqmodel_post_init(model, use_act_order=qcfg.desc_act, quantize_config=qcfg)
+            model = gptqmodel_post_init(model, quant=qcfg)
 
         model.eval()
 

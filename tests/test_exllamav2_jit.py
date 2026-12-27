@@ -256,7 +256,7 @@ def _build_gptq_prefill_layer(device, *, bias):
     if bias:
         layer.bias = (torch.randn(_PREFILL_OUT, dtype=torch.float32) * 0.5).to(torch.float16)
     layer = layer.eval().to(device)
-    layer = gptqmodel_post_init(layer, use_act_order=False)
+    layer = gptqmodel_post_init(layer)
     return layer, codes, zeros
 
 
@@ -394,7 +394,7 @@ def test_gptq_exllamav2_bf16_keeps_bias_cancellation_wide(rows):
     layer.scales.fill_(1)
     layer.g_idx.zero_()
     layer.bias = torch.full((n,), -2048, dtype=torch.float32)
-    layer = gptqmodel_post_init(layer.eval().cuda(), use_act_order=False)
+    layer = gptqmodel_post_init(layer.eval().cuda())
     x = torch.full((rows, k), 16, device="cuda", dtype=torch.bfloat16)
     x[:, 0] = 17
     expected = ((9 - 8) * x.double().sum(dim=1, keepdim=True) - 2048).to(x.dtype).expand(-1, n)
