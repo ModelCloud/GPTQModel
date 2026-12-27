@@ -753,6 +753,9 @@ CONFIG_FAMILIES = {
         "unlimited-ocr",
         "unlimited_ocr"
     ],
+    "gptqmodel.models.ports.vipllava.configuration.VipLlavaConfig": [
+        "vipllava"
+    ],
     "gptqmodel.models.ports.xglm.XGLMConfig": [
         "xglm"
     ],

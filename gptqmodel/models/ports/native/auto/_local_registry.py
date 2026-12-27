@@ -108,6 +108,7 @@ _DECODERS = {
 }
 
 CONFIG = vendored.CONFIG | _entries({
+    "vipllava": "vipllava.configuration.VipLlavaConfig",
     "lighton_ocr": "lighton_ocr.configuration.LightOnOcrConfig",
     **{key: path + "Config" for key, path in _DECODERS.items()},
     "blt_patcher": "blt.BltPatcherConfig",
@@ -173,6 +174,7 @@ CONFIG = vendored.CONFIG | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4TextConfig",
 })
 MODEL = vendored.MODEL | _entries({
+    "vipllava": "vipllava.modeling.VipLlavaModel",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrModel",
     **{key: path + "Model" for key, path in _DECODERS.items()},
     "moss_transcribe_diarize_audio": "moss_transcribe_diarize.MossTranscribeDiarizeAudioModel",
@@ -261,6 +263,7 @@ CAUSAL_LM = vendored.CAUSAL_LM | _entries({
     "mistral_large4_text": "mistral_large4.MistralLarge4ForCausalLM",
 }) | {key: vendored.CAUSAL_LM[family] for key, (_, family) in _VARIANTS.items()}
 _CONDITIONAL = _entries({
+    "vipllava": "vipllava.modeling.VipLlavaForConditionalGeneration",
     "lighton_ocr": "lighton_ocr.modeling.LightOnOcrForConditionalGeneration",
     "aria": "aria.AriaForConditionalGeneration",
     "git": "git.GitForCausalLM",
@@ -283,6 +286,7 @@ DECISION = _entries({key: "jev.JevForDecision" for key in ("jev", "gemma4", "qwe
 TOKEN_CLASSIFICATION = _entries({"beam": "beam.BeamForTokenClassification"})
 
 PROCESSOR = vendored.PROCESSOR | _entries({
+    "vipllava": "native.llava.processing_llava.LlavaProcessor",
     "lighton_ocr": "lighton_ocr.processing.LightOnOcrProcessor",
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeProcessor",
     "aria": "aria.processing.AriaProcessor",
@@ -336,7 +340,7 @@ IMAGE_PROCESSOR = vendored.IMAGE_PROCESSOR | _entries({
     "inkling2_loop": "inkling2_loop.image_processing.Inkling2ImageProcessor",
     "molmo3": "molmo3.image_processing_molmo2.Molmo2ImageProcessor",
     "mistral_large4": "mistral_large4.processing_mistral_large4.MistralLarge4ImageProcessor",
-}) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")}
+}) | {key: vendored.IMAGE_PROCESSOR["qwen3_vl"] for key in ("qwen4", "qwen4_moe")} | {"vipllava": vendored.IMAGE_PROCESSOR["llava"]}
 FEATURE_EXTRACTOR = vendored.FEATURE_EXTRACTOR | _entries({
     "moss_transcribe_diarize": "moss_transcribe_diarize.processing.MossTranscribeDiarizeFeatureExtractor",
     "omniasr": "omniasr.OmniASRFeatureExtractor",

@@ -2611,6 +2611,10 @@
       "definition": "LlavaNextQModel",
       "reason": "Projection fusion has not been qualified for LLaVA-NeXT."
     },
+    "vipllava": {
+      "definition": "VipLlavaQModel",
+      "reason": "Projection fusion has not been qualified for ViP-LLaVA."
+    },
     "llava": {
       "definition": "LlavaQModel",
       "profiles": {

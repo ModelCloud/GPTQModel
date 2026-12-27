@@ -209,6 +209,7 @@
     "llava": "LlavaQModel",
     "lighton_ocr": "LightOnOcrQModel",
     "llava_next": "LlavaNextQModel",
+    "vipllava": "VipLlavaQModel",
     "llava_next_video": "LlavaNextVideoQModel",
     "llava_onevision": "LlavaOnevisionQModel",
     "llava_qwen2": "LlavaQwen2QModel",
@@ -4409,6 +4410,17 @@
       ]
     },
     "LlavaNextQModel/gptq": {
+      "layers": ["model.language_model.layers"],
+      "blocks": [
+        ["input_layernorm:!"],
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["post_attention_layernorm:!"],
+        ["mlp.gate", "mlp.up"],
+        ["mlp.down"]
+      ]
+    },
+    "VipLlavaQModel/gptq": {
       "layers": ["model.language_model.layers"],
       "blocks": [
         ["input_layernorm:!"],

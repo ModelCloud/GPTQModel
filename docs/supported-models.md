@@ -108,6 +108,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LLaVA-NeXT | `llava_next` |
 | LightOnOCR 1 and 2 | `lighton_ocr` |
 | LLaVA-NeXT-Video | `llava_next_video` |
+| ViP-LLaVA | `vipllava` |
 | LLaVA-OneVision | `llava_onevision` |
 | LLaVA-OneVision-1.5 | `llava_onevision1_5` |
 | LocateAnything | `locateanything` |
@@ -641,3 +642,14 @@ The original checkpoints identify their architecture as LightOnOCR under the
 `mistral3` model type. GPT-QModel reads that combination as `lighton_ocr` and
 uses the canonical type when saving. GPTQ and AWQ pack the Qwen3 linears while
 the image tower, patch merger, and projector stay in floating point.
+
+### ViP-LLaVA
+
+Load the released ViP-LLaVA 7B checkpoint with `GPTQModel.load`. Use its
+LLaVA processor to turn visually marked images and questions into a batch
+for `model.generate`. The projector normalizes the concatenation of the
+selected CLIP patch features before projecting them into the text decoder.
+
+GPTQ and AWQ quantize the seven linears per decoder block. The vision tower,
+projector, and language head stay in floating point by default. Use images
+and prompts for calibration through the checkpoint processor.

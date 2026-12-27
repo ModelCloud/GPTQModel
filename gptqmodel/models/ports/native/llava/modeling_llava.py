@@ -51,11 +51,12 @@ class LlavaModelBase(NativeModelBase):
 
 class LlavaModel(ImageTokenDecoder, LlavaModelBase):
     output_type = LlavaModelOutputWithPast
+    projector_class = LlavaMultiModalProjector
 
     def __init__(self, config):
         super().__init__(config)
         self.vision_tower = NativeModel.build(config.vision_config)
-        self.multi_modal_projector = LlavaMultiModalProjector(config)
+        self.multi_modal_projector = self.projector_class(config)
         self.language_model = NativeModel.build(config.text_config)
         self.post_init()
 
