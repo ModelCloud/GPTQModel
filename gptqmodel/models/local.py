@@ -196,7 +196,9 @@ class LocalModelLoader:
         kwargs.pop("code_revision", None)
         return _local_class(self.processor_class).load(src, **kwargs)
 
-    def load_tokenizer(self, src, **kwargs):
+    def load_tokenizer(self, src, *, auth: str | None = None, **kwargs):
+        from gptqmodel.models.ports.native.auto import NativeTokenizer, _hub_options
+        from gptqmodel.utils.checkpoint_paths import native_load_options
         from gptqmodel_torch.tokenization import Tokenicer
         from gptqmodel_torch.tokenization.owned_bytelevel import enable_owned_bytelevel_decode
 
@@ -204,9 +206,12 @@ class LocalModelLoader:
             raise ValueError("This local model loader does not declare a tokenizer class")
         kwargs.pop("trust_remote_code", None)
         kwargs.pop("code_revision", None)
-        options = dict(kwargs)
-        kwargs = Tokenicer.prepare_load_kwargs(src, **kwargs)
-        tokenizer = Tokenicer.load_provider(_local_class(self.tokenizer_class), src, **kwargs)
+        options = _hub_options(auth, kwargs)
+        provider = _local_class(self.tokenizer_class)
+        kwargs = Tokenicer.prepare_load_kwargs(src, **options)
+        if issubclass(provider, NativeTokenizer):
+            kwargs = native_load_options(kwargs)
+        tokenizer = Tokenicer.load_provider(provider, src, **kwargs)
         return enable_owned_bytelevel_decode(tokenizer, options)
 
 

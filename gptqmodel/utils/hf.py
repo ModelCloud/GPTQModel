@@ -1321,7 +1321,7 @@ def load_hf_tokenizer(
             and key not in tokenicer_option_names
         }
         if loader is not None and loader.tokenizer_class is not None:
-            src = loader.load_tokenizer(src, **tokenizer_kwargs)
+            src = loader.load_tokenizer(src, **native_load_options(tokenizer_kwargs))
             if getattr(model_config, "model_type", None) == "xverse":
                 from ..models.ports.xverse.tokenization_xverse import enable_xverse_decode
 

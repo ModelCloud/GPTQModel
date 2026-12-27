@@ -12,6 +12,8 @@ from tokenicer.compat.models.kimi_k3_tokenization_kimi import (
 class KimiTokenizerFactory:
     @classmethod
     def load(cls, src, **kwargs):
+        from gptqmodel.utils.checkpoint_paths import native_load_options
+
         from .configuration_kimi_k3 import KimiConfigFactory, KimiLinearConfig
 
         kwargs.pop("trust_remote_code", None)
@@ -29,7 +31,7 @@ class KimiTokenizerFactory:
                 "force_download",
             }
         }
-        config = KimiConfigFactory.load(src, **config_kwargs)
+        config = KimiConfigFactory.load(src, **native_load_options(config_kwargs))
         if isinstance(config, KimiLinearConfig):
             return TikTokenTokenizer.load(src, **kwargs)
         return KimiLinearTokenizer.load(src, **kwargs)

@@ -229,7 +229,7 @@ def test_fuyu_tokenizer_uses_owned_provider_for_declared_gpt2_provider(tmp_path,
     monkeypatch.setattr(gpt_bytelevel, "_native_decoder_builder", lambda: None)
     monkeypatch.setattr(gpt_bytelevel, "saved_graph_supported", lambda: True)
     path = _write_qwen_bpe(tmp_path / "ckpt", "fuyu", "GPT2Tokenizer")
-    tokenizer = FuyuTokenizer.load(path)
+    tokenizer = FuyuTokenizer.load(path, auth="fixture-credential")
     assert type(tokenizer) is gpt_bytelevel.GPT2Tokenizer
 
 
