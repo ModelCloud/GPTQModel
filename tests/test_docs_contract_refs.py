@@ -304,7 +304,7 @@ NOT_EXECUTED_BLOCKS = {
     ("docs/quantization-guide.md", 0): (
             "926e67625c19", "downloads C4 and `Qwen/Qwen3-0.6B`; needs CUDA"),
     ("docs/quantization-guide.md", 1): (
-            "b92befebeaed", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
+            "4ed125bcaa4c", "`reshard` needs an existing `Qwen3-0.6B-GPTQ-W4A16` checkpoint"),
     ("docs/quantization-grid-bounds.md", 0): (
             "1b91a59aca84", "continuation snippet: `module`, `quantizer`, and `block` are defined in the prose"),
     ("docs/quantization-lifecycle-contracts.md", 0): (
