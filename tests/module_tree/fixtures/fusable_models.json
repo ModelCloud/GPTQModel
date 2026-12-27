@@ -1755,6 +1755,10 @@
         "qkv"
       ]
     },
+    "granite_speech_plus": {
+      "definition": "GraniteSpeechPlusQModel",
+      "reason": "Projection fusion has not been qualified for Granite Speech Plus."
+    },
     "granite_speech": {
       "definition": "GraniteSpeechQModel",
       "reason": "Projection fusion has not been qualified for the conditional speech adapter."

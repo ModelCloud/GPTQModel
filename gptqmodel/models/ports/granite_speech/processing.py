@@ -14,6 +14,8 @@ from .configuration import GraniteSpeechConfig
 
 
 class GraniteSpeechProcessor(ProcessorMixin):
+    config_class = GraniteSpeechConfig
+
     def __init__(self, tokenizer, config, audio_token="<|audio|>", melspec_kwargs=None, chat_template=None):
         super().__init__(tokenizer=tokenizer, chat_template=chat_template)
         self.config = config
@@ -36,7 +38,7 @@ class GraniteSpeechProcessor(ProcessorMixin):
 
         root = Path(directory) / subfolder
         if config is None:
-            config = GraniteSpeechConfig.load(directory, subfolder=subfolder, **kwargs)
+            config = cls.config_class.load(directory, subfolder=subfolder, **kwargs)
         if tokenizer is None:
             tokenizer = load_hf_tokenizer(directory, model_config=config, subfolder=subfolder, **kwargs)
         path = root / "processor_config.json"

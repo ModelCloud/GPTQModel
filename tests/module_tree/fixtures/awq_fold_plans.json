@@ -1272,6 +1272,15 @@
       }
     }
   },
+  "granite_speech_plus": {
+    "default": {
+      "layers": {
+        "model.language_model.layers": [
+          {"layers": "0-31", "groups": []}
+        ]
+      }
+    }
+  },
   "granite_swa": {
     "default": {
       "layers": {

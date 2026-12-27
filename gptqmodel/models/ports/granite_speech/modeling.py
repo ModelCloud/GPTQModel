@@ -55,9 +55,11 @@ class SpeechTextModel(GraniteModel):
 
 
 class GraniteSpeechModel(nn.Module):
+    encoder_type = GraniteSpeechEncoder
+
     def __init__(self, config):
         super().__init__()
-        self.audio_tower = GraniteSpeechEncoder(config.audio_config)
+        self.audio_tower = self.encoder_type(config.audio_config)
         self.projector = GraniteSpeechProjector(config)
         self.language_model = SpeechTextModel(config.text_config)
 
@@ -69,13 +71,14 @@ class GraniteSpeechModel(nn.Module):
 
 class GraniteSpeechForConditionalGeneration(TypedPreTrainedModel, GenerationMixin):
     config_class = GraniteSpeechConfig
+    model_class = GraniteSpeechModel
     base_model_prefix = "model"
     _tied_weights_keys = {"lm_head.weight": "model.language_model.token_embedding.weight"}
     _supports_sdpa = True
 
     def __init__(self, config):
         super().__init__(config)
-        self.model = GraniteSpeechModel(config)
+        self.model = self.model_class(config)
         self.lm_head = nn.Linear(config.text_config.hidden_size, config.text_config.vocab, bias=False)
         self.post_init()
 

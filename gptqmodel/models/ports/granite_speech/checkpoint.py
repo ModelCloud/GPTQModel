@@ -43,9 +43,11 @@ def checkpoint_key(key):
         if owner.startswith("encoder.layer."):
             index, _, path = owner.removeprefix("encoder.layer.").partition(".")
             return f"model.projector.layers.{index}.{_PROJECTOR_ALIASES[path]}.{slot}"
-    if key.startswith("model.language_model.lm_head."):
-        return key.removeprefix("model.language_model.")
-    key = key.replace("model.language_model.model.", "model.language_model.")
+    if key.startswith("model.language_model."):
+        decoder = key.removeprefix("model.language_model.").removeprefix("model.").removeprefix("model.")
+        if decoder.startswith("lm_head."):
+            return decoder
+        key = "model.language_model." + decoder
     aliases = {
         "embed_tokens": "token_embedding",
         "q_proj": "q",
