@@ -1,0 +1,14 @@
+WavLM CTC
+Independent implementation using the published checkpoint inventories and
+observed behavior. Uses GPT-QModel's native acoustic encoder components and
+the Tokenicer character CTC tokenizer provider.
+
+Architecture
+https://arxiv.org/abs/2110.13900
+
+Published checkpoints
+https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base/tree/4b5f3af55ea5c6fd93efb929912f3ea6da950474
+https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base-plus/tree/02c289c4471cd1ba4b0ff3e7c304afe395c5026a
+
+Behavioral reference
+https://github.com/huggingface/transformers/tree/v5.26.0/src/transformers/models/wavlm

@@ -195,6 +195,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Voxtral | `voxtral` |
 | Cohere Transcribe 2 and Nano | `cohere_asr_v2` |
 | Qwen3 ASR | `qwen3_asr` |
+| [WavLM CTC](#wavlm-ctc) | `wavlm` |
 | Whisper audio-to-text and standalone decoder | `whisper` |
 | T5 and FLAN-T5 | `t5` |
 | mT5 | `mt5` |
@@ -844,6 +845,30 @@ The Base checkpoint uses group normalization in the waveform frontend and
 omits a padding mask by default. Large uses layer normalization and a padding
 mask. GPTQ and plain AWQ pack six linears per encoder block. The frontend,
 positional convolution, and CTC head stay dense.
+
+### WavLM CTC
+
+The Base and Base Plus LibriSpeech checkpoints publish PyTorch ZIP weights.
+Pass `auto_bin_to_safetensor=True` to convert them through DataShoal on the
+first load. Later loads reuse the generated safetensors.
+[Base checkpoint](https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base/tree/4b5f3af55ea5c6fd93efb929912f3ea6da950474) · [Base Plus checkpoint](https://huggingface.co/patrickvonplaten/wavlm-libri-clean-100h-base-plus/tree/02c289c4471cd1ba4b0ff3e7c304afe395c5026a)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load(
+    "patrickvonplaten/wavlm-libri-clean-100h-base-plus",
+    auto_bin_to_safetensor=True,
+)
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+The processor applies the checkpoint's padding mask to batched 16 kHz mono
+waveforms and uses Tokenicer for CTC decoding. GPTQ and plain AWQ pack six
+linears per encoder block. The waveform frontend, position convolutions,
+shared relative position table, per-layer attention gates, and CTC head stay
+dense.
 
 ### Whisper
 
