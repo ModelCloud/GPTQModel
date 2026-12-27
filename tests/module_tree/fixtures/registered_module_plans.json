@@ -263,6 +263,7 @@
     "unispeech": "UniSpeechCTCQModel",
     "wavlm": "WavLMCTCQModel",
     "wav2vec2": "Wav2Vec2CTCQModel",
+    "wav2vec2-conformer": "Wav2Vec2ConformerCTCQModel",
     "paligemma": "PaliGemmaQModel",
     "parakeet_ctc": "ParakeetCTCQModel",
     "parakeet_rnnt": "ParakeetRNNTQModel",
@@ -4829,6 +4830,25 @@
         ["final_layernorm:!"],
         ["mlp.up"],
         ["mlp.down"]
+      ]
+    },
+    "Wav2Vec2ConformerCTCQModel/gptq": {
+      "layers": ["wav2vec2_conformer.encoder.layers"],
+      "blocks": [
+        ["mlp_before_layernorm:!"],
+        ["mlp_before.up"],
+        ["mlp_before.down"],
+        ["self_attn_layer_norm:!"],
+        ["self_attn:!"],
+        ["self_attn.relative_k_proj:!"],
+        ["self_attn.q", "self_attn.k"],
+        ["self_attn.v"],
+        ["self_attn.out"],
+        ["conv.layernorm:!", "conv.up_conv:!", "conv.depth_conv:!", "conv.batchnorm:!", "conv.down_conv:!"],
+        ["mlp_layernorm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
       ]
     },
     "Speech2TextQModel/gptq": {

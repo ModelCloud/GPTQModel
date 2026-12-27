@@ -807,6 +807,9 @@ CONFIG_FAMILIES = {
     "gptqmodel.models.ports.wav2vec2.configuration.Wav2Vec2Config": [
         "wav2vec2"
     ],
+    "gptqmodel.models.ports.wav2vec2_conformer.configuration.Wav2Vec2ConformerConfig": [
+        "wav2vec2-conformer"
+    ],
     "gptqmodel.models.ports.wavlm.configuration.WavLMConfig": [
         "wavlm"
     ],

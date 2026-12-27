@@ -640,6 +640,8 @@ buffer, scaling, or phase plumbing.
 - `VisionRotaryEmbedding` is the vision-tower shape: it owns only the
   `[seqlen, dim / 2]` outer-product table for patch coordinates and takes
   `(dim, theta)` rather than a config. Vision towers never restate it.
+- `inv_freq_persistent` preserves a frequency table supplied by a checkpoint.
+  Wav2Vec2-Conformer uses this flag for its rotary release.
 - The config field is `rope_parameters`, keyed by layer type for the pattern
   shape and flat for the single shape, with `rope_type` and `rope_theta` in
   each entry. A pattern whose attention head width differs from the global
@@ -700,6 +702,7 @@ buffer, scaling, or phase plumbing.
 | `downsample` | Reduce the vision grid after the encoder, for example with a sequence of strided convolutions. |
 | `patch_size`, `temporal_patch_size` | Spatial patch extent in pixels and temporal patch extent in frames. |
 | `attention_window`, `audio_window`, `streaming_audio_window` | Window geometry for a particular encoder or streaming cache. Give each field a defined unit at the owning config boundary. |
+| `position_mode`, `conformer_kernel` | Wav2Vec2-Conformer selects relative or rotary positions and specifies the depthwise convolution kernel in acoustic frames. |
 | `subsampling_conv`, `conformer_attention` | Gemma 3n audio subsampling convolution and Conformer attention settings. |
 | `speech_tokens` | Token IDs for the talker's codec prompt and stopping rules. |
 | `modality_projector` | A learned projection between a non-text tower and the text tower. Qualify source and target when a model has more than one. |

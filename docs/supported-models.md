@@ -139,6 +139,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | Moonshine Streaming Tiny, Small, and Medium | `moonshine_streaming` |
 | Speech2Text | `speech_to_text` |
 | Wav2Vec2 and HuBERT CTC | `wav2vec2`, `hubert` |
+| Wav2Vec2-Conformer CTC | `wav2vec2-conformer` |
 | Data2Vec Audio CTC | `data2vec-audio` |
 | UniSpeech CTC | `unispeech` |
 | UniSpeech-SAT CTC | `unispeech-sat` |
@@ -806,6 +807,30 @@ GPTQ and plain AWQ pack six linears per acoustic encoder block. The
 waveform frontend, position convolution, and CTC head stay in floating
 point by default. Calibrate with one processed waveform per row.
 Processor calls also accept `text` to prepare labels for CTC loss.
+
+### Wav2Vec2-Conformer CTC
+
+The two Large LibriSpeech releases support native CTC inference, GPTQ, and
+plain AWQ. Enable `auto_bin_to_safetensor=True` on the first load of the
+relative-position release to convert its PyTorch ZIP through DataShoal. The
+rotary release ships safetensors with the frequency table that GPT-QModel
+preserves in packed checkpoints.
+[Relative-position release](https://huggingface.co/facebook/wav2vec2-conformer-rel-pos-large-960h-ft/tree/ca7f36f527f234b3cd4f05ecee30361f971e8e33) · [Rotary release](https://huggingface.co/facebook/wav2vec2-conformer-rope-large-960h-ft/tree/6b36ef01c6443c67ae7ed0822876d091ab50e4aa)
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("facebook/wav2vec2-conformer-rope-large-960h-ft")
+inputs = model.processor(audio=waveform, sampling_rate=16_000).to(model.model.device)
+print(model.processor.batch_decode(model.generate(**inputs)))
+```
+
+16 kHz waveform → convolutional frontend → Conformer encoder → CTC frame IDs → Tokenicer transcript.
+
+Each encoder block packs eight linears across its two feed-forward blocks
+and self-attention. Calibrate with one processed waveform per row. The
+convolutions, relative key projection, and CTC head keep their floating-point
+weights.
 
 ### Data2Vec Audio CTC
 
