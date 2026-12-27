@@ -5632,7 +5632,7 @@
     },
     "marian": {
       "definition": "MarianQModel",
-      "reason": "Definition does not opt this model type into projection fusion."
+      "reason": "Marian standalone and translation decoders retain split attention projections."
     },
     "mbart": {
       "definition": "MBartQModel",

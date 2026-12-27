@@ -1134,7 +1134,8 @@ def _fit_layerwise_auxiliaries(model, assignment, budget_entries, reserved, tied
         if available[preferred] < size:
             # A parameterless structural module needs its buffers resident
             # on an accelerator when the rest of the stream runs there.
-            structural = next(modules[name].parameters(), None) is None
+            owner = modules.get(name)
+            structural = owner is None or next(owner.parameters(), None) is None
             preferred = next((
                 device for device, remaining in available.items()
                 if size <= remaining and not (device == "cpu" and has_accelerator and structural)
@@ -1381,10 +1382,9 @@ def _build_layerwise_assignment(
                     owner = ""
                 else:
                     owner = owner.rsplit(".", 1)[0]
-            if owner:
-                assignment.setdefault(owner, device_strs[fallback_device])
-            else:
-                log.info(f"Loader: unable to map param '{param_name}' to a module; skipping fallback assignment.")
+            # Root-owned tensors need exact rules because a root module
+            # assignment would also cover the explicitly placed decoder.
+            assignment.setdefault(owner or param_name, device_strs[fallback_device])
 
     missing = [
         n for n, _ in chain(model.named_parameters(), model.named_buffers())
@@ -3723,7 +3723,7 @@ def ModelLoader(cls):
                         cls.resolve_hf_conversion_map_reversed(target_model=model)
                     ),
                     target_model=model,
-                    checkpoint_aliases=getattr(cls, "lazy_checkpoint_aliases", ()),
+                    checkpoint_aliases=cls.get_lazy_checkpoint_aliases(model.config),
                     zero_pad_row_suffixes=getattr(cls, "lazy_zero_pad_row_suffixes", ()),
                     checkpoint_key_for_load=getattr(cls, "checkpoint_key_for_lazy_load", None),
                 )

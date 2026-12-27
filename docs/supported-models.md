@@ -119,7 +119,7 @@ The table mirrors every explicit registration in `gptqmodel.models.auto.MODEL_MA
 | LongLLaMA | `longllama` |
 | Mage-VL | `mage_vl` |
 | Mamba / Mamba 2 | `mamba`, `mamba2` |
-| Marian | `marian` |
+| Marian OPUS-MT and standalone decoder | `marian` |
 | Marin | `marin` |
 | Mellum | `mellum` |
 | MiMo / MiMo V2 / MiMo V2 Flash | `mimo`, `mimo_v2`, `mimo_v2_flash` |
@@ -892,6 +892,41 @@ Load `google/long-t5-local-base` and `google/long-t5-tglobal-large` directly fro
 their safetensors. For `google/long-t5-tglobal-base`, set
 `auto_bin_to_safetensor=True` on the first load to convert and cache its legacy
 ZIP weights.
+
+### Marian OPUS-MT
+
+Load the published safetensors for `Helsinki-NLP/opus-mt-fr-en` or
+`Helsinki-NLP/opus-mt-tc-big-en-fr` with `GPTQModel.load`. Pass source
+text to the checkpoint tokenizer and decode the generated target tokens
+with the same tokenizer. Multilingual OPUS-MT checkpoints use a source
+prefix such as `>>fr<<` to select the target language.
+
+```python
+from gptqmodel import GPTQModel
+
+model = GPTQModel.load("Helsinki-NLP/opus-mt-fr-en")
+inputs = model.tokenizer("Le train arrive à midi.", return_tensors="pt").to(model.model.device)
+tokens = model.generate(**inputs, max_new_tokens=48)
+print(model.tokenizer.batch_decode(tokens, skip_special_tokens=True))
+```
+
+GPTQ and plain AWQ pack ten linears per translation decoder block. The
+encoder, embeddings, sinusoidal positions, and output head stay in
+floating point by default. Use the tokenizer's `text_target` argument
+to prepare paired source and target tensors for calibration.
+
+```mermaid
+flowchart LR
+    A["GPTQModel.load"] --> B["Marian checkpoint architecture"]
+    B -->|"MarianMTModel"| C["MarianTranslationQModel"]
+    B -->|"MarianForCausalLM"| D["MarianQModel"]
+    C --> E["Paired source and target calibration"]
+    D --> F["Standalone decoder calibration"]
+```
+
+For releases that publish pre-ZIP PyTorch weights, such as the original
+`Helsinki-NLP/opus-mt-en-de`, provide a safetensors export of the same
+checkpoint and its tokenizer assets.
 
 ### M2M100 and dense NLLB
 

@@ -241,6 +241,10 @@ def local_model_loader_for_config(payload):
     package-declared loader; partial matches and conflicting declarations fail
     before either trust handling or a Transformers dynamic-module lookup.
     """
+    if payload.get("model_type") == "marian":
+        from .definitions.marian import marian_definition
+
+        return marian_definition(payload.get("architectures")).loader
     if payload.get("model_type") == "whisper":
         from .definitions.seq_decoders import whisper_definition
 

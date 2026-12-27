@@ -998,6 +998,21 @@
         ["mixer.out_proj"]
       ]
     },
+    "MarianTranslationQModel/gptq": {
+      "layers": ["model.decoder.layers"],
+      "blocks": [
+        ["self_attn.q", "self_attn.k", "self_attn.v"],
+        ["self_attn.out"],
+        ["self_attn_layer_norm:!"],
+        ["cross_attn.q"],
+        ["cross_attn.k", "cross_attn.v"],
+        ["cross_attn.out"],
+        ["cross_attn_layer_norm:!"],
+        ["mlp.up"],
+        ["mlp.down"],
+        ["final_layernorm:!"]
+      ]
+    },
     "MarianQModel/gptq": {
       "layers": ["model.decoder.layers"],
       "blocks": [
